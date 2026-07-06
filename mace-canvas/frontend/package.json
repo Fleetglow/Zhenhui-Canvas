@@ -1,0 +1,18 @@
+{
+  "name": "mace-canvas",
+  "version": "0.1.0",
+  "description": "猫猫画布 - AI 创作无限画布工具",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "tokens": "node scripts/build-tokens.mjs"
+  },
+  "dependencies": {
+    "pixi.js": "^8.19.0"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0"
+  }
+}

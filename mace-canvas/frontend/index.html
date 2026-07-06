@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mace Canvas - AI 创作无限画布</title>
+  <!-- Design Tokens (from Figma Variables) -->
+  <link rel="stylesheet" href="/src/design-tokens.css" />
+  <link rel="stylesheet" href="/src/design-tokens-radius.css" />
+  <style>
+    /* ========== 全局重置 & Design Tokens ========== */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      /* 颜色（来自 Figma Variables） */
+      --canvas-bg: #F3F5F8;
+      --panel-bg: rgba(255, 255, 255, 0.8);
+      --panel-border: rgba(0, 0, 45, 0.09);
+      --panel-border-light: rgba(0, 7, 20, 0.06);
+      --panel-shadow: 0px 8px 32px 0px rgba(15, 23, 42, 0.08);
+      --text-primary: rgba(0, 5, 9, 0.89);
+      --text-secondary: rgba(0, 7, 20, 0.62);
+      --text-hint: rgba(0, 8, 48, 0.27);
+      --node-bg: #FFFFFF;
+      --node-border: rgba(0, 0, 45, 0.09);
+      --accent: #4F46E5;
+      /* 圆角（精确值来自 Figma 设计数据，不再用变量链） */
+      --r-6: 6px;
+      --r-8: 8px;
+      --r-12: 12px;
+      --r-full: 9999px;
+      /* 字体 */
+      --font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--canvas-bg); font-family: var(--font);
+    }
+
+    /* ========== 画布层（PixiJS） ========== */
+    #canvas-container {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;
+    }
+    #canvas-container canvas { display: block; }
+
+    /* ========== UI 覆盖层 ========== */
+    #ui-overlay {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
+      pointer-events: none;
+    }
+    #ui-overlay > * { pointer-events: auto; }
+
+    /* ========== 通用面板样式（Figma: borderRadius=12px） ========== */
+    .panel {
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      box-shadow: var(--panel-shadow);
+      backdrop-filter: blur(20px);
+    }
+
+    /* ========== 项目控件 (Figma #179:16, borderRadius=12px, height=40px) ========== */
+    #project-controls {
+      position: absolute; top: 16px; left: 16px;
+      display: flex; align-items: center; gap: 10px;
+      padding: 0 8px 0 12px; height: 40px;
+    }
+    .logo-icon {
+      width: 28px; height: 28px; border-radius: 6px;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      background: none;
+    }
+    .logo-icon img { width: 28px; height: 28px; }
+    .project-name-btn {
+      display: flex; align-items: center; gap: 8px;
+      padding: 0 8px; height: 100%;
+      border: none; background: none; border-radius: 8px; /* Figma: Button borderRadius=8px */
+      font-size: 14px; color: var(--text-primary); font-family: var(--font);
+      cursor: pointer; transition: background 0.15s;
+    }
+    .project-name-btn:hover { background: rgba(0, 0, 0, 0.04); }
+    .project-name-btn .arrow-icon { opacity: 0.5; }
+    .project-name-btn:hover .arrow-icon { opacity: 0.8; }
+
+    /* ========== 地图控件 (Figma #184:22, 与右侧工具条右对齐) ========== */
+    #map-controls {
+      position: absolute; right: 16px; bottom: 16px;
+      display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+    }
+    /* Map 框 (Figma #181:21, w=172, borderRadius=12px) */
+    #minimap {
+      width: 172px; padding: 8px;
+      display: flex; flex-direction: column; align-items: center;
+    }
+    #minimap-content {
+      position: relative;
+      width: 156px; height: 108px;
+      border-radius: 8px;
+      background: var(--minimap-bg, rgba(0, 0, 51, 0.0588));
+      overflow: hidden;
+    }
+    .minimap-node {
+      position: absolute;
+      border-radius: 2px;
+      background: var(--minimap-node, rgba(0, 7, 20, 0.6235));
+      min-width: 2px; min-height: 2px;
+    }
+    .minimap-node.selected {
+      background: var(--minimap-node-selected, rgba(0, 5, 9, 0.8902));
+    }
+    #minimap-viewport {
+      position: absolute;
+      border: 1.5px solid var(--minimap-viewport-border, rgba(0, 5, 9, 0.8902));
+      background: var(--minimap-viewport-bg, rgba(0, 0, 45, 0.0902));
+      border-radius: 4px;
+      pointer-events: none;
+    }
+    /* 地图按钮栏 (Figma #172:177, h=40, borderRadius=12px, alignSelf=stretch → 与 Map 等宽) */
+    #map-buttons {
+      display: flex; align-items: center; justify-content: center; gap: 4px;
+      padding: 0 8px; height: 40px;
+      width: 172px;              /* 与 #minimap 等宽 */
+      box-sizing: border-box;
+    }
+    /* 图标按钮 (Figma EL-1e284350: 28x28, borderRadius=9999px 圆形) */
+    .icon-btn {
+      width: 28px; height: 28px;
+      display: flex; align-items: center; justify-content: center;
+      border: none; background: none; border-radius: 9999px;
+      cursor: pointer; transition: background 0.15s;
+    }
+    .icon-btn img {
+      width: 16px; height: 16px;
+      object-fit: contain;
+      opacity: 0.6;
+    }
+    .icon-btn:hover { background: var(--panel-border-light); }
+    .icon-btn:hover img { opacity: 1; }
+    #zoom-display {
+      font-size: 13px; color: var(--text-primary);
+      min-width: 36px; text-align: center;
+      font-family: var(--font);
+    }
+
+    /* ========== 右侧工具条 (Figma #242:2216, x=1783 in 1903w → right:12px) ========== */
+    #toolbar {
+      position: absolute; top: 16px; right: 12px;
+      display: flex; align-items: center; gap: 2px;
+      padding: 8px 4px;
+    }
+    /* 工具条按钮 (Figma EL-64d891e7: 32x32, borderRadius=8px) */
+    .toolbar-btn {
+      width: 32px; height: 32px;
+      display: flex; align-items: center; justify-content: center;
+      border: none; background: none; border-radius: 8px;
+      cursor: pointer; transition: background 0.15s;
+    }
+    .toolbar-btn img {
+      width: 16px; height: 16px;
+      object-fit: contain;
+      opacity: 0.6;
+    }
+    .toolbar-btn:hover { background: var(--panel-border-light); }
+    .toolbar-btn:hover img { opacity: 1; }
+
+    /* ========== 创建菜单 (Figma #382:3902, w=160, borderRadius=12px, padding=8px) ========== */
+    #context-menu {
+      display: none;
+      position: fixed;
+      z-index: 1000;
+      width: 160px;
+      background: #FFFFFF;
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      box-shadow: var(--panel-shadow);
+      padding: 8px;
+      animation: menuIn 0.12s ease-out;
+    }
+    @keyframes menuIn {
+      from { opacity: 0; transform: scale(0.96) translateY(-4px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    /* 菜单项 (Figma Button: height=36, borderRadius=8px, padding=0 12px) */
+    .menu-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 0 12px; height: 36px;
+      border: none; background: none; border-radius: 8px;
+      cursor: pointer; transition: background 0.1s;
+      width: 100%; text-align: left;
+      font-size: 13px; color: var(--text-primary); font-family: var(--font);
+      font-weight: 600; /* Figma: Semibold (boldWeight=600) */
+    }
+    .menu-item:hover { background: rgba(0, 0, 0, 0.04); }
+    .menu-item .menu-icon {
+      width: 14px; height: 14px;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .menu-item .menu-icon img {
+      width: 14px; height: 14px;
+      object-fit: contain;
+    }
+    /* 分隔线 (Figma Separator: height=4, 内线 1px rgba(0,0,51,0.06)) */
+    .menu-separator {
+      height: 4px; padding: 0 12px;
+      display: flex; align-items: center;
+    }
+    .menu-separator-line {
+      width: 100%; height: 1px;
+      background: rgba(0, 0, 51, 0.06);
+    }
+
+    /* ========== 节点 HTML 覆盖层 ========== */
+    .node-html-overlay {
+      position: absolute; pointer-events: none; z-index: 5;
+    }
+  </style>
+</head>
+<body>
+  <!-- 画布层：PixiJS 渲染 -->
+  <div id="canvas-container"></div>
+
+  <!-- UI 覆盖层 -->
+  <div id="ui-overlay">
+
+    <!-- 项目控件（左上） Figma #179:16 -->
+    <div id="project-controls" class="panel">
+      <div class="logo-icon">
+        <img src="/icons/logo.svg" alt="Logo" />
+      </div>
+      <button class="project-name-btn">
+        <span>未命名项目</span>
+        <img src="/icons/arrow-down.svg" alt="" width="16" height="16" class="arrow-icon" />
+      </button>
+    </div>
+
+    <!-- 地图控件（右下） Figma #184:22 -->
+    <div id="map-controls">
+      <!-- Map 框 Figma #181:21, w=172, borderRadius=12px -->
+      <div id="minimap" class="panel">
+        <div id="minimap-content">
+          <div id="minimap-viewport"></div>
+        </div>
+      </div>
+      <!-- 地图按钮栏 Figma #172:177, h=40, borderRadius=12px -->
+      <div id="map-buttons" class="panel">
+      <button class="icon-btn" title="地图" data-action="toggle-map">
+        <img src="/icons/map.svg" alt="地图" />
+      </button>
+      <button class="icon-btn" title="网格" data-action="toggle-grid">
+        <img src="/icons/grid.svg" alt="网格" />
+      </button>
+      <button class="icon-btn" title="吸附" data-action="toggle-snap">
+        <img src="/icons/snap.svg" alt="吸附" />
+      </button>
+      <button class="icon-btn" title="快捷键" data-action="shortcuts">
+        <img src="/icons/keyboard.svg" alt="快捷键" />
+        </button>
+        <span id="zoom-display">100%</span>
+      </div>
+    </div>
+
+    <!-- 右侧工具条 Figma #242:2216, h=40, borderRadius=12px -->
+    <div id="toolbar" class="panel">
+      <button class="toolbar-btn" title="颜色设置">
+        <img src="/icons/color-settings.svg" alt="颜色" />
+      </button>
+      <button class="toolbar-btn" title="暗色模式">
+        <img src="/icons/dark-mode.svg" alt="暗色" />
+      </button>
+      <button class="toolbar-btn" title="设置">
+        <img src="/icons/settings.svg" alt="设置" />
+      </button>
+    </div>
+
+    <!-- 创建菜单 Figma #382:3902, w=160, borderRadius=12px -->
+    <div id="context-menu">
+      <button class="menu-item" data-node-type="text2img">
+        <span class="menu-icon"><img src="/icons/text2img.svg" alt="" /></span>
+        <span>文生图</span>
+      </button>
+      <button class="menu-item" data-node-type="img2img">
+        <span class="menu-icon"><img src="/icons/img2img.svg" alt="" /></span>
+        <span>图生图</span>
+      </button>
+      <div class="menu-separator"><div class="menu-separator-line"></div></div>
+      <button class="menu-item" data-node-type="generation">
+        <span class="menu-icon"><img src="/icons/generate.svg" alt="" /></span>
+        <span>生成</span>
+      </button>
+      <button class="menu-item" data-node-type="text">
+        <span class="menu-icon"><img src="/icons/text-node.svg" alt="" /></span>
+        <span>文本</span>
+      </button>
+      <button class="menu-item" data-node-type="preview">
+        <span class="menu-icon"><img src="/icons/preview.svg" alt="" /></span>
+        <span>预览</span>
+      </button>
+    </div>
+
+  </div>
+
+  <!-- PixiJS v8 -->
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
