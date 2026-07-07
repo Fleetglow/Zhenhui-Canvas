@@ -6,6 +6,7 @@
   <title>Mace Canvas - AI 创作无限画布</title>
   <!-- Design Tokens (from Figma Variables) -->
   <link rel="stylesheet" href="/src/design-tokens.css" />
+  <link rel="stylesheet" href="/src/design-tokens-dark.css" />
   <link rel="stylesheet" href="/src/design-tokens-radius.css" />
   <style>
     /* ========== 全局重置 & Design Tokens ========== */
@@ -13,22 +14,30 @@
 
     :root {
       /* 颜色（来自 Figma Variables） */
-      --canvas-bg: #F3F5F8;
-      --panel-bg: rgba(255, 255, 255, 0.8);
-      --panel-border: rgba(0, 0, 45, 0.09);
-      --panel-border-light: rgba(0, 7, 20, 0.06);
+      --canvas-bg: var(--background-canvas);
+      --panel-bg: var(--panel-default);
+      --panel-border: var(--colors-neutral-neutral-alpha-4);
+      --panel-border-light: var(--colors-neutral-neutral-alpha-3);
       --panel-shadow: 0px 8px 32px 0px rgba(15, 23, 42, 0.08);
-      --text-primary: rgba(0, 5, 9, 0.89);
-      --text-secondary: rgba(0, 7, 20, 0.62);
-      --text-hint: rgba(0, 8, 48, 0.27);
-      --node-bg: #FFFFFF;
-      --node-border: rgba(0, 0, 45, 0.09);
-      --accent: #4F46E5;
+      --text-primary: var(--text-main);
+      --text-secondary: var(--text-second);
+      --text-hint: var(--text-disable);
+      --node-bg: var(--panel-solid);
+      --node-border: var(--colors-neutral-neutral-alpha-4);
+      --minimap-bg: var(--colors-neutral-neutral-alpha-3);
+      --minimap-node: var(--colors-neutral-neutral-alpha-11);
+      --minimap-node-selected: var(--colors-neutral-neutral-alpha-12);
+      --minimap-viewport-border: var(--colors-neutral-neutral-alpha-12);
+      --minimap-viewport-bg: var(--colors-neutral-neutral-alpha-4);
+      --icon-color: var(--colors-neutral-neutral-12);
+      --Colors-Neutral-Neutral-1: var(--colors-neutral-neutral-1);
+      --Colors-Neutral-Neutral-12: var(--colors-neutral-neutral-12);
+      --Colors-Neutral-Neutral-Alpha-8: var(--colors-neutral-neutral-alpha-8);
       /* 圆角（精确值来自 Figma 设计数据，不再用变量链） */
       --r-6: 6px;
-      --r-8: 8px;
-      --r-12: 12px;
-      --r-full: 9999px;
+      --r-8: var(--radius-8);
+      --r-12: var(--radius-12);
+      --r-full: var(--radius-9999);
       /* 字体 */
       --font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
@@ -42,7 +51,7 @@
     #canvas-container {
       position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;
     }
-    #canvas-container canvas { display: block; }
+    #canvas-container canvas { display: block; cursor: grab; }
 
     /* ========== UI 覆盖层 ========== */
     #ui-overlay {
@@ -72,7 +81,7 @@
       flex-shrink: 0;
       background: none;
     }
-    .logo-icon img { width: 28px; height: 28px; }
+    .logo-icon .ui-icon { width: 28px; height: 28px; opacity: 1; }
     .project-name-btn {
       display: flex; align-items: center; gap: 8px;
       padding: 0 8px; height: 100%;
@@ -80,10 +89,20 @@
       font-size: 14px; color: var(--text-primary); font-family: var(--font);
       cursor: pointer; transition: background 0.15s;
     }
-    .project-name-btn:hover { background: rgba(0, 0, 0, 0.04); }
-    .project-name-btn .arrow-icon { opacity: 0.5; }
-    .project-name-btn:hover .arrow-icon { opacity: 0.8; }
-
+    .project-name-btn:hover { background: var(--panel-border-light); }
+    .ui-icon {
+      display: block;
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      color: var(--icon-color);
+      opacity: 1;
+    }
+    .ui-icon svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
     /* ========== 地图控件 (Figma #184:22, 与右侧工具条右对齐) ========== */
     #map-controls {
       position: absolute; right: 16px; bottom: 16px;
@@ -131,13 +150,7 @@
       border: none; background: none; border-radius: 9999px;
       cursor: pointer; transition: background 0.15s;
     }
-    .icon-btn img {
-      width: 16px; height: 16px;
-      object-fit: contain;
-      opacity: 0.6;
-    }
     .icon-btn:hover { background: var(--panel-border-light); }
-    .icon-btn:hover img { opacity: 1; }
     #zoom-display {
       font-size: 13px; color: var(--text-primary);
       min-width: 36px; text-align: center;
@@ -157,13 +170,7 @@
       border: none; background: none; border-radius: 8px;
       cursor: pointer; transition: background 0.15s;
     }
-    .toolbar-btn img {
-      width: 16px; height: 16px;
-      object-fit: contain;
-      opacity: 0.6;
-    }
     .toolbar-btn:hover { background: var(--panel-border-light); }
-    .toolbar-btn:hover img { opacity: 1; }
 
     /* ========== 创建菜单 (Figma #382:3902, w=160, borderRadius=12px, padding=8px) ========== */
     #context-menu {
@@ -171,7 +178,7 @@
       position: fixed;
       z-index: 1000;
       width: 160px;
-      background: #FFFFFF;
+      background: var(--panel-solid);
       border: 1px solid var(--panel-border);
       border-radius: 12px;
       box-shadow: var(--panel-shadow);
@@ -192,15 +199,15 @@
       font-size: 13px; color: var(--text-primary); font-family: var(--font);
       font-weight: 600; /* Figma: Semibold (boldWeight=600) */
     }
-    .menu-item:hover { background: rgba(0, 0, 0, 0.04); }
+    .menu-item:hover { background: var(--panel-border-light); }
     .menu-item .menu-icon {
       width: 14px; height: 14px;
       display: flex; align-items: center; justify-content: center;
       flex-shrink: 0;
     }
-    .menu-item .menu-icon img {
+    .menu-item .menu-icon .ui-icon {
       width: 14px; height: 14px;
-      object-fit: contain;
+      opacity: 1;
     }
     /* 分隔线 (Figma Separator: height=4, 内线 1px rgba(0,0,51,0.06)) */
     .menu-separator {
@@ -209,7 +216,7 @@
     }
     .menu-separator-line {
       width: 100%; height: 1px;
-      background: rgba(0, 0, 51, 0.06);
+      background: var(--colors-neutral-neutral-alpha-3);
     }
 
     /* ========== 节点 HTML 覆盖层 ========== */
@@ -228,11 +235,11 @@
     <!-- 项目控件（左上） Figma #179:16 -->
     <div id="project-controls" class="panel">
       <div class="logo-icon">
-        <img src="/icons/logo.svg" alt="Logo" />
+        <span class="ui-icon" data-icon="logo" data-icon-tone="preserve" role="img" aria-label="Logo"></span>
       </div>
       <button class="project-name-btn">
         <span>未命名项目</span>
-        <img src="/icons/arrow-down.svg" alt="" width="16" height="16" class="arrow-icon" />
+        <span class="ui-icon" data-icon="arrow-down" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
     </div>
 
@@ -247,16 +254,16 @@
       <!-- 地图按钮栏 Figma #172:177, h=40, borderRadius=12px -->
       <div id="map-buttons" class="panel">
       <button class="icon-btn" title="地图" data-action="toggle-map">
-        <img src="/icons/map.svg" alt="地图" />
+        <span class="ui-icon" data-icon="map" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
       <button class="icon-btn" title="网格" data-action="toggle-grid">
-        <img src="/icons/grid.svg" alt="网格" />
+        <span class="ui-icon" data-icon="grid" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
       <button class="icon-btn" title="吸附" data-action="toggle-snap">
-        <img src="/icons/snap.svg" alt="吸附" />
+        <span class="ui-icon" data-icon="snap" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
       <button class="icon-btn" title="快捷键" data-action="shortcuts">
-        <img src="/icons/keyboard.svg" alt="快捷键" />
+        <span class="ui-icon" data-icon="keyboard" data-icon-tone="neutral" aria-hidden="true"></span>
         </button>
         <span id="zoom-display">100%</span>
       </div>
@@ -265,37 +272,37 @@
     <!-- 右侧工具条 Figma #242:2216, h=40, borderRadius=12px -->
     <div id="toolbar" class="panel">
       <button class="toolbar-btn" title="颜色设置">
-        <img src="/icons/color-settings.svg" alt="颜色" />
+        <span class="ui-icon" data-icon="color-settings" data-icon-tone="preserve" aria-hidden="true"></span>
       </button>
-      <button class="toolbar-btn" title="暗色模式">
-        <img src="/icons/dark-mode.svg" alt="暗色" />
+      <button class="toolbar-btn" title="暗色模式" data-action="toggle-theme">
+        <span class="ui-icon" data-icon="dark-mode" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
       <button class="toolbar-btn" title="设置">
-        <img src="/icons/settings.svg" alt="设置" />
+        <span class="ui-icon" data-icon="settings" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
     </div>
 
     <!-- 创建菜单 Figma #382:3902, w=160, borderRadius=12px -->
     <div id="context-menu">
       <button class="menu-item" data-node-type="text2img">
-        <span class="menu-icon"><img src="/icons/text2img.svg" alt="" /></span>
+        <span class="menu-icon"><span class="ui-icon" data-icon="text2img" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>文生图</span>
       </button>
       <button class="menu-item" data-node-type="img2img">
-        <span class="menu-icon"><img src="/icons/img2img.svg" alt="" /></span>
+        <span class="menu-icon"><span class="ui-icon" data-icon="img2img" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>图生图</span>
       </button>
       <div class="menu-separator"><div class="menu-separator-line"></div></div>
       <button class="menu-item" data-node-type="generation">
-        <span class="menu-icon"><img src="/icons/generate.svg" alt="" /></span>
+        <span class="menu-icon"><span class="ui-icon" data-icon="generate" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>生成</span>
       </button>
       <button class="menu-item" data-node-type="text">
-        <span class="menu-icon"><img src="/icons/text-node.svg" alt="" /></span>
+        <span class="menu-icon"><span class="ui-icon" data-icon="text-node" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>文本</span>
       </button>
       <button class="menu-item" data-node-type="preview">
-        <span class="menu-icon"><img src="/icons/preview.svg" alt="" /></span>
+        <span class="menu-icon"><span class="ui-icon" data-icon="preview" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>预览</span>
       </button>
     </div>

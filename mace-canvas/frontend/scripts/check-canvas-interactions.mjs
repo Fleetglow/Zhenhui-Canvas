@@ -15,8 +15,26 @@ assert.match(
 
 assert.match(
   mainSource,
+  /isBoxSelecting:\s*false/,
+  'main state should track Shift-drag box selection mode'
+);
+
+assert.match(
+  mainSource,
+  /renderer\.events\.cursorStyles\.default = 'grab'/,
+  'PixiJS should use grab as the default canvas cursor before any pointer interaction'
+);
+
+assert.match(
+  mainSource,
   /document\.addEventListener\('keydown'[\s\S]*?e\.code === 'Space'[\s\S]*?state\.isSpacePanning = true/,
   'keydown should enable Space panning outside text editing'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('keydown'[\s\S]*?\(e\.ctrlKey \|\| e\.metaKey\)[\s\S]*?e\.key\.toLowerCase\(\) === 'a'[\s\S]*?state\.nodeManager\?\.selectAllNodes\(\)/,
+  'Ctrl+A should select all nodes outside text editing'
 );
 
 assert.match(
@@ -29,6 +47,24 @@ assert.match(
   mainSource,
   /canvas\.addEventListener\('pointerdown'[\s\S]*?e\.button === 1[\s\S]*?e\.button === 0[\s\S]*?beginPan\(e\)/,
   'pointerdown should start panning with middle button and blank left drag'
+);
+
+assert.match(
+  mainSource,
+  /canvas\.addEventListener\('pointerdown'[\s\S]*?e\.shiftKey[\s\S]*?beginBoxSelect\(e\)/,
+  'Shift-left blank drag should start box selection instead of panning'
+);
+
+assert.match(
+  mainSource,
+  /canvas\.addEventListener\('pointermove'[\s\S]*?state\.isBoxSelecting[\s\S]*?updateBoxSelect\(e\)/,
+  'pointermove should update the active box selection rectangle'
+);
+
+assert.match(
+  mainSource,
+  /canvas\.addEventListener\('pointerup'[\s\S]*?finishBoxSelect\(e\)/,
+  'pointerup should finish box selection'
 );
 
 assert.match(
@@ -59,6 +95,18 @@ assert.match(
   nodeManagerSource,
   /selectNode\(id, additive = false\)[\s\S]*?if \(!additive\) this\.deselectAll\(/,
   'selectNode should support additive Shift selection'
+);
+
+assert.match(
+  nodeManagerSource,
+  /selectAllNodes\(\)[\s\S]*?for \(const id of this\.nodes\.keys\(\)\)[\s\S]*?this\.selectedIds\.add\(id\)/,
+  'NodeManager should expose selectAllNodes for Ctrl+A'
+);
+
+assert.match(
+  nodeManagerSource,
+  /selectNodesInRect\(rect, additive = true\)[\s\S]*?rectsIntersect\(rect,[\s\S]*?this\.selectedIds\.add\(id\)/,
+  'NodeManager should select nodes intersecting a Shift-drag box'
 );
 
 assert.match(

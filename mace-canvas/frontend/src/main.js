@@ -6,6 +6,9 @@ import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
 import { ConnectionManager } from './ConnectionManager.js';
 
+const GRID_SIZE = 24;
+const GRID_DOT_RADIUS = 1;
+
 // ===== 全局状态 =====
 const state = {
   app: null,
@@ -15,30 +18,138 @@ const state = {
   position: { x: 0, y: 0 },
   isPanning: false,
   isSpacePanning: false,
+  isBoxSelecting: false,
   didPan: false,
   dragStartPos: null,
   dragStartCanvasPos: null,
+  boxSelectStart: null,
+  boxSelectEnd: null,
+  boxSelectEl: null,
   selectedNodeId: null,
   selectedNodeIds: new Set(),
   // 小地图变换缓存（由 updateMinimap 实时更新）
   _mm: null,
 };
 
+function cssVar(name, fallback) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+function parseCssPaint(value, fallbackColor = 0x000000, fallbackAlpha = 1) {
+  if (!value) return { color: fallbackColor, alpha: fallbackAlpha };
+  const color = value.trim();
+  if (color.startsWith('#')) {
+    const hex = color.slice(1);
+    if (hex.length === 3) {
+      return {
+        color: parseInt(hex.split('').map((c) => c + c).join(''), 16),
+        alpha: 1,
+      };
+    }
+    return { color: parseInt(hex.slice(0, 6), 16), alpha: 1 };
+  }
+
+  const rgb = color.match(/^rgba?\(([^)]+)\)$/i);
+  if (!rgb) return { color: fallbackColor, alpha: fallbackAlpha };
+  const [r, g, b, a] = rgb[1].split(',').map((part) => Number(part.trim()));
+  return {
+    color: (r << 16) + (g << 8) + b,
+    alpha: Number.isFinite(a) ? a : 1,
+  };
+}
+
+function readCanvasColors() {
+  const background = parseCssPaint(cssVar('--canvas-bg', '#F3F5F8'), 0xF3F5F8);
+  const grid = parseCssPaint(cssVar('--background-grid', 'rgba(0, 9, 50, 0.1)'), 0x000932, 0.1);
+  return {
+    background,
+    grid,
+  };
+}
+
+function applyBoxSelectTheme() {
+  if (!state.boxSelectEl) return;
+  state.boxSelectEl.style.border = `1px solid ${cssVar('--colors-neutral-neutral-alpha-12', 'rgba(0, 5, 9, 0.8901960849761963)')}`;
+  state.boxSelectEl.style.background = cssVar('--colors-neutral-neutral-alpha-3', 'rgba(0, 0, 51, 0.05882352963089943)');
+}
+
+function applyStoredTheme() {
+  const storedTheme = localStorage.getItem('mace-canvas-theme');
+  if (storedTheme === 'dark') {
+    document.documentElement.dataset.theme = 'dark';
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+}
+
+const neutralSvgColors = new Set([
+  '#1C2024',
+  '#1F2533',
+  '#000830',
+  '#000714',
+  '#000509',
+  '#00002D',
+]);
+
+function normalizeSvgColor(value) {
+  return value.trim().toUpperCase();
+}
+
+function themeInlineSvg(svgText, tone) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgText, 'image/svg+xml');
+  const svg = doc.documentElement;
+  if (svg.nodeName.toLowerCase() !== 'svg') return '';
+  svg.removeAttribute('width');
+  svg.removeAttribute('height');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+
+  if (tone === 'neutral') {
+    svg.querySelectorAll('[fill], [stroke]').forEach((el) => {
+      for (const attr of ['fill', 'stroke']) {
+        const value = el.getAttribute(attr);
+        if (!value) continue;
+        if (neutralSvgColors.has(normalizeSvgColor(value))) {
+          el.setAttribute(attr, 'currentColor');
+        }
+      }
+    });
+  }
+
+  return svg.outerHTML;
+}
+
+async function inlineSvgIcons() {
+  const icons = Array.from(document.querySelectorAll('[data-icon]'));
+  await Promise.all(icons.map(async (el) => {
+    const name = el.dataset.icon;
+    const tone = el.dataset.iconTone || 'neutral';
+    try {
+      const response = await fetch(`/icons/${name}.svg`);
+      if (!response.ok) throw new Error(`Failed to load icon: ${name}`);
+      const svg = await response.text();
+      el.innerHTML = themeInlineSvg(svg, tone);
+    } catch {
+      el.hidden = true;
+    }
+  }));
+}
+
 // ===== 初始化 PixiJS =====
 async function init() {
+  applyStoredTheme();
+  inlineSvgIcons();
   const container = document.getElementById('canvas-container');
 
-  // 从 CSS Token 读取画布背景色
-  const rootStyle = getComputedStyle(document.documentElement);
-  const canvasBg = rootStyle.getPropertyValue('--canvas-bg').trim() || '#F3F5F8';
-  const bgHex = canvasBg.startsWith('#') ? canvasBg : '#F3F5F8';
+  const canvasColors = readCanvasColors();
 
   // PixiJS v8: 先构造，再 init
   state.app = new PIXI.Application();
   await state.app.init({
     width: container.clientWidth,
     height: container.clientHeight,
-    backgroundColor: parseInt(bgHex.replace('#', ''), 16),
+    backgroundColor: canvasColors.background.color,
     antialias: true,
     resolution: window.devicePixelRatio || 1,
     autoDensity: true,
@@ -47,14 +158,16 @@ async function init() {
   state.app.canvas.style.position = 'absolute';
   state.app.canvas.style.top = '0';
   state.app.canvas.style.left = '0';
+  state.app.renderer.events.cursorStyles.default = 'grab';
+  state.app.canvas.style.cursor = 'grab';
+
+  // 网格层
+  state.grid = new PIXI.Graphics();
+  state.app.stage.addChild(state.grid);
 
   // 主容器（所有画布内容）
   state.world = new PIXI.Container();
   state.app.stage.addChild(state.world);
-
-  // 网格层
-  state.grid = new PIXI.Graphics();
-  state.world.addChild(state.grid);
 
   // 连线层
   state.connectionLayer = new PIXI.Container();
@@ -82,24 +195,54 @@ async function init() {
 function drawGrid() {
   const g = state.grid;
   g.clear();
-  const size = 40;
-  const color = 0xE8ECF0;  // 淡灰网格线
+  const { grid } = readCanvasColors();
 
-  const viewW = state.app.screen.width / state.scale;
-  const viewH = state.app.screen.height / state.scale;
-  const startX = Math.floor(-state.position.x / size) * size;
-  const startY = Math.floor(-state.position.y / size) * size;
+  const width = state.app.screen.width;
+  const height = state.app.screen.height;
+  const offsetX = ((state.position.x % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
+  const offsetY = ((state.position.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
 
-  g.setStrokeStyle({ width: 1, color, alpha: 0.5 });
-  for (let x = startX; x < startX + viewW + size; x += size) {
-    g.moveTo(x, startY - size);
-    g.lineTo(x, startY + viewH + size);
+  g.setFillStyle({ color: grid.color, alpha: grid.alpha });
+  for (let x = offsetX; x <= width; x += GRID_SIZE) {
+    for (let y = offsetY; y <= height; y += GRID_SIZE) {
+      g.circle(x, y, GRID_DOT_RADIUS);
+    }
   }
-  for (let y = startY; y < startY + viewH + size; y += size) {
-    g.moveTo(startX - size, y);
-    g.lineTo(startX + viewW + size, y);
+  g.fill();
+}
+
+function applyThemeToCanvas() {
+  const colors = readCanvasColors();
+  if (state.app?.renderer?.background) {
+    state.app.renderer.background.color = colors.background.color;
   }
-  g.stroke();
+  if (state.app?.canvas) {
+    state.app.canvas.style.backgroundColor = cssVar('--canvas-bg', '#F3F5F8');
+  }
+  drawGrid();
+  scheduleMinimapRender();
+}
+
+function updateThemeButton() {
+  const button = document.querySelector('[data-action="toggle-theme"]');
+  if (!button) return;
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  button.setAttribute('aria-pressed', String(isDark));
+  button.title = isDark ? '亮色模式' : '暗色模式';
+}
+
+function toggleTheme() {
+  const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  if (nextTheme === 'dark') {
+    document.documentElement.dataset.theme = 'dark';
+    localStorage.setItem('mace-canvas-theme', 'dark');
+  } else {
+    delete document.documentElement.dataset.theme;
+    localStorage.setItem('mace-canvas-theme', 'light');
+  }
+  updateThemeButton();
+  state.nodeManager?.refreshTheme();
+  applyThemeToCanvas();
 }
 
 // ===== 小地图渲染 & 交互 =====
@@ -279,6 +422,82 @@ function finishPan(e) {
   return { wasPanning, didPan };
 }
 
+function ensureBoxSelectElement() {
+  if (state.boxSelectEl) return state.boxSelectEl;
+  const el = document.createElement('div');
+  el.id = 'box-select-rect';
+  el.style.position = 'fixed';
+  el.style.zIndex = '9';
+  el.style.pointerEvents = 'none';
+  el.style.borderRadius = '4px';
+  el.style.display = 'none';
+  document.body.appendChild(el);
+  state.boxSelectEl = el;
+  applyBoxSelectTheme();
+  return el;
+}
+
+function beginBoxSelect(e) {
+  e.preventDefault();
+  state.isBoxSelecting = true;
+  state.didPan = false;
+  state.boxSelectStart = getCanvasPointFromEvent(e);
+  state.boxSelectEnd = state.boxSelectStart;
+  const el = ensureBoxSelectElement();
+  applyBoxSelectTheme();
+  el.style.display = 'block';
+  updateBoxSelectElement();
+  state.app.canvas.setPointerCapture(e.pointerId);
+}
+
+function updateBoxSelect(e) {
+  if (!state.isBoxSelecting) return;
+  state.boxSelectEnd = getCanvasPointFromEvent(e);
+  const dx = state.boxSelectEnd.sx - state.boxSelectStart.sx;
+  const dy = state.boxSelectEnd.sy - state.boxSelectStart.sy;
+  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.didPan = true;
+  updateBoxSelectElement();
+}
+
+function updateBoxSelectElement() {
+  if (!state.boxSelectEl || !state.boxSelectStart || !state.boxSelectEnd) return;
+  const rect = state.app.canvas.getBoundingClientRect();
+  const left = rect.left + Math.min(state.boxSelectStart.sx, state.boxSelectEnd.sx);
+  const top = rect.top + Math.min(state.boxSelectStart.sy, state.boxSelectEnd.sy);
+  const width = Math.abs(state.boxSelectEnd.sx - state.boxSelectStart.sx);
+  const height = Math.abs(state.boxSelectEnd.sy - state.boxSelectStart.sy);
+  state.boxSelectEl.style.left = `${left}px`;
+  state.boxSelectEl.style.top = `${top}px`;
+  state.boxSelectEl.style.width = `${width}px`;
+  state.boxSelectEl.style.height = `${height}px`;
+}
+
+function finishBoxSelect(e) {
+  if (!state.isBoxSelecting) return false;
+  const start = state.boxSelectStart;
+  const end = state.boxSelectEnd || start;
+  const didSelectBox = state.didPan;
+
+  state.isBoxSelecting = false;
+  state.didPan = false;
+  state.boxSelectStart = null;
+  state.boxSelectEnd = null;
+  if (state.boxSelectEl) state.boxSelectEl.style.display = 'none';
+  if (e?.pointerId != null && state.app.canvas.hasPointerCapture?.(e.pointerId)) {
+    state.app.canvas.releasePointerCapture(e.pointerId);
+  }
+
+  if (!didSelectBox || !start || !end) return true;
+  const rect = {
+    x: Math.min(start.wx, end.wx),
+    y: Math.min(start.wy, end.wy),
+    w: Math.abs(end.wx - start.wx),
+    h: Math.abs(end.wy - start.wy),
+  };
+  state.nodeManager.selectNodesInRect(rect, true);
+  return true;
+}
+
 // ===== 事件绑定 =====
 function bindEvents() {
   const canvas = state.app.canvas;
@@ -320,10 +539,20 @@ function bindEvents() {
     const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
     if (clickedNode) return;
 
+    if (e.shiftKey) {
+      beginBoxSelect(e);
+      return;
+    }
+
     beginPan(e);
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (state.isBoxSelecting) {
+      updateBoxSelect(e);
+      return;
+    }
+
     if (state.isPanning && state.dragStartPos) {
       const dx = e.clientX - state.dragStartPos.x;
       const dy = e.clientY - state.dragStartPos.y;
@@ -346,6 +575,8 @@ function bindEvents() {
   });
 
   canvas.addEventListener('pointerup', (e) => {
+    if (finishBoxSelect(e)) return;
+
     if (state.nodeManager?.dragging) {
       state.nodeManager.endDrag();
       scheduleMinimapRender();
@@ -358,6 +589,8 @@ function bindEvents() {
   });
 
   canvas.addEventListener('pointerupoutside', (e) => {
+    if (finishBoxSelect(e)) return;
+
     if (state.nodeManager?.dragging) {
       state.nodeManager.endDrag();
       scheduleMinimapRender();
@@ -393,6 +626,13 @@ function bindEvents() {
   // 菜单项点击
   document.addEventListener('keydown', (e) => {
     if (isTextEditingTarget(e.target)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      if (state.nodeManager?.selectAllNodes()) {
+        e.preventDefault();
+        scheduleMinimapRender();
+      }
+      return;
+    }
     if (e.code === 'Space') {
       e.preventDefault();
       state.isSpacePanning = true;
@@ -423,6 +663,9 @@ function bindEvents() {
       menu.style.display = 'none';
     });
   });
+
+  document.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', toggleTheme);
+  updateThemeButton();
 
   // 窗口 resize
   window.addEventListener('resize', () => {

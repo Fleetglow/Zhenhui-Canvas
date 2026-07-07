@@ -3,7 +3,6 @@
 // 修改 Figma 变量 → 重新导出 .tokens.json → 运行 npm run tokens → 自动同步
 
 import * as PIXI from 'pixi.js';
-import tokens from './design-tokens.js';
 
 // ===== Figma Token 工具 =====
 
@@ -13,42 +12,110 @@ function hexToNum(hex) {
   return parseInt(h.length === 6 ? h : h + h.slice(1), 16);
 }
 
-function t(path) {
-  const parts = path.split('.');
-  let cur = tokens;
-  for (const p of parts) {
-    if (cur == null) return '#000000';
-    cur = cur[p];
+function numToHex(value) {
+  return `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
+}
+
+function parseColorToken(value) {
+  if (typeof value !== 'string') return { color: 0x000000, alpha: 1 };
+  const rgba = value.match(/^rgba\(([^)]+)\)$/i);
+  if (rgba) {
+    const [r, g, b, a = '1'] = rgba[1].split(',').map((part) => part.trim());
+    return {
+      color: (Number(r) << 16) + (Number(g) << 8) + Number(b),
+      alpha: Number(a),
+    };
   }
-  return cur || '#000000';
+  return { color: hexToNum(value), alpha: 1 };
+}
+
+function colorToken(value) {
+  return parseColorToken(value);
+}
+
+function numberToken(value) {
+  return parseFloat(value) || 0;
+}
+
+function cssVar(name, fallback) {
+  if (typeof document === 'undefined') return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+const neutralSvgColors = new Set([
+  '#1C2024',
+  '#1F2533',
+  '#000830',
+  '#000714',
+  '#000509',
+  '#00002D',
+]);
+
+function normalizeSvgColor(value) {
+  return value.trim().toUpperCase();
 }
 
 // ===== 语义化颜色常量（匹配 Figma 设计）=====
-const C = {
-  gray1:   hexToNum(t('Colors.Gray.1')),
-  gray2:   hexToNum(t('Colors.Gray.2')),
-  gray3:   hexToNum(t('Colors.Gray.3')),
-  gray4:   hexToNum(t('Colors.Gray.4')),
-  gray5:   hexToNum(t('Colors.Gray.5')),
-  gray9:   hexToNum(t('Colors.Gray.9')),
-  gray10:  hexToNum(t('Colors.Gray.10')),
-  gray12:  hexToNum(t('Colors.Gray.12')),
-  accent6: hexToNum(t('Colors.Mauve.6')),
-  accent9: hexToNum(t('Colors.Mauve.9')),
-  accent12:hexToNum(t('Colors.Mauve.12')),
-  error9:  hexToNum(t('Colors.Red.9')),
-  white:   0xFFFFFF,
-  green:   0x10B981,
-  // 从 Figma 设计提取的颜色
-  nodeBorder:   0x00002D,  // rgba(0,0,45,0.09) → 近似 #00002D
-  nodeBorderSel: 0x000714,  // rgba(0,7,20,0.62) → 近似 #000714
-  placeholder:   0x000830,  // rgba(0,8,48,0.27)
-  labelText:     0x000714,  // rgba(0,7,20,0.62)
-  portBorder:    hexToNum(t('Colors.Gray.12') || '#1C2024'),
-};
+function readThemeColors() {
+  return {
+    gray1:   hexToNum(cssVar('--colors-gray-1', '#FCFCFC')),
+    gray2:   hexToNum(cssVar('--colors-gray-2', '#F9F9F9')),
+    gray3:   hexToNum(cssVar('--colors-gray-3', '#F0F0F0')),
+    gray4:   hexToNum(cssVar('--colors-gray-4', '#E8E8E8')),
+    gray5:   hexToNum(cssVar('--colors-gray-5', '#E0E0E0')),
+    gray9:   hexToNum(cssVar('--colors-gray-9', '#8D8D8D')),
+    gray10:  hexToNum(cssVar('--colors-gray-10', '#838383')),
+    gray12:  hexToNum(cssVar('--colors-gray-12', '#202020')),
+    accent6: hexToNum(cssVar('--colors-mauve-6', '#DBD8E0')),
+    accent9: hexToNum(cssVar('--colors-mauve-9', '#8E8C99')),
+    accent12:hexToNum(cssVar('--colors-mauve-12', '#211F26')),
+    error9:  hexToNum(cssVar('--colors-red-9', '#E5484D')),
+    white:   0xFFFFFF,
+    green:   0x10B981,
+    textMain:       colorToken(cssVar('--text-main', 'rgba(0, 5, 9, 0.8901960849761963)')),
+    textSecond:     colorToken(cssVar('--text-second', 'rgba(0, 7, 20, 0.6235294342041016)')),
+    textDisable:    colorToken(cssVar('--text-disable', 'rgba(0, 8, 48, 0.27450981736183167)')),
+    panelSolid:     colorToken(cssVar('--panel-solid', '#FFFFFF')),
+    neutral1:       colorToken(cssVar('--colors-neutral-neutral-1', '#FCFCFD')),
+    neutral12:      colorToken(cssVar('--colors-neutral-neutral-12', '#1C2024')),
+    neutralAlpha4:  colorToken(cssVar('--colors-neutral-neutral-alpha-4', 'rgba(0, 0, 45, 0.09019608050584793)')),
+    neutralAlpha12: colorToken(cssVar('--colors-neutral-neutral-alpha-12', 'rgba(0, 5, 9, 0.8901960849761963)')),
+    radius12:       numberToken(cssVar('--radius-12', '12')),
+    space4:         numberToken(cssVar('--spacing-4', '4')),
+    space8:         numberToken(cssVar('--spacing-8', '8')),
+    space12:        numberToken(cssVar('--spacing-12', '12')),
+    space16:        numberToken(cssVar('--spacing-16', '16')),
+  };
+}
 
 const NODE_W = 300;
 const NODE_H = 200;
+function readTextNodeStyle(theme) {
+  return {
+    radius: theme.radius12,
+    contentPadding: theme.space16,
+    toolbarPaddingX: theme.space12,
+    toolbarPaddingY: theme.space8,
+    toolbarHeight: 48,
+    buttonHeight: 32,
+    iconSize: 16,
+    iconGap: theme.space4,
+    actionGap: theme.space8,
+  };
+}
+
+const TEXT_NODE_STYLE = {
+  radius: 12,
+  contentPadding: 16,
+  toolbarPaddingX: 12,
+  toolbarPaddingY: 8,
+  toolbarHeight: 48,
+  buttonHeight: 32,
+  iconSize: 16,
+  iconGap: 4,
+  actionGap: 8,
+};
+
 const NODE_CONFIG = {
   text:      { w: NODE_W, h: NODE_H },
   generation: { w: NODE_W, h: NODE_H },
@@ -61,6 +128,8 @@ const NODE_CONFIG = {
 export class NodeManager {
   constructor(state) {
     this.state = state;
+    this.theme = readThemeColors();
+    this.textNodeStyle = readTextNodeStyle(this.theme);
     this.nodes = new Map();
     this.nextId = 1;
     this.selectedId = null;
@@ -68,6 +137,7 @@ export class NodeManager {
     this.dragging = null;
     // 预加载图标纹理
     this.iconTextures = {};
+    this.themeIconHex = numToHex(this.theme.neutral12.color);
     this.loadIcons();
   }
 
@@ -85,14 +155,49 @@ export class NodeManager {
       };
       for (const [key, path] of Object.entries(iconPaths)) {
         try {
-          this.iconTextures[key] = await PIXI.Assets.load(path);
+          this.iconTextures[key] = await this.loadIconTexture(path);
         } catch {
           // 忽略单个图标加载失败
         }
       }
+      this.refreshAllNodeVisuals();
     } catch {
       // 忽略加载失败
     }
+  }
+
+  async loadIconTexture(path) {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error(`Failed to load icon: ${path}`);
+    const svg = await response.text();
+    const coloredSvg = this.themeSvgIcon(svg);
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(coloredSvg)}`;
+    return PIXI.Assets.load({
+      src: dataUrl,
+      alias: `${path}?color=${this.themeIconHex}`,
+    });
+  }
+
+  themeSvgIcon(svg) {
+    return svg.replace(/(fill|stroke)="([^"]+)"/gi, (match, attr, value) => {
+      if (neutralSvgColors.has(normalizeSvgColor(value))) {
+        return `${attr}="${this.themeIconHex}"`;
+      }
+      return match;
+    });
+  }
+
+  refreshTheme() {
+    this.theme = this.readThemeColors();
+    this.themeIconHex = numToHex(this.theme.neutral12.color);
+    this.textNodeStyle = readTextNodeStyle(this.theme);
+    this.iconTextures = {};
+    this.loadIcons();
+    this.refreshAllNodeVisuals();
+  }
+
+  readThemeColors() {
+    return readThemeColors();
   }
 
   // ===== 创建节点 =====
@@ -107,7 +212,7 @@ export class NodeManager {
 
     // 背景
     const bg = new PIXI.Graphics();
-    this.drawBackground(bg, cfg.w, cfg.h, false);
+    this.drawBackground(bg, cfg.w, cfg.h, false, 'default');
     container.addChild(bg);
 
     // 内容
@@ -136,16 +241,19 @@ export class NodeManager {
   }
 
   // ===== 节点背景 =====
-  drawBackground(g, w, h, selected) {
+  drawBackground(g, w, h, selected, state = 'default') {
+    const C = this.theme;
+    const S = this.textNodeStyle;
     g.clear();
-    g.roundRect(0, 0, w, h, 12);
-    g.setFillStyle({ color: C.white, alpha: 1 });
+    g.roundRect(0, 0, w, h, S.radius);
+    g.setFillStyle(C.panelSolid);
 
     if (selected) {
-      g.setStrokeStyle({ width: 2, color: C.nodeBorderSel, alpha: 0.62 });
+      g.setStrokeStyle({ width: 2, ...C.neutralAlpha12 });
+    } else if (state === 'hover') {
+      g.setStrokeStyle({ width: 1, ...C.neutralAlpha12 });
     } else {
-      // rgba(0,0,45,0.09) → 非常淡的边框
-      g.setStrokeStyle({ width: 1, color: C.nodeBorder, alpha: 0.09 });
+      g.setStrokeStyle({ width: 1, ...C.neutralAlpha4 });
     }
     g.fill();
     g.stroke();
@@ -166,40 +274,39 @@ export class NodeManager {
 
   // ===== 文本节点内容（匹配 Figma 设计）=====
   drawTextContent(container, w, h) {
-    // 占位文本（居中，灰色）
+    const C = this.theme;
+    const S = this.textNodeStyle;
     const hint = this.mkText(
       '双击输入文本，单击使用LLM生成',
-      w / 2, h / 2 - 4,
-      14, C.placeholder
+      S.contentPadding, S.contentPadding,
+      14, C.textDisable, '400'
     );
+    hint.anchor.set(0, 0);
+    hint.position.set(S.contentPadding, S.contentPadding);
+    hint.style.lineHeight = 20;
+    hint.style.wordWrapWidth = w - S.contentPadding * 2;
     container.addChild(hint);
 
-    // 底部按钮区
-    const btnY = h - 48;
-    const btnH = 32;
+    const toolbarY = h - S.toolbarHeight;
+    const iconY = toolbarY + S.toolbarPaddingY + S.buttonHeight / 2;
 
-    // "模板库" 按钮（左侧，ghost 样式）
-    const tplBtn = this.mkText('模板库', 12 + 40, btnY + btnH / 2, 13, C.labelText);
+    let templateX = S.toolbarPaddingX;
+    templateX = this.addIcon(container, 'template', templateX, iconY - S.iconSize / 2, S.iconSize, C.textMain.alpha);
+    const tplBtn = this.mkText('模板库', templateX + S.iconGap, iconY, 13, C.textMain, '400');
     tplBtn.anchor.set(0, 0.5);
+    tplBtn.style.lineHeight = 20;
     container.addChild(tplBtn);
 
-    // 右侧图标按钮（翻译、优化提示词）
-    const iconSize = 16;
-    const iconY = btnY + btnH / 2;
+    const optimizeX = w - S.toolbarPaddingX - S.iconSize;
+    const translateX = optimizeX - S.actionGap - S.iconSize;
 
-    // 翻译按钮
-    const trBtn = this.mkText('翻译', w - 12 - 16 - 4 - 24, iconY, 11, C.gray9);
-    trBtn.anchor.set(1, 0.5);
-    container.addChild(trBtn);
-
-    // 优化提示词按钮
-    const optBtn = this.mkText('优化', w - 12 - iconSize / 2, iconY, 11, C.gray9);
-    optBtn.anchor.set(0.5);
-    container.addChild(optBtn);
+    this.addIcon(container, 'translate', translateX, iconY - S.iconSize / 2, S.iconSize, C.textMain.alpha);
+    this.addIcon(container, 'optimize', optimizeX, iconY - S.iconSize / 2, S.iconSize, C.textMain.alpha);
   }
 
   // ===== 生成节点内容 =====
   drawGenContent(container, w, h) {
+    const C = this.theme;
     // 上传区（虚线边框）
     const area = new PIXI.Graphics();
     area.roundRect(16, 16, w - 32, h - 72, 8);
@@ -235,12 +342,14 @@ export class NodeManager {
 
   // ===== 预览节点内容 =====
   drawPreviewContent(container, w, h) {
+    const C = this.theme;
     const label = this.mkText('预览节点（拖入图像）', w / 2, h / 2, 12, C.gray9);
     container.addChild(label);
   }
 
   // ===== 节点类型标签（节点左上角外侧）=====
   drawNodeLabel(container, type) {
+    const C = this.theme;
     const labels = {
       text: '文本',
       generation: '生成',
@@ -249,53 +358,108 @@ export class NodeManager {
       img2img: '图生图',
       preview: '预览',
     };
-    const label = this.mkText(labels[type] || type, 4, -8, 12, C.gray9);
+    const labelIcon = this.iconTextures[type === 'text' ? 'text' : type];
+    if (labelIcon) {
+      const icon = new PIXI.Sprite(labelIcon);
+      icon.width = 14;
+      icon.height = 14;
+      icon.position.set(0, -21);
+      icon.alpha = C.textSecond.alpha;
+      icon.eventMode = 'none';
+      container.addChild(icon);
+    }
+
+    const label = this.mkText(labels[type] || type, labelIcon ? 18 : 0, -14, 12, C.textSecond, '400');
     label.anchor.set(0, 1);
+    label.style.lineHeight = 16;
     container.addChild(label);
   }
 
   // ===== 连接点（匹配 Figma 设计）=====
-  drawConnectionPoints(container, w, h, type) {
-    // 左侧连接点（输入）— 所有类型除了 text 都有输入
-    if (type !== 'text') {
-      const inp = new PIXI.Graphics();
-      // 白色填充，深色边框，16x16 圆形，稍微突出节点左侧
-      inp.position.set(-8, h / 2);
-      inp.circle(0, 0, 8);
-      inp.setFillStyle({ color: C.white, alpha: 1 });
-      inp.fill();
-      inp.setStrokeStyle({ width: 1, color: C.portBorder, alpha: 1 });
-      inp.stroke();
-      inp.eventMode = 'static';
-      inp.cursor = 'crosshair';
-      inp._isConnectionPoint = 'input';
-      container.addChild(inp);
-      container.inPoint = inp;
-    }
+  drawConnectionPoints(container, w, h, type, selected = false) {
+    const showTextPorts = type === 'text' ? selected : true;
+    const inp = this.createConnectionPoint('input', -8, h / 2);
+    inp.visible = showTextPorts;
+    container.addChild(inp);
+    container.inPoint = inp;
 
-    // 右侧连接点（输出）— 所有类型都有输出
-    const out = new PIXI.Graphics();
-    out.position.set(w + 8, h / 2);
-    out.circle(0, 0, 8);
-    out.setFillStyle({ color: C.white, alpha: 1 });
-    out.fill();
-    out.setStrokeStyle({ width: 1, color: C.portBorder, alpha: 1 });
-    out.stroke();
-    out.eventMode = 'static';
-    out.cursor = 'crosshair';
-    out._isConnectionPoint = 'output';
+    const out = this.createConnectionPoint('output', w + 8, h / 2);
+    out.visible = showTextPorts;
     container.addChild(out);
     container.outPoint = out;
   }
 
+  createConnectionPoint(kind, x, y) {
+    const C = this.theme;
+    const point = new PIXI.Graphics();
+    point.position.set(x, y);
+    point.circle(0, 0, 8);
+    point.setFillStyle(C.neutral1);
+    point.fill();
+    point.setStrokeStyle({ width: 1, ...C.neutral12 });
+    point.stroke();
+    point.eventMode = 'static';
+    point.cursor = 'crosshair';
+    point._isConnectionPoint = kind;
+    return point;
+  }
+
+  setConnectionPointsVisible(node, visible) {
+    if (node?.container?.inPoint) node.container.inPoint.visible = visible;
+    if (node?.container?.outPoint) node.container.outPoint.visible = visible;
+  }
+
+  addIcon(container, key, x, y, size, alpha = 1) {
+    const C = this.theme;
+    const texture = this.iconTextures[key];
+    if (texture) {
+      const icon = new PIXI.Sprite(texture);
+      icon.width = size;
+      icon.height = size;
+      icon.position.set(x, y);
+      icon.alpha = alpha;
+      icon.eventMode = 'none';
+      container.addChild(icon);
+      return x + size;
+    }
+
+    const fallback = new PIXI.Graphics();
+    fallback.roundRect(x + 3, y + 3, size - 6, size - 6, 2);
+    fallback.setStrokeStyle({ width: 1, ...C.textSecond });
+    fallback.stroke();
+    fallback.eventMode = 'none';
+    container.addChild(fallback);
+    return x + size;
+  }
+
+  refreshAllNodeVisuals() {
+    for (const [id, node] of this.nodes) {
+      const cfg = NODE_CONFIG[node.type];
+      if (!cfg) continue;
+      const selected = this.selectedIds.has(id);
+      const childrenToKeep = [];
+      if (node.bgGraphics) childrenToKeep.push(node.bgGraphics);
+      node.container.removeChildren();
+      for (const child of childrenToKeep) node.container.addChild(child);
+      this.drawBackground(node.bgGraphics, cfg.w, cfg.h, selected);
+      this.drawContent(node.container, cfg.w, cfg.h, node.type);
+      this.drawConnectionPoints(node.container, cfg.w, cfg.h, node.type, selected);
+      this.drawNodeLabel(node.container, node.type);
+      if (node.type === 'text') this.setConnectionPointsVisible(node, selected);
+    }
+    this.requestMinimapRender();
+  }
+
   // ===== 工具：创建文本 =====
-  mkText(text, x, y, size, color, weight) {
+  mkText(text, x, y, size, color, weight, alpha = 1) {
+    const fill = typeof color === 'object' ? color.color : color;
+    const textAlpha = typeof color === 'object' ? color.alpha : alpha;
     const t = new PIXI.Text({
       text,
       style: {
         fontFamily: 'PingFang SC, sans-serif',
         fontSize: size,
-        fill: color,
+        fill,
         fontWeight: weight || '400',
         wordWrap: true,
         wordWrapWidth: 260,
@@ -303,6 +467,7 @@ export class NodeManager {
     });
     t.anchor.set(0.5);
     t.position.set(x, y);
+    t.alpha = textAlpha;
     t.eventMode = 'none';
     return t;
   }
@@ -335,11 +500,51 @@ export class NodeManager {
     this.requestMinimapRender();
   }
 
+  selectAllNodes() {
+    if (this.nodes.size === 0) return false;
+    for (const id of this.nodes.keys()) {
+      this.selectedIds.add(id);
+      this.setSelected(id, true);
+      this.selectedId = id;
+    }
+    this.state.selectedNodeId = this.selectedId;
+    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.requestMinimapRender();
+    return true;
+  }
+
+  selectNodesInRect(rect, additive = true) {
+    if (!additive) this.deselectAll(false);
+    let changed = false;
+    for (const [id, node] of this.nodes) {
+      const cfg = NODE_CONFIG[node.type];
+      if (!cfg) continue;
+      const nodeRect = { x: node.x, y: node.y, w: cfg.w, h: cfg.h };
+      if (!this.rectsIntersect(rect, nodeRect)) continue;
+      this.selectedIds.add(id);
+      this.setSelected(id, true);
+      this.selectedId = id;
+      changed = true;
+    }
+    this.state.selectedNodeId = this.selectedId;
+    this.state.selectedNodeIds = new Set(this.selectedIds);
+    if (changed) this.requestMinimapRender();
+    return changed;
+  }
+
+  rectsIntersect(a, b) {
+    return a.x < b.x + b.w &&
+      a.x + a.w > b.x &&
+      a.y < b.y + b.h &&
+      a.y + a.h > b.y;
+  }
+
   setSelected(id, on) {
     const node = this.nodes.get(id);
     if (!node || !node.bgGraphics) return;
     const cfg = NODE_CONFIG[node.type];
     this.drawBackground(node.bgGraphics, cfg.w, cfg.h, on);
+    if (node.type === 'text') this.setConnectionPointsVisible(node, on);
   }
 
   deselectAll(refresh = true) {
@@ -439,6 +644,22 @@ export class NodeManager {
       const worldMouse = e.getLocalPosition(this.state.world);
       this.startDrag(id, node.x, node.y, worldMouse.x, worldMouse.y);
       container.cursor = 'grabbing';
+    });
+
+    container.on('pointerover', () => {
+      const node = this.nodes.get(id);
+      if (!node || this.selectedIds.has(id)) return;
+      const cfg = NODE_CONFIG[node.type];
+      this.drawBackground(node.bgGraphics, cfg.w, cfg.h, false, 'hover');
+      if (node.type === 'text') this.setConnectionPointsVisible(node, true);
+    });
+
+    container.on('pointerout', () => {
+      const node = this.nodes.get(id);
+      if (!node || this.selectedIds.has(id)) return;
+      const cfg = NODE_CONFIG[node.type];
+      this.drawBackground(node.bgGraphics, cfg.w, cfg.h, false, 'default');
+      if (node.type === 'text') this.setConnectionPointsVisible(node, false);
     });
 
     container.on('pointerup', () => {
