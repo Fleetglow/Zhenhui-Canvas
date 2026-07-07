@@ -21,7 +21,7 @@ assert.match(
 
 assert.match(
   source,
-  /updateDrag\([^)]*\)\s*{(?:(?!\n  endDrag\(\)).)*node\.container\.position\.set\(newX, newY\);(?:(?!\n  endDrag\(\)).)*this\.requestMinimapRender\(\);/s,
+  /updateDrag\([^)]*\)\s*{(?:(?!\n  endDrag\(\)).)*node\.container\.style\.left = `\$\{newX\}px`;(?:(?!\n  endDrag\(\)).)*this\.requestMinimapRender\(\);/s,
   'updateDrag should request a minimap render during node movement'
 );
 

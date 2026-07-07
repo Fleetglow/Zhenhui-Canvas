@@ -5,6 +5,7 @@
 import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
 import { ConnectionManager } from './ConnectionManager.js';
+import { icons as svgIcons } from './icons.js';
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
@@ -20,6 +21,7 @@ const state = {
   isSpacePanning: false,
   isBoxSelecting: false,
   didPan: false,
+  clearSelectionOnClick: false,
   dragStartPos: null,
   dragStartCanvasPos: null,
   boxSelectStart: null,
@@ -120,20 +122,18 @@ function themeInlineSvg(svgText, tone) {
   return svg.outerHTML;
 }
 
-async function inlineSvgIcons() {
+function inlineSvgIcons() {
   const icons = Array.from(document.querySelectorAll('[data-icon]'));
-  await Promise.all(icons.map(async (el) => {
+  icons.forEach((el) => {
     const name = el.dataset.icon;
     const tone = el.dataset.iconTone || 'neutral';
-    try {
-      const response = await fetch(`/icons/${name}.svg`);
-      if (!response.ok) throw new Error(`Failed to load icon: ${name}`);
-      const svg = await response.text();
-      el.innerHTML = themeInlineSvg(svg, tone);
-    } catch {
+    const svg = svgIcons[name];
+    if (!svg) {
       el.hidden = true;
+      return;
     }
-  }));
+    el.innerHTML = themeInlineSvg(svg, tone);
+  });
 }
 
 // ===== 初始化 PixiJS =====
@@ -254,8 +254,8 @@ let minimapRenderQueued = false;
 
 // 获取节点的画布坐标包围盒
 function getNodeRect(node) {
-  const x = node.container.position.x;
-  const y = node.container.position.y;
+  const x = node.x;
+  const y = node.y;
   return { x, y, w: 300, h: 200 };
 }
 
@@ -371,6 +371,7 @@ function centerViewportOnWorldPoint(point) {
 function updateTransform() {
   state.world.position.set(state.position.x, state.position.y);
   state.world.scale.set(state.scale);
+  state.nodeManager?.updateTransform();
   drawGrid();
   // 更新缩放显示
   document.getElementById('zoom-display').textContent = Math.round(state.scale * 100) + '%';
@@ -398,10 +399,11 @@ function getCanvasPointFromEvent(e) {
   };
 }
 
-function beginPan(e) {
+function beginPan(e, clearSelectionOnClick = false) {
   e.preventDefault();
   state.isPanning = true;
   state.didPan = false;
+  state.clearSelectionOnClick = clearSelectionOnClick;
   state.dragStartPos = { x: e.clientX, y: e.clientY };
   state.dragStartCanvasPos = { ...state.position };
   state.app.canvas.style.cursor = 'grabbing';
@@ -411,13 +413,18 @@ function beginPan(e) {
 function finishPan(e) {
   const wasPanning = state.isPanning;
   const didPan = state.didPan;
+  const clearSelectionOnClick = state.clearSelectionOnClick;
   state.isPanning = false;
   state.didPan = false;
+  state.clearSelectionOnClick = false;
   state.dragStartPos = null;
   state.dragStartCanvasPos = null;
-  if (!state.isSpacePanning) state.app.canvas.style.cursor = '';
+  if (!state.isSpacePanning) state.app.canvas.style.cursor = 'grab';
   if (e?.pointerId != null && state.app.canvas.hasPointerCapture?.(e.pointerId)) {
     state.app.canvas.releasePointerCapture(e.pointerId);
+  }
+  if (wasPanning && clearSelectionOnClick && !didPan) {
+    state.nodeManager?.deselectAll();
   }
   return { wasPanning, didPan };
 }
@@ -498,31 +505,78 @@ function finishBoxSelect(e) {
   return true;
 }
 
+function isCanvasWheelTarget(target) {
+  if (!target?.closest) return false;
+  if (target.closest('#project-controls, #toolbar, #map-controls, #context-menu')) return false;
+  return !!target.closest('.canvas-node, #canvas-container canvas');
+}
+
+function isCanvasPointerTarget(target) {
+  if (!target?.closest) return false;
+  if (target.closest('#project-controls, #toolbar, #map-controls, #context-menu')) return false;
+  return !!target.closest('.canvas-node, #canvas-container canvas');
+}
+
+function handleCanvasWheel(e) {
+  if (!isCanvasWheelTarget(e.target)) return;
+  e.preventDefault();
+  const zoomSpeed = 0.1;
+  const oldScale = state.scale;
+  if (e.deltaY < 0) {
+    state.scale = Math.min(state.scale * (1 + zoomSpeed), 10);
+  } else {
+    state.scale = Math.max(state.scale / (1 + zoomSpeed), 0.02);
+  }
+  const rect = state.app.canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  state.position.x = mx - (mx - state.position.x) * (state.scale / oldScale);
+  state.position.y = my - (my - state.position.y) * (state.scale / oldScale);
+  updateTransform();
+}
+
+function handleDocumentPointerDown(e) {
+  if (!isCanvasPointerTarget(e.target)) return;
+  if (e.button === 1) {
+    beginPan(e);
+    e.stopPropagation();
+    return;
+  }
+  if (e.button === 0 && state.isSpacePanning) {
+    beginPan(e);
+    e.stopPropagation();
+  }
+}
+
+function handleDocumentPointerMove(e) {
+  if (!state.isPanning || !state.dragStartPos) return;
+  const dx = e.clientX - state.dragStartPos.x;
+  const dy = e.clientY - state.dragStartPos.y;
+  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.didPan = true;
+  state.position.x = state.dragStartCanvasPos.x + dx;
+  state.position.y = state.dragStartCanvasPos.y + dy;
+  updateTransform();
+}
+
+function handleDocumentPointerUp(e) {
+  if (!state.isPanning) return;
+  finishPan(e);
+}
+
 // ===== 事件绑定 =====
 function bindEvents() {
   const canvas = state.app.canvas;
 
   // 滚轮缩放
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const zoomSpeed = 0.1;
-    const oldScale = state.scale;
-    if (e.deltaY < 0) {
-      state.scale = Math.min(state.scale * (1 + zoomSpeed), 10);
-    } else {
-      state.scale = Math.max(state.scale / (1 + zoomSpeed), 0.02);
-    }
-    // 以鼠标位置为中心缩放
-    const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    state.position.x = mx - (mx - state.position.x) * (state.scale / oldScale);
-    state.position.y = my - (my - state.position.y) * (state.scale / oldScale);
-    updateTransform();
-  }, { passive: false });
+  document.addEventListener('wheel', handleCanvasWheel, { passive: false, capture: true });
+  document.addEventListener('pointerdown', handleDocumentPointerDown, { capture: true });
+  document.addEventListener('pointermove', handleDocumentPointerMove, { capture: true });
+  document.addEventListener('pointerup', handleDocumentPointerUp, { capture: true });
+  document.addEventListener('pointercancel', handleDocumentPointerUp, { capture: true });
 
   // 中键/右键平移（用 pointerdown 判断按键）
   canvas.addEventListener('pointerdown', (e) => {
+    if (state.isPanning) return;
     if (e.button === 1) {
       beginPan(e);
       return;
@@ -544,7 +598,7 @@ function bindEvents() {
       return;
     }
 
-    beginPan(e);
+    beginPan(e, true);
   });
 
   canvas.addEventListener('pointermove', (e) => {
@@ -553,7 +607,7 @@ function bindEvents() {
       return;
     }
 
-    if (state.isPanning && state.dragStartPos) {
+    if (state.isPanning && state.dragStartPos && !state.isSpacePanning) {
       const dx = e.clientX - state.dragStartPos.x;
       const dy = e.clientY - state.dragStartPos.y;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.didPan = true;
@@ -583,9 +637,7 @@ function bindEvents() {
     }
 
     const { wasPanning, didPan } = finishPan(e);
-    if (wasPanning && !didPan && e.button === 0 && !e.shiftKey) {
-      state.nodeManager.deselectAll();
-    }
+    if (wasPanning && !didPan && e.button === 0 && !e.shiftKey) return;
   });
 
   canvas.addEventListener('pointerupoutside', (e) => {
@@ -649,7 +701,7 @@ function bindEvents() {
   document.addEventListener('keyup', (e) => {
     if (e.code === 'Space') {
       state.isSpacePanning = false;
-      if (!state.isPanning) canvas.style.cursor = '';
+      if (!state.isPanning) canvas.style.cursor = 'grab';
     }
   });
 
@@ -672,6 +724,7 @@ function bindEvents() {
     const container = document.getElementById('canvas-container');
     state.app.renderer.resize(container.clientWidth, container.clientHeight);
     drawGrid();
+    scheduleMinimapRender();
   });
 
   // ===== 小地图点击/拖动平移 =====

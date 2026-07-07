@@ -59,6 +59,7 @@
       pointer-events: none;
     }
     #ui-overlay > * { pointer-events: auto; }
+    #ui-overlay > #node-layer { pointer-events: none; }
 
     /* ========== 通用面板样式（Figma: borderRadius=12px） ========== */
     .panel {
@@ -69,24 +70,37 @@
       backdrop-filter: blur(20px);
     }
 
-    /* ========== 项目控件 (Figma #179:16, borderRadius=12px, height=40px) ========== */
+    /* ========== 项目控件 (Figma #925:3505) ========== */
     #project-controls {
       position: absolute; top: 16px; left: 16px;
-      display: flex; align-items: center; gap: 10px;
-      padding: 0 8px 0 12px; height: 40px;
+      display: flex; align-items: center; gap: calc(var(--spacing-8) * 1px);
+      padding: 0; height: 40px;
     }
     .logo-icon {
-      width: 28px; height: 28px; border-radius: 6px;
+      width: 28px; height: 28px;
       display: flex; align-items: center; justify-content: center;
       flex-shrink: 0;
       background: none;
     }
     .logo-icon .ui-icon { width: 28px; height: 28px; opacity: 1; }
+    .project-name-panel {
+      height: 40px;
+      padding: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
     .project-name-btn {
-      display: flex; align-items: center; gap: 8px;
-      padding: 0 8px; height: 100%;
-      border: none; background: none; border-radius: 8px; /* Figma: Button borderRadius=8px */
-      font-size: 14px; color: var(--text-primary); font-family: var(--font);
+      display: flex; align-items: center; justify-content: center;
+      height: 100%;
+      gap: calc(var(--spacing-8) * 1px);
+      padding: 0 calc(var(--spacing-8) * 1px);
+      border: 0;
+      background: transparent;
+      border-radius: var(--radius-8);
+      font-size: calc(var(--typography-font-size-14) * 1px);
+      line-height: calc(var(--typography-line-height-20) * 1px);
+      color: var(--text-primary); font-family: var(--font);
       cursor: pointer; transition: background 0.15s;
     }
     .project-name-btn:hover { background: var(--panel-border-light); }
@@ -161,7 +175,7 @@
     #toolbar {
       position: absolute; top: 16px; right: 12px;
       display: flex; align-items: center; gap: 2px;
-      padding: 8px 4px;
+      padding: 4px;
     }
     /* 工具条按钮 (Figma EL-64d891e7: 32x32, borderRadius=8px) */
     .toolbar-btn {
@@ -221,7 +235,223 @@
 
     /* ========== 节点 HTML 覆盖层 ========== */
     .node-html-overlay {
-      position: absolute; pointer-events: none; z-index: 5;
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 0;
+      z-index: 0;
+      pointer-events: none;
+      transform-origin: 0 0;
+    }
+    .canvas-node {
+      position: absolute;
+      pointer-events: auto;
+      cursor: grab;
+      user-select: none;
+      color: var(--colors-neutral-neutral-12);
+      font-family: var(--font);
+      transform: translateZ(0);
+    }
+    .canvas-node.dragging {
+      cursor: grabbing;
+    }
+    .canvas-node-label {
+      position: absolute;
+      left: -1px;
+      top: -21px;
+      height: 16px;
+      display: flex;
+      align-items: center;
+      gap: calc(var(--spacing-4) * 1px);
+      color: var(--text-second);
+      font-size: calc(var(--typography-font-size-12) * 1px);
+      line-height: calc(var(--typography-line-height-16) * 1px);
+      letter-spacing: calc(var(--typography-letter-spacing-1) * 1px);
+      font-weight: 400;
+      white-space: nowrap;
+    }
+    .canvas-node-label-icon {
+      width: 14px;
+      height: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: currentColor;
+    }
+    .canvas-node-icon,
+    .canvas-icon-action,
+    .canvas-upload-icon,
+    .canvas-generate-button span:first-child {
+      width: 16px;
+      height: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: currentColor;
+    }
+    .canvas-node-label svg,
+    .canvas-node-card svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .canvas-node-card {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: visible;
+      border-radius: var(--radius-12);
+      border: 1px solid var(--colors-neutral-neutral-alpha-4);
+      background: var(--panel-solid);
+    }
+    .canvas-node.hover:not(.selected) .canvas-node-card {
+      border-color: var(--colors-neutral-neutral-alpha-10);
+    }
+    .canvas-node.selected .canvas-node-card {
+      border: 2px solid var(--colors-neutral-neutral-alpha-10);
+    }
+    .canvas-node-content {
+      width: 100%;
+      height: 100%;
+    }
+    .canvas-text-node-content {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 0;
+    }
+    .canvas-text-placeholder {
+      flex: 1 1 auto;
+      min-height: 0;
+      padding: calc(var(--spacing-16) * 1px);
+      color: var(--text-disable);
+      font-size: calc(var(--typography-font-size-14) * 1px);
+      line-height: calc(var(--typography-line-height-20) * 1px);
+      font-weight: 400;
+      letter-spacing: 0;
+      white-space: nowrap;
+    }
+    .canvas-text-toolbar {
+      height: 32px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: calc(var(--spacing-8) * 1px);
+      padding: calc(var(--spacing-8) * 1px) calc(var(--spacing-12) * 1px);
+      box-sizing: content-box;
+      flex-shrink: 0;
+    }
+    .canvas-text-action,
+    .canvas-icon-action {
+      border: 0;
+      background: transparent;
+      color: var(--text-main);
+      font-family: var(--font);
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .canvas-text-action {
+      height: 32px;
+      display: inline-flex;
+      align-items: center;
+      gap: calc(var(--spacing-4) * 1px);
+      padding: 0 calc(var(--spacing-8) * 1px);
+      border-radius: var(--radius-8);
+      font-size: calc(var(--typography-font-size-13) * 1px);
+      line-height: calc(var(--typography-line-height-20) * 1px);
+      letter-spacing: calc(var(--typography-letter-spacing-1) * 1px);
+      font-weight: 400;
+    }
+    .canvas-text-tools {
+      display: flex;
+      align-items: center;
+      gap: calc(var(--spacing-8) * 1px);
+    }
+    .canvas-icon-action {
+      width: 32px;
+      height: 32px;
+      padding: calc(var(--spacing-8) * 1px);
+      border-radius: var(--radius-8);
+    }
+    .canvas-text-action:hover,
+    .canvas-icon-action:hover {
+      background: var(--panel-border-light);
+    }
+    .canvas-gen-node-content {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .canvas-upload-zone {
+      flex: 1;
+      border: 1px dashed var(--colors-neutral-neutral-alpha-4);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: var(--text-second);
+      font-size: 12px;
+    }
+    .canvas-generate-button {
+      height: 40px;
+      border: 0;
+      border-radius: 0 0 var(--radius-12) var(--radius-12);
+      background: var(--colors-neutral-neutral-12);
+      color: var(--colors-neutral-neutral-1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-family: var(--font);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .canvas-simple-node-content {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 8px;
+      color: var(--text-second);
+      font-size: 12px;
+    }
+    .canvas-node-port {
+      position: absolute;
+      top: 50%;
+      width: 16px;
+      height: 16px;
+      padding: 0;
+      border-radius: var(--radius-9999);
+      border: 1px solid var(--colors-neutral-neutral-12);
+      background: var(--colors-neutral-neutral-1);
+      transform: translateY(-50%);
+      opacity: 1;
+      cursor: crosshair;
+      z-index: 2;
+    }
+    .canvas-node-port-in {
+      left: -9px;
+    }
+    .canvas-node-port-out {
+      right: -8px;
+    }
+    .canvas-node-text .canvas-node-port {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .canvas-node-text.selected .canvas-node-port,
+    .canvas-node-text.hover .canvas-node-port {
+      opacity: 1;
+      pointer-events: auto;
     }
   </style>
 </head>
@@ -231,16 +461,19 @@
 
   <!-- UI 覆盖层 -->
   <div id="ui-overlay">
+    <div id="node-layer" class="node-html-overlay"></div>
 
     <!-- 项目控件（左上） Figma #179:16 -->
-    <div id="project-controls" class="panel">
+    <div id="project-controls">
       <div class="logo-icon">
         <span class="ui-icon" data-icon="logo" data-icon-tone="preserve" role="img" aria-label="Logo"></span>
       </div>
-      <button class="project-name-btn">
-        <span>未命名项目</span>
-        <span class="ui-icon" data-icon="arrow-down" data-icon-tone="neutral" aria-hidden="true"></span>
-      </button>
+      <div class="project-name-panel panel">
+        <button class="project-name-btn">
+          <span>未命名项目</span>
+          <span class="ui-icon" data-icon="arrow-down" data-icon-tone="neutral" aria-hidden="true"></span>
+        </button>
+      </div>
     </div>
 
     <!-- 地图控件（右下） Figma #184:22 -->

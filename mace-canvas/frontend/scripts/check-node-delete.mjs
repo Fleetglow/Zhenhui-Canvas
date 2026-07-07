@@ -16,8 +16,8 @@ assert.match(
 
 assert.match(
   nodeManagerSource,
-  /deleteNode\(id, refresh = true\)\s*{[\s\S]*?this\.state\.connectionManager\?\.removeConnectionsForNode\(id\);[\s\S]*?node\.container\.destroy\({\s*children:\s*true\s*}\);[\s\S]*?this\.nodes\.delete\(id\);[\s\S]*?if \(refresh\) this\.requestMinimapRender\(\);[\s\S]*?return true;/,
-  'deleteNode should remove connections, destroy graphics, update node map, and refresh minimap'
+  /deleteNode\(id, refresh = true\)\s*{[\s\S]*?this\.state\.connectionManager\?\.removeConnectionsForNode\(id\);[\s\S]*?node\.container\?\.remove\(\);[\s\S]*?this\.nodes\.delete\(id\);[\s\S]*?if \(refresh\) this\.requestMinimapRender\(\);[\s\S]*?return true;/,
+  'deleteNode should remove connections, remove DOM node, update node map, and refresh minimap'
 );
 
 assert.match(

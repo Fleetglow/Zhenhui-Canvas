@@ -8,9 +8,19 @@ const root = join(here, '..');
 const indexSource = readFileSync(join(root, 'index.html'), 'utf8');
 const mainSource = readFileSync(join(root, 'src', 'main.js'), 'utf8');
 const nodeManagerSource = readFileSync(join(root, 'src', 'NodeManager.js'), 'utf8');
+const iconsSource = readFileSync(join(root, 'src', 'icons.js'), 'utf8');
 const darkCss = readFileSync(join(root, 'src', 'design-tokens-dark.css'), 'utf8');
-const colorSettingsSvg = readFileSync(join(root, 'public', 'icons', 'color-settings.svg'), 'utf8');
-const logoSvg = readFileSync(join(root, 'public', 'icons', 'logo.svg'), 'utf8');
+
+function cssBlock(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return Array.from(indexSource.matchAll(new RegExp(`[^{}]*${escaped}[^{}]*\\{([\\s\\S]*?)\\}`, 'g')))
+    .map((match) => match[1])
+    .join('\n');
+}
+
+function assertCssRule(selector, pattern, message) {
+  assert.match(cssBlock(selector), pattern, message);
+}
 
 assert.match(
   indexSource,
@@ -67,32 +77,32 @@ assert.match(
 );
 
 assert.match(
-  colorSettingsSvg,
-  /fill="var\(--Colors-Neutral-Neutral-1, #FCFCFD\)"/,
+  iconsSource,
+  /"color-settings":[\s\S]*?fill=\\"var\(--Colors-Neutral-Neutral-1, #FCFCFD\)\\"/,
   'color settings icon fill should use Colors/Neutral/Neutral/1'
 );
 
 assert.match(
-  colorSettingsSvg,
-  /stroke="var\(--Colors-Neutral-Neutral-Alpha-8, rgba\(0, 8, 48, 0\.27\)\)"/,
+  iconsSource,
+  /"color-settings":[\s\S]*?stroke=\\"var\(--Colors-Neutral-Neutral-Alpha-8, rgba\(0, 8, 48, 0\.27\)\)\\"/,
   'color settings icon stroke should use Colors/Neutral/Neutral Alpha/8'
 );
 
 assert.match(
-  colorSettingsSvg,
-  /stroke-width="1"/,
+  iconsSource,
+  /"color-settings":[\s\S]*?stroke-width=\\"1\\"/,
   'color settings icon stroke width should be 1'
 );
 
 assert.match(
-  logoSvg,
-  /fill="var\(--Colors-Neutral-Neutral-12, #1C2024\)"/,
+  iconsSource,
+  /"logo":[\s\S]*?fill=\\"var\(--Colors-Neutral-Neutral-12, #1C2024\)\\"/,
   'logo dark fill should use Colors/Neutral/Neutral/12'
 );
 
 assert.match(
-  logoSvg,
-  /fill="var\(--Colors-Neutral-Neutral-1, #FCFCFD\)"/,
+  iconsSource,
+  /"logo":[\s\S]*?fill=\\"var\(--Colors-Neutral-Neutral-1, #FCFCFD\)\\"/,
   'logo light fill should use Colors/Neutral/Neutral/1'
 );
 
@@ -113,6 +123,31 @@ assert.doesNotMatch(
   /\.project-name-btn\s+\.ui-icon\s*\{[^}]*opacity:/,
   'project name icons should not override the full-opacity icon default'
 );
+
+assert.doesNotMatch(
+  indexSource,
+  /<div id="project-controls" class="panel">/,
+  'new Figma project controls should not put the whole logo/name group in a panel'
+);
+
+assert.match(
+  indexSource,
+  /<div id="project-controls">\s*[\s\S]*?<div class="logo-icon">[\s\S]*?<div class="project-name-panel panel">[\s\S]*?<button class="project-name-btn"/,
+  'project controls should match the corrected structure: loose logo plus panel wrapper plus inner button'
+);
+
+assertCssRule('#project-controls', /gap:\s*calc\(var\(--spacing-8\) \* 1px\);/, 'project controls should use the new Figma 8px outer gap');
+assertCssRule('#project-controls', /padding:\s*0;/, 'project controls outer wrapper should not add panel padding');
+assertCssRule('#project-controls', /height:\s*40px;/, 'project controls should keep the 40px Figma height');
+assertCssRule('.project-name-panel', /height:\s*40px;/, 'project name panel should be 40px tall');
+assertCssRule('.project-name-panel', /padding:\s*4px;/, 'project name panel should own the Figma 4px padding');
+assertCssRule('.project-name-btn', /height:\s*100%;/, 'project name inner button should fill the padded panel height');
+assertCssRule('.project-name-btn', /gap:\s*calc\(var\(--spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px gap');
+assertCssRule('.project-name-btn', /padding:\s*0 calc\(var\(--spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px horizontal padding');
+assertCssRule('.project-name-btn', /border:\s*0;/, 'project name inner button should not own the panel border');
+assertCssRule('.project-name-btn', /background:\s*transparent;/, 'project name inner button should only show background on hover');
+assertCssRule('.project-name-btn', /border-radius:\s*var\(--radius-8\);/, 'project name inner button should use the Figma 8px radius');
+assertCssRule('#toolbar', /padding:\s*4px;/, 'right toolbar should use the requested 4px padding');
 
 assert.doesNotMatch(
   indexSource,
@@ -164,8 +199,38 @@ assert.match(
 
 assert.match(
   mainSource,
-  /function inlineSvgIcons\(\)[\s\S]*?iconTone[\s\S]*?themeInlineSvg/,
-  'main.js should inline SVG icons and respect each icon tone mode'
+  /import \{ icons as svgIcons \} from '\.\/icons\.js';/,
+  'main.js should import the shared icon registry'
+);
+
+assert.match(
+  mainSource,
+  /function inlineSvgIcons\(\)[\s\S]*?svgIcons\[name\][\s\S]*?themeInlineSvg\(svg, tone\)/,
+  'main.js should inline SVG icons from the shared icon registry'
+);
+
+assert.match(
+  mainSource,
+  /function inlineSvgIcons\(\)[\s\S]*?iconTone/,
+  'main.js should inline SVG icons from the shared icon registry and respect each icon tone mode'
+);
+
+assert.doesNotMatch(
+  mainSource,
+  /fetch\(`?\/icons\/|\/icons\/\$\{name\}\.svg/,
+  'DOM icons should not fetch public SVG files at runtime'
+);
+
+assert.match(
+  nodeManagerSource,
+  /import \{ icons as svgIcons \} from '\.\/icons\.js';[\s\S]*?inlineIcon\(name, tone = 'neutral'\)[\s\S]*?svgIcons\[name\]/,
+  'DOM node icons should be generated from the shared icon registry'
+);
+
+assert.doesNotMatch(
+  nodeManagerSource,
+  /fetch\(path\)|\/icons\/[^'"]+\.svg|const iconPaths/,
+  'DOM node icons should not fetch public SVG files at runtime'
 );
 
 assert.match(
@@ -195,13 +260,13 @@ assert.doesNotMatch(
 assert.doesNotMatch(
   nodeManagerSource,
   /icon\.tint = C\.neutral12\.color/,
-  'Pixi node icons should not use Sprite tint because tint flattens multicolor SVG textures'
+  'DOM node icons should not use Sprite tint because node icons are no longer Pixi textures'
 );
 
 assert.match(
   nodeManagerSource,
-  /neutralSvgColors[\s\S]*?'#1C2024'[\s\S]*?themeSvgIcon\(svg\)[\s\S]*?neutralSvgColors\.has[\s\S]*?this\.themeIconHex/,
-  'Pixi SVG icon textures should theme neutral paths without flattening multicolor icons'
+  /neutralSvgColors[\s\S]*?'#1C2024'[\s\S]*?themeInlineSvg\(svgText, tone = 'neutral'\)[\s\S]*?neutralSvgColors\.has[\s\S]*?currentColor/,
+  'DOM inline SVG icons should theme neutral paths without flattening multicolor icons'
 );
 
 for (const varName of [

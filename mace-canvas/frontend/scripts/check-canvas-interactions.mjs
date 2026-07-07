@@ -21,8 +21,50 @@ assert.match(
 
 assert.match(
   mainSource,
+  /clearSelectionOnClick:\s*false/,
+  'main state should remember when a blank-canvas pan can become a deselect click'
+);
+
+assert.match(
+  mainSource,
   /renderer\.events\.cursorStyles\.default = 'grab'/,
   'PixiJS should use grab as the default canvas cursor before any pointer interaction'
+);
+
+assert.match(
+  mainSource,
+  /function updateTransform\(\)[\s\S]*?state\.nodeManager\?\.updateTransform\(\)/,
+  'canvas zoom should transform the DOM node layer so text and icons remain vector-rendered'
+);
+
+assert.match(
+  mainSource,
+  /function isCanvasWheelTarget\(target\)[\s\S]*?target\.closest\('#project-controls, #toolbar, #map-controls, #context-menu'\)[\s\S]*?target\.closest\('\.canvas-node, #canvas-container canvas'\)/,
+  'wheel zoom should work over DOM nodes and canvas but not over floating UI panels'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('wheel', handleCanvasWheel, \{ passive: false, capture: true \}\)/,
+  'wheel zoom should be captured at document level so DOM nodes do not block canvas zoom'
+);
+
+assert.match(
+  mainSource,
+  /function isCanvasPointerTarget\(target\)[\s\S]*?target\.closest\('#project-controls, #toolbar, #map-controls, #context-menu'\)[\s\S]*?target\.closest\('\.canvas-node, #canvas-container canvas'\)/,
+  'pointer panning should work over DOM nodes and canvas but not floating UI panels'
+);
+
+assert.match(
+  mainSource,
+  /function handleDocumentPointerDown\(e\)[\s\S]*?e\.button === 1[\s\S]*?e\.button === 0 && state\.isSpacePanning[\s\S]*?beginPan\(e\)/,
+  'document pointerdown should start panning with middle button or Space-left over DOM nodes'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('pointerdown', handleDocumentPointerDown, \{ capture: true \}\)/,
+  'pointer panning should be captured at document level so DOM nodes do not block Space panning'
 );
 
 assert.match(
@@ -45,8 +87,14 @@ assert.match(
 
 assert.match(
   mainSource,
-  /canvas\.addEventListener\('pointerdown'[\s\S]*?e\.button === 1[\s\S]*?e\.button === 0[\s\S]*?beginPan\(e\)/,
+  /canvas\.addEventListener\('pointerdown'[\s\S]*?e\.button === 1[\s\S]*?e\.button === 0[\s\S]*?beginPan\(e, true\)/,
   'pointerdown should start panning with middle button and blank left drag'
+);
+
+assert.match(
+  mainSource,
+  /function finishPan\(e\)[\s\S]*?const clearSelectionOnClick = state\.clearSelectionOnClick[\s\S]*?state\.clearSelectionOnClick = false[\s\S]*?clearSelectionOnClick && !didPan[\s\S]*?state\.nodeManager\?\.deselectAll\(\)/,
+  'blank canvas click should deselect nodes even when document capture finishes the pan first'
 );
 
 assert.match(
@@ -117,7 +165,7 @@ assert.match(
 
 assert.match(
   nodeManagerSource,
-  /container\.on\('pointerdown'[\s\S]*?e\.shiftKey[\s\S]*?toggleNodeSelection\(id\)[\s\S]*?startDrag/,
+  /container\.addEventListener\('pointerdown'[\s\S]*?e\.shiftKey[\s\S]*?toggleNodeSelection\(id\)[\s\S]*?startDrag/,
   'node pointerdown should allow Shift selection while preserving drag'
 );
 
