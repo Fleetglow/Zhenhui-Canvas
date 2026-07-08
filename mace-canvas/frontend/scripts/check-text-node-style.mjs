@@ -109,14 +109,14 @@ assertCssRule('.canvas-node-card', /border:\s*1px solid var\(--Colors-Neutral-Ne
 
 assert.match(
   indexSource,
-  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?border-color:\s*var\(--Colors-Neutral-Neutral-Alpha-10\);/,
-  'text node hover border should use Colors/Neutral/Neutral Alpha/10'
+  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?box-shadow:\s*var\(--panel-shadow\);[\s\S]*?transform:\s*translateY\(-2px\);/,
+  'text node hover should keep default border and apply the project panel-shadow with 2px translate'
 );
 
 assert.match(
   indexSource,
-  /\.canvas-node\.selected \.canvas-node-card\s*\{[\s\S]*?border:\s*2px solid var\(--Colors-Neutral-Neutral-Alpha-10\);/,
-  'text node selected border should use a 2px Colors/Neutral/Neutral Alpha/10 stroke'
+  /\.canvas-node\.selected \.canvas-node-card\s*\{[\s\S]*?border:\s*1px solid var\(--Colors-Neutral-Neutral-Alpha-10\);/,
+  'text node selected border should use a 1px Colors/Neutral/Neutral Alpha/10 stroke'
 );
 
 assertCssRule('.canvas-text-node-content', /display:\s*flex;/, 'text node content should use a Figma flex column');

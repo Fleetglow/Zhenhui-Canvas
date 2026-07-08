@@ -213,16 +213,7 @@ https://www.figma.com/design/Z7YKAHsxlsBKkGxscb8PeT/猫猫画布
 
 本次应提交的范围是 `mace-canvas` 内的变量命名改造、检查脚本、tokens 说明和交接文档。
 
-已知不要提交：
 
-```text
- D .workbuddy/memory/2026-07-03.md
- D .workbuddy/memory/2026-07-06-codex.md
- D .workbuddy/memory/2026-07-06.md
- D .workbuddy/memory/MEMORY.md
-```
-
-这些删除不是业务代码改动。
 
 ## 10. 架构注意事项
 

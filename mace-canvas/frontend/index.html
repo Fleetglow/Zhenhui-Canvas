@@ -283,12 +283,15 @@
       border-radius: var(--Radius-12);
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
       background: var(--Panel-solid);
+      transition: box-shadow 0.18s ease, transform 0.18s ease;
     }
     .canvas-node.hover:not(.selected) .canvas-node-card {
-      border-color: var(--Colors-Neutral-Neutral-Alpha-10);
+      box-shadow: var(--panel-shadow);
+      transform: translateY(-2px);
     }
     .canvas-node.selected .canvas-node-card {
-      border: 2px solid var(--Colors-Neutral-Neutral-Alpha-10);
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-10);
+      box-shadow: var(--panel-shadow);
     }
     .canvas-node-content {
       width: 100%;
@@ -412,6 +415,17 @@
       opacity: 1;
       cursor: crosshair;
       z-index: 2;
+      transition: background 0.15s;
+    }
+    .canvas-node-port:hover {
+      background: var(--Colors-Neutral-Neutral-12);
+    }
+    .canvas-node-port::before {
+      content: '';
+      position: absolute;
+      inset: -12px;
+      border-radius: 50%;
+      background: transparent;
     }
     .canvas-node-port-in {
       left: -9px;

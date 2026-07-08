@@ -30,3 +30,6 @@ Thumbs.db
 # 项目文件
 .mace/
 *.tmp
+
+# 工具状态
+.workbuddy/
