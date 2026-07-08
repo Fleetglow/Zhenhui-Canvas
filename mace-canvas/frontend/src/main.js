@@ -807,7 +807,7 @@ function ensureBoxSelectElement() {
   const el = document.createElement('div');
   el.id = 'box-select-rect';
   el.style.position = 'fixed';
-  el.style.zIndex = '9';
+  el.style.zIndex = '900';
   el.style.pointerEvents = 'none';
   el.style.borderRadius = '4px';
   el.style.display = 'none';
