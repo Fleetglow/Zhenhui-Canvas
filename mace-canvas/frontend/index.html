@@ -222,6 +222,139 @@
     }
     .toolbar-btn:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 
+    /* ========== 画布背景色设置面板 ========== */
+    #color-panel {
+      display: none;
+      position: fixed;
+      top: 64px; right: 12px;
+      width: 272px;
+      padding: 16px;
+      z-index: 50;
+      flex-direction: column; gap: 12px;
+      border-radius: 16px;
+    }
+    #color-panel.open { display: flex; }
+    #color-panel .color-panel-header {
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    #color-panel .color-panel-title {
+      font-size: 14px; font-weight: 600; color: var(--Text-Main);
+    }
+    #color-panel .color-panel-close {
+      width: 24px; height: 24px;
+      display: flex; align-items: center; justify-content: center;
+      border: none; background: none; border-radius: 9999px;
+      cursor: pointer; color: var(--Text-Second);
+      font-size: 18px; line-height: 1;
+    }
+    #color-panel .color-panel-close:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    #color-panel .color-preview {
+      position: relative;
+      width: 100%; height: 148px;
+      border: none;
+      border-radius: 8px;
+      padding: 0;
+      overflow: hidden;
+      cursor: pointer;
+      background:
+        linear-gradient(to bottom, rgba(0,0,0,0) 0%, #000 100%),
+        linear-gradient(to right, #fff 0%, rgba(255,255,255,0) 100%),
+        var(--color-preview-base, #ff0000);
+    }
+    #color-panel .color-preview-dot {
+      position: absolute;
+      left: 0; top: 0;
+      width: 12px; height: 12px;
+      border: 2px solid #fff;
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(0,0,0,0.24);
+      pointer-events: none;
+      transform: translate(-50%, -50%);
+    }
+    #color-panel .color-hue {
+      position: relative;
+      width: 100%; height: 12px;
+      border: none;
+      border-radius: 9999px;
+      padding: 0;
+      cursor: pointer;
+      background: linear-gradient(90deg, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+    }
+    #color-panel .color-hue-thumb {
+      position: absolute;
+      left: 0; top: 50%;
+      width: 12px; height: 12px;
+      border: 2px solid #fff;
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(0,0,0,0.22);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    #color-panel .color-input-row {
+      display: flex; align-items: center; gap: 8px;
+    }
+    #color-panel .color-input-prefix {
+      width: 28px; height: 36px;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--Text-Main);
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    #color-panel .color-input {
+      flex: 1;
+      height: 36px;
+      padding: 0 12px;
+      font-size: 13px; font-family: var(--font);
+      color: var(--Text-Main);
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      border: none;
+      border-radius: 8px;
+      outline: none;
+      text-transform: uppercase;
+    }
+    #color-panel .color-input:focus {
+      box-shadow: inset 0 0 0 1px var(--Colors-Neutral-Neutral-Alpha-12);
+    }
+    #color-panel .color-input-reset {
+      width: 36px; height: 36px;
+      display: flex; align-items: center; justify-content: center;
+      background: none;
+      border: none;
+      border-radius: 8px; cursor: pointer;
+      color: var(--Text-Second);
+      font-size: 14px;
+    }
+    #color-panel .color-input-reset:hover {
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+    }
+    #color-panel .color-panel-section { display: flex; flex-direction: column; gap: 6px; }
+    #color-panel .color-section-label {
+      font-size: 12px; color: var(--Text-Second);
+    }
+    #color-panel .color-presets,
+    #color-panel .color-recent-list {
+      display: flex; flex-wrap: wrap; gap: 14px;
+    }
+    #color-panel .color-swatch {
+      width: 28px; height: 28px;
+      border-radius: 9999px;
+      border: none;
+      cursor: pointer;
+      padding: 0;
+      position: relative;
+    }
+    #color-panel .color-swatch:hover {
+      box-shadow: 0 0 0 2px var(--Colors-Neutral-Neutral-Alpha-4);
+    }
+    #color-panel .color-swatch.selected {
+      box-shadow: 0 0 0 2px var(--Colors-Neutral-Neutral-Alpha-12);
+    }
+    #color-panel .color-empty {
+      font-size: 12px; color: var(--Text-Disable);
+      padding: 4px 0;
+    }
+
     /* ========== 创建菜单 (Figma #382:3902, w=160, borderRadius=12px, padding=8px) ========== */
     #context-menu {
       display: none;
@@ -603,7 +736,7 @@
 
     <!-- 右侧工具条 Figma #242:2216, h=40, borderRadius=12px -->
     <div id="toolbar" class="panel">
-      <button class="toolbar-btn" title="颜色设置">
+      <button class="toolbar-btn" title="颜色设置" data-action="open-color-panel">
         <span class="ui-icon" data-icon="color-settings" data-icon-tone="preserve" aria-hidden="true"></span>
       </button>
       <button class="toolbar-btn" title="暗色模式" data-action="toggle-theme">
@@ -612,6 +745,30 @@
       <button class="toolbar-btn" title="设置">
         <span class="ui-icon" data-icon="settings" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
+    </div>
+
+    <!-- 画布背景色设置面板 -->
+    <div id="color-panel" class="panel">
+      <div class="color-panel-header">
+        <span class="color-panel-title">画布背景色</span>
+        <button class="color-panel-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div id="color-preview" class="color-preview" role="button" tabindex="0" aria-label="选择颜色">
+        <span class="color-preview-dot"></span>
+      </div>
+      <button id="color-hue" class="color-hue" type="button" aria-label="选择颜色色相">
+        <span class="color-hue-thumb"></span>
+      </button>
+      <div id="color-presets" class="color-presets"></div>
+      <div class="color-input-row">
+        <span class="color-input-prefix">#</span>
+        <input type="text" id="color-input" class="color-input" value="F3F5F8" maxlength="6" />
+        <button class="color-input-reset" type="button" aria-label="重置">↺</button>
+      </div>
+      <div class="color-panel-section">
+        <span class="color-section-label">最近使用</span>
+        <div id="color-recent-list" class="color-recent-list"></div>
+      </div>
     </div>
 
     <!-- 创建菜单 Figma #382:3902, w=160, borderRadius=12px -->

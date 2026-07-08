@@ -34,6 +34,11 @@ const state = {
   showGrid: true,
   snapEnabled: false,
   gridSize: 12,
+  // 画布背景色自定义（亮/暗模式独立）
+  canvasBgLight: null,
+  canvasBgDark: null,
+  recentColorsLight: [],
+  recentColorsDark: [],
   // 小地图变换缓存（由 updateMinimap 实时更新）
   _mm: null,
 };
@@ -144,6 +149,7 @@ function inlineSvgIcons() {
 // ===== 初始化 PixiJS =====
 async function init() {
   applyStoredTheme();
+  loadCanvasBgState();
   inlineSvgIcons();
   const container = document.getElementById('canvas-container');
 
@@ -218,15 +224,240 @@ function drawGrid() {
 }
 
 function applyThemeToCanvas() {
-  const colors = readCanvasColors();
+  const customColor = getCurrentCanvasBg();
+  const fallbackColor = cssVar('--Background-Canvas', '#F3F5F8');
+  const colorHex = customColor || fallbackColor;
+  const parsed = parseCssPaint(colorHex);
   if (state.app?.renderer?.background) {
-    state.app.renderer.background.color = colors.background.color;
+    state.app.renderer.background.color = parsed.color;
   }
   if (state.app?.canvas) {
-    state.app.canvas.style.backgroundColor = cssVar('--Background-Canvas', '#F3F5F8');
+    state.app.canvas.style.backgroundColor = colorHex;
   }
   drawGrid();
   scheduleMinimapRender();
+}
+
+// ===== 画布背景色设置 =====
+const RECENT_COLORS_MAX = 8;
+const PRESET_COLORS = {
+  light: ['#FCFCFD', '#F0F0F3', '#F7F9FF', '#EDF2FE', '#E8E8EC', '#E0E1E6'],
+  dark: ['#111113', '#212225', '#141726', '#182449', '#272A2D', '#2E3135'],
+};
+
+function loadCanvasBgState() {
+  try {
+    state.canvasBgLight = localStorage.getItem('mace-canvas-bg-light') || null;
+    state.canvasBgDark = localStorage.getItem('mace-canvas-bg-dark') || null;
+    const recentLight = localStorage.getItem('mace-canvas-bg-recent-light');
+    const recentDark = localStorage.getItem('mace-canvas-bg-recent-dark');
+    state.recentColorsLight = recentLight ? JSON.parse(recentLight) : [];
+    state.recentColorsDark = recentDark ? JSON.parse(recentDark) : [];
+  } catch {
+    state.canvasBgLight = null;
+    state.canvasBgDark = null;
+    state.recentColorsLight = [];
+    state.recentColorsDark = [];
+  }
+}
+
+function getCurrentThemeKey() {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+}
+
+function getCurrentCanvasBg() {
+  return getCurrentThemeKey() === 'dark' ? state.canvasBgDark : state.canvasBgLight;
+}
+
+function getCurrentPresetColors() {
+  return PRESET_COLORS[getCurrentThemeKey()];
+}
+
+function getCurrentRecentColors() {
+  return getCurrentThemeKey() === 'dark' ? state.recentColorsDark : state.recentColorsLight;
+}
+
+function setCurrentRecentColors(colors) {
+  if (getCurrentThemeKey() === 'dark') {
+    state.recentColorsDark = colors;
+    localStorage.setItem('mace-canvas-bg-recent-dark', JSON.stringify(colors));
+  } else {
+    state.recentColorsLight = colors;
+    localStorage.setItem('mace-canvas-bg-recent-light', JSON.stringify(colors));
+  }
+}
+
+function normalizeColor(hex) {
+  if (!hex) return null;
+  let h = hex.trim().toLowerCase();
+  if (h.startsWith('#')) h = h.slice(1);
+  if (h.length === 3) {
+    h = h.split('').map(c => c + c).join('');
+  }
+  if (h.length !== 6 || !/^[0-9a-f]{6}$/.test(h)) return null;
+  return '#' + h;
+}
+
+function hexToRgb(hex) {
+  const normalized = normalizeColor(hex);
+  if (!normalized) return { r: 255, g: 0, b: 0 };
+  const value = normalized.slice(1);
+  return {
+    r: parseInt(value.slice(0, 2), 16),
+    g: parseInt(value.slice(2, 4), 16),
+    b: parseInt(value.slice(4, 6), 16),
+  };
+}
+
+function rgbToHsv({ r, g, b }) {
+  r /= 255;
+  g /= 255;
+  b /= 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d !== 0) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = (h * 60 + 360) % 360;
+  }
+  return {
+    h: Math.round(h),
+    s: max === 0 ? 0 : d / max,
+    v: max,
+  };
+}
+
+function hsvToRgb({ h, s, v }) {
+  const c = v * s;
+  const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+  const m = v - c;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return {
+    r: Math.round((r + m) * 255),
+    g: Math.round((g + m) * 255),
+    b: Math.round((b + m) * 255),
+  };
+}
+
+function rgbToHex({ r, g, b }) {
+  return '#' + [r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('');
+}
+
+function hueToRgb(hue) {
+  const { r, g, b } = hsvToRgb({ h: hue, s: 1, v: 1 });
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function getCurrentHsv() {
+  const current = getCurrentCanvasBg() || cssVar('--Background-Canvas', '#F3F5F8');
+  return rgbToHsv(hexToRgb(current));
+}
+
+function setCanvasBgFromHsv(hsv, options) {
+  setCanvasBgColor(rgbToHex(hsvToRgb(hsv)), options);
+}
+
+function setCanvasBgColor(hex, { skipRecent = false } = {}) {
+  const normalized = normalizeColor(hex);
+  if (!normalized) return;
+
+  const theme = getCurrentThemeKey();
+  if (theme === 'dark') {
+    state.canvasBgDark = normalized;
+    localStorage.setItem('mace-canvas-bg-dark', normalized);
+  } else {
+    state.canvasBgLight = normalized;
+    localStorage.setItem('mace-canvas-bg-light', normalized);
+  }
+
+  if (!skipRecent) addToRecentColors(normalized);
+  applyThemeToCanvas();
+  updateColorPanel();
+}
+
+function resetCanvasBgColor() {
+  const theme = getCurrentThemeKey();
+  if (theme === 'dark') {
+    state.canvasBgDark = null;
+    localStorage.removeItem('mace-canvas-bg-dark');
+  } else {
+    state.canvasBgLight = null;
+    localStorage.removeItem('mace-canvas-bg-light');
+  }
+  applyThemeToCanvas();
+  updateColorPanel();
+}
+
+function addToRecentColors(hex) {
+  if (!hex) return;
+  const normalized = hex.toLowerCase();
+  let colors = getCurrentRecentColors().filter((c) => c.toLowerCase() !== normalized);
+  colors.unshift(normalized);
+  if (colors.length > RECENT_COLORS_MAX) {
+    colors = colors.slice(0, RECENT_COLORS_MAX);
+  }
+  setCurrentRecentColors(colors);
+}
+
+function openColorPanel() {
+  const panel = document.getElementById('color-panel');
+  if (!panel) return;
+  panel.classList.add('open');
+  updateColorPanel();
+}
+
+function closeColorPanel() {
+  const panel = document.getElementById('color-panel');
+  if (panel) panel.classList.remove('open');
+}
+
+function toggleColorPanel() {
+  const panel = document.getElementById('color-panel');
+  if (!panel) return;
+  if (panel.classList.contains('open')) closeColorPanel();
+  else openColorPanel();
+}
+
+function updateColorPanel() {
+  const input = document.getElementById('color-input');
+  const preview = document.getElementById('color-preview');
+  const previewDot = document.querySelector('#color-preview .color-preview-dot');
+  const hueThumb = document.querySelector('#color-hue .color-hue-thumb');
+  const presets = document.getElementById('color-presets');
+  const recentList = document.getElementById('color-recent-list');
+  if (!input || !preview || !previewDot || !hueThumb || !presets || !recentList) return;
+
+  const current = getCurrentCanvasBg() || cssVar('--Background-Canvas', '#F3F5F8');
+  input.value = current.slice(1).toUpperCase();
+  const hsv = rgbToHsv(hexToRgb(current));
+  preview.style.setProperty('--color-preview-base', hueToRgb(hsv.h));
+  previewDot.style.left = `${hsv.s * 100}%`;
+  previewDot.style.top = `${(1 - hsv.v) * 100}%`;
+  hueThumb.style.left = `${(hsv.h / 360) * 100}%`;
+
+  presets.innerHTML = getCurrentPresetColors().map((c) => {
+    const isSelected = c.toLowerCase() === current.toLowerCase();
+    return `<button class="color-swatch${isSelected ? ' selected' : ''}" type="button" data-color="${c}" style="background:${c}" title="${c.toUpperCase()}"></button>`;
+  }).join('');
+
+  const recentColors = getCurrentRecentColors();
+  if (recentColors.length === 0) {
+    recentList.innerHTML = '<span class="color-empty">暂无</span>';
+  } else {
+    recentList.innerHTML = recentColors.map((c) => {
+      const isSelected = c.toLowerCase() === current.toLowerCase();
+      return `<button class="color-swatch${isSelected ? ' selected' : ''}" type="button" data-color="${c}" style="background:${c}" title="${c.toUpperCase()}"></button>`;
+    }).join('');
+  }
 }
 
 function updateThemeButton() {
@@ -249,6 +480,7 @@ function toggleTheme() {
   updateThemeButton();
   state.nodeManager?.refreshTheme();
   applyThemeToCanvas();
+  updateColorPanel();
 }
 
 // ===== 地图控件按钮 =====
@@ -859,6 +1091,92 @@ function bindEvents() {
   document.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', toggleTheme);
   updateThemeButton();
 
+  // ===== 画布背景色设置面板 =====
+  document.querySelector('[data-action="open-color-panel"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleColorPanel();
+  });
+  document.querySelector('#color-panel .color-panel-close')?.addEventListener('click', closeColorPanel);
+  document.getElementById('color-panel')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+  const preview = document.getElementById('color-preview');
+  const hueBar = document.getElementById('color-hue');
+  const pickPreviewColor = (e, commit = false) => {
+    if (!preview) return;
+    const rect = preview.getBoundingClientRect();
+    const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const v = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const hsv = getCurrentHsv();
+    setCanvasBgFromHsv({ h: hsv.h, s, v }, { skipRecent: !commit });
+  };
+  const pickHueColor = (e, commit = false) => {
+    if (!hueBar) return;
+    const rect = hueBar.getBoundingClientRect();
+    const h = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * 360;
+    const hsv = getCurrentHsv();
+    setCanvasBgFromHsv({ h, s: hsv.s, v: hsv.v }, { skipRecent: !commit });
+  };
+  preview?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    preview.setPointerCapture(e.pointerId);
+    pickPreviewColor(e, false);
+  });
+  preview?.addEventListener('pointermove', (e) => {
+    if (!preview.hasPointerCapture(e.pointerId)) return;
+    pickPreviewColor(e, false);
+  });
+  preview?.addEventListener('pointerup', (e) => {
+    if (preview.hasPointerCapture(e.pointerId)) preview.releasePointerCapture(e.pointerId);
+    pickPreviewColor(e, true);
+  });
+  hueBar?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    hueBar.setPointerCapture(e.pointerId);
+    pickHueColor(e, false);
+  });
+  hueBar?.addEventListener('pointermove', (e) => {
+    if (!hueBar.hasPointerCapture(e.pointerId)) return;
+    pickHueColor(e, false);
+  });
+  hueBar?.addEventListener('pointerup', (e) => {
+    if (hueBar.hasPointerCapture(e.pointerId)) hueBar.releasePointerCapture(e.pointerId);
+    pickHueColor(e, true);
+  });
+  document.getElementById('color-input')?.addEventListener('input', (e) => {
+    setCanvasBgColor(e.target.value, { skipRecent: true });
+  });
+  document.getElementById('color-input')?.addEventListener('blur', (e) => {
+    setCanvasBgColor(e.target.value);
+  });
+  document.getElementById('color-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      setCanvasBgColor(e.target.value);
+      e.target.blur();
+    }
+  });
+  document.querySelector('#color-panel .color-input-reset')?.addEventListener('click', resetCanvasBgColor);
+  document.getElementById('color-presets')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const swatch = e.target.closest('.color-swatch');
+    if (!swatch) return;
+    setCanvasBgColor(swatch.dataset.color);
+  });
+  document.getElementById('color-recent-list')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const swatch = e.target.closest('.color-swatch');
+    if (!swatch) return;
+    setCanvasBgColor(swatch.dataset.color, { skipRecent: true });
+  });
+  // 点击外部关闭面板
+  document.addEventListener('click', (e) => {
+    const panel = document.getElementById('color-panel');
+    if (!panel || !panel.classList.contains('open')) return;
+    if (panel.contains(e.target)) return;
+    if (e.target.closest('[data-action="open-color-panel"]')) return;
+    closeColorPanel();
+  });
+
   // ===== 地图控件按钮 =====
   document.querySelector('[data-action="toggle-map"]')?.addEventListener('click', toggleMinimap);
   document.querySelector('[data-action="toggle-grid"]')?.addEventListener('click', toggleGrid);
@@ -873,6 +1191,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeShortcuts();
+      closeColorPanel();
       return;
     }
     if (isTextEditingTarget(e.target)) return;

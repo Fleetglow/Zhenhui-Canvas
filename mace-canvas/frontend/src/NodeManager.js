@@ -395,7 +395,7 @@ export class NodeManager {
     let newX = nodeX + (pointerX - px);
     let newY = nodeY + (pointerY - py);
     if (this.state.snapEnabled) {
-      const grid = this.state.gridSize || 24;
+      const grid = this.state.gridSize;
       newX = Math.round(newX / grid) * grid;
       newY = Math.round(newY / grid) * grid;
     }
