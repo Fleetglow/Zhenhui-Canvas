@@ -42,7 +42,7 @@ assert.match(
 
 assert.match(
   nodeManagerSource,
-  /readThemeColors\(\)[\s\S]*?--text-main[\s\S]*?--panel-solid[\s\S]*?--colors-neutral-neutral-alpha-4/,
+  /readThemeColors\(\)[\s\S]*?--Text-Main[\s\S]*?--Panel-solid[\s\S]*?--Colors-Neutral-Neutral-Alpha-4/,
   'NodeManager should read semantic Theme CSS variables at runtime'
 );
 
@@ -54,26 +54,8 @@ assert.match(
 
 assert.match(
   indexSource,
-  /--icon-color:\s*var\(--colors-neutral-neutral-12\)/,
+  /\.ui-icon[\s\S]*?color:\s*var\(--Colors-Neutral-Neutral-12\)[\s\S]*?\.ui-icon svg/,
   'DOM icons should use Colors/Neutral/Neutral/12 as their theme color'
-);
-
-assert.match(
-  indexSource,
-  /--Colors-Neutral-Neutral-1:\s*var\(--colors-neutral-neutral-1\)/,
-  'index.html should expose the Figma-style Neutral 1 variable alias for inline SVG icons'
-);
-
-assert.match(
-  indexSource,
-  /--Colors-Neutral-Neutral-12:\s*var\(--colors-neutral-neutral-12\)/,
-  'index.html should expose the Figma-style Neutral 12 variable alias for inline SVG icons'
-);
-
-assert.match(
-  indexSource,
-  /--Colors-Neutral-Neutral-Alpha-8:\s*var\(--colors-neutral-neutral-alpha-8\)/,
-  'index.html should expose the Figma-style Neutral Alpha 8 variable alias for inline SVG icons'
 );
 
 assert.match(
@@ -108,7 +90,7 @@ assert.match(
 
 assert.match(
   indexSource,
-  /\.ui-icon[\s\S]*?color:\s*var\(--icon-color\)[\s\S]*?\.ui-icon svg/,
+  /\.ui-icon[\s\S]*?color:\s*var\(--Colors-Neutral-Neutral-12\)[\s\S]*?\.ui-icon svg/,
   'DOM icons should expose inline SVGs styled through currentColor'
 );
 
@@ -136,17 +118,17 @@ assert.match(
   'project controls should match the corrected structure: loose logo plus panel wrapper plus inner button'
 );
 
-assertCssRule('#project-controls', /gap:\s*calc\(var\(--spacing-8\) \* 1px\);/, 'project controls should use the new Figma 8px outer gap');
+assertCssRule('#project-controls', /gap:\s*calc\(var\(--Spacing-8\) \* 1px\);/, 'project controls should use the new Figma 8px outer gap');
 assertCssRule('#project-controls', /padding:\s*0;/, 'project controls outer wrapper should not add panel padding');
 assertCssRule('#project-controls', /height:\s*40px;/, 'project controls should keep the 40px Figma height');
 assertCssRule('.project-name-panel', /height:\s*40px;/, 'project name panel should be 40px tall');
 assertCssRule('.project-name-panel', /padding:\s*4px;/, 'project name panel should own the Figma 4px padding');
 assertCssRule('.project-name-btn', /height:\s*100%;/, 'project name inner button should fill the padded panel height');
-assertCssRule('.project-name-btn', /gap:\s*calc\(var\(--spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px gap');
-assertCssRule('.project-name-btn', /padding:\s*0 calc\(var\(--spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px horizontal padding');
+assertCssRule('.project-name-btn', /gap:\s*calc\(var\(--Spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px gap');
+assertCssRule('.project-name-btn', /padding:\s*0 calc\(var\(--Spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px horizontal padding');
 assertCssRule('.project-name-btn', /border:\s*0;/, 'project name inner button should not own the panel border');
 assertCssRule('.project-name-btn', /background:\s*transparent;/, 'project name inner button should only show background on hover');
-assertCssRule('.project-name-btn', /border-radius:\s*var\(--radius-8\);/, 'project name inner button should use the Figma 8px radius');
+assertCssRule('.project-name-btn', /border-radius:\s*var\(--Radius-8\);/, 'project name inner button should use the Figma 8px radius');
 assertCssRule('#toolbar', /padding:\s*4px;/, 'right toolbar should use the requested 4px padding');
 
 assert.doesNotMatch(
@@ -157,13 +139,13 @@ assert.doesNotMatch(
 
 assert.match(
   indexSource,
-  /\.project-name-btn:hover\s*\{\s*background:\s*var\(--panel-border-light\);\s*\}/,
+  /\.project-name-btn:hover\s*\{\s*background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\);\s*\}/,
   'project name hover should use the theme-aware panel border light variable'
 );
 
 assert.match(
   indexSource,
-  /\.menu-item:hover\s*\{\s*background:\s*var\(--panel-border-light\);\s*\}/,
+  /\.menu-item:hover\s*\{\s*background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\);\s*\}/,
   'creation menu item hover should use the theme-aware panel border light variable'
 );
 
@@ -175,7 +157,7 @@ assert.doesNotMatch(
 
 assert.match(
   indexSource,
-  /\.menu-separator-line\s*\{[\s\S]*?background:\s*var\(--colors-neutral-neutral-alpha-3\);[\s\S]*?\}/,
+  /\.menu-separator-line\s*\{[\s\S]*?background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\);[\s\S]*?\}/,
   'creation menu separator should use Colors/Neutral/Neutral Alpha/3'
 );
 
@@ -235,7 +217,7 @@ assert.doesNotMatch(
 
 assert.match(
   mainSource,
-  /function applyBoxSelectTheme\(\)[\s\S]*?--colors-neutral-neutral-alpha-12[\s\S]*?--colors-neutral-neutral-alpha-3/,
+  /function applyBoxSelectTheme\(\)[\s\S]*?--Colors-Neutral-Neutral-Alpha-12[\s\S]*?--Colors-Neutral-Neutral-Alpha-3/,
   'box selection rectangle should read theme-aware neutral alpha variables'
 );
 
@@ -270,11 +252,11 @@ assert.match(
 );
 
 for (const varName of [
-  '--text-main',
-  '--panel-solid',
-  '--background-canvas',
-  '--background-grid',
-  '--colors-neutral-neutral-alpha-4',
+  '--Text-Main',
+  '--Panel-solid',
+  '--Background-Canvas',
+  '--Background-Grid',
+  '--Colors-Neutral-Neutral-Alpha-4',
 ]) {
   assert.match(
     darkCss,
@@ -285,7 +267,7 @@ for (const varName of [
 
 assert.match(
   darkCss,
-  /--background-canvas:\s*#0F0F12;/,
+  /--Background-Canvas:\s*#0F0F12;/,
   'dark token CSS should resolve Theme aliases through the dark Color scheme'
 );
 

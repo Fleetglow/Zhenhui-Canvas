@@ -23,10 +23,11 @@ function readJSON(filePath) {
 function toCSSVarName(parts) {
   return '--' + parts
     .join('-')
-    .replace(/[/.*]/g, '')
+    .replace(/[/.]+/g, '-')
     .replace(/\s+/g, '-')
     .replace(/[^a-zA-Z0-9\-]/g, '')
-    .toLowerCase();
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
 }
 
 function normalizeFigmaPath(pathStr) {

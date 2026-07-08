@@ -27,14 +27,14 @@ assert.match(
 
 assert.match(
   mainSource,
-  /cssVar\('--background-grid',\s*'rgba\(0, 9, 50, 0\.1\)'\)/,
+  /cssVar\('--Background-Grid',\s*'rgba\(0, 9, 50, 0\.1\)'\)/,
   'canvas grid dots should read the Theme background-grid variable'
 );
 
 assert.match(
   drawGridSource,
   /g\.setFillStyle\(\{ color: grid\.color, alpha: grid\.alpha \}\)/,
-  'canvas grid dots should use the rgba alpha from --background-grid'
+  'canvas grid dots should use the rgba alpha from --Background-Grid'
 );
 
 assert.match(

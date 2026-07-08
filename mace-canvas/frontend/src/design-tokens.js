@@ -1,5 +1,5 @@
 // Auto-generated from Figma Tokens - DO NOT EDIT MANUALLY
-// Generated: 2026-07-07T06:28:46.662Z
+// Generated: 2026-07-08T01:22:27.450Z
 
 export const tokens = {
   Custom: {

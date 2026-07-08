@@ -76,22 +76,22 @@ function themeInlineSvg(svgText, tone = 'neutral') {
 
 function readThemeColors() {
   return {
-    textMain:       colorToken(cssVar('--text-main', 'rgba(0, 5, 9, 0.8901960849761963)')),
-    textSecond:     colorToken(cssVar('--text-second', 'rgba(0, 7, 20, 0.6235294342041016)')),
-    textDisable:    colorToken(cssVar('--text-disable', 'rgba(0, 8, 48, 0.27450981736183167)')),
-    panelSolid:     colorToken(cssVar('--panel-solid', '#FFFFFF')),
-    neutral1:       colorToken(cssVar('--colors-neutral-neutral-1', '#FCFCFD')),
-    neutral12:      colorToken(cssVar('--colors-neutral-neutral-12', '#1C2024')),
-    neutralAlpha3:  colorToken(cssVar('--colors-neutral-neutral-alpha-3', 'rgba(0, 0, 51, 0.05882352963089943)')),
-    neutralAlpha4:  colorToken(cssVar('--colors-neutral-neutral-alpha-4', 'rgba(0, 0, 45, 0.09019608050584793)')),
-    neutralAlpha10: colorToken(cssVar('--colors-neutral-neutral-alpha-10', 'rgba(0, 7, 27, 0.49803921580314636)')),
-    neutralAlpha12: colorToken(cssVar('--colors-neutral-neutral-alpha-12', 'rgba(0, 5, 9, 0.8901960849761963)')),
-    radius8:        numberToken(cssVar('--radius-8', '8')),
-    radius12:       numberToken(cssVar('--radius-12', '12')),
-    space4:         numberToken(cssVar('--spacing-4', '4')),
-    space8:         numberToken(cssVar('--spacing-8', '8')),
-    space12:        numberToken(cssVar('--spacing-12', '12')),
-    space16:        numberToken(cssVar('--spacing-16', '16')),
+    textMain:       colorToken(cssVar('--Text-Main', 'rgba(0, 5, 9, 0.8901960849761963)')),
+    textSecond:     colorToken(cssVar('--Text-Second', 'rgba(0, 7, 20, 0.6235294342041016)')),
+    textDisable:    colorToken(cssVar('--Text-Disable', 'rgba(0, 8, 48, 0.27450981736183167)')),
+    panelSolid:     colorToken(cssVar('--Panel-solid', '#FFFFFF')),
+    neutral1:       colorToken(cssVar('--Colors-Neutral-Neutral-1', '#FCFCFD')),
+    neutral12:      colorToken(cssVar('--Colors-Neutral-Neutral-12', '#1C2024')),
+    neutralAlpha3:  colorToken(cssVar('--Colors-Neutral-Neutral-Alpha-3', 'rgba(0, 0, 51, 0.05882352963089943)')),
+    neutralAlpha4:  colorToken(cssVar('--Colors-Neutral-Neutral-Alpha-4', 'rgba(0, 0, 45, 0.09019608050584793)')),
+    neutralAlpha10: colorToken(cssVar('--Colors-Neutral-Neutral-Alpha-10', 'rgba(0, 7, 27, 0.49803921580314636)')),
+    neutralAlpha12: colorToken(cssVar('--Colors-Neutral-Neutral-Alpha-12', 'rgba(0, 5, 9, 0.8901960849761963)')),
+    radius8:        numberToken(cssVar('--Radius-8', '8')),
+    radius12:       numberToken(cssVar('--Radius-12', '12')),
+    space4:         numberToken(cssVar('--Spacing-4', '4')),
+    space8:         numberToken(cssVar('--Spacing-8', '8')),
+    space12:        numberToken(cssVar('--Spacing-12', '12')),
+    space16:        numberToken(cssVar('--Spacing-16', '16')),
   };
 }
 

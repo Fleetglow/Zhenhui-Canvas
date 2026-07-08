@@ -61,8 +61,8 @@ function parseCssPaint(value, fallbackColor = 0x000000, fallbackAlpha = 1) {
 }
 
 function readCanvasColors() {
-  const background = parseCssPaint(cssVar('--canvas-bg', '#F3F5F8'), 0xF3F5F8);
-  const grid = parseCssPaint(cssVar('--background-grid', 'rgba(0, 9, 50, 0.1)'), 0x000932, 0.1);
+  const background = parseCssPaint(cssVar('--Background-Canvas', '#F3F5F8'), 0xF3F5F8);
+  const grid = parseCssPaint(cssVar('--Background-Grid', 'rgba(0, 9, 50, 0.1)'), 0x000932, 0.1);
   return {
     background,
     grid,
@@ -71,8 +71,8 @@ function readCanvasColors() {
 
 function applyBoxSelectTheme() {
   if (!state.boxSelectEl) return;
-  state.boxSelectEl.style.border = `1px solid ${cssVar('--colors-neutral-neutral-alpha-12', 'rgba(0, 5, 9, 0.8901960849761963)')}`;
-  state.boxSelectEl.style.background = cssVar('--colors-neutral-neutral-alpha-3', 'rgba(0, 0, 51, 0.05882352963089943)');
+  state.boxSelectEl.style.border = `1px solid ${cssVar('--Colors-Neutral-Neutral-Alpha-12', 'rgba(0, 5, 9, 0.8901960849761963)')}`;
+  state.boxSelectEl.style.background = cssVar('--Colors-Neutral-Neutral-Alpha-3', 'rgba(0, 0, 51, 0.05882352963089943)');
 }
 
 function applyStoredTheme() {
@@ -217,7 +217,7 @@ function applyThemeToCanvas() {
     state.app.renderer.background.color = colors.background.color;
   }
   if (state.app?.canvas) {
-    state.app.canvas.style.backgroundColor = cssVar('--canvas-bg', '#F3F5F8');
+    state.app.canvas.style.backgroundColor = cssVar('--Background-Canvas', '#F3F5F8');
   }
   drawGrid();
   scheduleMinimapRender();

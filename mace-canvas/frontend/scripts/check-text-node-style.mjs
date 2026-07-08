@@ -27,19 +27,19 @@ assert.match(
 
 assert.match(
   source,
-  /textMain:\s*colorToken\(cssVar\('--text-main'[\s\S]*?textSecond:\s*colorToken\(cssVar\('--text-second'[\s\S]*?textDisable:\s*colorToken\(cssVar\('--text-disable'[\s\S]*?panelSolid:\s*colorToken\(cssVar\('--panel-solid'/,
+  /textMain:\s*colorToken\(cssVar\('--Text-Main'[\s\S]*?textSecond:\s*colorToken\(cssVar\('--Text-Second'[\s\S]*?textDisable:\s*colorToken\(cssVar\('--Text-Disable'[\s\S]*?panelSolid:\s*colorToken\(cssVar\('--Panel-solid'/,
   'text node should read semantic Theme CSS variables for text and panel colors'
 );
 
 assert.match(
   source,
-  /neutral1:\s*colorToken\(cssVar\('--colors-neutral-neutral-1'[\s\S]*?neutral12:\s*colorToken\(cssVar\('--colors-neutral-neutral-12'[\s\S]*?neutralAlpha4:\s*colorToken\(cssVar\('--colors-neutral-neutral-alpha-4'[\s\S]*?neutralAlpha10:\s*colorToken\(cssVar\('--colors-neutral-neutral-alpha-10'/,
+  /neutral1:\s*colorToken\(cssVar\('--Colors-Neutral-Neutral-1'[\s\S]*?neutral12:\s*colorToken\(cssVar\('--Colors-Neutral-Neutral-12'[\s\S]*?neutralAlpha4:\s*colorToken\(cssVar\('--Colors-Neutral-Neutral-Alpha-4'[\s\S]*?neutralAlpha10:\s*colorToken\(cssVar\('--Colors-Neutral-Neutral-Alpha-10'/,
   'text node should read Theme Neutral CSS variables instead of static token values'
 );
 
 assert.match(
   source,
-  /radius12:\s*numberToken\(cssVar\('--radius-12'[\s\S]*?space4:\s*numberToken\(cssVar\('--spacing-4'[\s\S]*?space8:\s*numberToken\(cssVar\('--spacing-8'[\s\S]*?space12:\s*numberToken\(cssVar\('--spacing-12'[\s\S]*?space16:\s*numberToken\(cssVar\('--spacing-16'/,
+  /radius12:\s*numberToken\(cssVar\('--Radius-12'[\s\S]*?space4:\s*numberToken\(cssVar\('--Spacing-4'[\s\S]*?space8:\s*numberToken\(cssVar\('--Spacing-8'[\s\S]*?space12:\s*numberToken\(cssVar\('--Spacing-12'[\s\S]*?space16:\s*numberToken\(cssVar\('--Spacing-16'/,
   'text node should read Theme Radius and Spacing CSS variables'
 );
 
@@ -95,27 +95,27 @@ assert.match(
 
 assertCssRule('.canvas-node-label', /left:\s*-1px;/, 'text node label should sit 1px left like Figma');
 assertCssRule('.canvas-node-label', /top:\s*-21px;/, 'text node label should sit 21px above the card like Figma');
-assertCssRule('.canvas-node-label', /gap:\s*calc\(var\(--spacing-4\) \* 1px\);/, 'text node label should use the Figma spacing token');
-assertCssRule('.canvas-node-label', /font-size:\s*calc\(var\(--typography-font-size-12\) \* 1px\);/, 'text node label should use the Figma 12px font token');
-assertCssRule('.canvas-node-label', /line-height:\s*calc\(var\(--typography-line-height-16\) \* 1px\);/, 'text node label should use the Figma 16px line-height token');
+assertCssRule('.canvas-node-label', /gap:\s*calc\(var\(--Spacing-4\) \* 1px\);/, 'text node label should use the Figma spacing token');
+assertCssRule('.canvas-node-label', /font-size:\s*calc\(var\(--Typography-Font-size-12\) \* 1px\);/, 'text node label should use the Figma 12px font token');
+assertCssRule('.canvas-node-label', /line-height:\s*calc\(var\(--Typography-Line-height-16\) \* 1px\);/, 'text node label should use the Figma 16px line-height token');
 
 assertCssRule('.canvas-node-label-icon', /width:\s*14px;/, 'text node label icon should be 14px wide like Figma');
 assertCssRule('.canvas-node-label-icon', /height:\s*14px;/, 'text node label icon should be 14px high like Figma');
 
 assertCssRule('.canvas-node-card', /display:\s*flex;/, 'text node card should use the Figma flex card structure');
 assertCssRule('.canvas-node-card', /flex-direction:\s*column;/, 'text node card should stack the body and toolbar vertically');
-assertCssRule('.canvas-node-card', /border-radius:\s*var\(--radius-12\);/, 'text node card should use the Figma 12px radius token');
-assertCssRule('.canvas-node-card', /border:\s*1px solid var\(--colors-neutral-neutral-alpha-4\);/, 'text node card should use the Figma default border token');
+assertCssRule('.canvas-node-card', /border-radius:\s*var\(--Radius-12\);/, 'text node card should use the Figma 12px radius token');
+assertCssRule('.canvas-node-card', /border:\s*1px solid var\(--Colors-Neutral-Neutral-Alpha-4\);/, 'text node card should use the Figma default border token');
 
 assert.match(
   indexSource,
-  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?border-color:\s*var\(--colors-neutral-neutral-alpha-10\);/,
+  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?border-color:\s*var\(--Colors-Neutral-Neutral-Alpha-10\);/,
   'text node hover border should use Colors/Neutral/Neutral Alpha/10'
 );
 
 assert.match(
   indexSource,
-  /\.canvas-node\.selected \.canvas-node-card\s*\{[\s\S]*?border:\s*2px solid var\(--colors-neutral-neutral-alpha-10\);/,
+  /\.canvas-node\.selected \.canvas-node-card\s*\{[\s\S]*?border:\s*2px solid var\(--Colors-Neutral-Neutral-Alpha-10\);/,
   'text node selected border should use a 2px Colors/Neutral/Neutral Alpha/10 stroke'
 );
 
@@ -123,29 +123,29 @@ assertCssRule('.canvas-text-node-content', /display:\s*flex;/, 'text node conten
 assertCssRule('.canvas-text-node-content', /flex-direction:\s*column;/, 'text node content should stack placeholder and toolbar vertically');
 assertCssRule('.canvas-text-node-content', /padding:\s*0;/, 'text node content should let the body and toolbar own their Figma padding separately');
 
-assertCssRule('.canvas-text-placeholder', /padding:\s*calc\(var\(--spacing-16\) \* 1px\);/, 'text node placeholder should use the Figma 16px body padding');
-assertCssRule('.canvas-text-placeholder', /font-size:\s*calc\(var\(--typography-font-size-14\) \* 1px\);/, 'text node placeholder should use the Figma 14px font token');
-assertCssRule('.canvas-text-placeholder', /line-height:\s*calc\(var\(--typography-line-height-20\) \* 1px\);/, 'text node placeholder should use the Figma 20px line-height token');
+assertCssRule('.canvas-text-placeholder', /padding:\s*calc\(var\(--Spacing-16\) \* 1px\);/, 'text node placeholder should use the Figma 16px body padding');
+assertCssRule('.canvas-text-placeholder', /font-size:\s*calc\(var\(--Typography-Font-size-14\) \* 1px\);/, 'text node placeholder should use the Figma 14px font token');
+assertCssRule('.canvas-text-placeholder', /line-height:\s*calc\(var\(--Typography-Line-height-20\) \* 1px\);/, 'text node placeholder should use the Figma 20px line-height token');
 
-assertCssRule('.canvas-text-toolbar', /padding:\s*calc\(var\(--spacing-8\) \* 1px\) calc\(var\(--spacing-12\) \* 1px\);/, 'text node toolbar should use the Figma 12px horizontal and 8px vertical padding');
+assertCssRule('.canvas-text-toolbar', /padding:\s*calc\(var\(--Spacing-8\) \* 1px\) calc\(var\(--Spacing-12\) \* 1px\);/, 'text node toolbar should use the Figma 12px horizontal and 8px vertical padding');
 assertCssRule('.canvas-text-toolbar', /align-items:\s*flex-end;/, 'text node toolbar should align buttons to the bottom like Figma');
 assertCssRule('.canvas-text-toolbar', /justify-content:\s*space-between;/, 'text node toolbar should distribute actions like Figma');
 
 assertCssRule('.canvas-text-action', /height:\s*32px;/, 'text node template action should be 32px tall');
-assertCssRule('.canvas-text-action', /padding:\s*0 calc\(var\(--spacing-8\) \* 1px\);/, 'text node template action should use 8px horizontal padding');
-assertCssRule('.canvas-text-action', /border-radius:\s*var\(--radius-8\);/, 'text node template action should use the Figma 8px radius token');
-assertCssRule('.canvas-text-action', /font-size:\s*calc\(var\(--typography-font-size-13\) \* 1px\);/, 'text node template action should use the Figma 13px font token');
+assertCssRule('.canvas-text-action', /padding:\s*0 calc\(var\(--Spacing-8\) \* 1px\);/, 'text node template action should use 8px horizontal padding');
+assertCssRule('.canvas-text-action', /border-radius:\s*var\(--Radius-8\);/, 'text node template action should use the Figma 8px radius token');
+assertCssRule('.canvas-text-action', /font-size:\s*calc\(var\(--Typography-Font-size-13\) \* 1px\);/, 'text node template action should use the Figma 13px font token');
 assertCssRule('.canvas-text-action', /transition:\s*background 0\.15s;/, 'text node template action should animate only the hover background');
 
 assertCssRule('.canvas-icon-action', /width:\s*32px;/, 'text node icon actions should be 32px wide');
 assertCssRule('.canvas-icon-action', /height:\s*32px;/, 'text node icon actions should be 32px high');
-assertCssRule('.canvas-icon-action', /padding:\s*calc\(var\(--spacing-8\) \* 1px\);/, 'text node icon actions should center 16px inline SVGs with 8px padding');
-assertCssRule('.canvas-icon-action', /border-radius:\s*var\(--radius-8\);/, 'text node icon actions should use the Figma 8px radius token');
+assertCssRule('.canvas-icon-action', /padding:\s*calc\(var\(--Spacing-8\) \* 1px\);/, 'text node icon actions should center 16px inline SVGs with 8px padding');
+assertCssRule('.canvas-icon-action', /border-radius:\s*var\(--Radius-8\);/, 'text node icon actions should use the Figma 8px radius token');
 assertCssRule('.canvas-icon-action', /transition:\s*background 0\.15s;/, 'text node icon actions should animate only the hover background');
 
 assert.match(
   indexSource,
-  /\.canvas-text-action:hover,\s*\.canvas-icon-action:hover\s*\{[\s\S]*?background:\s*var\(--panel-border-light\);[\s\S]*?\}/,
+  /\.canvas-text-action:hover,\s*\.canvas-icon-action:hover\s*\{[\s\S]*?background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\);[\s\S]*?\}/,
   'text node toolbar buttons should show a background-only hover state using Theme variables'
 );
 
@@ -163,13 +163,13 @@ assert.match(
 
 assert.match(
   source,
-  /neutralAlpha4:\s*colorToken\(cssVar\('--colors-neutral-neutral-alpha-4'/,
+  /neutralAlpha4:\s*colorToken\(cssVar\('--Colors-Neutral-Neutral-Alpha-4'/,
   'node background should use the Theme default border token matching the Figma text node'
 );
 
 assert.match(
   source,
-  /neutralAlpha10:\s*colorToken\(cssVar\('--colors-neutral-neutral-alpha-10'/,
+  /neutralAlpha10:\s*colorToken\(cssVar\('--Colors-Neutral-Neutral-Alpha-10'/,
   'node background should use the Theme hover and selected border token matching the Figma text node'
 );
 
