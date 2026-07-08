@@ -29,6 +29,11 @@ const state = {
   boxSelectEl: null,
   selectedNodeId: null,
   selectedNodeIds: new Set(),
+  // 地图控件状态
+  showMinimap: true,
+  showGrid: true,
+  snapEnabled: false,
+  gridSize: 12,
   // 小地图变换缓存（由 updateMinimap 实时更新）
   _mm: null,
 };
@@ -195,6 +200,7 @@ async function init() {
 function drawGrid() {
   const g = state.grid;
   g.clear();
+  if (!state.showGrid) return;
   const { grid } = readCanvasColors();
 
   const width = state.app.screen.width;
@@ -243,6 +249,140 @@ function toggleTheme() {
   updateThemeButton();
   state.nodeManager?.refreshTheme();
   applyThemeToCanvas();
+}
+
+// ===== 地图控件按钮 =====
+function updateMapButtons() {
+  const setBtn = (action, on) => {
+    const btn = document.querySelector(`[data-action="${action}"]`);
+    if (!btn) return;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  };
+  setBtn('toggle-map', state.showMinimap);
+  setBtn('toggle-grid', state.showGrid);
+  setBtn('toggle-snap', state.snapEnabled);
+}
+
+function toggleMinimap() {
+  state.showMinimap = !state.showMinimap;
+  const minimap = document.getElementById('minimap');
+  if (minimap) minimap.style.display = state.showMinimap ? '' : 'none';
+  if (state.showMinimap) scheduleMinimapRender();
+  updateMapButtons();
+}
+
+function toggleGrid() {
+  state.showGrid = !state.showGrid;
+  drawGrid();
+  updateMapButtons();
+}
+
+function toggleSnap() {
+  state.snapEnabled = !state.snapEnabled;
+  updateMapButtons();
+}
+
+function openShortcuts() {
+  const modal = document.getElementById('shortcuts-modal');
+  if (modal) modal.classList.add('open');
+}
+
+function closeShortcuts() {
+  const modal = document.getElementById('shortcuts-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function resetViewTo100() {
+  state.scale = 1;
+
+  const nodeMap = state.nodeManager?.nodes;
+  const nm = state.nodeManager;
+  const selectedId = state.selectedNodeId
+    || (state.selectedNodeIds?.size ? Array.from(state.selectedNodeIds).at(-1) : null);
+
+  // 优先：当前选中节点；其次：上一次选中过的节点
+  let targetId = null;
+  if (selectedId && nodeMap?.has?.(selectedId)) {
+    targetId = selectedId;
+  } else if (nm?.lastSelectedId && nodeMap?.has?.(nm.lastSelectedId)) {
+    targetId = nm.lastSelectedId;
+  }
+
+  let targetX, targetY;
+  if (targetId) {
+    const n = nodeMap.get(targetId);
+    targetX = n.x + n.w / 2;
+    targetY = n.y + n.h / 2;
+  } else {
+    // 无可用节点：原点居中
+    targetX = 0;
+    targetY = 0;
+  }
+
+  const rect = state.app.canvas.getBoundingClientRect();
+  state.position.x = rect.width / 2 - targetX;
+  state.position.y = rect.height / 2 - targetY;
+
+  updateTransform();
+}
+
+// 聚焦到选中节点（100% 缩放）；无选中则适配所有节点
+function focusSelection() {
+  const nodeMap = state.nodeManager?.nodes;
+  const rect = state.app.canvas.getBoundingClientRect();
+
+  // 收集要聚焦的节点
+  let focusNodes = [];
+  if (state.selectedNodeIds?.size > 0) {
+    for (const id of state.selectedNodeIds) {
+      const n = nodeMap?.get(id);
+      if (n) focusNodes.push(n);
+    }
+  } else if (state.selectedNodeId && nodeMap?.has?.(state.selectedNodeId)) {
+    focusNodes.push(nodeMap.get(state.selectedNodeId));
+  }
+
+  // 没选中节点但有节点：聚焦所有节点
+  if (focusNodes.length === 0 && nodeMap && nodeMap.size > 0) {
+    focusNodes = Array.from(nodeMap.values());
+  }
+
+  // 无任何节点：原点居中，100% 缩放
+  if (focusNodes.length === 0) {
+    state.scale = 1;
+    state.position = { x: rect.width / 2, y: rect.height / 2 };
+    updateTransform();
+    return;
+  }
+
+  // 计算包围盒
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const n of focusNodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + n.w);
+    maxY = Math.max(maxY, n.y + n.h);
+  }
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+
+  if (focusNodes.length === 1) {
+    // 单个节点：固定 100% 缩放
+    state.scale = 1;
+  } else {
+    // 多个节点：自适应缩放（带 padding），上限 200%，下限 10%
+    const padding = 100;
+    const w = Math.max(1, maxX - minX);
+    const h = Math.max(1, maxY - minY);
+    const scaleX = (rect.width - padding * 2) / w;
+    const scaleY = (rect.height - padding * 2) / h;
+    state.scale = Math.max(0.1, Math.min(scaleX, scaleY, 2));
+  }
+
+  state.position.x = rect.width / 2 - cx * state.scale;
+  state.position.y = rect.height / 2 - cy * state.scale;
+  updateTransform();
 }
 
 // ===== 小地图渲染 & 交互 =====
@@ -718,6 +858,30 @@ function bindEvents() {
 
   document.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', toggleTheme);
   updateThemeButton();
+
+  // ===== 地图控件按钮 =====
+  document.querySelector('[data-action="toggle-map"]')?.addEventListener('click', toggleMinimap);
+  document.querySelector('[data-action="toggle-grid"]')?.addEventListener('click', toggleGrid);
+  document.querySelector('[data-action="toggle-snap"]')?.addEventListener('click', toggleSnap);
+  document.querySelector('[data-action="shortcuts"]')?.addEventListener('click', openShortcuts);
+  document.getElementById('zoom-display')?.addEventListener('click', resetViewTo100);
+  updateMapButtons();
+
+  // 快捷键弹窗关闭
+  document.querySelector('#shortcuts-modal .shortcuts-close')?.addEventListener('click', closeShortcuts);
+  document.querySelector('#shortcuts-modal .shortcuts-overlay')?.addEventListener('click', closeShortcuts);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeShortcuts();
+      return;
+    }
+    if (isTextEditingTarget(e.target)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault();
+      focusSelection();
+    }
+  });
 
   // 窗口 resize
   window.addEventListener('resize', () => {

@@ -131,6 +131,7 @@ export class NodeManager {
     this.nextId = 1;
     this.selectedId = null;
     this.selectedIds = new Set();
+    this.lastSelectedId = null;
     this.dragging = null;
     this.updateTransform();
   }
@@ -333,6 +334,7 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!node?.container) return;
     node.container.classList.toggle('selected', on);
+    if (on) this.lastSelectedId = id;
   }
 
   deselectAll(refresh = true) {
@@ -366,6 +368,7 @@ export class NodeManager {
 
     this.state.connectionManager?.removeConnectionsForNode(id);
     if (this.dragging?.id === id) this.dragging = null;
+    if (this.lastSelectedId === id) this.lastSelectedId = null;
     node.container?.remove();
     this.nodes.delete(id);
 
@@ -389,8 +392,13 @@ export class NodeManager {
     const { id, nodeX, nodeY, pointerX: px, pointerY: py } = this.dragging;
     const node = this.nodes.get(id);
     if (!node) return;
-    const newX = nodeX + (pointerX - px);
-    const newY = nodeY + (pointerY - py);
+    let newX = nodeX + (pointerX - px);
+    let newY = nodeY + (pointerY - py);
+    if (this.state.snapEnabled) {
+      const grid = this.state.gridSize || 24;
+      newX = Math.round(newX / grid) * grid;
+      newY = Math.round(newY / grid) * grid;
+    }
     node.x = newX;
     node.y = newY;
     node.container.style.left = `${newX}px`;
