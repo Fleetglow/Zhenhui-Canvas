@@ -628,7 +628,7 @@ let minimapRenderQueued = false;
 function getNodeRect(node) {
   const x = node.x;
   const y = node.y;
-  return { x, y, w: 300, h: 200 };
+  return { x, y, w: node.w || 300, h: node.h || 200 };
 }
 
 // 获取当前视口在画布坐标系中的包围盒
@@ -796,6 +796,7 @@ function finishPan(e) {
     state.app.canvas.releasePointerCapture(e.pointerId);
   }
   if (wasPanning && clearSelectionOnClick && !didPan) {
+    state.nodeManager?.finishTextEditing();
     state.nodeManager?.deselectAll();
   }
   return { wasPanning, didPan };
