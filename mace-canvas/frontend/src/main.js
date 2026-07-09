@@ -526,35 +526,18 @@ function closeShortcuts() {
 }
 
 function resetViewTo100() {
-  state.scale = 1;
-
-  const nodeMap = state.nodeManager?.nodes;
-  const nm = state.nodeManager;
-  const selectedId = state.selectedNodeId
-    || (state.selectedNodeIds?.size ? Array.from(state.selectedNodeIds).at(-1) : null);
-
-  // 优先：当前选中节点；其次：上一次选中过的节点
-  let targetId = null;
-  if (selectedId && nodeMap?.has?.(selectedId)) {
-    targetId = selectedId;
-  } else if (nm?.lastSelectedId && nodeMap?.has?.(nm.lastSelectedId)) {
-    targetId = nm.lastSelectedId;
-  }
-
-  let targetX, targetY;
-  if (targetId) {
-    const n = nodeMap.get(targetId);
-    targetX = n.x + n.w / 2;
-    targetY = n.y + n.h / 2;
-  } else {
-    // 无可用节点：原点居中
-    targetX = 0;
-    targetY = 0;
-  }
-
   const rect = state.app.canvas.getBoundingClientRect();
-  state.position.x = rect.width / 2 - targetX;
-  state.position.y = rect.height / 2 - targetY;
+  const cx = rect.width / 2;
+  const cy = rect.height / 2;
+
+  // 记录屏幕中心当前对应的世界坐标
+  const worldX = (cx - state.position.x) / state.scale;
+  const worldY = (cy - state.position.y) / state.scale;
+
+  // 缩放归 100%，反算平移使屏幕中心仍对准同一世界坐标
+  state.scale = 1;
+  state.position.x = cx - worldX;
+  state.position.y = cy - worldY;
 
   updateTransform();
 }
