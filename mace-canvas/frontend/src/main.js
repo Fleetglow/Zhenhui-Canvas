@@ -1305,6 +1305,43 @@ function createNodeAt(type, canvasX, canvasY) {
   scheduleMinimapRender();
 }
 
+// ===== 鼠标追踪光晕效果 =====
+// 监听整个文档以覆盖节点和浮层
+document.addEventListener('mousemove', (e) => {
+  // 检查是否在参数浮层上
+  const paramsPanel = e.target.closest('.text-node-params-panel');
+  if (paramsPanel) {
+    const panelRect = paramsPanel.getBoundingClientRect();
+    const panelX = ((e.clientX - panelRect.left) / panelRect.width) * 100;
+    const panelY = ((e.clientY - panelRect.top) / panelRect.height) * 100;
+    paramsPanel.style.setProperty('--glow-x', `${panelX}%`);
+    paramsPanel.style.setProperty('--glow-y', `${panelY}%`);
+    paramsPanel.style.setProperty('--glow-opacity', '1');
+    
+    // 隐藏对应节点的光晕
+    paramsPanel.closest('.canvas-node')?.querySelector('.canvas-node-card')?.style.setProperty('--glow-opacity', '0');
+    return;
+  }
+  
+  // 检查是否在节点上
+  const targetNode = e.target.closest('.canvas-node.hover, .canvas-node.selected');
+  if (!targetNode) return;
+  
+  const card = targetNode.querySelector('.canvas-node-card');
+  if (!card) return;
+  
+  const rect = card.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / rect.width) * 100;
+  const y = ((e.clientY - rect.top) / rect.height) * 100;
+  card.style.setProperty('--glow-x', `${x}%`);
+  card.style.setProperty('--glow-y', `${y}%`);
+  card.style.setProperty('--glow-opacity', '1');
+  
+  // 隐藏浮层光晕
+  const panel = targetNode.querySelector('.text-node-params-panel');
+  if (panel) panel.style.setProperty('--glow-opacity', '0');
+});
+
 // ===== 启动 =====
 init().then(() => {
   // 初始化小地图

@@ -481,12 +481,44 @@
       border-radius: var(--Radius-12);
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
       background: var(--Panel-solid);
-      transition: box-shadow 0.18s ease, transform 0.18s ease;
+      transition: box-shadow 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
+      isolation: isolate;
     }
+    
+    /* 鼠标追踪光晕效果 */
+    .canvas-node-card::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: var(--Radius-12);
+      background: radial-gradient(
+        400px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+        var(--Colors-Neutral-Neutral-Alpha-3) 0%,
+        transparent 40%
+      );
+      opacity: var(--glow-opacity, 0);
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .canvas-node-card > * {
+      position: relative;
+      z-index: 1;
+    }
+    
     .canvas-node.hover:not(.selected) .canvas-node-card {
       border-color: var(--Colors-Neutral-Neutral-Alpha-7);
       box-shadow: var(--panel-shadow);
-      transform: translateY(-2px);
+      transform: translateY(-2px) scale(1.02);
+    }
+    
+    .canvas-node.hover:not(.selected):not(.params-open) .canvas-node-card::before {
+      opacity: var(--glow-opacity, 1);
+    }
+    
+    .canvas-node.selected:not(.params-open) .canvas-node-card::before {
+      opacity: var(--glow-opacity, 1);
     }
     .canvas-node.selected .canvas-node-card {
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-10);
@@ -596,7 +628,35 @@
       z-index: 20;
       cursor: default;
       transform: translateX(-50%);
+      isolation: isolate;
     }
+    
+    /* 参数浮层光晕效果 */
+    .text-node-params-panel::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 12px;
+      background: radial-gradient(
+        400px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+        var(--Colors-Neutral-Neutral-Alpha-3) 0%,
+        transparent 40%
+      );
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .text-node-params-panel:hover::before {
+      opacity: var(--glow-opacity, 1);
+    }
+
+    .text-node-params-panel > * {
+      position: relative;
+      z-index: 1;
+    }
+    
     .canvas-node.params-open .text-node-params-panel {
       display: flex;
     }
