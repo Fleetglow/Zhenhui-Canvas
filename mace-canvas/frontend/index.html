@@ -95,7 +95,7 @@
     /* ========== 地图控件 (Figma #184:22, 与右侧工具条右对齐) ========== */
     #map-controls {
       position: absolute; right: 16px; bottom: 16px;
-      display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
     }
     /* Map 框 (Figma #181:21, w=172, borderRadius=12px) */
     #minimap {
@@ -125,12 +125,10 @@
       border-radius: 4px;
       pointer-events: none;
     }
-    /* 地图按钮栏 (Figma #172:177, h=40, borderRadius=12px, alignSelf=stretch → 与 Map 等宽) */
+    /* 地图按钮栏 (Figma #172:177, h=40, borderRadius=12px) */
     #map-buttons {
       display: flex; align-items: center; justify-content: center; gap: 4px;
       padding: 0 8px; height: 40px;
-      width: 172px;              /* 与 #minimap 等宽 */
-      box-sizing: border-box;
     }
     /* 图标按钮 (Figma EL-1e284350: 28x28, borderRadius=9999px 圆形) */
     .icon-btn {
@@ -874,6 +872,9 @@
       </div>
       <!-- 地图按钮栏 Figma #172:177, h=40, borderRadius=12px -->
       <div id="map-buttons" class="panel">
+      <button class="icon-btn" title="切换为选择模式" data-action="toggle-mode">
+        <span class="ui-icon" data-icon="grab" data-icon-tone="neutral" aria-hidden="true"></span>
+      </button>
       <button class="icon-btn" title="地图" data-action="toggle-map">
         <span class="ui-icon" data-icon="map" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
@@ -885,7 +886,7 @@
       </button>
       <button class="icon-btn" title="快捷键" data-action="shortcuts">
         <span class="ui-icon" data-icon="keyboard" data-icon-tone="neutral" aria-hidden="true"></span>
-        </button>
+      </button>
         <span id="zoom-display">100%</span>
       </div>
     </div>
@@ -899,6 +900,14 @@
           <button class="shortcuts-close" type="button" aria-label="关闭">×</button>
         </div>
         <div class="shortcuts-list">
+          <div class="shortcut-row">
+            <span class="shortcut-name">抓手模式</span>
+            <span class="shortcut-keys"><kbd>H</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span class="shortcut-name">选择模式</span>
+            <span class="shortcut-keys"><kbd>V</kbd></span>
+          </div>
           <div class="shortcut-row">
             <span class="shortcut-name">平移画布</span>
             <span class="shortcut-keys"><kbd>空格</kbd><kbd>拖动</kbd></span>

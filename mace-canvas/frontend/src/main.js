@@ -34,6 +34,8 @@ const state = {
   showGrid: true,
   snapEnabled: false,
   gridSize: 12,
+  // 交互模式：'pan'（默认，空白处拖动=平移）| 'select'（空白处拖动=框选）
+  interactionMode: 'pan',
   // 画布背景色自定义（亮/暗模式独立）
   canvasBgLight: null,
   canvasBgDark: null,
@@ -496,6 +498,30 @@ function updateMapButtons() {
   setBtn('toggle-snap', state.snapEnabled);
 }
 
+function toggleInteractionMode() {
+  state.interactionMode = state.interactionMode === 'pan' ? 'select' : 'pan';
+  const isPan = state.interactionMode === 'pan';
+
+  // 更新按钮图标和状态
+  const btn = document.querySelector('[data-action="toggle-mode"]');
+  if (btn) {
+    const iconSpan = btn.querySelector('.ui-icon');
+    if (iconSpan) {
+      const iconName = isPan ? 'grab' : 'select';
+      iconSpan.dataset.icon = iconName;
+      const svg = svgIcons[iconName];
+      iconSpan.innerHTML = svg ? themeInlineSvg(svg, 'neutral') : '';
+    }
+    btn.classList.toggle('active', !isPan);
+    btn.title = isPan ? '切换为选择模式' : '切换为抓手模式';
+  }
+
+  // 更新鼠标样式
+  if (state.app?.canvas && !state.isSpacePanning) {
+    state.app.canvas.style.cursor = isPan ? 'grab' : 'default';
+  }
+}
+
 function toggleMinimap() {
   state.showMinimap = !state.showMinimap;
   const minimap = document.getElementById('minimap');
@@ -774,7 +800,7 @@ function finishPan(e) {
   state.clearSelectionOnClick = false;
   state.dragStartPos = null;
   state.dragStartCanvasPos = null;
-  if (!state.isSpacePanning) state.app.canvas.style.cursor = 'grab';
+  if (!state.isSpacePanning) state.app.canvas.style.cursor = state.interactionMode === 'pan' ? 'grab' : 'default';
   if (e?.pointerId != null && state.app.canvas.hasPointerCapture?.(e.pointerId)) {
     state.app.canvas.releasePointerCapture(e.pointerId);
   }
@@ -850,14 +876,21 @@ function finishBoxSelect(e) {
     state.app.canvas.releasePointerCapture(e.pointerId);
   }
 
-  if (!didSelectBox || !start || !end) return true;
+  if (!didSelectBox || !start || !end) {
+    // 选择模式下单击空白处 → 取消选中所有节点
+    if (state.interactionMode === 'select') {
+      state.nodeManager?.finishTextEditing();
+      state.nodeManager?.deselectAll();
+    }
+    return true;
+  }
   const rect = {
     x: Math.min(start.wx, end.wx),
     y: Math.min(start.wy, end.wy),
     w: Math.abs(end.wx - start.wx),
     h: Math.abs(end.wy - start.wy),
   };
-  state.nodeManager.selectNodesInRect(rect, true);
+  state.nodeManager.selectNodesInRect(rect, e?.shiftKey ?? false);
   return true;
 }
 
@@ -949,7 +982,7 @@ function bindEvents() {
     const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
     if (clickedNode) return;
 
-    if (e.shiftKey) {
+    if (e.shiftKey || state.interactionMode === 'select') {
       beginBoxSelect(e);
       return;
     }
@@ -1045,6 +1078,14 @@ function bindEvents() {
       e.preventDefault();
       state.isSpacePanning = true;
       canvas.style.cursor = 'grab';
+      return;
+    }
+    if (e.key === 'h' || e.key === 'H') {
+      if (state.interactionMode !== 'pan') toggleInteractionMode();
+      return;
+    }
+    if (e.key === 'v' || e.key === 'V') {
+      if (state.interactionMode !== 'select') toggleInteractionMode();
       return;
     }
     if (e.key !== 'Delete' && e.key !== 'Backspace') return;
@@ -1166,6 +1207,7 @@ function bindEvents() {
   document.querySelector('[data-action="toggle-grid"]')?.addEventListener('click', toggleGrid);
   document.querySelector('[data-action="toggle-snap"]')?.addEventListener('click', toggleSnap);
   document.querySelector('[data-action="shortcuts"]')?.addEventListener('click', openShortcuts);
+  document.querySelector('[data-action="toggle-mode"]')?.addEventListener('click', toggleInteractionMode);
   document.getElementById('zoom-display')?.addEventListener('click', resetViewTo100);
   updateMapButtons();
 
