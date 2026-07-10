@@ -27,7 +27,7 @@ assert.match(
 
 assert.match(
   source,
-  /textMain:\s*colorToken\(cssVar\('--Text-Main'[\s\S]*?textSecond:\s*colorToken\(cssVar\('--Text-Second'[\s\S]*?textDisable:\s*colorToken\(cssVar\('--Text-Disable'[\s\S]*?panelSolid:\s*colorToken\(cssVar\('--Panel-solid'/,
+  /textMain:\s*colorToken\(cssVar\('--Text-Main'[\s\S]*?textSecond:\s*colorToken\(cssVar\('--Text-Second'[\s\S]*?textDisable:\s*colorToken\(cssVar\('--Text-Disable'[\s\S]*?panelDefault:\s*colorToken\(cssVar\('--Panel-default'/,
   'text node should read semantic Theme CSS variables for text and panel colors'
 );
 
@@ -77,8 +77,14 @@ assert.match(
 
 assert.match(
   source,
-  /renderNodeBody\(node\)[\s\S]*?canvas-text-placeholder[\s\S]*?双击输入文本，单击使用LLM生成/,
+  /renderNodeBody\(node\)[\s\S]*?canvas-text-editor\$\{textEmptyClass\}[\s\S]*?data-placeholder="双击输入文本，单击使用LLM生成"/,
   'text node placeholder should be top-left aligned at 16px, not centered'
+);
+
+assert.match(
+  indexSource,
+  /\.canvas-text-editor\.is-empty::before[\s\S]*?content:\s*attr\(data-placeholder\)[\s\S]*?left:\s*calc\(var\(--Spacing-16\) \* 1px\)[\s\S]*?top:\s*calc\(var\(--Spacing-16\) \* 1px\)/,
+  'empty text editor should render its placeholder at the 16px top-left inset'
 );
 
 assert.match(
@@ -109,8 +115,8 @@ assertCssRule('.canvas-node-card', /border:\s*1px solid var\(--Colors-Neutral-Ne
 
 assert.match(
   indexSource,
-  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?box-shadow:\s*var\(--panel-shadow\);[\s\S]*?transform:\s*translateY\(-2px\);/,
-  'text node hover should keep default border and apply the project panel-shadow with 2px translate'
+  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?box-shadow:\s*var\(--panel-shadow\);[\s\S]*?transform:\s*translateY\(-2px\) scale\(1\.02\);/,
+  'text node hover should apply the project panel-shadow with lift and scale feedback'
 );
 
 assert.match(
@@ -123,16 +129,18 @@ assertCssRule('.canvas-text-node-content', /display:\s*flex;/, 'text node conten
 assertCssRule('.canvas-text-node-content', /flex-direction:\s*column;/, 'text node content should stack placeholder and toolbar vertically');
 assertCssRule('.canvas-text-node-content', /padding:\s*0;/, 'text node content should let the body and toolbar own their Figma padding separately');
 
-assertCssRule('.canvas-text-placeholder', /padding:\s*calc\(var\(--Spacing-16\) \* 1px\);/, 'text node placeholder should use the Figma 16px body padding');
-assertCssRule('.canvas-text-placeholder', /font-size:\s*calc\(var\(--Typography-Font-size-14\) \* 1px\);/, 'text node placeholder should use the Figma 14px font token');
-assertCssRule('.canvas-text-placeholder', /line-height:\s*calc\(var\(--Typography-Line-height-20\) \* 1px\);/, 'text node placeholder should use the Figma 20px line-height token');
+assertCssRule('.canvas-text-editor', /padding:\s*calc\(var\(--Spacing-16\) \* 1px\);/, 'text node editor should use the Figma 16px body padding');
+assertCssRule('.canvas-text-editor', /font-size:\s*calc\(var\(--Typography-Font-size-14\) \* 1px\);/, 'text node editor should use the Figma 14px font token');
+assertCssRule('.canvas-text-editor', /line-height:\s*calc\(var\(--Typography-Line-height-20\) \* 1px\);/, 'text node editor should use the Figma 20px line-height token');
 
 assertCssRule('.canvas-text-toolbar', /padding:\s*calc\(var\(--Spacing-8\) \* 1px\) calc\(var\(--Spacing-12\) \* 1px\);/, 'text node toolbar should use the Figma 12px horizontal and 8px vertical padding');
 assertCssRule('.canvas-text-toolbar', /align-items:\s*flex-end;/, 'text node toolbar should align buttons to the bottom like Figma');
-assertCssRule('.canvas-text-toolbar', /justify-content:\s*space-between;/, 'text node toolbar should distribute actions like Figma');
+assertCssRule('.canvas-text-toolbar', /justify-content:\s*flex-start;/, 'text node toolbar should keep actions grouped on the left');
+assertCssRule('.canvas-text-toolbar', /gap:\s*calc\(var\(--Spacing-8\) \* 1px\);/, 'text node toolbar should separate action groups with the Figma 8px spacing token');
 
+assertCssRule('.canvas-text-action', /width:\s*32px;/, 'text node template action should be 32px wide');
 assertCssRule('.canvas-text-action', /height:\s*32px;/, 'text node template action should be 32px tall');
-assertCssRule('.canvas-text-action', /padding:\s*0 calc\(var\(--Spacing-8\) \* 1px\);/, 'text node template action should use 8px horizontal padding');
+assertCssRule('.canvas-text-action', /padding:\s*calc\(var\(--Spacing-8\) \* 1px\);/, 'text node template action should center its 16px icon with 8px padding');
 assertCssRule('.canvas-text-action', /border-radius:\s*var\(--Radius-8\);/, 'text node template action should use the Figma 8px radius token');
 assertCssRule('.canvas-text-action', /font-size:\s*calc\(var\(--Typography-Font-size-13\) \* 1px\);/, 'text node template action should use the Figma 13px font token');
 assertCssRule('.canvas-text-action', /transition:\s*background 0\.15s;/, 'text node template action should animate only the hover background');

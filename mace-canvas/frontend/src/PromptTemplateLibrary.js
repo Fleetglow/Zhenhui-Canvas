@@ -1,0 +1,688 @@
+import {
+  DEFAULT_GROUP_ID,
+  MAX_GROUP_NAME_LENGTH,
+  MAX_TEMPLATE_NAME_LENGTH,
+  addGroup,
+  countTemplatesByGroup,
+  createPromptTemplateState,
+  deleteGroup,
+  deleteTemplate,
+  filterTemplates,
+  renameGroup,
+  reorderGroups,
+  resolveSelectedTemplateId,
+  saveTemplate,
+  validateTemplateInput,
+} from './promptTemplateState.js';
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export class PromptTemplateLibrary {
+  constructor({ icons, onApplyPrompt }) {
+    this.icons = icons;
+    this.onApplyPrompt = onApplyPrompt;
+    this.state = createPromptTemplateState();
+    this.ui = {
+      groupId: 'all',
+      query: '',
+      selectedTemplateId: null,
+      mode: 'detail',
+      editingTemplateId: null,
+      groupDialogOpen: false,
+      editingGroupId: null,
+      confirmation: null,
+      notice: '',
+      formErrors: {},
+      templateDraft: null,
+    };
+    this.target = null;
+    this.returnFocus = null;
+    this.draggedGroupId = null;
+    this.pendingCategoryId = null;
+    this.noticeTimer = null;
+    this.root = document.createElement('div');
+    this.root.className = 'prompt-template-modal-root';
+    document.body.appendChild(this.root);
+    this.root.addEventListener('click', (event) => this.handleClick(event));
+    this.root.addEventListener('input', (event) => this.handleInput(event));
+    this.root.addEventListener('change', (event) => this.handleChange(event));
+    this.root.addEventListener('submit', (event) => this.handleSubmit(event));
+    this.root.addEventListener('pointerover', (event) => this.handleTooltipEnter(event));
+    this.root.addEventListener('pointerout', (event) => this.handleTooltipLeave(event));
+    this.root.addEventListener('focusin', (event) => this.handleTooltipEnter(event));
+    this.root.addEventListener('focusout', (event) => this.handleTooltipLeave(event));
+    this.root.addEventListener('dragstart', (event) => this.handleDragStart(event));
+    this.root.addEventListener('dragover', (event) => event.preventDefault());
+    this.root.addEventListener('drop', (event) => this.handleDrop(event));
+    this.root.addEventListener('scroll', (event) => this.handleCategoryScroll(event), true);
+    this.root.addEventListener('wheel', (event) => this.handleCategoryWheel(event), { passive: false });
+    document.addEventListener('keydown', (event) => this.handleKeydown(event));
+    window.addEventListener('resize', () => this.updateCategoryScrollControls());
+  }
+
+  icon(name) {
+    const svg = this.icons[`template-${name}`];
+    const themedSvg = svg?.replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"');
+    return themedSvg ? `<span class="prompt-template-icon" aria-hidden="true">${themedSvg}</span>` : '';
+  }
+
+  open({ target, trigger }) {
+    this.target = target;
+    this.returnFocus = trigger;
+    this.ui.groupId = 'all';
+    this.ui.query = '';
+    this.ui.mode = 'detail';
+    this.ui.groupDialogOpen = false;
+    this.ui.confirmation = null;
+    this.ui.notice = '';
+    this.ui.templateDraft = null;
+    this.pendingCategoryId = 'all';
+    this.ui.selectedTemplateId = filterTemplates(this.state)[0]?.id || null;
+    this.render();
+    this.root.classList.add('is-open');
+    requestAnimationFrame(() => this.root.querySelector('[data-autofocus]')?.focus());
+  }
+
+  close() {
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = null;
+    this.root.classList.remove('is-open');
+    this.root.replaceChildren();
+    this.target = null;
+    this.returnFocus?.focus();
+    this.returnFocus = null;
+  }
+
+  showNotice(message) {
+    clearTimeout(this.noticeTimer);
+    this.ui.notice = message;
+    this.render();
+    this.noticeTimer = setTimeout(() => {
+      this.ui.notice = '';
+      this.noticeTimer = null;
+      this.render();
+    }, 2000);
+  }
+
+  async copyTemplateContent() {
+    const template = this.selectedTemplate();
+    if (!template) return;
+    try {
+      await navigator.clipboard.writeText(template.content);
+      this.showNotice('提示词已复制');
+    } catch {
+      this.showNotice('复制失败，请重试');
+    }
+  }
+
+  visibleTemplates() {
+    return filterTemplates(this.state, { groupId: this.ui.groupId, query: this.ui.query });
+  }
+
+  selectedTemplate() {
+    return this.state.templates.find((template) => template.id === this.ui.selectedTemplateId) || null;
+  }
+
+  createTemplateDraft(template = null) {
+    if (template) {
+      return {
+        name: template.name,
+        groupId: template.groupId,
+        content: template.content,
+      };
+    }
+    return {
+      name: '',
+      groupId: this.ui.groupId === 'all' ? DEFAULT_GROUP_ID : this.ui.groupId,
+      content: '',
+    };
+  }
+
+  updateTemplateDraftField(name, value) {
+    if (!this.ui.templateDraft || !['name', 'groupId', 'content'].includes(name)) return;
+    this.ui.templateDraft[name] = value;
+  }
+
+  syncSelection() {
+    this.ui.selectedTemplateId = resolveSelectedTemplateId(this.visibleTemplates(), this.ui.selectedTemplateId);
+  }
+
+  captureScrollPositions() {
+    return {
+      templateList: this.root.querySelector('.prompt-template-list')?.scrollTop ?? 0,
+      groupList: this.root.querySelector('.prompt-group-list')?.scrollTop ?? 0,
+      categoryScroll: this.root.querySelector('.prompt-template-categories')?.scrollLeft ?? 0,
+    };
+  }
+
+  restoreScrollPositions({ templateList, groupList, categoryScroll }) {
+    const templateListElement = this.root.querySelector('.prompt-template-list');
+    const groupListElement = this.root.querySelector('.prompt-group-list');
+    const categoryListElement = this.root.querySelector('.prompt-template-categories');
+    if (templateListElement) templateListElement.scrollTop = templateList;
+    if (groupListElement) groupListElement.scrollTop = groupList;
+    if (categoryListElement) categoryListElement.scrollLeft = categoryScroll;
+  }
+
+  render() {
+    if (!this.root.classList.contains('is-open') && !this.target) return;
+    const scrollPositions = this.captureScrollPositions();
+    this.syncSelection();
+    this.root.innerHTML = `
+      <div class="prompt-template-backdrop" data-action="close-library"></div>
+      ${this.renderMainDialog()}
+      ${this.ui.groupDialogOpen ? this.renderGroupDialog() : ''}
+      ${this.ui.confirmation ? this.renderDeleteConfirmation() : ''}
+      ${this.ui.notice ? `<div class="prompt-template-notice" role="status">${escapeHtml(this.ui.notice)}</div>` : ''}
+      <div class="prompt-template-tooltip-layer" role="tooltip"></div>
+    `;
+    this.restoreScrollPositions(scrollPositions);
+    requestAnimationFrame(() => {
+      if (this.pendingCategoryId) {
+        this.ensureCategoryVisible(this.pendingCategoryId);
+        this.pendingCategoryId = null;
+      }
+      this.updateCategoryScrollControls();
+    });
+  }
+
+  renderMainDialog() {
+    return `
+      <section class="prompt-template-dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-template-title">
+        <header class="prompt-template-header">
+          <h2 id="prompt-template-title">提示词模板库</h2>
+          <button class="prompt-icon-button" type="button" data-action="close-library" aria-label="关闭提示词模板库" title="关闭">${this.icon('close')}</button>
+        </header>
+        <div class="prompt-template-body">
+          <div class="prompt-template-category-row">
+            <div class="prompt-category-scroller">
+              <button class="prompt-category-scroll-button is-left" type="button" data-action="scroll-categories" data-direction="-1" aria-label="向左查看更多分组" disabled>${this.icon('chevron-down')}</button>
+              <div class="prompt-template-categories">${this.renderCategoryBar()}</div>
+              <button class="prompt-category-scroll-button is-right" type="button" data-action="scroll-categories" data-direction="1" aria-label="向右查看更多分组" disabled>${this.icon('chevron-down')}</button>
+            </div>
+            <button class="prompt-secondary-button prompt-manage-groups" type="button" data-action="open-groups">管理分组</button>
+          </div>
+          <label class="prompt-template-search">
+            ${this.icon('search')}
+            <input data-role="template-search" value="${escapeHtml(this.ui.query)}" placeholder="搜索内容" aria-label="搜索模板" data-autofocus />
+          </label>
+          <div class="prompt-template-workspace">
+            ${this.renderTemplateList()}
+            <main class="prompt-template-detail">${this.ui.mode === 'detail' ? this.renderDetailPane() : this.renderTemplateForm()}</main>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  renderCategoryBar() {
+    const counts = countTemplatesByGroup(this.state);
+    const all = `<button type="button" class="prompt-category${this.ui.groupId === 'all' ? ' is-active' : ''}" data-action="select-category" data-group-id="all"><span class="prompt-category-name">全部</span><span class="prompt-category-count">${this.state.templates.length}</span></button>`;
+    const groups = [...this.state.groups]
+      .sort((a, b) => a.order - b.order)
+      .map((group) => `<button type="button" class="prompt-category${this.ui.groupId === group.id ? ' is-active' : ''}" data-action="select-category" data-group-id="${group.id}"><span class="prompt-category-name">${escapeHtml(group.name)}</span><span class="prompt-category-count">${counts.get(group.id) || 0}</span></button>`)
+      .join('');
+    return all + groups;
+  }
+
+  updateCategoryScrollControls() {
+    const categories = this.root.querySelector('.prompt-template-categories');
+    const scroller = this.root.querySelector('.prompt-category-scroller');
+    if (!categories || !scroller) return;
+    const maxScroll = Math.max(0, categories.scrollWidth - categories.clientWidth);
+    const canScrollLeft = categories.scrollLeft > 1;
+    const canScrollRight = categories.scrollLeft < maxScroll - 1;
+    scroller.classList.toggle('can-scroll-left', canScrollLeft);
+    scroller.classList.toggle('can-scroll-right', canScrollRight);
+    const leftButton = scroller.querySelector('.prompt-category-scroll-button.is-left');
+    const rightButton = scroller.querySelector('.prompt-category-scroll-button.is-right');
+    if (leftButton) leftButton.disabled = !canScrollLeft;
+    if (rightButton) rightButton.disabled = !canScrollRight;
+  }
+
+  scrollCategories(direction) {
+    const categories = this.root.querySelector('.prompt-template-categories');
+    if (!categories) return;
+    categories.scrollBy({ left: direction * categories.clientWidth * 0.7, behavior: 'smooth' });
+  }
+
+  ensureCategoryVisible(groupId) {
+    const category = [...this.root.querySelectorAll('.prompt-category')]
+      .find((item) => item.dataset.groupId === groupId);
+    category?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }
+
+  handleCategoryScroll(event) {
+    if (event.target.matches?.('.prompt-template-categories')) this.updateCategoryScrollControls();
+  }
+
+  handleCategoryWheel(event) {
+    const categories = event.target.closest?.('.prompt-template-categories');
+    if (!categories || categories.scrollWidth <= categories.clientWidth) return;
+    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    if (!delta) return;
+    event.preventDefault();
+    categories.scrollLeft += delta;
+    this.updateCategoryScrollControls();
+  }
+
+  renderTemplateList() {
+    const items = this.visibleTemplates().map((template) => {
+      const group = this.state.groups.find((item) => item.id === template.groupId);
+      return `
+        <button type="button" class="prompt-template-list-item${template.id === this.ui.selectedTemplateId ? ' is-selected' : ''}" data-action="select-template" data-template-id="${template.id}">
+          <strong>${escapeHtml(template.name)}</strong>
+          <span>${escapeHtml(group?.name || '未分组')}</span>
+        </button>
+      `;
+    }).join('');
+    return `
+      <aside class="prompt-template-list-pane">
+        <button type="button" class="prompt-primary-button prompt-new-template" data-action="new-template">${this.icon('add')}<span>新增模板</span></button>
+        <div class="prompt-template-list">${items || '<div class="prompt-template-empty-list">暂无匹配模板</div>'}</div>
+      </aside>
+    `;
+  }
+
+  renderDetailPane() {
+    const template = this.selectedTemplate();
+    if (!template) return '<div class="prompt-template-empty">选择一个模板查看内容，或创建新模板。</div>';
+    const group = this.state.groups.find((item) => item.id === template.groupId);
+    return `
+      <article class="prompt-template-detail-card">
+        <div class="prompt-template-detail-header">
+          <div class="prompt-template-heading">
+            <div class="prompt-template-title-line">
+              <h3>${escapeHtml(template.name)}</h3>
+            </div>
+            <span class="prompt-template-tag">${escapeHtml(group?.name || '未分组')}</span>
+          </div>
+          <div class="prompt-template-top-actions">
+            <button class="prompt-secondary-button" type="button" data-action="edit-template">${this.icon('edit')}编辑</button>
+            <button class="prompt-secondary-button" type="button" data-action="delete-template">${this.icon('delete')}删除</button>
+          </div>
+        </div>
+        <div class="prompt-template-content-panel">
+          <span class="prompt-template-label">提示词</span>
+          <p>${escapeHtml(template.content)}</p>
+          <div class="prompt-template-content-actions">
+            <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="copy-template" data-tooltip="复制提示词到剪切板">${this.icon('copy')}复制</button>
+            <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="append" data-tooltip="追加到文本节点">${this.icon('append')}追加</button>
+            <button class="prompt-primary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本节点内容">${this.icon('replace')}替换</button>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  renderTemplateForm() {
+    const editing = this.ui.mode === 'edit' ? this.selectedTemplate() : null;
+    const values = this.ui.templateDraft || this.createTemplateDraft(editing);
+    const error = (field) => this.ui.formErrors[field] ? `<span class="prompt-field-error">${escapeHtml(this.ui.formErrors[field])}</span>` : '';
+    return `
+      <form class="prompt-template-form" data-role="template-form">
+        <div class="prompt-template-form-grid">
+          <label>模板名称<input name="name" value="${escapeHtml(values.name)}" maxlength="${MAX_TEMPLATE_NAME_LENGTH}" placeholder="请输入模板名称" />${error('name')}</label>
+          <label>所属分组<select name="groupId">${this.state.groups.map((group) => `<option value="${group.id}"${group.id === values.groupId ? ' selected' : ''}>${escapeHtml(group.name)}</option>`).join('')}</select>${error('groupId')}</label>
+        </div>
+        <label class="prompt-template-content-field">提示词内容<textarea name="content" placeholder="请输入提示词内容">${escapeHtml(values.content)}</textarea>${error('content')}</label>
+        <div class="prompt-template-form-actions">
+          <button class="prompt-secondary-button" type="button" data-action="cancel-template-form">取消</button>
+          <button class="prompt-primary-button" type="submit">保存</button>
+        </div>
+      </form>
+    `;
+  }
+
+  renderGroupDialog() {
+    const counts = countTemplatesByGroup(this.state);
+    const rows = [...this.state.groups].sort((a, b) => a.order - b.order).map((group) => {
+      const editing = this.ui.editingGroupId === group.id;
+      const renameFormId = `prompt-group-rename-${group.id}`;
+      return `
+        <div class="prompt-group-row" draggable="${group.isDefault ? 'false' : 'true'}" data-group-id="${group.id}">
+          <div class="prompt-group-label">
+            <span class="prompt-group-drag${group.isDefault ? ' is-disabled' : ''}" title="${group.isDefault ? '默认分组固定在首位' : '拖拽排序'}">${this.icon('sort')}</span>
+            ${editing ? `<form id="${renameFormId}" data-role="rename-group-form" class="prompt-group-rename"><input name="name" value="${escapeHtml(group.name)}" maxlength="${MAX_GROUP_NAME_LENGTH}" aria-label="分组名称" /></form>` : `<span class="prompt-group-name">${escapeHtml(group.name)}</span>`}
+            <span class="prompt-group-count">${counts.get(group.id) || 0}</span>
+          </div>
+          <div class="prompt-group-actions${editing ? ' prompt-group-edit-actions' : ''}">
+            ${editing ? `
+              <button class="prompt-inline-icon" type="submit" form="${renameFormId}" data-action="confirm-edit-group" aria-label="确认编辑分组" title="确认">${this.icon('check')}</button>
+              <button class="prompt-inline-icon" type="button" data-action="cancel-edit-group" aria-label="取消编辑分组" title="取消">${this.icon('cancel')}</button>
+              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${group.id}" aria-label="删除分组" title="删除">${this.icon('delete')}</button>
+            ` : `
+              <button class="prompt-inline-icon" type="button" data-action="edit-group" data-group-id="${group.id}" aria-label="编辑分组" title="编辑" ${group.isDefault ? 'disabled' : ''}>${this.icon('edit')}</button>
+              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${group.id}" aria-label="删除分组" title="删除" ${group.isDefault ? 'disabled' : ''}>${this.icon('delete')}</button>
+            `}
+          </div>
+        </div>
+      `;
+    }).join('');
+    return `
+      <div class="prompt-layer-backdrop" data-action="close-groups"></div>
+      <section class="prompt-group-dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-group-title">
+        <header class="prompt-template-header"><h2 id="prompt-group-title">管理分组</h2><button class="prompt-icon-button" type="button" data-action="close-groups" aria-label="关闭管理分组">${this.icon('close')}</button></header>
+        <div class="prompt-group-body">
+          <form class="prompt-add-group-form" data-role="add-group-form"><input name="name" maxlength="${MAX_GROUP_NAME_LENGTH}" placeholder="输入新分组名称" aria-label="新分组名称" /><button class="prompt-primary-button" type="submit">${this.icon('add')}新增分组</button></form>
+          <div class="prompt-group-list">${rows}</div>
+        </div>
+        <footer class="prompt-group-footer"><button class="prompt-primary-button" type="button" data-action="close-groups">完成</button></footer>
+      </section>
+    `;
+  }
+
+  renderDeleteConfirmation() {
+    const confirmation = this.ui.confirmation;
+    if (!confirmation) return '';
+    const style = `left:${confirmation.anchor.left}px;top:${confirmation.anchor.top}px`;
+    const placementClass = confirmation.anchor.placement === 'above' ? ' is-above' : '';
+    if (confirmation.type === 'delete-template') {
+      const template = this.state.templates.find((item) => item.id === confirmation.templateId);
+      return `
+        <section class="prompt-delete-popover${placementClass}" style="${style}" role="alertdialog" aria-labelledby="prompt-confirm-title">
+          <h3 id="prompt-confirm-title">删除“${escapeHtml(template?.name || '')}”模板</h3>
+          <p>删除后无法恢复。</p>
+          <div class="prompt-confirm-actions">
+            <button class="prompt-danger-button" type="button" data-action="confirm-delete-template">删除模板</button>
+            <button class="prompt-secondary-button" type="button" data-action="cancel-delete-confirmation">取消</button>
+          </div>
+        </section>
+      `;
+    }
+    const group = this.state.groups.find((item) => item.id === confirmation.groupId);
+    const count = this.state.templates.filter((template) => template.groupId === confirmation.groupId).length;
+    const strategy = confirmation.strategy || (count ? 'delete-templates' : 'delete-empty');
+    return `
+      <section class="prompt-delete-popover${count ? ' is-group-choice' : ''}${placementClass}" style="${style}" role="alertdialog" aria-labelledby="prompt-confirm-title">
+        <h3 id="prompt-confirm-title">删除“${escapeHtml(group?.name || '')}”分组</h3>
+        ${count ? `
+          <fieldset class="prompt-delete-options">
+            <label class="prompt-delete-option">
+              <input class="prompt-radio-input" type="radio" name="delete-group-strategy" data-role="delete-group-strategy" value="delete-templates"${strategy === 'delete-templates' ? ' checked' : ''} />
+              <span class="prompt-radio-control" aria-hidden="true"></span>
+              <span>删除分组及模板</span>
+            </label>
+            <label class="prompt-delete-option">
+              <input class="prompt-radio-input" type="radio" name="delete-group-strategy" data-role="delete-group-strategy" value="move-to-default"${strategy === 'move-to-default' ? ' checked' : ''} />
+              <span class="prompt-radio-control" aria-hidden="true"></span>
+              <span>仅删除分组，模板移动到“默认”分组</span>
+            </label>
+          </fieldset>
+        ` : '<p>删除后无法恢复。</p>'}
+        <div class="prompt-confirm-actions">
+          <button class="prompt-danger-button" type="button" data-action="confirm-delete-group">删除</button>
+          <button class="prompt-secondary-button" type="button" data-action="cancel-delete-confirmation">取消</button>
+        </div>
+      </section>
+    `;
+  }
+
+  handleInput(event) {
+    if (event.target.matches('[data-role="template-search"]')) {
+      this.ui.query = event.target.value;
+      this.ui.mode = 'detail';
+      this.syncSelection();
+      const workspace = this.root.querySelector('.prompt-template-workspace');
+      if (!workspace) return;
+      workspace.innerHTML = `
+        ${this.renderTemplateList()}
+        <main class="prompt-template-detail">${this.renderDetailPane()}</main>
+      `;
+      return;
+    }
+    if (event.target.closest?.('[data-role="template-form"]')) {
+      this.updateTemplateDraftField(event.target.name, event.target.value);
+    }
+  }
+
+  handleChange(event) {
+    if (event.target.closest?.('[data-role="template-form"]')) {
+      this.updateTemplateDraftField(event.target.name, event.target.value);
+    }
+    if (event.target.matches('[data-role="delete-group-strategy"]') && this.ui.confirmation?.type === 'delete-group') {
+      this.ui.confirmation.strategy = event.target.value;
+    }
+  }
+
+  handleTooltipEnter(event) {
+    const trigger = event.target.closest?.('[data-tooltip]');
+    if (trigger) this.showTooltip(trigger);
+  }
+
+  handleTooltipLeave(event) {
+    const trigger = event.target.closest?.('[data-tooltip]');
+    if (!trigger || trigger.contains(event.relatedTarget)) return;
+    this.hideTooltip();
+  }
+
+  showTooltip(trigger) {
+    const tooltip = this.root.querySelector('.prompt-template-tooltip-layer');
+    if (!tooltip) return;
+    const rect = trigger.getBoundingClientRect();
+    tooltip.textContent = trigger.dataset.tooltip;
+    tooltip.style.left = `${rect.left + rect.width / 2}px`;
+    tooltip.style.top = `${rect.top - 8}px`;
+    tooltip.classList.add('is-visible');
+  }
+
+  hideTooltip() {
+    this.root.querySelector('.prompt-template-tooltip-layer')?.classList.remove('is-visible');
+  }
+
+  handleClick(event) {
+    const button = event.target.closest('[data-action]');
+    const insideConfirmation = event.target.closest('.prompt-delete-popover');
+    const opensConfirmation = ['delete-template', 'delete-group'].includes(button?.dataset.action);
+    if (this.ui.confirmation && !insideConfirmation && !opensConfirmation) {
+      this.ui.confirmation = null;
+      if (!button) return this.render();
+    }
+    if (!button || button.disabled) return;
+    const { action } = button.dataset;
+    if (action === 'close-library') return this.close();
+    if (action === 'scroll-categories') {
+      this.scrollCategories(Number(button.dataset.direction));
+      return;
+    }
+    if (action === 'select-category') {
+      this.ui.groupId = button.dataset.groupId;
+      this.pendingCategoryId = button.dataset.groupId;
+      this.ui.mode = 'detail';
+      this.ui.templateDraft = null;
+    } else if (action === 'select-template') {
+      this.ui.selectedTemplateId = button.dataset.templateId;
+      this.ui.mode = 'detail';
+      this.ui.templateDraft = null;
+    } else if (action === 'new-template') {
+      this.ui.mode = 'new';
+      this.ui.editingTemplateId = null;
+      this.ui.formErrors = {};
+      this.ui.templateDraft = this.createTemplateDraft();
+    } else if (action === 'edit-template') {
+      this.ui.mode = 'edit';
+      this.ui.editingTemplateId = this.ui.selectedTemplateId;
+      this.ui.formErrors = {};
+      this.ui.templateDraft = this.createTemplateDraft(this.selectedTemplate());
+    } else if (action === 'cancel-template-form') {
+      this.ui.mode = 'detail';
+      this.ui.editingTemplateId = null;
+      this.ui.formErrors = {};
+      this.ui.templateDraft = null;
+    } else if (action === 'copy-template') {
+      this.copyTemplateContent();
+      return;
+    } else if (action === 'delete-template') {
+      this.requestDeleteTemplate(this.ui.selectedTemplateId, button);
+    } else if (action === 'apply-template') {
+      this.applyTemplate(button.dataset.mode);
+    } else if (action === 'open-groups') {
+      this.ui.groupDialogOpen = true;
+    } else if (action === 'close-groups') {
+      this.ui.groupDialogOpen = false;
+      this.ui.editingGroupId = null;
+    } else if (action === 'edit-group') {
+      this.ui.editingGroupId = button.dataset.groupId;
+    } else if (action === 'confirm-edit-group') {
+      return;
+    } else if (action === 'cancel-edit-group') {
+      this.ui.editingGroupId = null;
+    } else if (action === 'delete-group') {
+      this.requestDeleteGroup(button.dataset.groupId, button);
+    } else if (action === 'cancel-delete-confirmation') {
+      this.ui.confirmation = null;
+    } else if (action === 'confirm-delete-template') {
+      this.confirmDeleteTemplate();
+      return;
+    } else if (action === 'confirm-delete-group') {
+      this.confirmDeleteGroup();
+    }
+    this.render();
+  }
+
+  handleSubmit(event) {
+    event.preventDefault();
+    const form = event.target;
+    const data = new FormData(form);
+    if (form.matches('[data-role="template-form"]')) {
+      const input = { name: data.get('name'), groupId: data.get('groupId'), content: data.get('content') };
+      this.ui.templateDraft = { ...input };
+      this.ui.formErrors = validateTemplateInput(input);
+      if (Object.keys(this.ui.formErrors).length) return this.render();
+      if (this.ui.mode === 'edit') input.id = this.ui.editingTemplateId;
+      const saved = saveTemplate(this.state, input);
+      this.ui.selectedTemplateId = saved.id;
+      this.ui.mode = 'detail';
+      this.showNotice(this.ui.editingTemplateId ? '模板已更新' : '模板已新增');
+      this.ui.editingTemplateId = null;
+      this.ui.templateDraft = null;
+    } else if (form.matches('[data-role="add-group-form"]')) {
+      try {
+        const group = addGroup(this.state, data.get('name'));
+        this.pendingCategoryId = group.id;
+        this.showNotice('分组已新增');
+      } catch (error) {
+        this.showNotice(error.message);
+      }
+      return;
+    } else if (form.matches('[data-role="rename-group-form"]')) {
+      try {
+        const row = form.closest('[data-group-id]');
+        renameGroup(this.state, row.dataset.groupId, data.get('name'));
+        this.ui.editingGroupId = null;
+        this.showNotice('分组已更新');
+      } catch (error) {
+        this.showNotice(error.message);
+      }
+      return;
+    }
+    this.render();
+  }
+
+  applyTemplate(mode) {
+    const template = this.selectedTemplate();
+    const nodeId = this.target?.nodeId;
+    if (!template || nodeId == null || this.onApplyPrompt({ nodeId, content: template.content, mode }) === false) {
+      this.showNotice('目标文本节点不存在');
+      return;
+    }
+    this.close();
+  }
+
+  getConfirmationAnchor(trigger, width = 280, estimatedHeight = 190) {
+    const rect = trigger.getBoundingClientRect();
+    const margin = 8;
+    const left = Math.min(window.innerWidth - width - margin, Math.max(margin, rect.right - width));
+    const placement = rect.bottom + margin + estimatedHeight > window.innerHeight && rect.top > estimatedHeight
+      ? 'above'
+      : 'below';
+    return {
+      left,
+      top: placement === 'above' ? rect.top - margin : rect.bottom + margin,
+      placement,
+    };
+  }
+
+  requestDeleteTemplate(templateId, trigger) {
+    this.ui.confirmation = {
+      type: 'delete-template',
+      templateId,
+      anchor: this.getConfirmationAnchor(trigger),
+    };
+  }
+
+  confirmDeleteTemplate() {
+    const templateId = this.ui.confirmation?.templateId;
+    if (!templateId) return;
+    deleteTemplate(this.state, templateId);
+    this.ui.confirmation = null;
+    this.showNotice('模板已删除');
+  }
+
+  requestDeleteGroup(groupId, trigger) {
+    const count = this.state.templates.filter((template) => template.groupId === groupId).length;
+    this.ui.confirmation = {
+      type: 'delete-group',
+      groupId,
+      strategy: count ? 'delete-templates' : 'delete-empty',
+      anchor: this.getConfirmationAnchor(trigger, count ? 360 : 280, count ? 220 : 190),
+    };
+  }
+
+  confirmDeleteGroup(strategy = this.ui.confirmation?.strategy) {
+    const groupId = this.ui.confirmation?.groupId;
+    if (!groupId) return;
+    deleteGroup(this.state, groupId, strategy === 'delete-empty' ? undefined : strategy);
+    if (this.ui.groupId === groupId) this.ui.groupId = 'all';
+    if (this.ui.editingGroupId === groupId) this.ui.editingGroupId = null;
+    this.ui.confirmation = null;
+    const notice = strategy === 'delete-templates'
+      ? '分组及模板已删除'
+      : strategy === 'move-to-default'
+        ? '模板已移入默认分组'
+        : '分组已删除';
+    this.showNotice(notice);
+  }
+
+  handleDragStart(event) {
+    const row = event.target.closest('[data-group-id]');
+    if (!row) return;
+    const group = this.state.groups.find((item) => item.id === row.dataset.groupId);
+    if (group?.isDefault) return event.preventDefault();
+    this.draggedGroupId = row.dataset.groupId;
+    event.dataTransfer?.setData('text/plain', this.draggedGroupId);
+  }
+
+  handleDrop(event) {
+    const target = event.target.closest('[data-group-id]');
+    if (!target || !this.draggedGroupId || target.dataset.groupId === DEFAULT_GROUP_ID) return;
+    const ordered = [...this.state.groups].sort((a, b) => a.order - b.order).map((group) => group.id);
+    const sourceIndex = ordered.indexOf(this.draggedGroupId);
+    const targetIndex = ordered.indexOf(target.dataset.groupId);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    ordered.splice(sourceIndex, 1);
+    ordered.splice(targetIndex, 0, this.draggedGroupId);
+    reorderGroups(this.state, ordered);
+    this.draggedGroupId = null;
+    this.render();
+  }
+
+  handleKeydown(event) {
+    if (event.key !== 'Escape' || !this.root.classList.contains('is-open')) return;
+    if (this.ui.confirmation) {
+      this.ui.confirmation = null;
+      this.render();
+    } else if (this.ui.groupDialogOpen) {
+      this.ui.groupDialogOpen = false;
+      this.render();
+    } else {
+      this.close();
+    }
+  }
+}

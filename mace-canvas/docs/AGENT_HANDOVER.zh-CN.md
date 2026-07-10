@@ -1,9 +1,9 @@
 # 猫猫画布智能体交接文档
 
-更新日期：2026-07-09  
+更新日期：2026-07-10
 项目根目录：`D:\AI\ZhenHui Canvas`  
 前端目录：`D:\AI\ZhenHui Canvas\mace-canvas\frontend`  
-最近使用的开发服务地址：`http://127.0.0.1:3004/`
+最近验证的开发服务地址：`http://127.0.0.1:3004/`、`http://127.0.0.1:3005/`（均返回 `HTTP 200`，本次从 `master` 自动重启的是 3005）
 
 这份文档给后续接手开发的智能体使用。重点记录当前真实架构、变量规则、验证方式、已知工作区状态和下一步开发建议。
 
@@ -14,16 +14,17 @@
 - Git 用户名必须是 `Fleetglow`，邮箱必须是 `47961924@qq.com`。
 - Git 提交信息必须是中文，不添加额外前缀或后缀。
 - 不自动 push，除非用户明确要求。
+- 仅更新开发日志或交接文档时，不主动创建 Git 提交；只有用户明确要求提交、合并或压缩历史时才执行 Git 提交操作。
 - 不要回滚用户或其他工具留下的未提交改动。
 - `frontend/dist` 是构建产物，通常不要提交。
 
 ## 2. 项目概况
 
-猫猫画布是一个面向 AI 图像创作的无限画布节点工具。当前主要完成的是前端画布交互、节点 DOM/SVG 渲染、Figma 变量接入、基础视觉还原、地图控件、画布背景色设置、节点 resize、文本节点编辑与参数浮层。后端仍是 FastAPI mock，占位为主。
+猫猫画布是一个面向 AI 图像创作的无限画布节点工具。当前主要完成的是前端画布交互、节点 DOM/SVG 渲染、Figma 变量接入、基础视觉还原、地图控件、画布背景色设置、节点 resize、文本节点编辑与参数浮层，以及文本节点提示词模板库。后端仍是 FastAPI mock，占位为主。
 
 当前节点类型包括：
 
-- 文本节点：支持双击编辑、空状态提示、模板/翻译/优化按钮，以及单击打开参数浮层。
+- 文本节点：支持双击编辑、空状态提示、完整提示词模板库、翻译/优化入口，以及单击打开参数浮层。
 - 生成节点：未来用于调用图像生成接口。
 - 图片节点：未来用于展示或承载图片输入输出。
 - 文生图 / 图生图 / 预览节点：当前仍偏占位，后续需要接入真实业务能力。
@@ -71,10 +72,15 @@ mace-canvas/
     scripts/
       build-tokens.mjs           Figma tokens 生成 CSS/JS
       check-token-names.mjs      防止变量名退回旧小写映射
+      check-prompt-template-state.mjs 模板与分组状态回归检查
+      check-prompt-template-ui.mjs    模板库结构、样式和交互回归检查
       check-*.mjs                现有回归检查脚本
     src/
       main.js                    画布初始化、缩放平移、快捷键、小地图、主题切换、颜色面板、框选
       NodeManager.js             DOM/SVG 节点创建、渲染、选择、拖动、删除、resize、文本编辑和参数浮层
+      PromptTemplateLibrary.js   提示词模板库弹窗、表单、分组管理、Tooltip 与删除确认交互
+      promptTemplateState.js     模板、分组、搜索、校验、排序、删除策略和提示词合并规则
+      prompt-template-library.css 提示词模板库独立样式
       ConnectionManager.js       Pixi 连线数据和绘制，端口拖拽尚未完整接入
       icons.js                   行内 SVG 图标注册表
       design-tokens.css          亮色 CSS 变量，自动生成
@@ -178,8 +184,26 @@ frontend/tokens/figma
 - 参数浮层 prompt 区可编辑，空状态提示为 `输入给LLM的提示词，运行后会写入上方提示词`。
 - 参数浮层 prompt 区底部胶囊控件可拖动调整高度，命中区域已扩大。
 - 参数浮层平台、模型、运行图标来自用户导出的 SVG，已改为 `currentColor` 以适配暗色模式。
-- 文本节点底部三个按钮为模板库、翻译、优化，均在左侧，间距为 8px；模板库只显示图标，三个按钮都有浏览器原生悬停提示。
+- 文本节点底部三个按钮为模板库、翻译、优化，均在左侧，间距为 8px；模板库只显示图标并已接入完整功能。
 - 参数浮层目前去掉了阴影，只保留边框和背景；运行按钮 hover 背景为 `--Colors-Neutral-Neutral-11`。
+
+提示词模板库：
+
+- 入口是文本节点底部模板库图标，只有存在目标文本节点时才能执行追加或替换。
+- 主弹窗支持分组 tabs、中文搜索、模板列表、模板详情、新增和编辑。
+- 复制操作写入剪切板；追加和替换通过 `NodeManager.getNodeText()` / `setNodeText()` 修改文本节点主内容，不写入参数浮层 prompt。
+- “默认”分组固定在首位，不可重命名、不可删除；其他分组支持新增、重命名、拖拽排序和删除。
+- 删除模板或分组使用按钮锚定的气泡确认框。非空分组删除时必须选择删除模板或迁移到默认分组。
+- 删除确认气泡背景使用 `Panel/solid`；红色危险按钮背景使用 `Colors/Semantic/Error/9`，文字使用 `Colors/Default/white`。不要使用 `Text/White`，因为暗色主题下该变量解析为深色。
+- 模板名称和分组名称最大 30 个字符，界面 `maxlength` 与状态层校验使用同一组常量。
+- 新增模板默认使用当前选中的具体分组；当前为“全部”时使用默认分组。
+- 表单使用 `ui.templateDraft` 保留未保存输入，校验失败重新渲染后不会清空。
+- 搜索输入只重绘模板工作区，不替换活动输入框，避免破坏中文输入法 composition。
+- 模板列表、分组列表和分组 tabs 在重绘后恢复滚动位置。
+- 分组过多时 tabs 横向滚动，支持滚轮横移、左右按钮和自动显示当前分组。
+- 复制、追加、替换使用根层 Tooltip 浮层。不要改回按钮伪元素方案，否则会被详情卡片的 `overflow: hidden` 裁剪。
+- 通知通过 `showNotice()` 统一管理，默认 2 秒自动消失；不要直接写 `ui.notice` 绕过计时器。
+- 模板与分组数据目前只存在 `PromptTemplateLibrary` 的内存状态中，刷新页面会恢复初始数据。
 
 画布背景色：
 
@@ -202,10 +226,12 @@ frontend/tokens/figma
 - 图标默认颜色使用 `Colors/Neutral/Neutral/12`。
 - 图标 hover 只改变背景，不改变图标透明度。
 - 背景点阵网格不跟随缩放，点半径为 `1px`。
+- 常规业务面板统一使用 `Panel/default`；删除确认气泡是明确例外，使用 `Panel/solid`。设计令牌源文件中保留两者定义是正常的。
+- 模板库遮罩统一使用 `Colors/Neutral/Neutral Alpha/2` 与 `backdrop-filter: blur(18px)`。
 
 ## 7. 当前验证记录
 
-本次变量命名改造后已经通过：
+当前关键检查已经通过：
 
 ```bash
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-token-names.mjs"
@@ -217,10 +243,11 @@ rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\fronten
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-minimap-refresh.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-node-delete.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-grid-style.mjs"
+rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; npm run test:templates"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; npm run build"
 ```
 
-服务已在 `http://127.0.0.1:3004/` 启动过，并确认首页返回 `HTTP 200`。
+服务已在 `http://127.0.0.1:3004/` 和 `http://127.0.0.1:3005/` 验证，首页均返回 `HTTP 200`。
 
 ## 8. Figma 信息
 
@@ -237,6 +264,9 @@ https://www.figma.com/design/Z7YKAHsxlsBKkGxscb8PeT/猫猫画布
 - 左上角项目控件：`925:3505`
 - 背景网格参考：`155:431`
 - 小地图早期参考：`181:21`
+- 提示词模板库主弹窗：`580:3011`、`999:3731`
+- 管理分组编辑状态：`581:3028`
+- 滚动条：`580:3047`
 
 用户导出的参数浮层 SVG 图标来源：
 
@@ -250,18 +280,17 @@ F:\Users\Desktop\新建文件夹
 
 ## 9. 当前 Git 状态提醒
 
-- 当前已提交到 `master` 的最新业务提交：`e39d4e0`，提交信息为 `提升框选浮层的层级，避免被其他页面元素遮挡`。
-- 今天新增的开发日志已写入 `docs/DEVLOG.zh-CN.md`，当前交接文档也已更新；这两个文档可能仍处于未提交状态，后续智能体接手前请先查看 `git status --short`。
+- 当前 `master` 最新业务提交信息为 `实现提示词模板库、分组管理与交互优化`；该提交同时包含开发日志和交接文档，最终哈希使用 `git log -1 --oneline` 查看。
+- 提示词模板库从设计到优化的历史已压缩为一条提交；不要再依赖压缩前的短提交哈希。
+- 今天的开发日志与交接文档已更新，提交前仍需查看 `git status --short`。
 - 不自动 push，除非用户明确要求。
 - `frontend/dist` 是构建产物，通常不要提交。
 
 ## 10. 最新提交记录
 
-- `682a74a` 优化文本节点 hover 视觉、扩展端口命中区并清理工作区遗留
-- `8d2ba89` 实现地图控件按钮功能并新增 F 键聚焦
-- `1e43ab1` 实现画布背景色自定义面板
-- `d723a6d` 完善文本节点交互与样式
-- `e39d4e0` 提升框选浮层的层级，避免被其他页面元素遮挡
+- 当前 HEAD：实现提示词模板库、分组管理与交互优化
+- `569269d` 修复光晕移出后残留并补充开发日志
+- `35392fd` 添加节点和参数浮层光晕追踪效果
 
 ## 11. 架构注意事项
 
@@ -302,10 +331,15 @@ P0：接入节点端口拖拽连线。
 
 P1：节点按钮真实交互。
 
-- 模板库面板。
 - 翻译提示词。
 - 优化提示词。
 - 生成按钮接入后端。
+
+P1：模板库数据持久化。
+
+- 将模板和分组从运行时内存迁移到项目存储或本地持久化。
+- 保存分组排序、模板增删改和模板所属分组。
+- 设计数据版本与默认模板升级策略，避免后续内置模板更新覆盖用户模板。
 
 P1：文本节点参数浮层真实功能。
 

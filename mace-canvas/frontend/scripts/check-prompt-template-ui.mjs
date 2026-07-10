@@ -1,0 +1,320 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PromptTemplateLibrary } from '../src/PromptTemplateLibrary.js';
+import { DEFAULT_GROUP_ID, addGroup, createPromptTemplateState, saveTemplate } from '../src/promptTemplateState.js';
+
+const [component, css, icons, html, main, nodeManager] = await Promise.all([
+  readFile(new URL('../src/PromptTemplateLibrary.js', import.meta.url), 'utf8'),
+  readFile(new URL('../src/prompt-template-library.css', import.meta.url), 'utf8'),
+  readFile(new URL('../src/icons.js', import.meta.url), 'utf8'),
+  readFile(new URL('../index.html', import.meta.url), 'utf8'),
+  readFile(new URL('../src/main.js', import.meta.url), 'utf8'),
+  readFile(new URL('../src/NodeManager.js', import.meta.url), 'utf8'),
+]);
+
+for (const token of ['role="dialog"', 'aria-modal="true"', 'prompt-template-dialog', 'prompt-group-dialog']) {
+  assert.ok(component.includes(token), `missing ${token}`);
+}
+
+for (const icon of ['close', 'delete', 'copy', 'search', 'replace', 'add', 'edit', 'append', 'sort', 'chevron-down', 'check', 'cancel']) {
+  assert.ok(icons.includes(`"template-${icon}"`), `missing template-${icon}`);
+}
+assert.match(icons, /"template-check":[\s\S]{0,900}var\(--Colors-Neutral-Neutral-12/);
+assert.match(icons, /"template-cancel":[\s\S]{0,1000}var\(--Colors-Neutral-Neutral-12/);
+
+const templateIconSource = icons.slice(icons.indexOf('"template-close"'));
+assert.doesNotMatch(templateIconSource, /fill="#(?:1C2024|FCFCFD)"/i, 'template icons must use CSS variables');
+assert.ok(css.includes('var(--Panel-default'));
+assert.match(css, /\.prompt-delete-popover\s*\{[^}]*background:\s*var\(--Panel-solid\)/s);
+assert.ok(css.includes('var(--Colors-Neutral-Neutral-Alpha-4'));
+assert.ok(html.includes('/src/prompt-template-library.css'));
+assert.ok(main.includes('new PromptTemplateLibrary'));
+assert.match(main, /closest\?\.\('\.canvas-text-template'\)/);
+assert.ok(nodeManager.includes('getNodePrompt(id)'));
+assert.ok(nodeManager.includes('setNodePrompt(id, value)'));
+assert.match(component, /replace\([^\n]+\$1="currentColor"/);
+
+const detailPaneStart = component.indexOf('  renderDetailPane() {');
+const detailPaneEnd = component.indexOf('  renderTemplateForm() {', detailPaneStart);
+const detailPane = component.slice(detailPaneStart, detailPaneEnd);
+const detailHeader = detailPane.slice(
+  detailPane.indexOf('prompt-template-detail-header'),
+  detailPane.indexOf('prompt-template-content-panel'),
+);
+const detailActions = detailPane.slice(
+  detailPane.indexOf('<div class="prompt-template-content-actions">'),
+);
+assert.doesNotMatch(detailHeader, /data-action="apply-template"/);
+for (const action of ['copy-template', 'apply-template']) {
+  assert.ok(detailActions.includes(`data-action="${action}"`), `missing bottom action ${action}`);
+}
+assert.match(css, /\.prompt-template-detail-card\s*\{[^}]*overflow:\s*hidden/s);
+assert.match(css, /\.prompt-template-content-panel\s*\{[^}]*overflow:\s*hidden/s);
+assert.match(css, /\.prompt-template-detail\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
+assert.match(css, /\.prompt-template-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)[^}]*overflow:\s*hidden/s);
+assert.match(css, /\.prompt-template-list\s*\{[^}]*overflow-x:\s*hidden/s);
+assert.match(css, /\.prompt-secondary-button:hover/);
+assert.match(css, /\.prompt-primary-button:hover/);
+assert.match(css, /\.prompt-group-dialog\s*\{[^}]*position:\s*absolute[^}]*left:\s*50%[^}]*transform:\s*translate\(-50%,\s*-50%\)/s);
+assert.match(component, /applyTemplate\(mode\)[\s\S]*this\.close\(\)/);
+assert.match(component, /navigator\.clipboard\.writeText\(template\.content\)/);
+assert.doesNotMatch(component, /copy-template'[\s\S]{0,180}duplicateTemplate/);
+assert.match(component, /setTimeout\([\s\S]{0,160}notice[\s\S]{0,80}2000/);
+assert.ok(nodeManager.includes('getNodeText(id)'));
+assert.ok(nodeManager.includes('setNodeText(id, value)'));
+assert.match(main, /getNodeText\(nodeId\)[\s\S]{0,160}setNodeText\(nodeId/);
+assert.match(css, /\.prompt-template-form (?:input|input,)\s*[\s\S]{0,240}background:\s*var\(--Colors-Neutral-Neutral-2\)/);
+assert.match(css, /\.prompt-category\s*\{[^}]*font:\s*inherit[^}]*color:\s*var\(--Text-Main\)/s);
+assert.match(css, /\.prompt-template-categories\s*\{[^}]*gap:\s*0/s);
+assert.match(component, /data-tooltip="复制提示词到剪切板"/);
+assert.match(component, /data-tooltip="追加到文本节点"/);
+assert.match(component, /data-tooltip="替换文本节点内容"/);
+assert.match(component, /prompt-template-tooltip-layer/);
+assert.match(component, /showTooltip\(trigger\)/);
+assert.match(component, /hideTooltip\(\)/);
+assert.match(css, /\.prompt-template-tooltip-layer\s*\{[^}]*position:\s*fixed[^}]*transform:\s*translate\(-50%,\s*-100%\)/s);
+assert.match(css, /\.prompt-template-tooltip-layer\.is-visible\s*\{[^}]*opacity:\s*1/s);
+assert.match(css, /\.prompt-template-backdrop,[\s\S]{0,120}\.prompt-layer-backdrop\s*\{[^}]*background:\s*var\(--Colors-Neutral-Neutral-Alpha-2\)[^}]*backdrop-filter:\s*blur\(18px\)/s);
+assert.match(css, /scrollbar-color:\s*var\(--Colors-Neutral-Neutral-Alpha-8\)\s+var\(--Colors-Neutral-Neutral-Alpha-3\)/);
+assert.match(css, /::-webkit-scrollbar-thumb[^\{]*\{[^}]*background:\s*var\(--Colors-Neutral-Neutral-Alpha-8\)/s);
+assert.match(css, /\.prompt-template-top-actions\s*\{[^}]*flex-shrink:\s*0/s);
+assert.match(component, /name="name"[^>]*maxlength="\$\{MAX_TEMPLATE_NAME_LENGTH\}"/);
+assert.equal(component.match(/maxlength="\$\{MAX_GROUP_NAME_LENGTH\}"/g)?.length, 2);
+assert.match(component, /prompt-category-name/);
+assert.match(css, /\.prompt-category-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
+assert.match(css, /\.prompt-template-list-item strong\s*\{[^}]*text-overflow:\s*ellipsis/s);
+assert.match(css, /\.prompt-group-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
+assert.match(component, /prompt-category-scroller/);
+assert.match(component, /data-action="scroll-categories"[^>]*data-direction="-1"/);
+assert.match(component, /data-action="scroll-categories"[^>]*data-direction="1"/);
+assert.match(component, /updateCategoryScrollControls\(\)/);
+assert.match(component, /ensureCategoryVisible\(groupId\)/);
+assert.match(component, /handleCategoryWheel\(event\)/);
+assert.match(component, /categoryScroll:\s*this\.root\.querySelector\('\.prompt-template-categories'\)\?\.scrollLeft/);
+assert.match(component, /pendingCategoryId/);
+assert.match(css, /\.prompt-category-scroll-button/);
+assert.match(css, /\.prompt-category-scroller\.can-scroll-right/);
+assert.match(css, /\.prompt-category-scroller\.can-scroll-left/);
+assert.match(css, /\.prompt-group-row\s*\{[^}]*height:\s*36px[^}]*margin-bottom:\s*8px/s);
+assert.match(css, /\.prompt-group-footer\s*\{[^}]*padding:\s*16px 28px/s);
+assert.match(css, /\.prompt-group-footer \.prompt-primary-button\s*\{[^}]*width:\s*100%/s);
+assert.match(component, /prompt-group-label[\s\S]{0,500}prompt-group-name[\s\S]{0,160}prompt-group-count/);
+assert.match(css, /\.prompt-group-label\s*\{[^}]*display:\s*flex[^}]*gap:\s*8px/s);
+assert.match(css, /\.prompt-add-group-form \.prompt-primary-button:hover\s*\{[^}]*background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\)[^}]*opacity:\s*1/s);
+assert.match(component, /prompt-group-actions[\s\S]{0,1200}data-action="edit-group"[\s\S]{0,360}data-action="delete-group"/);
+assert.match(css, /\.prompt-group-actions\s*\{[^}]*display:\s*flex[^}]*gap:\s*4px/s);
+assert.match(component, /prompt-group-edit-actions[\s\S]{0,500}data-action="confirm-edit-group"/);
+assert.match(component, /data-action="cancel-edit-group"/);
+assert.match(component, /prompt-group-edit-actions[\s\S]{0,700}data-action="delete-group"/);
+assert.match(component, /this\.icon\('check'\)/);
+assert.match(component, /this\.icon\('cancel'\)/);
+assert.match(css, /\.prompt-inline-icon\s*\{[^}]*width:\s*28px[^}]*height:\s*28px/s);
+assert.match(css, /\.prompt-group-rename input\s*\{[^}]*height:\s*36px/s);
+const addGroupSubmitStart = component.indexOf("} else if (form.matches('[data-role=\"add-group-form\"]')) {");
+const addGroupSubmitEnd = component.indexOf("} else if (form.matches('[data-role=\"rename-group-form\"]')) {", addGroupSubmitStart);
+const addGroupSubmit = component.slice(addGroupSubmitStart, addGroupSubmitEnd);
+assert.doesNotMatch(addGroupSubmit, /this\.ui\.notice\s*=/);
+assert.match(addGroupSubmit, /this\.showNotice\('分组已新增'\)/);
+assert.match(component, /captureScrollPositions\(\)[\s\S]{0,500}\.prompt-template-list[\s\S]{0,300}\.prompt-group-list/);
+assert.match(component, /render\(\)[\s\S]{0,180}const scrollPositions = this\.captureScrollPositions\(\)/);
+assert.match(component, /this\.root\.innerHTML\s*=[\s\S]{0,500}this\.restoreScrollPositions\(scrollPositions\)/);
+const renderMethod = component.slice(component.indexOf('  render() {'), component.indexOf('  renderMainDialog() {'));
+const mainDialogMethod = component.slice(component.indexOf('  renderMainDialog() {'), component.indexOf('  renderCategoryBar() {'));
+assert.match(renderMethod, /prompt-template-notice/);
+assert.doesNotMatch(mainDialogMethod, /prompt-template-notice/);
+assert.match(css, /\.prompt-template-notice\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*6/s);
+const searchInputStart = component.indexOf('  handleInput(event) {');
+const searchInputEnd = component.indexOf('  handleChange(event) {', searchInputStart);
+const searchInputHandler = component.slice(searchInputStart, searchInputEnd);
+assert.doesNotMatch(searchInputHandler, /this\.render\(\)/, 'search input must not replace the active IME input');
+assert.match(searchInputHandler, /querySelector\('\.prompt-template-workspace'\)/);
+assert.match(searchInputHandler, /workspace\.innerHTML\s*=/);
+assert.ok(component.includes('ui.confirmation'));
+assert.ok(component.includes('renderDeleteConfirmation()'));
+assert.doesNotMatch(component, /prompt-confirm-backdrop/);
+assert.match(component, /delete-template'[\s\S]{0,180}requestDeleteTemplate/);
+assert.match(component, /delete-group'[\s\S]{0,180}requestDeleteGroup/);
+assert.ok(css.includes('.prompt-delete-popover'));
+assert.match(main, /deleteSelectedNode\(\)/);
+assert.match(component, /type="radio"[\s\S]{0,320}value="delete-templates"/);
+assert.match(component, /type="radio"[\s\S]{0,320}value="move-to-default"/);
+assert.match(component, /data-role="delete-group-strategy"/);
+assert.match(component, /strategy:\s*count \? 'delete-templates' : 'delete-empty'/);
+assert.match(css, /\.prompt-danger-button\s*\{[^}]*var\(--Colors-Semantic-Error-9\)/s);
+assert.match(css, /\.prompt-danger-button\s*\{[^}]*color:\s*var\(--Colors-Default-white\)/s);
+assert.match(css, /\.prompt-delete-popover\.is-group-choice\s*\{[^}]*width:\s*min\(360px,[^}]*padding:\s*16px/s);
+assert.doesNotMatch(css, /\.prompt-delete-popover\.is-group-choice h3/);
+assert.match(css, /\.prompt-delete-option\s*\{[^}]*font-size:\s*13px[^}]*line-height:\s*20px/s);
+assert.match(component, /getConfirmationAnchor\(trigger, count \? 360 : 280, count \? 220 : 190\)/);
+
+const businessHandlers = component.slice(component.indexOf('  handleSubmit(event) {'));
+assert.doesNotMatch(businessHandlers, /this\.ui\.notice\s*=/, 'business handlers must use showNotice');
+assert.match(businessHandlers, /showNotice\(this\.ui\.editingTemplateId \? '模板已更新' : '模板已新增'\)/);
+assert.match(businessHandlers, /showNotice\('目标文本节点不存在'\)/);
+const applyTemplateStart = component.indexOf('  applyTemplate(mode) {');
+const applyTemplateEnd = component.indexOf('  getConfirmationAnchor(trigger) {', applyTemplateStart);
+const applyTemplate = component.slice(applyTemplateStart, applyTemplateEnd);
+assert.doesNotMatch(applyTemplate, /已替换提示词|已追加提示词/);
+
+const createLibraryHarness = () => {
+  const library = Object.create(PromptTemplateLibrary.prototype);
+  library.state = createPromptTemplateState();
+  library.ui = { groupId: 'all', selectedTemplateId: library.state.templates[0].id, confirmation: null, notice: '' };
+  library.render = () => {};
+  library.showNotice = (message) => { library.lastNotice = message; };
+  library.root = { classList: { contains: () => true } };
+  return library;
+};
+
+const draftLibrary = createLibraryHarness();
+draftLibrary.ui = {
+  ...draftLibrary.ui,
+  mode: 'new',
+  formErrors: {},
+  groupId: 'group-storyboard',
+  templateDraft: null,
+};
+assert.deepEqual(draftLibrary.createTemplateDraft(), {
+  name: '',
+  groupId: 'group-storyboard',
+  content: '',
+});
+draftLibrary.ui.groupId = 'all';
+assert.equal(draftLibrary.createTemplateDraft().groupId, DEFAULT_GROUP_ID);
+draftLibrary.ui.templateDraft = {
+  name: '未保存名称',
+  groupId: 'group-view',
+  content: '未保存内容',
+};
+const draftForm = draftLibrary.renderTemplateForm();
+assert.match(draftForm, /value="未保存名称"/);
+assert.match(draftForm, /option value="group-view" selected/);
+assert.match(draftForm, />未保存内容<\/textarea>/);
+draftLibrary.updateTemplateDraftField('content', '修改后的未保存内容');
+assert.equal(draftLibrary.ui.templateDraft.content, '修改后的未保存内容');
+
+globalThis.window = { innerWidth: 1280, innerHeight: 800 };
+const trigger = { getBoundingClientRect: () => ({ top: 100, right: 600, bottom: 132 }) };
+const templateLibrary = createLibraryHarness();
+const initialTemplateCount = templateLibrary.state.templates.length;
+templateLibrary.requestDeleteTemplate(templateLibrary.ui.selectedTemplateId, trigger);
+assert.equal(templateLibrary.state.templates.length, initialTemplateCount);
+assert.match(templateLibrary.renderDeleteConfirmation(), /prompt-delete-popover/);
+assert.doesNotMatch(templateLibrary.renderDeleteConfirmation(), /prompt-confirm-backdrop/);
+templateLibrary.handleClick({ target: { closest: () => null } });
+assert.equal(templateLibrary.ui.confirmation, null);
+templateLibrary.requestDeleteTemplate(templateLibrary.ui.selectedTemplateId, trigger);
+templateLibrary.handleKeydown({ key: 'Escape' });
+assert.equal(templateLibrary.ui.confirmation, null);
+templateLibrary.requestDeleteTemplate(templateLibrary.ui.selectedTemplateId, trigger);
+templateLibrary.confirmDeleteTemplate();
+assert.equal(templateLibrary.state.templates.length, initialTemplateCount - 1);
+assert.equal(templateLibrary.lastNotice, '模板已删除');
+
+const groupLibrary = createLibraryHarness();
+const emptyGroup = addGroup(groupLibrary.state, '空分组');
+groupLibrary.requestDeleteGroup(emptyGroup.id, trigger);
+assert.equal(groupLibrary.ui.confirmation.strategy, 'delete-empty');
+assert.equal((groupLibrary.renderDeleteConfirmation().match(/data-action="confirm-delete-group"/g) || []).length, 1);
+groupLibrary.confirmDeleteGroup();
+assert.equal(groupLibrary.state.groups.some((group) => group.id === emptyGroup.id), false);
+
+const populatedGroup = addGroup(groupLibrary.state, '非空分组');
+const groupedTemplate = saveTemplate(groupLibrary.state, {
+  name: '待迁移模板',
+  groupId: populatedGroup.id,
+  content: '测试内容',
+});
+groupLibrary.requestDeleteGroup(populatedGroup.id, trigger);
+const populatedConfirmation = groupLibrary.renderDeleteConfirmation();
+assert.match(populatedConfirmation, /type="radio"[^>]*value="delete-templates"/);
+assert.match(populatedConfirmation, /type="radio"[^>]*value="move-to-default"/);
+assert.equal((populatedConfirmation.match(/data-action="confirm-delete-group"/g) || []).length, 1);
+assert.equal(groupLibrary.ui.confirmation.strategy, 'delete-templates');
+groupLibrary.handleChange({
+  target: {
+    matches: (selector) => selector === '[data-role="delete-group-strategy"]',
+    value: 'move-to-default',
+  },
+});
+assert.equal(groupLibrary.ui.confirmation.strategy, 'move-to-default');
+groupLibrary.confirmDeleteGroup();
+assert.equal(groupLibrary.state.groups.some((group) => group.id === populatedGroup.id), false);
+assert.equal(groupLibrary.state.templates.find((template) => template.id === groupedTemplate.id)?.groupId, DEFAULT_GROUP_ID);
+
+const deleteChoiceGroup = addGroup(groupLibrary.state, '删除模板分组');
+const deletedWithGroup = saveTemplate(groupLibrary.state, {
+  name: '随分组删除模板',
+  groupId: deleteChoiceGroup.id,
+  content: '测试删除内容',
+});
+groupLibrary.ui.editingGroupId = deleteChoiceGroup.id;
+groupLibrary.requestDeleteGroup(deleteChoiceGroup.id, trigger);
+assert.equal(groupLibrary.ui.confirmation.strategy, 'delete-templates');
+groupLibrary.confirmDeleteGroup();
+assert.equal(groupLibrary.state.groups.some((group) => group.id === deleteChoiceGroup.id), false);
+assert.equal(groupLibrary.state.templates.some((template) => template.id === deletedWithGroup.id), false);
+assert.equal(groupLibrary.ui.editingGroupId, null);
+
+const categoryClasses = new Set();
+const leftCategoryButton = { disabled: false };
+const rightCategoryButton = { disabled: false };
+const categoryScroller = {
+  classList: {
+    toggle: (name, enabled) => enabled ? categoryClasses.add(name) : categoryClasses.delete(name),
+  },
+  querySelector: (selector) => selector.endsWith('.is-left') ? leftCategoryButton : rightCategoryButton,
+};
+const categories = {
+  scrollWidth: 600,
+  clientWidth: 200,
+  scrollLeft: 0,
+  scrollByOptions: null,
+  scrollBy(options) { this.scrollByOptions = options; },
+};
+let visibleCategoryOptions = null;
+const visibleCategory = {
+  dataset: { groupId: 'group-hidden' },
+  scrollIntoView(options) { visibleCategoryOptions = options; },
+};
+const categoryLibrary = Object.create(PromptTemplateLibrary.prototype);
+categoryLibrary.root = {
+  querySelector: (selector) => selector === '.prompt-template-categories' ? categories : categoryScroller,
+  querySelectorAll: () => [visibleCategory],
+};
+categoryLibrary.updateCategoryScrollControls();
+assert.equal(categoryClasses.has('can-scroll-left'), false);
+assert.equal(categoryClasses.has('can-scroll-right'), true);
+assert.equal(leftCategoryButton.disabled, true);
+assert.equal(rightCategoryButton.disabled, false);
+categories.scrollLeft = 200;
+categoryLibrary.updateCategoryScrollControls();
+assert.equal(categoryClasses.has('can-scroll-left'), true);
+assert.equal(categoryClasses.has('can-scroll-right'), true);
+assert.equal(leftCategoryButton.disabled, false);
+assert.equal(rightCategoryButton.disabled, false);
+categoryLibrary.scrollCategories(1);
+assert.deepEqual(categories.scrollByOptions, { left: 140, behavior: 'smooth' });
+let wheelPrevented = false;
+categoryLibrary.handleCategoryWheel({
+  target: { closest: () => categories },
+  deltaX: 0,
+  deltaY: 40,
+  preventDefault: () => { wheelPrevented = true; },
+});
+assert.equal(categories.scrollLeft, 240);
+assert.equal(wheelPrevented, true);
+categoryLibrary.ensureCategoryVisible('group-hidden');
+assert.deepEqual(visibleCategoryOptions, { behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+
+const noticeLibrary = Object.create(PromptTemplateLibrary.prototype);
+noticeLibrary.ui = { notice: '' };
+noticeLibrary.noticeTimer = null;
+noticeLibrary.render = () => {};
+noticeLibrary.showNotice('自动消失通知');
+assert.equal(noticeLibrary.ui.notice, '自动消失通知');
+await new Promise((resolve) => setTimeout(resolve, 2100));
+assert.equal(noticeLibrary.ui.notice, '');
+delete globalThis.window;
+
+console.log('prompt template UI checks passed');

@@ -33,3 +33,6 @@ Thumbs.db
 
 # 工具状态
 .workbuddy/
+
+# Git 工作树
+.worktrees/

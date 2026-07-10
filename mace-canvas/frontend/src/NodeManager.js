@@ -87,7 +87,7 @@ function readThemeColors() {
     textMain:       colorToken(cssVar('--Text-Main', 'rgba(0, 5, 9, 0.8901960849761963)')),
     textSecond:     colorToken(cssVar('--Text-Second', 'rgba(0, 7, 20, 0.6235294342041016)')),
     textDisable:    colorToken(cssVar('--Text-Disable', 'rgba(0, 8, 48, 0.27450981736183167)')),
-    panelSolid:     colorToken(cssVar('--Panel-solid', '#FFFFFF')),
+    panelDefault:   colorToken(cssVar('--Panel-default', 'rgba(255, 255, 255, 0.8)')),
     neutral1:       colorToken(cssVar('--Colors-Neutral-Neutral-1', '#FCFCFD')),
     neutral12:      colorToken(cssVar('--Colors-Neutral-Neutral-12', '#1C2024')),
     neutralAlpha3:  colorToken(cssVar('--Colors-Neutral-Neutral-Alpha-3', 'rgba(0, 0, 51, 0.05882352963089943)')),
@@ -568,6 +568,40 @@ export class NodeManager {
     this.updateParamPanels();
   }
 
+  getNodeText(id) {
+    return this.nodes.get(Number(id))?.data.text ?? '';
+  }
+
+  setNodeText(id, value) {
+    const node = this.nodes.get(Number(id));
+    if (!node?.container) return false;
+    const text = String(value ?? '');
+    node.data.text = text;
+    const editor = node.container.querySelector('.canvas-text-editor');
+    if (editor) {
+      editor.textContent = text;
+      editor.classList.toggle('is-empty', !text.trim());
+    }
+    return true;
+  }
+
+  getNodePrompt(id) {
+    return this.nodes.get(Number(id))?.data.prompt ?? '';
+  }
+
+  setNodePrompt(id, value) {
+    const node = this.nodes.get(Number(id));
+    if (!node?.container) return false;
+    const prompt = String(value ?? '');
+    node.data.prompt = prompt;
+    const editor = node.container.querySelector('.text-node-prompt-editor');
+    if (editor) {
+      editor.textContent = prompt;
+      editor.classList.toggle('is-empty', !prompt.trim());
+    }
+    return true;
+  }
+
   bindEvents(container, id) {
     const resizeHandle = container.querySelector('.canvas-node-resize-handle');
     const textEditor = container.querySelector('.canvas-text-editor');
@@ -657,6 +691,10 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
+      if (e.target.closest('.canvas-text-template')) {
+        e.stopPropagation();
+        return;
+      }
       const isTextEditorTarget = Boolean(e.target.closest('.canvas-text-editor'));
       if (isTextEditorTarget && !container.classList.contains('text-editing')) {
         const now = performance.now();

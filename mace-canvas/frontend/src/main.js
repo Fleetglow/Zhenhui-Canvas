@@ -6,6 +6,8 @@ import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
 import { ConnectionManager } from './ConnectionManager.js';
 import { icons as svgIcons } from './icons.js';
+import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
+import { mergePrompt } from './promptTemplateState.js';
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
@@ -15,6 +17,7 @@ const state = {
   app: null,
   nodeManager: null,
   connectionManager: null,
+  promptTemplateLibrary: null,
   scale: 1,
   position: { x: 0, y: 0 },
   isPanning: false,
@@ -193,6 +196,13 @@ async function init() {
   // 初始化管理器
   state.nodeManager = new NodeManager(state);
   state.connectionManager = new ConnectionManager(state);
+  state.promptTemplateLibrary = new PromptTemplateLibrary({
+    icons: svgIcons,
+    onApplyPrompt: ({ nodeId, content, mode }) => {
+      const current = state.nodeManager.getNodeText(nodeId);
+      return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode));
+    },
+  });
 
   // 绘制网格
   drawGrid();
@@ -955,6 +965,20 @@ function handleDocumentPointerUp(e) {
 // ===== 事件绑定 =====
 function bindEvents() {
   const canvas = state.app.canvas;
+
+  document.addEventListener('click', (e) => {
+    const templateButton = e.target.closest?.('.canvas-text-template');
+    if (!templateButton) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const nodeElement = templateButton.closest('.canvas-node');
+    const nodeId = Number(nodeElement?.dataset.nodeId);
+    if (!Number.isFinite(nodeId)) return;
+    state.promptTemplateLibrary.open({
+      target: { nodeId },
+      trigger: templateButton,
+    });
+  });
 
   // 滚轮缩放
   document.addEventListener('wheel', handleCanvasWheel, { passive: false, capture: true });

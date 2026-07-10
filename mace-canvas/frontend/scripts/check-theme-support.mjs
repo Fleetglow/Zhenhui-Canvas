@@ -11,6 +11,9 @@ const nodeManagerSource = readFileSync(join(root, 'src', 'NodeManager.js'), 'utf
 const iconsSource = readFileSync(join(root, 'src', 'icons.js'), 'utf8');
 const darkCss = readFileSync(join(root, 'src', 'design-tokens-dark.css'), 'utf8');
 
+assert.doesNotMatch(indexSource, /var\(--Panel-solid/);
+assert.doesNotMatch(nodeManagerSource, /--Panel-solid/);
+
 function cssBlock(selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return Array.from(indexSource.matchAll(new RegExp(`[^{}]*${escaped}[^{}]*\\{([\\s\\S]*?)\\}`, 'g')))
@@ -42,7 +45,7 @@ assert.match(
 
 assert.match(
   nodeManagerSource,
-  /readThemeColors\(\)[\s\S]*?--Text-Main[\s\S]*?--Panel-solid[\s\S]*?--Colors-Neutral-Neutral-Alpha-4/,
+  /readThemeColors\(\)[\s\S]*?--Text-Main[\s\S]*?--Panel-default[\s\S]*?--Colors-Neutral-Neutral-Alpha-4/,
   'NodeManager should read semantic Theme CSS variables at runtime'
 );
 
@@ -253,7 +256,7 @@ assert.match(
 
 for (const varName of [
   '--Text-Main',
-  '--Panel-solid',
+  '--Panel-default',
   '--Background-Canvas',
   '--Background-Grid',
   '--Colors-Neutral-Neutral-Alpha-4',
