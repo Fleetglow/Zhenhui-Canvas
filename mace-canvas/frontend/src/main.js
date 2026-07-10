@@ -1307,6 +1307,16 @@ function createNodeAt(type, canvasX, canvasY) {
 
 // ===== 鼠标追踪光晕效果 =====
 // 监听整个文档以覆盖节点和浮层
+let activeGlowCard = null;
+let activeGlowPanel = null;
+
+function clearActiveGlow() {
+  activeGlowCard?.style.setProperty('--glow-opacity', '0');
+  activeGlowPanel?.style.setProperty('--glow-opacity', '0');
+  activeGlowCard = null;
+  activeGlowPanel = null;
+}
+
 document.addEventListener('mousemove', (e) => {
   // 检查是否在参数浮层上
   const paramsPanel = e.target.closest('.text-node-params-panel');
@@ -1317,15 +1327,20 @@ document.addEventListener('mousemove', (e) => {
     paramsPanel.style.setProperty('--glow-x', `${panelX}%`);
     paramsPanel.style.setProperty('--glow-y', `${panelY}%`);
     paramsPanel.style.setProperty('--glow-opacity', '1');
+    activeGlowPanel = paramsPanel;
     
     // 隐藏对应节点的光晕
-    paramsPanel.closest('.canvas-node')?.querySelector('.canvas-node-card')?.style.setProperty('--glow-opacity', '0');
+    activeGlowCard = paramsPanel.closest('.canvas-node')?.querySelector('.canvas-node-card') || activeGlowCard;
+    activeGlowCard?.style.setProperty('--glow-opacity', '0');
     return;
   }
   
   // 检查是否在节点上
   const targetNode = e.target.closest('.canvas-node.hover, .canvas-node.selected');
-  if (!targetNode) return;
+  if (!targetNode) {
+    clearActiveGlow();
+    return;
+  }
   
   const card = targetNode.querySelector('.canvas-node-card');
   if (!card) return;
@@ -1336,11 +1351,15 @@ document.addEventListener('mousemove', (e) => {
   card.style.setProperty('--glow-x', `${x}%`);
   card.style.setProperty('--glow-y', `${y}%`);
   card.style.setProperty('--glow-opacity', '1');
+  activeGlowCard = card;
   
   // 隐藏浮层光晕
   const panel = targetNode.querySelector('.text-node-params-panel');
-  if (panel) panel.style.setProperty('--glow-opacity', '0');
+  activeGlowPanel = panel || activeGlowPanel;
+  activeGlowPanel?.style.setProperty('--glow-opacity', '0');
 });
+
+document.addEventListener('mouseleave', clearActiveGlow);
 
 // ===== 启动 =====
 init().then(() => {
