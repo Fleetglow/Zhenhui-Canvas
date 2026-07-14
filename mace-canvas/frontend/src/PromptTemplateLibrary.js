@@ -40,9 +40,14 @@ export class PromptTemplateLibrary {
       notice: '',
       formErrors: {},
       templateDraft: null,
+      imageLoading: false,
+      imageError: '',
+      imageDragging: false,
+      imageViewerOpen: false,
     };
     this.target = null;
     this.returnFocus = null;
+    this.imageViewerTrigger = null;
     this.draggedGroupId = null;
     this.pendingCategoryId = null;
     this.noticeTimer = null;
@@ -52,13 +57,17 @@ export class PromptTemplateLibrary {
     this.root.addEventListener('click', (event) => this.handleClick(event));
     this.root.addEventListener('input', (event) => this.handleInput(event));
     this.root.addEventListener('change', (event) => this.handleChange(event));
+    this.root.addEventListener('paste', (event) => this.handlePaste(event));
+    this.root.addEventListener('error', (event) => this.handleImageError(event), true);
     this.root.addEventListener('submit', (event) => this.handleSubmit(event));
     this.root.addEventListener('pointerover', (event) => this.handleTooltipEnter(event));
     this.root.addEventListener('pointerout', (event) => this.handleTooltipLeave(event));
     this.root.addEventListener('focusin', (event) => this.handleTooltipEnter(event));
     this.root.addEventListener('focusout', (event) => this.handleTooltipLeave(event));
     this.root.addEventListener('dragstart', (event) => this.handleDragStart(event));
-    this.root.addEventListener('dragover', (event) => event.preventDefault());
+    this.root.addEventListener('dragenter', (event) => this.handleImageDragEnter(event));
+    this.root.addEventListener('dragover', (event) => this.handleImageDragOver(event));
+    this.root.addEventListener('dragleave', (event) => this.handleImageDragLeave(event));
     this.root.addEventListener('drop', (event) => this.handleDrop(event));
     this.root.addEventListener('scroll', (event) => this.handleCategoryScroll(event), true);
     this.root.addEventListener('wheel', (event) => this.handleCategoryWheel(event), { passive: false });
@@ -92,6 +101,8 @@ export class PromptTemplateLibrary {
   close() {
     clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
+    this.ui.imageViewerOpen = false;
+    this.imageViewerTrigger = null;
     this.root.classList.remove('is-open');
     this.root.replaceChildren();
     this.target = null;
@@ -121,6 +132,94 @@ export class PromptTemplateLibrary {
     }
   }
 
+  readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('read'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  decodeImage(source) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = resolve;
+      image.onerror = () => reject(new Error('decode'));
+      image.src = source;
+    });
+  }
+
+  async setTemplateImageFromFile(file) {
+    if (!this.ui.templateDraft || this.ui.imageLoading || !file) return;
+    this.ui.imageLoading = true;
+    this.ui.imageError = '';
+    this.render();
+    try {
+      const source = await this.readFileAsDataUrl(file);
+      try {
+        await this.decodeImage(source);
+      } catch {
+        this.ui.imageError = '无法识别该图片';
+        return;
+      }
+      this.ui.templateDraft.image = source;
+    } catch {
+      this.ui.imageError = '图片读取失败，请重试';
+    } finally {
+      this.ui.imageLoading = false;
+      this.render();
+    }
+  }
+
+  async handleClipboardItems(items, files = []) {
+    const directFile = [...(files || [])][0];
+    const fileItem = [...(items || [])].find((candidate) => candidate.kind === 'file' || candidate.type?.startsWith('image/'));
+    const file = directFile || fileItem?.getAsFile?.();
+    if (!file) {
+      this.ui.imageError = '剪贴板中没有可用图片';
+      this.render();
+      return;
+    }
+    await this.setTemplateImageFromFile(file);
+  }
+
+  async pasteTemplateImage() {
+    const showFilePasteHint = () => {
+      this.ui.imageError = '未读取到图片；从资源管理器复制文件后请按 Ctrl+V 粘贴';
+      this.render();
+    };
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const type = item.types.find((value) => value.startsWith('image/'))
+          || item.types.find((value) => !value.startsWith('text/'));
+        if (!type) continue;
+        const blob = await item.getType(type);
+        await this.setTemplateImageFromFile(new File([blob], 'clipboard-image', { type }));
+        return;
+      }
+      showFilePasteHint();
+    } catch {
+      showFilePasteHint();
+    }
+  }
+
+  handlePaste(event) {
+    if (!this.root.querySelector('[data-role="template-form"]')) return;
+    const items = [...(event.clipboardData?.items || [])];
+    const files = [...(event.clipboardData?.files || [])];
+    if (!files.length && !items.some((item) => item.kind === 'file' || item.type?.startsWith('image/'))) return;
+    event.preventDefault();
+    this.handleClipboardItems(items, files);
+  }
+
+  handleImageError(event) {
+    if (event.target.matches?.('[data-role="template-full-image"]')) {
+      this.closeImageViewer({ failed: true });
+    }
+  }
+
   visibleTemplates() {
     return filterTemplates(this.state, { groupId: this.ui.groupId, query: this.ui.query });
   }
@@ -135,17 +234,19 @@ export class PromptTemplateLibrary {
         name: template.name,
         groupId: template.groupId,
         content: template.content,
+        image: template.image || '',
       };
     }
     return {
       name: '',
       groupId: this.ui.groupId === 'all' ? DEFAULT_GROUP_ID : this.ui.groupId,
       content: '',
+      image: '',
     };
   }
 
   updateTemplateDraftField(name, value) {
-    if (!this.ui.templateDraft || !['name', 'groupId', 'content'].includes(name)) return;
+    if (!this.ui.templateDraft || !['name', 'groupId', 'content', 'image'].includes(name)) return;
     this.ui.templateDraft[name] = value;
   }
 
@@ -179,6 +280,7 @@ export class PromptTemplateLibrary {
       ${this.renderMainDialog()}
       ${this.ui.groupDialogOpen ? this.renderGroupDialog() : ''}
       ${this.ui.confirmation ? this.renderDeleteConfirmation() : ''}
+      ${this.ui.imageViewerOpen ? this.renderImageViewer() : ''}
       ${this.ui.notice ? `<div class="prompt-template-notice" role="status">${escapeHtml(this.ui.notice)}</div>` : ''}
       <div class="prompt-template-tooltip-layer" role="tooltip"></div>
     `;
@@ -308,14 +410,25 @@ export class PromptTemplateLibrary {
             <button class="prompt-secondary-button" type="button" data-action="delete-template">${this.icon('delete')}删除</button>
           </div>
         </div>
-        <div class="prompt-template-content-panel">
-          <span class="prompt-template-label">提示词</span>
-          <p>${escapeHtml(template.content)}</p>
-          <div class="prompt-template-content-actions">
-            <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="copy-template" data-tooltip="复制提示词到剪切板">${this.icon('copy')}复制</button>
-            <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="append" data-tooltip="追加到文本节点">${this.icon('append')}追加</button>
-            <button class="prompt-primary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本节点内容">${this.icon('replace')}替换</button>
+        <div class="prompt-template-detail-content${template.image ? ' has-image' : ''}">
+          ${template.image ? `
+            <div class="prompt-template-image-column">
+              <span class="prompt-template-label">图片</span>
+              <button class="prompt-template-detail-image" type="button" data-action="open-template-image" aria-label="查看模板大图">
+                <img src="${escapeHtml(template.image)}" alt="${escapeHtml(template.name)} 模板图片" />
+                <span>查看大图</span>
+              </button>
+            </div>
+          ` : ''}
+          <div class="prompt-template-prompt-column">
+            <span class="prompt-template-label">提示词</span>
+            <p>${escapeHtml(template.content)}</p>
           </div>
+        </div>
+        <div class="prompt-template-content-actions">
+          <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="copy-template" data-tooltip="复制提示词到剪切板">${this.icon('copy')}复制</button>
+          <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="append" data-tooltip="追加到文本节点">${this.icon('append')}追加</button>
+          <button class="prompt-primary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本节点内容">${this.icon('replace')}替换</button>
         </div>
       </article>
     `;
@@ -325,11 +438,33 @@ export class PromptTemplateLibrary {
     const editing = this.ui.mode === 'edit' ? this.selectedTemplate() : null;
     const values = this.ui.templateDraft || this.createTemplateDraft(editing);
     const error = (field) => this.ui.formErrors[field] ? `<span class="prompt-field-error">${escapeHtml(this.ui.formErrors[field])}</span>` : '';
+    const loadingText = this.ui.imageLoading ? '正在读取' : null;
+    const imagePreview = values.image
+      ? `<span class="prompt-template-image-preview"><img src="${escapeHtml(values.image)}" alt="模板图片预览" /></span>`
+      : `<span class="prompt-image-empty-icon" aria-hidden="true">+</span><span>上传图片</span>`;
     return `
       <form class="prompt-template-form" data-role="template-form">
         <div class="prompt-template-form-grid">
-          <label>模板名称<input name="name" value="${escapeHtml(values.name)}" maxlength="${MAX_TEMPLATE_NAME_LENGTH}" placeholder="请输入模板名称" />${error('name')}</label>
-          <label>所属分组<select name="groupId">${this.state.groups.map((group) => `<option value="${group.id}"${group.id === values.groupId ? ' selected' : ''}>${escapeHtml(group.name)}</option>`).join('')}</select>${error('groupId')}</label>
+          <div class="prompt-template-fields">
+            <label>模板名称<input name="name" value="${escapeHtml(values.name)}" maxlength="${MAX_TEMPLATE_NAME_LENGTH}" placeholder="请输入模板名称" />${error('name')}</label>
+            <label>所属分组<select name="groupId">${this.state.groups.map((group) => `<option value="${group.id}"${group.id === values.groupId ? ' selected' : ''}>${escapeHtml(group.name)}</option>`).join('')}</select>${error('groupId')}</label>
+          </div>
+          <fieldset class="prompt-template-image-field${this.ui.imageDragging ? ' is-dragging' : ''}" data-role="template-image-dropzone">
+            <legend>上传图片（选填）</legend>
+            <div class="prompt-template-image-controls">
+              ${this.ui.imageDragging ? '<span class="prompt-template-drop-hint">松开上传图片</span>' : ''}
+              <div class="prompt-template-image-box-wrap">
+                <button class="prompt-template-image-box" type="button" data-action="choose-template-image"${this.ui.imageLoading ? ' disabled' : ''}>${imagePreview}</button>
+                ${values.image ? `<button class="prompt-image-remove" type="button" data-action="remove-template-image" aria-label="删除模板图片">${this.icon('close')}</button>` : ''}
+              </div>
+              <div class="prompt-template-image-actions">
+                <button class="prompt-secondary-button" type="button" data-action="paste-template-image"${this.ui.imageLoading ? ' disabled' : ''}>${loadingText || '粘贴上传'}</button>
+                <button class="prompt-secondary-button" type="button" data-action="choose-template-image"${this.ui.imageLoading ? ' disabled' : ''}>${loadingText || '文件上传'}</button>
+              </div>
+            </div>
+            <input class="prompt-template-file-input" data-role="template-image-input" type="file" accept="image/*" />
+            ${this.ui.imageError ? `<span class="prompt-field-error">${escapeHtml(this.ui.imageError)}</span>` : ''}
+          </fieldset>
         </div>
         <label class="prompt-template-content-field">提示词内容<textarea name="content" placeholder="请输入提示词内容">${escapeHtml(values.content)}</textarea>${error('content')}</label>
         <div class="prompt-template-form-actions">
@@ -338,6 +473,37 @@ export class PromptTemplateLibrary {
         </div>
       </form>
     `;
+  }
+
+  renderImageViewer() {
+    const template = this.selectedTemplate();
+    if (!template?.image) return '';
+    return `
+      <section class="prompt-template-image-viewer" role="dialog" aria-modal="true" aria-label="模板大图预览">
+        <button class="prompt-template-image-viewer-backdrop" type="button" data-action="close-template-image" aria-label="关闭大图预览"></button>
+        <div class="prompt-template-image-viewer-content">
+          <img src="${escapeHtml(template.image)}" alt="${escapeHtml(template.name)} 模板大图" data-role="template-full-image" />
+          <button class="prompt-icon-button prompt-template-image-viewer-close" type="button" data-action="close-template-image" aria-label="关闭大图预览">${this.icon('close')}</button>
+        </div>
+      </section>
+    `;
+  }
+
+  openImageViewer(trigger) {
+    if (!this.selectedTemplate()?.image) return;
+    this.imageViewerTrigger = trigger;
+    this.ui.imageViewerOpen = true;
+    this.render();
+    requestAnimationFrame(() => this.root.querySelector('.prompt-template-image-viewer-close')?.focus());
+  }
+
+  closeImageViewer({ failed = false } = {}) {
+    this.ui.imageViewerOpen = false;
+    this.render();
+    const trigger = this.imageViewerTrigger;
+    this.imageViewerTrigger = null;
+    requestAnimationFrame(() => trigger?.focus());
+    if (failed) this.showNotice('图片加载失败');
   }
 
   renderGroupDialog() {
@@ -443,6 +609,12 @@ export class PromptTemplateLibrary {
   }
 
   handleChange(event) {
+    if (event.target.matches('[data-role="template-image-input"]')) {
+      const [file] = event.target.files || [];
+      event.target.value = '';
+      if (file) this.setTemplateImageFromFile(file);
+      return;
+    }
     if (event.target.closest?.('[data-role="template-form"]')) {
       this.updateTemplateDraftField(event.target.name, event.target.value);
     }
@@ -504,17 +676,41 @@ export class PromptTemplateLibrary {
       this.ui.mode = 'new';
       this.ui.editingTemplateId = null;
       this.ui.formErrors = {};
+      this.ui.imageLoading = false;
+      this.ui.imageError = '';
+      this.ui.imageDragging = false;
       this.ui.templateDraft = this.createTemplateDraft();
     } else if (action === 'edit-template') {
       this.ui.mode = 'edit';
       this.ui.editingTemplateId = this.ui.selectedTemplateId;
       this.ui.formErrors = {};
+      this.ui.imageLoading = false;
+      this.ui.imageError = '';
+      this.ui.imageDragging = false;
       this.ui.templateDraft = this.createTemplateDraft(this.selectedTemplate());
     } else if (action === 'cancel-template-form') {
       this.ui.mode = 'detail';
       this.ui.editingTemplateId = null;
       this.ui.formErrors = {};
       this.ui.templateDraft = null;
+      this.ui.imageLoading = false;
+      this.ui.imageError = '';
+      this.ui.imageDragging = false;
+    } else if (action === 'choose-template-image') {
+      this.root.querySelector('[data-role="template-image-input"]')?.click();
+      return;
+    } else if (action === 'remove-template-image') {
+      if (this.ui.templateDraft) this.ui.templateDraft.image = '';
+      this.ui.imageError = '';
+    } else if (action === 'paste-template-image') {
+      this.pasteTemplateImage();
+      return;
+    } else if (action === 'open-template-image') {
+      this.openImageViewer(button);
+      return;
+    } else if (action === 'close-template-image') {
+      this.closeImageViewer();
+      return;
     } else if (action === 'copy-template') {
       this.copyTemplateContent();
       return;
@@ -551,7 +747,12 @@ export class PromptTemplateLibrary {
     const form = event.target;
     const data = new FormData(form);
     if (form.matches('[data-role="template-form"]')) {
-      const input = { name: data.get('name'), groupId: data.get('groupId'), content: data.get('content') };
+      const input = {
+        name: data.get('name'),
+        groupId: data.get('groupId'),
+        content: data.get('content'),
+        image: this.ui.templateDraft?.image || '',
+      };
       this.ui.templateDraft = { ...input };
       this.ui.formErrors = validateTemplateInput(input);
       if (Object.keys(this.ui.formErrors).length) return this.render();
@@ -659,7 +860,45 @@ export class PromptTemplateLibrary {
     event.dataTransfer?.setData('text/plain', this.draggedGroupId);
   }
 
+  imageDropZone(event) {
+    return event.target.closest?.('[data-role="template-image-dropzone"]')
+      || (event.target.matches?.('[data-role="template-image-dropzone"]') ? event.target : null);
+  }
+
+  handleImageDragEnter(event) {
+    if (!this.imageDropZone(event) || ![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    event.preventDefault();
+    if (!this.ui.imageDragging) {
+      this.ui.imageDragging = true;
+      this.render();
+    }
+  }
+
+  handleImageDragOver(event) {
+    if (!this.imageDropZone(event) || ![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  }
+
+  handleImageDragLeave(event) {
+    const zone = this.imageDropZone(event);
+    if (!zone || zone.contains?.(event.relatedTarget)) return;
+    this.ui.imageDragging = false;
+    this.render();
+  }
+
+  handleImageDrop(event) {
+    if (!this.imageDropZone(event)) return false;
+    event.preventDefault();
+    this.ui.imageDragging = false;
+    const [file] = event.dataTransfer?.files || [];
+    if (file) this.setTemplateImageFromFile(file);
+    else this.render();
+    return true;
+  }
+
   handleDrop(event) {
+    if (this.handleImageDrop(event)) return;
     const target = event.target.closest('[data-group-id]');
     if (!target || !this.draggedGroupId || target.dataset.groupId === DEFAULT_GROUP_ID) return;
     const ordered = [...this.state.groups].sort((a, b) => a.order - b.order).map((group) => group.id);
@@ -675,6 +914,10 @@ export class PromptTemplateLibrary {
 
   handleKeydown(event) {
     if (event.key !== 'Escape' || !this.root.classList.contains('is-open')) return;
+    if (this.ui.imageViewerOpen) {
+      this.closeImageViewer();
+      return;
+    }
     if (this.ui.confirmation) {
       this.ui.confirmation = null;
       this.render();

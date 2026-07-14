@@ -97,6 +97,7 @@ export function saveTemplate(state, input) {
     name: input.name.trim(),
     groupId: input.groupId,
     content: input.content.trim(),
+    image: String(input.image ?? ''),
   };
 
   if (input.id) {
@@ -118,6 +119,7 @@ export function duplicateTemplate(state, templateId) {
     name: `${source.name} 副本`,
     groupId: source.groupId,
     content: source.content,
+    image: source.image,
   });
 }
 

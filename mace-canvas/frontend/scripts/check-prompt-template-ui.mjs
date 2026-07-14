@@ -39,7 +39,7 @@ const detailPaneEnd = component.indexOf('  renderTemplateForm() {', detailPaneSt
 const detailPane = component.slice(detailPaneStart, detailPaneEnd);
 const detailHeader = detailPane.slice(
   detailPane.indexOf('prompt-template-detail-header'),
-  detailPane.indexOf('prompt-template-content-panel'),
+  detailPane.indexOf('prompt-template-detail-content'),
 );
 const detailActions = detailPane.slice(
   detailPane.indexOf('<div class="prompt-template-content-actions">'),
@@ -48,8 +48,14 @@ assert.doesNotMatch(detailHeader, /data-action="apply-template"/);
 for (const action of ['copy-template', 'apply-template']) {
   assert.ok(detailActions.includes(`data-action="${action}"`), `missing bottom action ${action}`);
 }
+assert.match(detailPane, /prompt-template-detail-content\$\{template\.image \? ' has-image' : ''\}/);
+assert.match(detailPane, /prompt-template-image-column[\s\S]*prompt-template-label">图片/);
+assert.match(detailPane, /prompt-template-prompt-column[\s\S]*prompt-template-label">提示词/);
+assert.match(css, /\.prompt-template-detail-content\.has-image\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*240px\)\s+minmax\(0,\s*1fr\)/s);
+assert.match(css, /\.prompt-template-detail-content:not\(\.has-image\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
+assert.match(css, /\.prompt-template-content-actions\s*\{[^}]*margin-top:\s*auto/s);
 assert.match(css, /\.prompt-template-detail-card\s*\{[^}]*overflow:\s*hidden/s);
-assert.match(css, /\.prompt-template-content-panel\s*\{[^}]*overflow:\s*hidden/s);
+assert.match(css, /\.prompt-template-detail-content\s*\{[^}]*overflow:\s*hidden/s);
 assert.match(css, /\.prompt-template-detail\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
 assert.match(css, /\.prompt-template-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)[^}]*overflow:\s*hidden/s);
 assert.match(css, /\.prompt-template-list\s*\{[^}]*overflow-x:\s*hidden/s);
@@ -64,6 +70,9 @@ assert.ok(nodeManager.includes('getNodeText(id)'));
 assert.ok(nodeManager.includes('setNodeText(id, value)'));
 assert.match(main, /getNodeText\(nodeId\)[\s\S]{0,160}setNodeText\(nodeId/);
 assert.match(css, /\.prompt-template-form (?:input|input,)\s*[\s\S]{0,240}background:\s*var\(--Colors-Neutral-Neutral-2\)/);
+assert.match(css, /\.prompt-template-form\s*\{[^}]*height:\s*100%[^}]*min-height:\s*0[^}]*box-sizing:\s*border-box/s);
+assert.match(css, /\.prompt-template-form textarea\s*\{[^}]*min-height:\s*140px/s);
+assert.match(css, /\.prompt-template-form-actions\s*\{[^}]*flex:\s*0 0 auto/s);
 assert.match(css, /\.prompt-category\s*\{[^}]*font:\s*inherit[^}]*color:\s*var\(--Text-Main\)/s);
 assert.match(css, /\.prompt-template-categories\s*\{[^}]*gap:\s*0/s);
 assert.match(component, /data-tooltip="复制提示词到剪切板"/);
@@ -117,7 +126,7 @@ assert.doesNotMatch(addGroupSubmit, /this\.ui\.notice\s*=/);
 assert.match(addGroupSubmit, /this\.showNotice\('分组已新增'\)/);
 assert.match(component, /captureScrollPositions\(\)[\s\S]{0,500}\.prompt-template-list[\s\S]{0,300}\.prompt-group-list/);
 assert.match(component, /render\(\)[\s\S]{0,180}const scrollPositions = this\.captureScrollPositions\(\)/);
-assert.match(component, /this\.root\.innerHTML\s*=[\s\S]{0,500}this\.restoreScrollPositions\(scrollPositions\)/);
+assert.match(component, /this\.root\.innerHTML\s*=[\s\S]{0,700}this\.restoreScrollPositions\(scrollPositions\)/);
 const renderMethod = component.slice(component.indexOf('  render() {'), component.indexOf('  renderMainDialog() {'));
 const mainDialogMethod = component.slice(component.indexOf('  renderMainDialog() {'), component.indexOf('  renderCategoryBar() {'));
 assert.match(renderMethod, /prompt-template-notice/);
@@ -146,6 +155,11 @@ assert.match(css, /\.prompt-delete-popover\.is-group-choice\s*\{[^}]*width:\s*mi
 assert.doesNotMatch(css, /\.prompt-delete-popover\.is-group-choice h3/);
 assert.match(css, /\.prompt-delete-option\s*\{[^}]*font-size:\s*13px[^}]*line-height:\s*20px/s);
 assert.match(component, /getConfirmationAnchor\(trigger, count \? 360 : 280, count \? 220 : 190\)/);
+assert.match(component, /data-action="open-template-image"/);
+assert.match(component, /data-action="close-template-image"/);
+assert.match(component, /prompt-template-image-viewer/);
+assert.match(css, /\.prompt-template-detail-image\s*\{[^}]*max-width:\s*240px/s);
+assert.match(css, /\.prompt-template-image-viewer\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*20/s);
 
 const businessHandlers = component.slice(component.indexOf('  handleSubmit(event) {'));
 assert.doesNotMatch(businessHandlers, /this\.ui\.notice\s*=/, 'business handlers must use showNotice');
@@ -159,7 +173,16 @@ assert.doesNotMatch(applyTemplate, /已替换提示词|已追加提示词/);
 const createLibraryHarness = () => {
   const library = Object.create(PromptTemplateLibrary.prototype);
   library.state = createPromptTemplateState();
-  library.ui = { groupId: 'all', selectedTemplateId: library.state.templates[0].id, confirmation: null, notice: '' };
+  library.icons = {};
+  library.ui = {
+    groupId: 'all',
+    selectedTemplateId: library.state.templates[0].id,
+    confirmation: null,
+    notice: '',
+    imageLoading: false,
+    imageError: '',
+    imageViewerOpen: false,
+  };
   library.render = () => {};
   library.showNotice = (message) => { library.lastNotice = message; };
   library.root = { classList: { contains: () => true } };
@@ -178,20 +201,177 @@ assert.deepEqual(draftLibrary.createTemplateDraft(), {
   name: '',
   groupId: 'group-storyboard',
   content: '',
+  image: '',
 });
 draftLibrary.ui.groupId = 'all';
 assert.equal(draftLibrary.createTemplateDraft().groupId, DEFAULT_GROUP_ID);
+const draftImage = 'data:image/png;base64,dHJhZnQ=';
 draftLibrary.ui.templateDraft = {
   name: '未保存名称',
   groupId: 'group-view',
   content: '未保存内容',
+  image: draftImage,
 };
 const draftForm = draftLibrary.renderTemplateForm();
 assert.match(draftForm, /value="未保存名称"/);
 assert.match(draftForm, /option value="group-view" selected/);
 assert.match(draftForm, />未保存内容<\/textarea>/);
+assert.match(draftForm, /上传图片（选填）/);
+assert.match(draftForm, /data-role="template-image-input"/);
+assert.match(draftForm, /accept="image\/\*"/);
+assert.match(draftForm, /data-action="paste-template-image"/);
+assert.match(draftForm, /data-action="choose-template-image"/);
+assert.match(draftForm, /data-action="remove-template-image"/);
+assert.ok(draftForm.includes(`src="${draftImage}"`));
 draftLibrary.updateTemplateDraftField('content', '修改后的未保存内容');
 assert.equal(draftLibrary.ui.templateDraft.content, '修改后的未保存内容');
+draftLibrary.updateTemplateDraftField('image', 'data:image/png;base64,bmV3');
+assert.equal(draftLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
+
+const savedTemplate = draftLibrary.state.templates[0];
+savedTemplate.image = draftImage;
+const isolatedDraft = draftLibrary.createTemplateDraft(savedTemplate);
+isolatedDraft.image = 'changed-draft-image';
+assert.equal(savedTemplate.image, draftImage);
+
+const uploadLibrary = createLibraryHarness();
+uploadLibrary.ui = {
+  ...uploadLibrary.ui,
+  mode: 'new',
+  templateDraft: { name: '', groupId: DEFAULT_GROUP_ID, content: '', image: 'old-image' },
+  imageLoading: false,
+  imageError: '',
+};
+uploadLibrary.readFileAsDataUrl = async () => 'data:image/png;base64,bmV3';
+uploadLibrary.decodeImage = async () => {};
+await uploadLibrary.setTemplateImageFromFile({ type: 'image/png' });
+assert.equal(uploadLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
+assert.equal(uploadLibrary.ui.imageError, '');
+
+uploadLibrary.decodeImage = async () => { throw new Error('decode'); };
+await uploadLibrary.setTemplateImageFromFile({ type: 'image/png' });
+assert.equal(uploadLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
+assert.equal(uploadLibrary.ui.imageError, '无法识别该图片');
+
+uploadLibrary.decodeImage = async () => {};
+uploadLibrary.readFileAsDataUrl = async () => { throw new Error('read'); };
+await uploadLibrary.setTemplateImageFromFile({ type: 'image/png' });
+assert.equal(uploadLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
+assert.equal(uploadLibrary.ui.imageError, '图片读取失败，请重试');
+
+uploadLibrary.readFileAsDataUrl = async () => 'data:application/octet-stream;base64,YmluYXJ5';
+await uploadLibrary.setTemplateImageFromFile({ type: 'application/octet-stream' });
+assert.equal(uploadLibrary.ui.templateDraft.image, 'data:application/octet-stream;base64,YmluYXJ5');
+assert.equal(uploadLibrary.ui.imageError, '');
+
+let pastedFile = null;
+uploadLibrary.setTemplateImageFromFile = async (file) => { pastedFile = file; };
+const clipboardImage = { type: 'image/webp' };
+await uploadLibrary.handleClipboardItems([{ type: 'image/webp', getAsFile: () => clipboardImage }]);
+assert.equal(pastedFile, clipboardImage);
+const explorerImageFile = { type: '', name: 'copied-image.png' };
+await uploadLibrary.handleClipboardItems([], [explorerImageFile]);
+assert.equal(pastedFile, explorerImageFile);
+const explorerFileItem = { kind: 'file', type: '', getAsFile: () => explorerImageFile };
+await uploadLibrary.handleClipboardItems([explorerFileItem]);
+assert.equal(pastedFile, explorerImageFile);
+await uploadLibrary.handleClipboardItems([]);
+assert.equal(uploadLibrary.ui.imageError, '剪贴板中没有可用图片');
+
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: {
+    clipboard: {
+      read: async () => [{ types: ['text/uri-list'], getType: async () => ({}) }],
+    },
+  },
+});
+await uploadLibrary.pasteTemplateImage();
+assert.equal(uploadLibrary.ui.imageError, '未读取到图片；从资源管理器复制文件后请按 Ctrl+V 粘贴');
+globalThis.navigator.clipboard.read = async () => { throw new Error('not allowed'); };
+await uploadLibrary.pasteTemplateImage();
+assert.equal(uploadLibrary.ui.imageError, '未读取到图片；从资源管理器复制文件后请按 Ctrl+V 粘贴');
+delete globalThis.navigator;
+
+let pastePrevented = false;
+uploadLibrary.root = { querySelector: () => ({}) };
+uploadLibrary.handleClipboardItems = (items, files) => {
+  uploadLibrary.pastedItems = items;
+  uploadLibrary.pastedFiles = files;
+};
+uploadLibrary.handlePaste({
+  clipboardData: { items: [], files: [explorerImageFile] },
+  preventDefault: () => { pastePrevented = true; },
+});
+assert.equal(pastePrevented, true);
+assert.equal(uploadLibrary.pastedFiles[0], explorerImageFile);
+pastePrevented = false;
+uploadLibrary.handlePaste({
+  clipboardData: { items: [{ type: 'text/plain' }], files: [] },
+  preventDefault: () => { pastePrevented = true; },
+});
+assert.equal(pastePrevented, false);
+
+const dropLibrary = createLibraryHarness();
+dropLibrary.ui = {
+  ...dropLibrary.ui,
+  mode: 'new',
+  templateDraft: { name: '', groupId: DEFAULT_GROUP_ID, content: '', image: '' },
+  imageDragging: false,
+};
+let droppedFile = null;
+dropLibrary.setTemplateImageFromFile = (file) => { droppedFile = file; };
+dropLibrary.render = () => {};
+const dropZone = { matches: (selector) => selector === '[data-role="template-image-dropzone"]' };
+let dragPrevented = false;
+dropLibrary.handleImageDragEnter({
+  target: dropZone,
+  dataTransfer: { types: ['Files'] },
+  preventDefault: () => { dragPrevented = true; },
+});
+assert.equal(dragPrevented, true);
+assert.equal(dropLibrary.ui.imageDragging, true);
+dropLibrary.handleImageDrop({
+  target: dropZone,
+  dataTransfer: { files: [explorerImageFile] },
+  preventDefault: () => {},
+});
+assert.equal(droppedFile, explorerImageFile);
+assert.equal(dropLibrary.ui.imageDragging, false);
+
+const draggingForm = draftLibrary.renderTemplateForm();
+assert.match(draggingForm, /data-role="template-image-dropzone"/);
+draftLibrary.ui.imageDragging = true;
+assert.match(draftLibrary.renderTemplateForm(), /prompt-template-image-field is-dragging/);
+assert.match(draftLibrary.renderTemplateForm(), /松开上传图片/);
+assert.match(css, /\.prompt-template-image-field\.is-dragging/);
+
+const viewerLibrary = createLibraryHarness();
+const viewerImage = 'data:image/png;base64,dmlld2Vy';
+viewerLibrary.state.templates[0].image = viewerImage;
+viewerLibrary.ui.selectedTemplateId = viewerLibrary.state.templates[0].id;
+viewerLibrary.ui.imageViewerOpen = false;
+assert.ok(viewerLibrary.renderDetailPane().includes(`src="${viewerImage}"`));
+assert.match(viewerLibrary.renderDetailPane(), /aria-label="查看模板大图"/);
+let viewerFocused = false;
+const viewerTrigger = { focus: () => { viewerFocused = true; } };
+viewerLibrary.root = {
+  querySelector: () => ({ focus: () => {} }),
+  classList: { contains: () => true },
+};
+globalThis.requestAnimationFrame = (callback) => callback();
+viewerLibrary.openImageViewer(viewerTrigger);
+assert.equal(viewerLibrary.ui.imageViewerOpen, true);
+viewerLibrary.closeImageViewer();
+assert.equal(viewerLibrary.ui.imageViewerOpen, false);
+assert.equal(viewerFocused, true);
+let libraryClosed = false;
+viewerLibrary.close = () => { libraryClosed = true; };
+viewerLibrary.ui.imageViewerOpen = true;
+viewerLibrary.imageViewerTrigger = viewerTrigger;
+viewerLibrary.handleKeydown({ key: 'Escape' });
+assert.equal(viewerLibrary.ui.imageViewerOpen, false);
+assert.equal(libraryClosed, false);
 
 globalThis.window = { innerWidth: 1280, innerHeight: 800 };
 const trigger = { getBoundingClientRect: () => ({ top: 100, right: 600, bottom: 132 }) };

@@ -30,23 +30,30 @@ assert.ok(defaultTemplates.every((template) => template.groupId === DEFAULT_GROU
 assert.ok(filterTemplates(state, { query: '九宫格' }).some((template) => template.name === '多机位九宫格'));
 assert.ok(filterTemplates(state, { query: '空间关系' }).some((template) => template.name === '动作连续分镜'));
 
+const image = 'data:image/png;base64,dGVzdA==';
 const added = saveTemplate(state, {
   name: '测试模板',
   groupId: DEFAULT_GROUP_ID,
   content: '测试提示词',
+  image,
 });
 assert.equal(added.name, '测试模板');
+assert.equal(added.image, image);
 
 const edited = saveTemplate(state, {
   id: added.id,
   name: '测试模板已编辑',
   groupId: DEFAULT_GROUP_ID,
   content: '新内容',
+  image: '',
 });
 assert.equal(edited.content, '新内容');
+assert.equal(edited.image, '');
 
+edited.image = image;
 const copied = duplicateTemplate(state, edited.id);
 assert.equal(copied.name, '测试模板已编辑 副本');
+assert.equal(copied.image, image);
 assert.equal(deleteTemplate(state, copied.id), true);
 assert.equal(deleteTemplate(state, 'missing'), false);
 
