@@ -92,7 +92,11 @@ export class PromptTemplateLibrary {
   }
 
   renderWorkspace() {
-    if (this.ui.viewMode === 'grid' && this.ui.mode === 'detail') return this.renderTemplateGrid();
+    if (this.ui.viewMode === 'grid') {
+      if (this.ui.mode === 'detail' && !this.ui.selectedTemplateId) return this.renderTemplateGrid();
+      if (this.ui.mode === 'detail') return this.renderGridDetail();
+      return this.renderGridForm();
+    }
     return `
       <div class="prompt-template-workspace">
         ${this.renderTemplateList()}
@@ -121,6 +125,28 @@ export class PromptTemplateLibrary {
     return `<div class="prompt-template-grid">${addCard}${cards || '<div class="prompt-template-empty-list">暂无匹配模板</div>'}</div>`;
   }
 
+  renderGridDetail() {
+    return `
+      <div class="prompt-template-grid-page">
+        <button type="button" class="prompt-template-back-button" data-action="back-to-grid">
+          ${this.icon('back')} 返回
+        </button>
+        <div class="prompt-template-detail-card">${this.renderDetailPane()}</div>
+      </div>
+    `;
+  }
+
+  renderGridForm() {
+    return `
+      <div class="prompt-template-grid-page">
+        <button type="button" class="prompt-template-back-button" data-action="cancel-template-form">
+          ${this.icon('back')} 返回
+        </button>
+        <div class="prompt-template-form-card">${this.renderTemplateForm()}</div>
+      </div>
+    `;
+  }
+
   setViewMode(mode) {
     this.ui.viewMode = mode === 'list' ? 'list' : 'grid';
     try {
@@ -146,7 +172,8 @@ export class PromptTemplateLibrary {
     this.ui.notice = '';
     this.ui.templateDraft = null;
     this.pendingCategoryId = 'all';
-    this.ui.selectedTemplateId = filterTemplates(this.state)[0]?.id || null;
+    const viewMode = this.readViewMode();
+    this.ui.selectedTemplateId = viewMode === 'list' ? (filterTemplates(this.state)[0]?.id || null) : null;
     this.render();
     this.root.classList.add('is-open');
     requestAnimationFrame(() => this.root.querySelector('[data-autofocus]')?.focus());
@@ -734,7 +761,6 @@ export class PromptTemplateLibrary {
       this.ui.selectedTemplateId = button.dataset.templateId;
       this.ui.mode = 'detail';
       this.ui.templateDraft = null;
-      if (this.ui.viewMode === 'grid') this.ui.viewMode = 'list';
     } else if (action === 'new-template') {
       this.ui.mode = 'new';
       this.ui.editingTemplateId = null;

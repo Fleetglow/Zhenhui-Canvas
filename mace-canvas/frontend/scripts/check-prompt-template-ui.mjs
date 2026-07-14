@@ -189,7 +189,7 @@ const createLibraryHarness = () => {
   library.ui = {
     groupId: 'all',
     query: '',
-    viewMode: 'grid',
+    viewMode: 'list',
     mode: 'detail',
     selectedTemplateId: library.state.templates[0].id,
     confirmation: null,
@@ -225,6 +225,7 @@ assert.equal(preferenceLibrary.ui.viewMode, 'grid');
 
 const gridLibrary = createLibraryHarness();
 gridLibrary.ui.viewMode = 'grid';
+gridLibrary.ui.selectedTemplateId = null;
 gridLibrary.state.templates[0].image = 'data:image/png;base64,Z3JpZA==';
 const gridDialog = gridLibrary.renderMainDialog();
 assert.match(gridDialog, /prompt-template-toolbar/);
@@ -245,7 +246,8 @@ gridLibrary.handleClick({
     closest: (selector) => selector === '[data-action]' ? gridTemplateButton : null,
   },
 });
-assert.equal(gridLibrary.ui.viewMode, 'list');
+assert.equal(gridLibrary.ui.viewMode, 'grid');
+assert.equal(gridLibrary.ui.selectedTemplateId, gridLibrary.state.templates[1].id);
 assert.equal(gridStoredView, 'grid');
 assert.match(component, /open\(\{ target, trigger \}\)[\s\S]{0,300}this\.ui\.viewMode\s*=\s*this\.readViewMode\(\)/);
 gridLibrary.ui.viewMode = 'list';
