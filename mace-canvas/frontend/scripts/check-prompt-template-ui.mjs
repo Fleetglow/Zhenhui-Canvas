@@ -99,6 +99,10 @@ assert.match(css, /\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repe
 assert.match(css, /\.prompt-template-grid-card\s*\{[^}]*height:\s*200px/s);
 assert.match(css, /\.prompt-template-grid-image\s*\{[^}]*height:\s*150px/s);
 assert.match(css, /\.prompt-template-grid-image img\s*\{[^}]*object-fit:\s*cover/s);
+assert.match(css, /\.prompt-template-grid-page\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s);
+assert.match(css, /\.prompt-template-back-button\s*\{/s);
+assert.match(css, /\.prompt-template-detail-card\s*\{/s);
+assert.match(css, /\.prompt-template-form-card\s*\{/s);
 assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*200px\)/s);
 assert.match(css, /\.prompt-group-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
 assert.match(component, /prompt-category-scroller/);
