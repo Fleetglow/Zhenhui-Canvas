@@ -16,7 +16,7 @@ for (const token of ['role="dialog"', 'aria-modal="true"', 'prompt-template-dial
   assert.ok(component.includes(token), `missing ${token}`);
 }
 
-for (const icon of ['close', 'delete', 'copy', 'search', 'replace', 'add', 'edit', 'append', 'sort', 'chevron-down', 'check', 'cancel']) {
+for (const icon of ['close', 'delete', 'copy', 'search', 'replace', 'add', 'edit', 'append', 'sort', 'chevron-down', 'check', 'cancel', 'list-view', 'grid-view']) {
   assert.ok(icons.includes(`"template-${icon}"`), `missing template-${icon}`);
 }
 assert.match(icons, /"template-check":[\s\S]{0,900}var\(--Colors-Neutral-Neutral-12/);
@@ -92,6 +92,14 @@ assert.equal(component.match(/maxlength="\$\{MAX_GROUP_NAME_LENGTH\}"/g)?.length
 assert.match(component, /prompt-category-name/);
 assert.match(css, /\.prompt-category-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
 assert.match(css, /\.prompt-template-list-item strong\s*\{[^}]*text-overflow:\s*ellipsis/s);
+assert.match(css, /\.prompt-template-toolbar\s*\{[^}]*display:\s*flex[^}]*gap:\s*10px/s);
+assert.match(css, /\.prompt-template-search\s*\{[^}]*flex:\s*1/s);
+assert.match(css, /\.prompt-template-view-toggle\s*\{[^}]*width:\s*36px[^}]*height:\s*36px/s);
+assert.match(css, /\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*200px\)[^}]*gap:\s*16px/s);
+assert.match(css, /\.prompt-template-grid-card\s*\{[^}]*height:\s*200px/s);
+assert.match(css, /\.prompt-template-grid-image\s*\{[^}]*height:\s*150px/s);
+assert.match(css, /\.prompt-template-grid-image img\s*\{[^}]*object-fit:\s*cover/s);
+assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*200px\)/s);
 assert.match(css, /\.prompt-group-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
 assert.match(component, /prompt-category-scroller/);
 assert.match(component, /data-action="scroll-categories"[^>]*data-direction="-1"/);
@@ -125,6 +133,8 @@ const addGroupSubmit = component.slice(addGroupSubmitStart, addGroupSubmitEnd);
 assert.doesNotMatch(addGroupSubmit, /this\.ui\.notice\s*=/);
 assert.match(addGroupSubmit, /this\.showNotice\('分组已新增'\)/);
 assert.match(component, /captureScrollPositions\(\)[\s\S]{0,500}\.prompt-template-list[\s\S]{0,300}\.prompt-group-list/);
+assert.match(component, /templateGrid:\s*this\.root\.querySelector\('\.prompt-template-grid'\)\?\.scrollTop/);
+assert.match(component, /querySelector\('\.prompt-template-grid'\)[\s\S]{0,300}scrollTop\s*=\s*templateGrid/);
 assert.match(component, /render\(\)[\s\S]{0,180}const scrollPositions = this\.captureScrollPositions\(\)/);
 assert.match(component, /this\.root\.innerHTML\s*=[\s\S]{0,700}this\.restoreScrollPositions\(scrollPositions\)/);
 const renderMethod = component.slice(component.indexOf('  render() {'), component.indexOf('  renderMainDialog() {'));
@@ -136,8 +146,10 @@ const searchInputStart = component.indexOf('  handleInput(event) {');
 const searchInputEnd = component.indexOf('  handleChange(event) {', searchInputStart);
 const searchInputHandler = component.slice(searchInputStart, searchInputEnd);
 assert.doesNotMatch(searchInputHandler, /this\.render\(\)/, 'search input must not replace the active IME input');
-assert.match(searchInputHandler, /querySelector\('\.prompt-template-workspace'\)/);
-assert.match(searchInputHandler, /workspace\.innerHTML\s*=/);
+assert.match(searchInputHandler, /querySelector\('\.prompt-template-workspace, \.prompt-template-grid'\)/);
+assert.match(searchInputHandler, /workspace\.outerHTML\s*=\s*this\.renderWorkspace\(\)/);
+assert.match(searchInputHandler, /const gridScroll = workspace\.matches\('\.prompt-template-grid'\) \? workspace\.scrollTop : 0/);
+assert.match(searchInputHandler, /querySelector\('\.prompt-template-grid'\)\?\.scrollTo\(0, gridScroll\)/);
 assert.ok(component.includes('ui.confirmation'));
 assert.ok(component.includes('renderDeleteConfirmation()'));
 assert.doesNotMatch(component, /prompt-confirm-backdrop/);
@@ -176,6 +188,9 @@ const createLibraryHarness = () => {
   library.icons = {};
   library.ui = {
     groupId: 'all',
+    query: '',
+    viewMode: 'grid',
+    mode: 'detail',
     selectedTemplateId: library.state.templates[0].id,
     confirmation: null,
     notice: '',
@@ -188,6 +203,56 @@ const createLibraryHarness = () => {
   library.root = { classList: { contains: () => true } };
   return library;
 };
+
+const preferenceLibrary = Object.create(PromptTemplateLibrary.prototype);
+let storedView = null;
+preferenceLibrary.storage = {
+  getItem: () => storedView,
+  setItem: (_, value) => { storedView = value; },
+};
+assert.equal(preferenceLibrary.readViewMode(), 'grid');
+storedView = 'list';
+assert.equal(preferenceLibrary.readViewMode(), 'list');
+storedView = 'unknown';
+assert.equal(preferenceLibrary.readViewMode(), 'grid');
+preferenceLibrary.ui = { viewMode: 'grid' };
+preferenceLibrary.setViewMode('list');
+assert.equal(preferenceLibrary.ui.viewMode, 'list');
+assert.equal(storedView, 'list');
+preferenceLibrary.storage.setItem = () => { throw new Error('blocked'); };
+preferenceLibrary.setViewMode('grid');
+assert.equal(preferenceLibrary.ui.viewMode, 'grid');
+
+const gridLibrary = createLibraryHarness();
+gridLibrary.ui.viewMode = 'grid';
+gridLibrary.state.templates[0].image = 'data:image/png;base64,Z3JpZA==';
+const gridDialog = gridLibrary.renderMainDialog();
+assert.match(gridDialog, /prompt-template-toolbar/);
+assert.match(gridDialog, /data-action="toggle-template-view"/);
+assert.match(gridDialog, /aria-label="切换到列表视图"/);
+assert.match(gridDialog, /prompt-template-grid/);
+assert.match(gridDialog, /data-action="new-template"/);
+assert.match(gridDialog, /data-action="select-template"/);
+assert.match(gridDialog, /prompt-template-grid-image/);
+let gridStoredView = 'grid';
+gridLibrary.storage = {
+  getItem: () => gridStoredView,
+  setItem: (_, value) => { gridStoredView = value; },
+};
+const gridTemplateButton = { disabled: false, dataset: { action: 'select-template', templateId: gridLibrary.state.templates[1].id } };
+gridLibrary.handleClick({
+  target: {
+    closest: (selector) => selector === '[data-action]' ? gridTemplateButton : null,
+  },
+});
+assert.equal(gridLibrary.ui.viewMode, 'list');
+assert.equal(gridStoredView, 'grid');
+assert.match(component, /open\(\{ target, trigger \}\)[\s\S]{0,300}this\.ui\.viewMode\s*=\s*this\.readViewMode\(\)/);
+gridLibrary.ui.viewMode = 'list';
+const listDialog = gridLibrary.renderMainDialog();
+assert.match(listDialog, /aria-label="切换到网格视图"/);
+assert.match(listDialog, /prompt-template-list-pane/);
+assert.match(listDialog, /prompt-template-detail/);
 
 const draftLibrary = createLibraryHarness();
 draftLibrary.ui = {

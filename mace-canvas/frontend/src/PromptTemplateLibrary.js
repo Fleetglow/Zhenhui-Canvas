@@ -15,6 +15,8 @@ import {
   validateTemplateInput,
 } from './promptTemplateState.js';
 
+const VIEW_MODE_STORAGE_KEY = 'mace-prompt-template-view';
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -27,10 +29,16 @@ export class PromptTemplateLibrary {
   constructor({ icons, onApplyPrompt }) {
     this.icons = icons;
     this.onApplyPrompt = onApplyPrompt;
+    try {
+      this.storage = window.localStorage;
+    } catch {
+      this.storage = null;
+    }
     this.state = createPromptTemplateState();
     this.ui = {
       groupId: 'all',
       query: '',
+      viewMode: this.readViewMode(),
       selectedTemplateId: null,
       mode: 'detail',
       editingTemplateId: null,
@@ -75,6 +83,51 @@ export class PromptTemplateLibrary {
     window.addEventListener('resize', () => this.updateCategoryScrollControls());
   }
 
+  readViewMode() {
+    try {
+      return this.storage?.getItem(VIEW_MODE_STORAGE_KEY) === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  }
+
+  renderWorkspace() {
+    if (this.ui.viewMode === 'grid' && this.ui.mode === 'detail') return this.renderTemplateGrid();
+    return `
+      <div class="prompt-template-workspace">
+        ${this.renderTemplateList()}
+        <main class="prompt-template-detail">${this.ui.mode === 'detail' ? this.renderDetailPane() : this.renderTemplateForm()}</main>
+      </div>
+    `;
+  }
+
+  renderTemplateGrid() {
+    const templates = this.visibleTemplates();
+    const addCard = this.ui.query ? '' : `
+      <button type="button" class="prompt-template-grid-card is-new" data-action="new-template">
+        <span class="prompt-template-grid-new-image">${this.icon('add')}</span>
+        <strong>新增模板</strong>
+      </button>
+    `;
+    const cards = templates.map((template) => `
+      <button type="button" class="prompt-template-grid-card" data-action="select-template" data-template-id="${template.id}">
+        <span class="prompt-template-grid-image${template.image ? ' has-image' : ''}">${template.image ? `<img src="${escapeHtml(template.image)}" alt="" />` : ''}</span>
+        <span class="prompt-template-grid-copy">
+          <strong>${escapeHtml(template.name)}</strong>
+          <span>${escapeHtml(template.content)}</span>
+        </span>
+      </button>
+    `).join('');
+    return `<div class="prompt-template-grid">${addCard}${cards || '<div class="prompt-template-empty-list">暂无匹配模板</div>'}</div>`;
+  }
+
+  setViewMode(mode) {
+    this.ui.viewMode = mode === 'list' ? 'list' : 'grid';
+    try {
+      this.storage?.setItem(VIEW_MODE_STORAGE_KEY, this.ui.viewMode);
+    } catch {}
+  }
+
   icon(name) {
     const svg = this.icons[`template-${name}`];
     const themedSvg = svg?.replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"');
@@ -84,6 +137,7 @@ export class PromptTemplateLibrary {
   open({ target, trigger }) {
     this.target = target;
     this.returnFocus = trigger;
+    this.ui.viewMode = this.readViewMode();
     this.ui.groupId = 'all';
     this.ui.query = '';
     this.ui.mode = 'detail';
@@ -257,16 +311,19 @@ export class PromptTemplateLibrary {
   captureScrollPositions() {
     return {
       templateList: this.root.querySelector('.prompt-template-list')?.scrollTop ?? 0,
+      templateGrid: this.root.querySelector('.prompt-template-grid')?.scrollTop ?? 0,
       groupList: this.root.querySelector('.prompt-group-list')?.scrollTop ?? 0,
       categoryScroll: this.root.querySelector('.prompt-template-categories')?.scrollLeft ?? 0,
     };
   }
 
-  restoreScrollPositions({ templateList, groupList, categoryScroll }) {
+  restoreScrollPositions({ templateList, templateGrid, groupList, categoryScroll }) {
     const templateListElement = this.root.querySelector('.prompt-template-list');
+    const templateGridElement = this.root.querySelector('.prompt-template-grid');
     const groupListElement = this.root.querySelector('.prompt-group-list');
     const categoryListElement = this.root.querySelector('.prompt-template-categories');
     if (templateListElement) templateListElement.scrollTop = templateList;
+    if (templateGridElement) templateGridElement.scrollTop = templateGrid;
     if (groupListElement) groupListElement.scrollTop = groupList;
     if (categoryListElement) categoryListElement.scrollLeft = categoryScroll;
   }
@@ -295,6 +352,8 @@ export class PromptTemplateLibrary {
   }
 
   renderMainDialog() {
+    const targetView = this.ui.viewMode === 'grid' ? '列表' : '网格';
+    const viewIcon = this.ui.viewMode === 'grid' ? 'list-view' : 'grid-view';
     return `
       <section class="prompt-template-dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-template-title">
         <header class="prompt-template-header">
@@ -310,14 +369,14 @@ export class PromptTemplateLibrary {
             </div>
             <button class="prompt-secondary-button prompt-manage-groups" type="button" data-action="open-groups">管理分组</button>
           </div>
-          <label class="prompt-template-search">
-            ${this.icon('search')}
-            <input data-role="template-search" value="${escapeHtml(this.ui.query)}" placeholder="搜索内容" aria-label="搜索模板" data-autofocus />
-          </label>
-          <div class="prompt-template-workspace">
-            ${this.renderTemplateList()}
-            <main class="prompt-template-detail">${this.ui.mode === 'detail' ? this.renderDetailPane() : this.renderTemplateForm()}</main>
+          <div class="prompt-template-toolbar">
+            <label class="prompt-template-search">
+              ${this.icon('search')}
+              <input data-role="template-search" value="${escapeHtml(this.ui.query)}" placeholder="搜索内容" aria-label="搜索模板" data-autofocus />
+            </label>
+            <button class="prompt-template-view-toggle" type="button" data-action="toggle-template-view" aria-label="切换到${targetView}视图" title="切换到${targetView}视图">${this.icon(viewIcon)}</button>
           </div>
+          ${this.renderWorkspace()}
         </div>
       </section>
     `;
@@ -595,12 +654,11 @@ export class PromptTemplateLibrary {
       this.ui.query = event.target.value;
       this.ui.mode = 'detail';
       this.syncSelection();
-      const workspace = this.root.querySelector('.prompt-template-workspace');
+      const workspace = this.root.querySelector('.prompt-template-workspace, .prompt-template-grid');
       if (!workspace) return;
-      workspace.innerHTML = `
-        ${this.renderTemplateList()}
-        <main class="prompt-template-detail">${this.renderDetailPane()}</main>
-      `;
+      const gridScroll = workspace.matches('.prompt-template-grid') ? workspace.scrollTop : 0;
+      workspace.outerHTML = this.renderWorkspace();
+      this.root.querySelector('.prompt-template-grid')?.scrollTo(0, gridScroll);
       return;
     }
     if (event.target.closest?.('[data-role="template-form"]')) {
@@ -659,6 +717,10 @@ export class PromptTemplateLibrary {
     if (!button || button.disabled) return;
     const { action } = button.dataset;
     if (action === 'close-library') return this.close();
+    if (action === 'toggle-template-view') {
+      this.setViewMode(this.ui.viewMode === 'grid' ? 'list' : 'grid');
+      return this.render();
+    }
     if (action === 'scroll-categories') {
       this.scrollCategories(Number(button.dataset.direction));
       return;
@@ -672,6 +734,7 @@ export class PromptTemplateLibrary {
       this.ui.selectedTemplateId = button.dataset.templateId;
       this.ui.mode = 'detail';
       this.ui.templateDraft = null;
+      if (this.ui.viewMode === 'grid') this.ui.viewMode = 'list';
     } else if (action === 'new-template') {
       this.ui.mode = 'new';
       this.ui.editingTemplateId = null;

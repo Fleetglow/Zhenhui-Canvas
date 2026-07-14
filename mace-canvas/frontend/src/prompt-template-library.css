@@ -68,9 +68,23 @@
 .prompt-category.is-active { background: var(--Colors-Neutral-Neutral-12); color: var(--Text-White); }
 .prompt-category.is-active .prompt-category-count { color: var(--Text-White); opacity: .75; }
 
-.prompt-template-search { height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--Panel-default); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); }
+.prompt-template-toolbar { display: flex; align-items: center; gap: 10px; }
+.prompt-template-search { flex: 1; min-width: 0; height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--Panel-default); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); }
 .prompt-template-search input { flex: 1; border: 0; outline: 0; background: transparent; color: var(--Text-Main); font: inherit; }
+.prompt-template-view-toggle { width: 36px; height: 36px; flex: 0 0 36px; padding: 0; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-default); color: var(--Text-Main); cursor: pointer; display: grid; place-items: center; }
+.prompt-template-view-toggle:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 .prompt-template-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 170px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; padding: 16px; overflow: hidden; background: var(--Panel-default); border-radius: var(--Radius-8); }
+.prompt-template-grid { flex: 1; min-height: 0; padding: 16px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, 200px); grid-auto-rows: 200px; align-content: start; gap: 16px; background: var(--Panel-default); border-radius: var(--Radius-8); }
+.prompt-template-grid-card { width: 100%; min-width: 0; height: 200px; padding: 0; overflow: hidden; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
+.prompt-template-grid-image { width: 100%; height: 150px; flex: 0 0 150px; overflow: hidden; border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-3); display: block; }
+.prompt-template-grid-image img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.prompt-template-grid-copy { min-width: 0; display: flex; flex-direction: column; }
+.prompt-template-grid-copy strong,
+.prompt-template-grid-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prompt-template-grid-copy strong { font-size: 14px; line-height: 20px; }
+.prompt-template-grid-copy span { color: var(--Text-Second); font-size: 12px; line-height: 16px; }
+.prompt-template-grid-card.is-new .prompt-template-grid-new-image { height: 150px; flex: 0 0 150px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); display: grid; place-items: center; }
+.prompt-template-grid-card.is-new > strong { font-size: 14px; line-height: 20px; }
 .prompt-template-list-pane { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .prompt-template-list { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 8px; }
 .prompt-template-list-item { width: 154px; min-height: 60px; padding: 8px 16px; text-align: left; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-default); color: var(--Text-Main); cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
@@ -126,6 +140,8 @@
 .prompt-primary-button:focus-visible,
 .prompt-secondary-button:focus-visible,
 .prompt-danger-button:focus-visible,
+.prompt-template-view-toggle:focus-visible,
+.prompt-template-grid-card:focus-visible,
 .prompt-template-image-box:focus-visible,
 .prompt-image-remove:focus-visible,
 .prompt-template-detail-image:focus-visible { outline: 2px solid var(--Colors-Neutral-Neutral-Alpha-8); outline-offset: 2px; }
@@ -192,18 +208,22 @@
 .prompt-confirm-actions { flex-wrap: wrap; }
 
 .prompt-template-list,
+.prompt-template-grid,
 .prompt-template-prompt-column p,
 .prompt-template-form textarea,
 .prompt-group-list { scrollbar-width: thin; scrollbar-color: var(--Colors-Neutral-Neutral-Alpha-8) var(--Colors-Neutral-Neutral-Alpha-3); }
 .prompt-template-list::-webkit-scrollbar,
+.prompt-template-grid::-webkit-scrollbar,
 .prompt-template-content-panel p::-webkit-scrollbar,
 .prompt-template-form textarea::-webkit-scrollbar,
 .prompt-group-list::-webkit-scrollbar { width: 12px; height: 12px; }
 .prompt-template-list::-webkit-scrollbar-track,
+.prompt-template-grid::-webkit-scrollbar-track,
 .prompt-template-content-panel p::-webkit-scrollbar-track,
 .prompt-template-form textarea::-webkit-scrollbar-track,
 .prompt-group-list::-webkit-scrollbar-track { border: 4px solid transparent; border-radius: 6px; background: var(--Colors-Neutral-Neutral-Alpha-3); background-clip: content-box; }
 .prompt-template-list::-webkit-scrollbar-thumb,
+.prompt-template-grid::-webkit-scrollbar-thumb,
 .prompt-template-content-panel p::-webkit-scrollbar-thumb,
 .prompt-template-form textarea::-webkit-scrollbar-thumb,
 .prompt-group-list::-webkit-scrollbar-thumb { min-height: 24px; border: 4px solid transparent; border-radius: 6px; background: var(--Colors-Neutral-Neutral-Alpha-8); background-clip: content-box; }
@@ -215,6 +235,7 @@
 
 @media (max-width: 720px) {
   .prompt-template-body { padding-inline: 12px; }
+  .prompt-template-grid { grid-template-columns: repeat(auto-fill, 200px); padding: 10px; }
   .prompt-template-workspace { grid-template-columns: 140px minmax(0, 1fr); padding: 10px; }
   .prompt-template-list-item,
   .prompt-new-template { width: 124px; }
