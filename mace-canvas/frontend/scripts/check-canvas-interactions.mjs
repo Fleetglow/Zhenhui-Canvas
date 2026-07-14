@@ -45,6 +45,12 @@ assert.match(
 
 assert.match(
   mainSource,
+  /function isCanvasWheelTarget\(target\)[\s\S]*?target\.closest\('\.canvas-node\.text-editing \.canvas-text-editor'\)[\s\S]*?return false/,
+  'editing text should keep native wheel scrolling instead of zooming the canvas'
+);
+
+assert.match(
+  mainSource,
   /document\.addEventListener\('wheel', handleCanvasWheel, \{ passive: false, capture: true \}\)/,
   'wheel zoom should be captured at document level so DOM nodes do not block canvas zoom'
 );
