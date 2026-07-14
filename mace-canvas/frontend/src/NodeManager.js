@@ -251,7 +251,7 @@ export class NodeManager {
                 <button class="text-node-param-btn" type="button"><span class="canvas-node-icon">${this.inlineIcon('platform')}</span><span>平台名称</span></button>
                 <button class="text-node-param-btn" type="button"><span class="canvas-node-icon">${this.inlineIcon('model')}</span><span>gpt-5.5</span></button>
               </div>
-              <button class="text-node-run-btn" type="button" aria-label="运行"><span>${this.inlineIcon('play')}</span></button>
+              <button class="text-node-run-btn primary-bubble-effect" type="button" aria-label="运行"><span>${this.inlineIcon('play')}</span></button>
             </div>
           </div>
         </div>
@@ -609,6 +609,23 @@ export class NodeManager {
     const promptEditor = container.querySelector('.text-node-prompt-editor');
     const promptBox = container.querySelector('.text-node-prompt-box');
     const promptResize = container.querySelector('.text-node-prompt-resize');
+    const inputPort = container.querySelector('.canvas-node-port-in');
+    const outputPort = container.querySelector('.canvas-node-port-out');
+
+    outputPort?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.state.connectionManager?.startDrawConnection(id);
+    });
+
+    inputPort?.addEventListener('pointerup', (e) => {
+      const connectionManager = this.state.connectionManager;
+      if (!connectionManager?.drawingConnection) return;
+      e.preventDefault();
+      e.stopPropagation();
+      connectionManager.finishDrawConnection(id);
+    });
 
     textEditor?.addEventListener('dblclick', (e) => {
       e.preventDefault();

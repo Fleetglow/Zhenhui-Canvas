@@ -949,6 +949,11 @@ function handleDocumentPointerDown(e) {
 }
 
 function handleDocumentPointerMove(e) {
+  if (state.connectionManager?.drawingConnection) {
+    const point = getCanvasPointFromEvent(e);
+    state.connectionManager.updateDrawingConnection(point.wx, point.wy);
+  }
+
   if (!state.isPanning || !state.dragStartPos) return;
   const dx = e.clientX - state.dragStartPos.x;
   const dy = e.clientY - state.dragStartPos.y;
@@ -959,6 +964,9 @@ function handleDocumentPointerMove(e) {
 }
 
 function handleDocumentPointerUp(e) {
+  if (state.connectionManager?.drawingConnection && !e.target.closest?.('.canvas-node-port-in')) {
+    state.connectionManager.cancelDrawConnection();
+  }
   if (!state.isPanning) return;
   finishPan(e);
 }
@@ -1241,6 +1249,7 @@ function bindEvents() {
   document.querySelector('#shortcuts-modal .shortcuts-overlay')?.addEventListener('click', closeShortcuts);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      state.connectionManager?.cancelDrawConnection();
       closeShortcuts();
       closeColorPanel();
       return;

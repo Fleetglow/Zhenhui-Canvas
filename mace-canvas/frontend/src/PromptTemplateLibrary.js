@@ -125,7 +125,7 @@ export class PromptTemplateLibrary {
         </span>
         <span class="prompt-template-grid-actions">
           <button class="prompt-secondary-button" type="button" data-action="apply-template" data-mode="append" data-template-id="${template.id}">追加</button>
-          <button class="prompt-primary-button" type="button" data-action="apply-template" data-mode="replace" data-template-id="${template.id}">替换</button>
+          <button class="prompt-primary-button primary-bubble-effect" type="button" data-action="apply-template" data-mode="replace" data-template-id="${template.id}">替换</button>
         </span>
       </div>
     `).join('');
@@ -563,7 +563,7 @@ export class PromptTemplateLibrary {
         </div>
         <div class="prompt-template-content-actions">
           <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="append" data-tooltip="追加到文本节点">${this.icon('append')}追加</button>
-          <button class="prompt-primary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本节点内容">${this.icon('replace')}替换</button>
+          <button class="prompt-primary-button primary-bubble-effect prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本节点内容">${this.icon('replace')}替换</button>
         </div>
       </article>
     `;

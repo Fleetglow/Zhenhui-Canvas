@@ -1,9 +1,9 @@
 # 猫猫画布智能体交接文档
 
-更新日期：2026-07-10
+更新日期：2026-07-14
 项目根目录：`D:\AI\ZhenHui Canvas`  
 前端目录：`D:\AI\ZhenHui Canvas\mace-canvas\frontend`  
-最近验证的开发服务地址：`http://127.0.0.1:3004/`、`http://127.0.0.1:3005/`（均返回 `HTTP 200`，本次从 `master` 自动重启的是 3005）
+最近验证的开发服务地址：`http://127.0.0.1:3004/`（返回 `HTTP 200`）
 
 这份文档给后续接手开发的智能体使用。重点记录当前真实架构、变量规则、验证方式、已知工作区状态和下一步开发建议。
 
@@ -20,7 +20,7 @@
 
 ## 2. 项目概况
 
-猫猫画布是一个面向 AI 图像创作的无限画布节点工具。当前主要完成的是前端画布交互、节点 DOM/SVG 渲染、Figma 变量接入、基础视觉还原、地图控件、画布背景色设置、节点 resize、文本节点编辑与参数浮层，以及文本节点提示词模板库。后端仍是 FastAPI mock，占位为主。
+猫猫画布是一个面向 AI 图像创作的无限画布节点工具。当前主要完成的是前端画布交互、节点 DOM/SVG 渲染、节点端口拖拽连线、Figma 变量接入、基础视觉还原、地图控件、画布背景色设置、节点 resize、文本节点编辑与参数浮层，以及文本节点提示词模板库。后端仍是 FastAPI mock，占位为主。
 
 当前节点类型包括：
 
@@ -74,14 +74,15 @@ mace-canvas/
       check-token-names.mjs      防止变量名退回旧小写映射
       check-prompt-template-state.mjs 模板与分组状态回归检查
       check-prompt-template-ui.mjs    模板库结构、样式和交互回归检查
+      check-connections.mjs      节点端口拖拽连线回归检查
       check-*.mjs                现有回归检查脚本
     src/
-      main.js                    画布初始化、缩放平移、快捷键、小地图、主题切换、颜色面板、框选
-      NodeManager.js             DOM/SVG 节点创建、渲染、选择、拖动、删除、resize、文本编辑和参数浮层
+      main.js                    画布初始化、缩放平移、快捷键、小地图、主题切换、颜色面板、框选与连线全局事件
+      NodeManager.js             DOM/SVG 节点创建、渲染、选择、拖动、删除、resize、文本编辑、参数浮层和端口事件
       PromptTemplateLibrary.js   提示词模板库弹窗、表单、分组管理、Tooltip 与删除确认交互
       promptTemplateState.js     模板、分组、搜索、校验、排序、删除策略和提示词合并规则
       prompt-template-library.css 提示词模板库独立样式
-      ConnectionManager.js       Pixi 连线数据和绘制，端口拖拽尚未完整接入
+      ConnectionManager.js       Pixi 正式连线、临时连线及创建、取消、重绘逻辑
       icons.js                   行内 SVG 图标注册表
       design-tokens.css          亮色 CSS 变量，自动生成
       design-tokens-dark.css     暗色 CSS 变量，自动生成
@@ -145,6 +146,7 @@ frontend/tokens/figma
 画布交互：
 
 - 滚轮缩放视图。
+- 文本节点双击进入编辑状态后，文本编辑器区域的滚轮用于上下滚动长文本，不缩放画布；退出编辑状态后恢复节点滚轮缩放。
 - `Alt + 滚轮`、`Ctrl + 滚轮` 仍缩放视图。
 - 鼠标中键和空格键平移。
 - `H` 键切换到抓手模式，`V` 键切换到选择模式。
@@ -186,17 +188,25 @@ frontend/tokens/figma
 - 参数浮层平台、模型、运行图标来自用户导出的 SVG，已改为 `currentColor` 以适配暗色模式。
 - 文本节点底部三个按钮为模板库、翻译、优化，均在左侧，间距为 8px；模板库只显示图标并已接入完整功能。
 - 参数浮层目前去掉了阴影，只保留边框和背景；运行按钮 hover 背景为 `--Colors-Neutral-Neutral-11`。
+- 运行按钮使用共享类 `primary-bubble-effect` 播放气泡 Hover 动效，颜色来自 `--Colors-Neutral-Neutral-12`；按下时缩放至 `0.96`，并支持 `prefers-reduced-motion` 降级。
 
 提示词模板库：
 
 - 入口是文本节点底部模板库图标，只有存在目标文本节点时才能执行追加或替换。
+- 支持列表视图和网格视图切换，默认为列表视图。
+- 网格视图使用 `repeat(auto-fit, minmax(200px, 1fr))`：卡片最小宽度 200px、自动填满当前行，高度保持 200px；包含 150px 高度缩略图、模板名称和内容预览。
+- 网格卡片 hover 时显示轻微上移、阴影变化、"查看详情"蒙层和追加/替换快捷按钮。网格和详情页的替换按钮均使用 `primary-bubble-effect`。
+- 没有图片的模板显示 16×16 图片图标占位符，颜色为 `--Colors-Neutral-Neutral-Alpha-7`。
+- 网格视图详情页和编辑页采用左右布局：返回按钮在左侧，内容区域在右侧。
 - 主弹窗支持分组 tabs、中文搜索、模板列表、模板详情、新增和编辑。
-- 复制操作写入剪切板；追加和替换通过 `NodeManager.getNodeText()` / `setNodeText()` 修改文本节点主内容，不写入参数浮层 prompt。
-- “默认”分组固定在首位，不可重命名、不可删除；其他分组支持新增、重命名、拖拽排序和删除。
+- 详情页点击提示词文本直接复制到剪贴板，提示词文本有 hover 样式（指针、背景高亮、8px 圆角）。
+- 复制功能支持降级：优先使用 `navigator.clipboard.writeText()`，权限被拒时自动降级到 `document.execCommand('copy')`。
+- 追加和替换通过 `NodeManager.getNodeText()` / `setNodeText()` 修改文本节点主内容，不写入参数浮层 prompt。
+- "默认"分组固定在首位，不可重命名、不可删除；其他分组支持新增、重命名、拖拽排序和删除。
 - 删除模板或分组使用按钮锚定的气泡确认框。非空分组删除时必须选择删除模板或迁移到默认分组。
 - 删除确认气泡背景使用 `Panel/solid`；红色危险按钮背景使用 `Colors/Semantic/Error/9`，文字使用 `Colors/Default/white`。不要使用 `Text/White`，因为暗色主题下该变量解析为深色。
 - 模板名称和分组名称最大 30 个字符，界面 `maxlength` 与状态层校验使用同一组常量。
-- 新增模板默认使用当前选中的具体分组；当前为“全部”时使用默认分组。
+- 新增模板默认使用当前选中的具体分组；当前为"全部"时使用默认分组。
 - 表单使用 `ui.templateDraft` 保留未保存输入，校验失败重新渲染后不会清空。
 - 搜索输入只重绘模板工作区，不替换活动输入框，避免破坏中文输入法 composition。
 - 模板列表、分组列表和分组 tabs 在重绘后恢复滚动位置。
@@ -204,6 +214,14 @@ frontend/tokens/figma
 - 复制、追加、替换使用根层 Tooltip 浮层。不要改回按钮伪元素方案，否则会被详情卡片的 `overflow: hidden` 裁剪。
 - 通知通过 `showNotice()` 统一管理，默认 2 秒自动消失；不要直接写 `ui.notice` 绕过计时器。
 - 模板与分组数据目前只存在 `PromptTemplateLibrary` 的内存状态中，刷新页面会恢复初始数据。
+
+节点连线：
+
+- 输出端口左键按下开始临时连线，输入端口释放创建正式连线。
+- 文档级 `pointermove` 使用世界坐标更新临时连线。
+- 在非输入端口释放或按 `Escape` 会取消临时连线。
+- 开始新连线会先清理旧临时连线，节点不能连接到自身。
+- 节点移动、resize 和删除时，现有 `ConnectionManager` 会重绘或清理相关正式连线。
 
 画布背景色：
 
@@ -247,7 +265,11 @@ rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\fronten
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; npm run build"
 ```
 
-服务已在 `http://127.0.0.1:3004/` 和 `http://127.0.0.1:3005/` 验证，首页均返回 `HTTP 200`。
+本轮新增并通过 `node scripts/check-connections.mjs`；同时通过画布交互、节点删除、DOM 节点渲染、小地图刷新检查和 `npm run build`。
+
+模板网格宽度和主要按钮动效已完成源码回归检查，`npm run build` 通过。`npm run test:templates` 的状态检查通过，UI 检查仍被产品已移除的底部 `copy-template` 按钮旧断言阻断。
+
+服务已在 `http://127.0.0.1:3004/` 验证，首页返回 `HTTP 200`。
 
 ## 8. Figma 信息
 
@@ -280,17 +302,20 @@ F:\Users\Desktop\新建文件夹
 
 ## 9. 当前 Git 状态提醒
 
-- 当前 `master` 最新业务提交信息为 `实现提示词模板库、分组管理与交互优化`；该提交同时包含开发日志和交接文档，最终哈希使用 `git log -1 --oneline` 查看。
-- 提示词模板库从设计到优化的历史已压缩为一条提交；不要再依赖压缩前的短提交哈希。
-- 今天的开发日志与交接文档已更新，提交前仍需查看 `git status --short`。
+- 本轮提交包含节点端口拖拽连线、模板网格自适应宽度、主要按钮气泡 Hover 动效及对应文档和回归检查。
+- 文本编辑态滚轮修复提交为 `5379e39`，设计记录提交为 `558e0f4`。
+- 最新提交哈希以 `git log -1 --oneline` 为准；继续开发前先查看 `git status --short`。
 - 不自动 push，除非用户明确要求。
 - `frontend/dist` 是构建产物，通常不要提交。
 
 ## 10. 最新提交记录
 
-- 当前 HEAD：实现提示词模板库、分组管理与交互优化
-- `569269d` 修复光晕移出后残留并补充开发日志
-- `35392fd` 添加节点和参数浮层光晕追踪效果
+- 本轮：完善节点连线、模板网格宽度和主要按钮动效（哈希以 `git log -1 --oneline` 为准）
+- `5379e39` 修复文本编辑态滚轮缩放冲突
+- `558e0f4` 记录文本编辑态滚轮滚动设计
+- `ac87b04` 实现网格卡片hover交互与图标替换
+- `56864b9` 实现提示词模板网格视图和全宽页面样式
+- `292290a` 实现提示词模板库工具栏切换按钮和网格视图三状态渲染
 
 ## 11. 架构注意事项
 
@@ -312,22 +337,18 @@ const wy = (event.clientY - rect.top - state.position.y) / state.scale;
 
 事件：
 
-- 鼠标在节点上时仍应能滚轮缩放。
+- 鼠标在非编辑态节点上时仍应能滚轮缩放。
+- 文本节点编辑状态下，`.canvas-text-editor` 必须保留浏览器原生滚动，不得由画布捕获阶段的 `wheel` 监听调用 `preventDefault()`。
 - 中键或空格平移不应被节点 DOM 阻断。
 - 节点按钮可以处理 hover/click，但不能破坏基础画布交互。
 
 ## 12. 下一步建议
 
-P0：接入节点端口拖拽连线。
+P1：继续完善节点连线。
 
-建议做法：
-
-1. 在 `NodeManager.js` 的 DOM 输入/输出端口绑定 pointer 事件。
-2. 输出端口 pointerdown 开始临时连线。
-3. `main.js` 全局 pointermove 用世界坐标更新临时连线。
-4. 输入端口 pointerup 完成连线。
-5. 空白处 pointerup 或 Escape 取消临时连线。
-6. 节点移动和删除时同步重绘/清理相关连线。
+- 增加重复连线去重规则。
+- 增加连接选中与删除交互。
+- 视需要补充连接 hover、选中等视觉状态。
 
 P1：节点按钮真实交互。
 

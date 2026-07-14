@@ -35,6 +35,26 @@ assert.ok(nodeManager.includes('getNodePrompt(id)'));
 assert.ok(nodeManager.includes('setNodePrompt(id, value)'));
 assert.match(component, /replace\([^\n]+\$1="currentColor"/);
 
+const bubbleEffectClass = "primary-bubble-effect";
+const runButtonClasses = nodeManager.match(/<button class="([^"]*text-node-run-btn[^"]*)"/)?.[1] || "";
+const replaceButtonClasses = [...component.matchAll(
+  /<button class="([^"]*prompt-primary-button[^"]*)"[^>]*data-action="apply-template"[^>]*data-mode="replace"/g,
+)].map((match) => match[1]);
+
+assert.ok(runButtonClasses.includes(bubbleEffectClass), "text node run button must use bubble effect");
+assert.equal(replaceButtonClasses.length, 2, "grid and detail replace buttons must both exist");
+assert.ok(
+  replaceButtonClasses.every((classes) => classes.includes(bubbleEffectClass)),
+  "all replace buttons must use bubble effect",
+);
+assert.match(html, /\.primary-bubble-effect\s*\{[^}]*--primary-bubble-color:\s*var\(--Colors-Neutral-Neutral-12\)/s);
+assert.match(html, /\.primary-bubble-effect:hover::before\s*\{/);
+assert.match(html, /\.primary-bubble-effect:hover::after\s*\{/);
+assert.match(html, /@keyframes primaryBubbleTop/);
+assert.match(html, /@keyframes primaryBubbleBottom/);
+assert.match(html, /@media \(prefers-reduced-motion:\s*reduce\)[\s\S]*\.primary-bubble-effect:active/s);
+assert.doesNotMatch(html, /#7d2ae8/i, "bubble effect must not hardcode the source color");
+
 const detailPaneStart = component.indexOf('  renderDetailPane() {');
 const detailPaneEnd = component.indexOf('  renderTemplateForm() {', detailPaneStart);
 const detailPane = component.slice(detailPaneStart, detailPaneEnd);
@@ -96,7 +116,7 @@ assert.match(css, /\.prompt-template-list-item strong\s*\{[^}]*text-overflow:\s*
 assert.match(css, /\.prompt-template-toolbar\s*\{[^}]*display:\s*flex[^}]*gap:\s*10px/s);
 assert.match(css, /\.prompt-template-search\s*\{[^}]*flex:\s*1/s);
 assert.match(css, /\.prompt-template-view-toggle\s*\{[^}]*width:\s*36px[^}]*height:\s*36px/s);
-assert.match(css, /\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*200px\)[^}]*gap:\s*16px/s);
+assert.match(css, /\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(200px,\s*1fr\)\)[^}]*gap:\s*16px/s);
 assert.match(css, /\.prompt-template-grid-card\s*\{[^}]*height:\s*200px/s);
 assert.match(css, /\.prompt-template-grid-image\s*\{[^}]*height:\s*150px/s);
 assert.match(css, /\.prompt-template-grid-image img\s*\{[^}]*object-fit:\s*cover/s);
@@ -109,7 +129,7 @@ assert.match(css, /\.prompt-template-grid-page\s*\{[^}]*display:\s*flex[^}]*flex
 assert.match(css, /\.prompt-template-back-button\s*\{/s);
 assert.match(css, /\.prompt-template-detail-card\s*\{/s);
 assert.match(css, /\.prompt-template-form-card\s*\{/s);
-assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*200px\)/s);
+assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(200px,\s*1fr\)\)/s);
 assert.match(css, /\.prompt-group-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
 assert.match(component, /prompt-category-scroller/);
 assert.match(component, /data-action="scroll-categories"[^>]*data-direction="-1"/);

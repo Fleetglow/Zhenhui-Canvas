@@ -51,6 +51,7 @@ export class ConnectionManager {
   }
 
   startDrawConnection(nodeId) {
+    this.cancelDrawConnection();
     this.drawingConnection = { fromNodeId: nodeId };
     this.drawingConnection.graphics = new PIXI.Graphics();
     this.state.connectionLayer.addChild(this.drawingConnection.graphics);
@@ -72,9 +73,11 @@ export class ConnectionManager {
 
   finishDrawConnection(toNodeId) {
     if (!this.drawingConnection) return;
-    this.drawingConnection.graphics.destroy();
-    this.createConnection(this.drawingConnection.fromNodeId, toNodeId);
+    const { fromNodeId, graphics } = this.drawingConnection;
+    graphics.destroy();
     this.drawingConnection = null;
+    if (fromNodeId === toNodeId) return;
+    this.createConnection(fromNodeId, toNodeId);
   }
 
   cancelDrawConnection() {
