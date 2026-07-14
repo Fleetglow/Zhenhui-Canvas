@@ -93,8 +93,8 @@ export class PromptTemplateLibrary {
 
   renderWorkspace() {
     if (this.ui.viewMode === 'grid') {
-      if (this.ui.mode === 'detail' && !this.ui.selectedTemplateId) return this.renderTemplateGrid();
-      if (this.ui.mode === 'detail') return this.renderGridDetail();
+      if (!this.ui.selectedTemplateId && this.ui.mode === 'detail') return this.renderTemplateGrid();
+      if (this.ui.selectedTemplateId && this.ui.mode === 'detail') return this.renderGridDetail();
       return this.renderGridForm();
     }
     return `
@@ -114,13 +114,20 @@ export class PromptTemplateLibrary {
       </button>
     `;
     const cards = templates.map((template) => `
-      <button type="button" class="prompt-template-grid-card" data-action="select-template" data-template-id="${template.id}">
-        <span class="prompt-template-grid-image${template.image ? ' has-image' : ''}">${template.image ? `<img src="${escapeHtml(template.image)}" alt="" />` : ''}</span>
+      <div class="prompt-template-grid-card" role="button" tabindex="0" data-action="select-template" data-template-id="${template.id}">
+        <span class="prompt-template-grid-image${template.image ? ' has-image' : ''}">
+          ${template.image ? `<img src="${escapeHtml(template.image)}" alt="" />` : `<span class="prompt-template-grid-placeholder">${this.icon('image')}</span>`}
+          <span class="prompt-template-grid-overlay">${this.icon('eye')}<span>查看详情</span></span>
+        </span>
         <span class="prompt-template-grid-copy">
           <strong>${escapeHtml(template.name)}</strong>
           <span>${escapeHtml(template.content)}</span>
         </span>
-      </button>
+        <span class="prompt-template-grid-actions">
+          <button class="prompt-secondary-button" type="button" data-action="apply-template" data-mode="append" data-template-id="${template.id}">追加</button>
+          <button class="prompt-primary-button" type="button" data-action="apply-template" data-mode="replace" data-template-id="${template.id}">替换</button>
+        </span>
+      </div>
     `).join('');
     return `<div class="prompt-template-grid">${addCard}${cards || '<div class="prompt-template-empty-list">暂无匹配模板</div>'}</div>`;
   }
@@ -149,6 +156,9 @@ export class PromptTemplateLibrary {
 
   setViewMode(mode) {
     this.ui.viewMode = mode === 'list' ? 'list' : 'grid';
+    if (this.ui.viewMode === 'grid') {
+      this.ui.selectedTemplateId = null;
+    }
     try {
       this.storage?.setItem(VIEW_MODE_STORAGE_KEY, this.ui.viewMode);
     } catch {}
@@ -202,13 +212,49 @@ export class PromptTemplateLibrary {
     }, 2000);
   }
 
-  async copyTemplateContent() {
-    const template = this.selectedTemplate();
-    if (!template) return;
-    try {
-      await navigator.clipboard.writeText(template.content);
+  async copyTemplateContent(templateId = this.ui.selectedTemplateId) {
+    const template = this.state.templates.find((item) => item.id === templateId);
+    if (!template) {
+      console.error('找不到模板:', templateId);
+      return;
+    }
+    if (!template.content) {
+      console.error('模板内容为空:', template);
+      this.showNotice('模板内容为空');
+      return;
+    }
+    
+    let clipboardSuccess = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(template.content);
+        clipboardSuccess = true;
+      } catch (err) {
+        console.warn('Clipboard API 失败，降级到 execCommand:', err);
+      }
+    }
+    
+    if (!clipboardSuccess) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = template.content;
+        textarea.style.position = 'fixed';
+        textarea.style.left = '-9999px';
+        textarea.style.top = '0';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        const success = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        clipboardSuccess = success;
+      } catch (err) {
+        console.error('execCommand 复制失败:', err);
+      }
+    }
+    
+    if (clipboardSuccess) {
       this.showNotice('提示词已复制');
-    } catch {
+    } else {
       this.showNotice('复制失败，请重试');
     }
   }
@@ -332,7 +378,9 @@ export class PromptTemplateLibrary {
   }
 
   syncSelection() {
-    this.ui.selectedTemplateId = resolveSelectedTemplateId(this.visibleTemplates(), this.ui.selectedTemplateId);
+    if (this.ui.viewMode === 'list') {
+      this.ui.selectedTemplateId = resolveSelectedTemplateId(this.visibleTemplates(), this.ui.selectedTemplateId);
+    }
   }
 
   captureScrollPositions() {
@@ -496,23 +544,24 @@ export class PromptTemplateLibrary {
             <button class="prompt-secondary-button" type="button" data-action="delete-template">${this.icon('delete')}删除</button>
           </div>
         </div>
-        <div class="prompt-template-detail-content${template.image ? ' has-image' : ''}">
-          ${template.image ? `
-            <div class="prompt-template-image-column">
-              <span class="prompt-template-label">图片</span>
-              <button class="prompt-template-detail-image" type="button" data-action="open-template-image" aria-label="查看模板大图">
-                <img src="${escapeHtml(template.image)}" alt="${escapeHtml(template.name)} 模板图片" />
-                <span>查看大图</span>
-              </button>
+        <div class="prompt-template-detail-body">
+          <div class="prompt-template-detail-content${template.image ? ' has-image' : ''}">
+            ${template.image ? `
+              <div class="prompt-template-image-column">
+                <span class="prompt-template-label">图片</span>
+                <button class="prompt-template-detail-image" type="button" data-action="open-template-image" aria-label="查看模板大图">
+                  <img src="${escapeHtml(template.image)}" alt="${escapeHtml(template.name)} 模板图片" />
+                  <span>查看大图</span>
+                </button>
+              </div>
+            ` : ''}
+            <div class="prompt-template-prompt-column">
+              <span class="prompt-template-label">提示词</span>
+              <p class="prompt-template-content-text" data-action="copy-template" role="button" tabindex="0">${escapeHtml(template.content)}</p>
             </div>
-          ` : ''}
-          <div class="prompt-template-prompt-column">
-            <span class="prompt-template-label">提示词</span>
-            <p>${escapeHtml(template.content)}</p>
           </div>
         </div>
         <div class="prompt-template-content-actions">
-          <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="copy-template" data-tooltip="复制提示词到剪切板">${this.icon('copy')}复制</button>
           <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="append" data-tooltip="追加到文本节点">${this.icon('append')}追加</button>
           <button class="prompt-primary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本节点内容">${this.icon('replace')}替换</button>
         </div>
@@ -748,6 +797,10 @@ export class PromptTemplateLibrary {
       this.setViewMode(this.ui.viewMode === 'grid' ? 'list' : 'grid');
       return this.render();
     }
+    if (action === 'back-to-grid') {
+      this.ui.selectedTemplateId = null;
+      return this.render();
+    }
     if (action === 'scroll-categories') {
       this.scrollCategories(Number(button.dataset.direction));
       return;
@@ -801,12 +854,15 @@ export class PromptTemplateLibrary {
       this.closeImageViewer();
       return;
     } else if (action === 'copy-template') {
-      this.copyTemplateContent();
+      event.stopPropagation();
+      this.copyTemplateContent(button.dataset.templateId);
       return;
     } else if (action === 'delete-template') {
       this.requestDeleteTemplate(this.ui.selectedTemplateId, button);
     } else if (action === 'apply-template') {
-      this.applyTemplate(button.dataset.mode);
+      event.stopPropagation();
+      this.applyTemplate(button.dataset.mode, button.dataset.templateId);
+      return;
     } else if (action === 'open-groups') {
       this.ui.groupDialogOpen = true;
     } else if (action === 'close-groups') {
@@ -875,8 +931,8 @@ export class PromptTemplateLibrary {
     this.render();
   }
 
-  applyTemplate(mode) {
-    const template = this.selectedTemplate();
+  applyTemplate(mode, templateId = this.ui.selectedTemplateId) {
+    const template = this.state.templates.find((item) => item.id === templateId);
     const nodeId = this.target?.nodeId;
     if (!template || nodeId == null || this.onApplyPrompt({ nodeId, content: template.content, mode }) === false) {
       this.showNotice('目标文本节点不存在');

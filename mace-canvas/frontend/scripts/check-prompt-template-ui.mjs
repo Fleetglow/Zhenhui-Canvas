@@ -16,11 +16,12 @@ for (const token of ['role="dialog"', 'aria-modal="true"', 'prompt-template-dial
   assert.ok(component.includes(token), `missing ${token}`);
 }
 
-for (const icon of ['close', 'delete', 'copy', 'search', 'replace', 'add', 'edit', 'append', 'sort', 'chevron-down', 'check', 'cancel', 'list-view', 'grid-view']) {
+for (const icon of ['close', 'delete', 'copy', 'search', 'replace', 'add', 'edit', 'append', 'sort', 'chevron-down', 'check', 'cancel', 'list-view', 'grid-view', 'back', 'eye']) {
   assert.ok(icons.includes(`"template-${icon}"`), `missing template-${icon}`);
 }
 assert.match(icons, /"template-check":[\s\S]{0,900}var\(--Colors-Neutral-Neutral-12/);
 assert.match(icons, /"template-cancel":[\s\S]{0,1000}var\(--Colors-Neutral-Neutral-12/);
+assert.match(icons, /"template-eye":[\s\S]{0,3000}var\(--Colors-Neutral-Neutral-12/);
 
 const templateIconSource = icons.slice(icons.indexOf('"template-close"'));
 assert.doesNotMatch(templateIconSource, /fill="#(?:1C2024|FCFCFD)"/i, 'template icons must use CSS variables');
@@ -55,14 +56,14 @@ assert.match(css, /\.prompt-template-detail-content\.has-image\s*\{[^}]*grid-tem
 assert.match(css, /\.prompt-template-detail-content:not\(\.has-image\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
 assert.match(css, /\.prompt-template-content-actions\s*\{[^}]*margin-top:\s*auto/s);
 assert.match(css, /\.prompt-template-detail-card\s*\{[^}]*overflow:\s*hidden/s);
-assert.match(css, /\.prompt-template-detail-content\s*\{[^}]*overflow:\s*hidden/s);
+assert.match(css, /\.prompt-template-detail-body\s*\{[^}]*overflow-y:\s*auto/s);
 assert.match(css, /\.prompt-template-detail\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
 assert.match(css, /\.prompt-template-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)[^}]*overflow:\s*hidden/s);
 assert.match(css, /\.prompt-template-list\s*\{[^}]*overflow-x:\s*hidden/s);
 assert.match(css, /\.prompt-secondary-button:hover/);
 assert.match(css, /\.prompt-primary-button:hover/);
 assert.match(css, /\.prompt-group-dialog\s*\{[^}]*position:\s*absolute[^}]*left:\s*50%[^}]*transform:\s*translate\(-50%,\s*-50%\)/s);
-assert.match(component, /applyTemplate\(mode\)[\s\S]*this\.close\(\)/);
+assert.match(component, /applyTemplate\(mode, templateId = this\.ui\.selectedTemplateId\)[\s\S]*this\.close\(\)/);
 assert.match(component, /navigator\.clipboard\.writeText\(template\.content\)/);
 assert.doesNotMatch(component, /copy-template'[\s\S]{0,180}duplicateTemplate/);
 assert.match(component, /setTimeout\([\s\S]{0,160}notice[\s\S]{0,80}2000/);
@@ -99,6 +100,11 @@ assert.match(css, /\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repe
 assert.match(css, /\.prompt-template-grid-card\s*\{[^}]*height:\s*200px/s);
 assert.match(css, /\.prompt-template-grid-image\s*\{[^}]*height:\s*150px/s);
 assert.match(css, /\.prompt-template-grid-image img\s*\{[^}]*object-fit:\s*cover/s);
+assert.match(css, /\.prompt-template-grid-card:hover,[\s\S]{0,300}background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\)/s);
+assert.match(css, /box-shadow:\s*0 0 0 6px var\(--Colors-Neutral-Neutral-Alpha-3\)/);
+assert.match(css, /\.prompt-template-grid-overlay\s*\{/);
+assert.match(css, /\.prompt-template-grid-actions\s*\{/);
+assert.match(css, /\.prompt-template-grid-card\.is-new \.prompt-template-grid-new-image\s*\{[^}]*width:\s*100%/s);
 assert.match(css, /\.prompt-template-grid-page\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s);
 assert.match(css, /\.prompt-template-back-button\s*\{/s);
 assert.match(css, /\.prompt-template-detail-card\s*\{/s);
@@ -181,7 +187,7 @@ const businessHandlers = component.slice(component.indexOf('  handleSubmit(event
 assert.doesNotMatch(businessHandlers, /this\.ui\.notice\s*=/, 'business handlers must use showNotice');
 assert.match(businessHandlers, /showNotice\(this\.ui\.editingTemplateId \? '模板已更新' : '模板已新增'\)/);
 assert.match(businessHandlers, /showNotice\('目标文本节点不存在'\)/);
-const applyTemplateStart = component.indexOf('  applyTemplate(mode) {');
+const applyTemplateStart = component.indexOf('  applyTemplate(mode, templateId = this.ui.selectedTemplateId) {');
 const applyTemplateEnd = component.indexOf('  getConfirmationAnchor(trigger) {', applyTemplateStart);
 const applyTemplate = component.slice(applyTemplateStart, applyTemplateEnd);
 assert.doesNotMatch(applyTemplate, /已替换提示词|已追加提示词/);
@@ -239,6 +245,10 @@ assert.match(gridDialog, /prompt-template-grid/);
 assert.match(gridDialog, /data-action="new-template"/);
 assert.match(gridDialog, /data-action="select-template"/);
 assert.match(gridDialog, /prompt-template-grid-image/);
+assert.match(gridDialog, /prompt-template-grid-overlay[\s\S]*查看详情/);
+assert.match(gridDialog, /prompt-template-grid-actions/);
+assert.match(gridDialog, /data-action="copy-template"[^>]*data-template-id=/);
+assert.match(gridDialog, /data-action="apply-template"[^>]*data-mode="append"[^>]*data-template-id=/);
 let gridStoredView = 'grid';
 gridLibrary.storage = {
   getItem: () => gridStoredView,
