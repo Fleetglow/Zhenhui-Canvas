@@ -129,10 +129,53 @@ const NODE_CONFIG = {
   preview:   { w: NODE_W, h: NODE_H, label: '预览', icon: 'preview' },
 };
 
+const GENERATION_DEFAULTS = {
+  platform: 'APIQIK 主站',
+  model: 'gpt-image-2',
+  count: 1,
+  quality: '自动',
+  resolution: '2K',
+  ratio: '16:9',
+  fitImage: false,
+  customRatioWidth: 16,
+  customRatioHeight: 9,
+  customWidth: 2048,
+  customHeight: 1152,
+  alignTo16: true,
+  elapsed: 0,
+  results: [],
+  error: '',
+};
+
+const GENERATION_PLATFORMS = ['APIQIK 主站', '柏拉图AI', 'Pixel API', '65535', 'APIMART', 'Tellme API'];
+const GENERATION_MODELS = ['gpt-image-2', 'gpt-image-1', 'kling-omni-image'];
+const GENERATION_RATIOS = ['自动', '1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', '3:1', '1:3'];
+const GENERATION_SIZE_MAP = {
+  '1:1': { '1K': '1024x1024', '2K': '2048x2048', '4K': '4096x4096' },
+  '1:3': { '1K': '512x1536', '2K': '688x2048', '4K': '1280x3840' },
+  '2:3': { '1K': '1024x1536', '2K': '1360x2048', '4K': '2352x3520' },
+  '3:4': { '1K': '1008x1344', '2K': '1536x2048', '4K': '2448x3264' },
+  '4:3': { '1K': '1344x1008', '2K': '2048x1536', '4K': '3264x2448' },
+  '3:2': { '1K': '1536x1024', '2K': '2048x1360', '4K': '3520x2352' },
+  '3:1': { '1K': '1536x512', '2K': '2048x688', '4K': '3840x1280' },
+  '9:16': { '1K': '720x1280', '2K': '1152x2048', '4K': '2160x3840' },
+  '16:9': { '1K': '1280x720', '2K': '2048x1152', '4K': '3840x2160' },
+};
+const GENERATION_RESOLUTION_LIMITS = {
+  '1K': { longSide: 1536, pixelLimit: 1572864 },
+  '2K': { longSide: 2048, pixelLimit: 4194304 },
+  '4K': { longSide: 3840, pixelLimit: 8294400 },
+};
+
 const PARAM_ICONS = {
   platform: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.20443 6.84028C4.60149 6.83402 4.90959 7.00855 5.14096 7.1938C5.35155 7.36242 5.56751 7.60143 5.71517 7.74946L6.7806 8.81392L7.43978 9.48188C7.65394 9.69629 7.85804 9.89905 8.03939 10.0786C8.21439 10.2518 8.37491 10.4094 8.50228 10.5366L8.76791 10.811L8.76889 10.812C9.01198 11.09 9.18248 11.4475 9.15658 11.8588C9.13097 12.2635 8.92002 12.6292 8.58627 12.9438L8.58724 12.9448C8.44281 13.0898 8.22928 13.3351 7.79037 13.6909C6.92222 14.3937 4.86332 15.0795 3.03549 13.6713L1.68685 15.02C1.49162 15.215 1.17503 15.215 0.979823 15.02C0.784679 14.8247 0.784762 14.5082 0.979823 14.3129L2.33041 12.9624C1.72061 12.162 1.29555 11.0389 1.64486 9.56587C1.78976 8.93999 2.18401 8.28357 2.69467 7.7729C2.86985 7.59772 3.08607 7.36202 3.30013 7.19185C3.52518 7.01297 3.81887 6.84412 4.19174 6.84028H4.20443ZM4.20443 7.84028C4.14483 7.84034 4.06409 7.86308 3.92318 7.97505C3.76846 8.09803 3.62581 8.25582 3.4017 8.47993C2.99606 8.88559 2.71294 9.38306 2.61849 9.79341L2.61752 9.79634C2.30765 11.1031 2.77575 12.0114 3.36361 12.6381C4.7989 13.9951 6.49334 13.4535 7.16049 12.9135L7.41049 12.7016C7.62573 12.5091 7.74763 12.3709 7.87826 12.2397L7.8851 12.2319L7.89291 12.226C8.10848 12.0259 8.15327 11.8783 8.15853 11.7963C8.16366 11.7154 8.13538 11.6067 8.01596 11.4702C7.95547 11.402 7.70859 11.1571 7.33627 10.7885C6.97456 10.4305 6.51733 9.97665 6.06869 9.51606L5.014 8.46333C4.79715 8.24687 4.6731 8.0999 4.51596 7.97407C4.37931 7.86469 4.29275 7.83839 4.21713 7.84028H4.20443ZM14.3128 0.979931C14.508 0.784599 14.8245 0.784769 15.0199 0.979931C15.2151 1.17505 15.2158 1.49161 15.0208 1.68696L13.6693 3.03853C14.2802 3.84035 14.7106 4.97119 14.3626 6.44478L14.3636 6.44575C14.2187 7.07214 13.8242 7.73048 13.3128 8.24263C13.1379 8.41753 12.9206 8.65342 12.7064 8.82368C12.4812 9.00265 12.1872 9.17076 11.8138 9.17427L11.8148 9.17524C11.8116 9.17532 11.8082 9.17421 11.805 9.17427L11.8021 9.17524C11.4241 9.18154 11.136 9.0414 10.9056 8.86177C10.8375 8.80869 10.7695 8.74556 10.7025 8.6811L10.0169 9.35103C9.81931 9.54351 9.50267 9.53968 9.3099 9.34224C9.11711 9.14468 9.12124 8.82809 9.31869 8.6352L9.9974 7.97114L9.22592 7.19966C8.81161 6.77377 8.38783 6.3541 8.03842 6.00825L7.36264 6.68892C7.16804 6.88464 6.85146 6.88624 6.6556 6.69185C6.45977 6.49715 6.45896 6.17967 6.65365 5.98384L7.33334 5.29927C7.29255 5.25724 7.25726 5.2255 7.23568 5.20063C6.99313 4.92293 6.82324 4.56523 6.84896 4.15474C6.8748 3.74407 7.08995 3.37207 7.43197 3.05415C7.57547 2.90895 7.78937 2.66733 8.21615 2.32173C9.08137 1.62001 11.135 0.920103 12.9642 2.32856L14.3128 0.979931ZM12.637 3.36372C11.2028 2.00658 9.51485 2.55567 8.84603 3.0981C8.45975 3.41088 8.30255 3.59761 8.12631 3.77388L8.11947 3.78071L8.11264 3.78657C7.89668 3.98731 7.85119 4.13524 7.84603 4.21724C7.84224 4.2779 7.85818 4.35385 7.91635 4.44575L7.98959 4.54341L7.99154 4.54536C8.02807 4.58744 8.16153 4.71996 8.38998 4.9477C8.77461 5.32836 9.36362 5.90739 9.93783 6.49751L11.056 7.61567L11.4271 7.97407L11.4173 7.98286C11.4513 8.01492 11.4847 8.04454 11.5208 8.0727C11.6231 8.15243 11.6948 8.1776 11.7894 8.17524H11.8021C11.8616 8.17522 11.943 8.15285 12.0843 8.04048C12.2391 7.91742 12.3811 7.75931 12.6048 7.5356C13.0105 7.12927 13.2939 6.63183 13.389 6.22114V6.21821C13.6987 4.91123 13.2255 3.99129 12.637 3.36372Z" fill="currentColor"/></svg>`,
   model: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 0.832031C8.27216 0.832096 8.53672 0.927675 8.74609 1.10156C8.95508 1.27541 9.09749 1.51695 9.14746 1.78418L9.84766 5.48828C9.87886 5.65264 9.95885 5.80553 10.0771 5.92383C10.1956 6.04205 10.3473 6.12226 10.5117 6.15332L14.2168 6.85352C14.4843 6.90356 14.7255 7.04552 14.8994 7.25488C15.0731 7.4642 15.1689 7.72797 15.1689 8C15.1689 8.27216 15.0733 8.53672 14.8994 8.74609C14.7255 8.95534 14.4833 9.09746 14.2158 9.14746L14.2148 9.14648L10.5117 9.84766C10.3471 9.87877 10.1956 9.95868 10.0771 10.0771C9.95868 10.1956 9.87877 10.3471 9.84766 10.5117L9.14648 14.2148L9.14746 14.2158C9.09746 14.4833 8.95534 14.7255 8.74609 14.8994C8.53672 15.0733 8.27216 15.1689 8 15.1689C7.72797 15.1689 7.4642 15.0731 7.25488 14.8994C7.0457 14.7257 6.90367 14.484 6.85352 14.2168L6.15332 10.5117C6.12226 10.3473 6.04205 10.1956 5.92383 10.0771C5.80553 9.95885 5.65361 9.87886 5.48926 9.84766L1.78418 9.14648C1.51702 9.09648 1.27537 8.95503 1.10156 8.74609C0.927675 8.53672 0.832096 8.27216 0.832031 8C0.8321 7.72786 0.927694 7.46425 1.10156 7.25488C1.27522 7.04587 1.51616 6.9037 1.7832 6.85352L5.48828 6.15332C5.6527 6.12214 5.80549 6.04217 5.92383 5.92383C6.04217 5.80549 6.12214 5.65368 6.15332 5.48926L6.85352 1.7832C6.9037 1.51616 7.04587 1.27522 7.25488 1.10156C7.46425 0.927694 7.72786 0.8321 8 0.832031ZM8 1.83203C7.96124 1.8321 7.92339 1.84536 7.89355 1.87012C7.86374 1.89488 7.84412 1.9297 7.83691 1.96777L7.83594 1.96875L7.13574 5.6748C7.06724 6.03681 6.89139 6.37033 6.63086 6.63086C6.37033 6.89139 6.03681 7.06724 5.6748 7.13574L1.96875 7.83594L1.96777 7.83691C1.9297 7.84412 1.89488 7.86374 1.87012 7.89355C1.84536 7.92339 1.8321 7.96124 1.83203 8C1.83209 8.03863 1.84552 8.07666 1.87012 8.10645C1.89488 8.13612 1.9298 8.15689 1.96777 8.16406L5.6748 8.86523C6.03675 8.93376 6.37037 9.10963 6.63086 9.37012C6.89126 9.6307 7.06736 9.96417 7.13574 10.3262L7.83594 14.0312L7.83691 14.0322C7.84408 14.0702 7.86386 14.1051 7.89355 14.1299C7.92335 14.1545 7.96134 14.1689 8 14.1689C8.03876 14.1689 8.07661 14.1546 8.10645 14.1299C8.1363 14.1051 8.15689 14.0704 8.16406 14.0322L8.86523 10.3262C8.93366 9.96396 9.10947 9.63077 9.37012 9.37012C9.63077 9.10947 9.96396 8.93366 10.3262 8.86523L14.0312 8.16406C14.0694 8.15689 14.1051 8.1363 14.1299 8.10645C14.1546 8.07661 14.1689 8.03876 14.1689 8C14.1689 7.96134 14.1545 7.92335 14.1299 7.89355C14.1051 7.86386 14.0702 7.84408 14.0322 7.83691L14.0312 7.83594L10.3262 7.13574C9.96417 7.06736 9.6307 6.89126 9.37012 6.63086C9.10963 6.37037 8.93376 6.03675 8.86523 5.6748L8.16406 1.96875C8.15689 1.93077 8.13612 1.89488 8.10645 1.87012C8.07666 1.84552 8.03863 1.83209 8 1.83203Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M2.66602 11.5C3.67843 11.5 4.49982 12.3206 4.5 13.333C4.5 14.3455 3.67854 15.167 2.66602 15.167C1.6538 15.1666 0.833008 14.3453 0.833008 13.333C0.833184 12.3209 1.65391 11.5004 2.66602 11.5ZM2.66602 12.5C2.20619 12.5004 1.83318 12.8731 1.83301 13.333C1.83301 13.793 2.20608 14.1666 2.66602 14.167C3.12625 14.167 3.5 13.7932 3.5 13.333C3.49982 12.8729 3.12614 12.5 2.66602 12.5Z" fill="currentColor"/><path d="M13.333 0.833008C13.609 0.833008 13.8328 1.05702 13.833 1.33301V2.16699H14.667C14.943 2.16717 15.167 2.39096 15.167 2.66699C15.1668 2.94287 14.9429 3.16682 14.667 3.16699H13.833V4C13.8328 4.27599 13.609 4.5 13.333 4.5C13.0571 4.49982 12.8332 4.27588 12.833 4V3.16699H12C11.724 3.16699 11.5002 2.94298 11.5 2.66699C11.5 2.39085 11.7239 2.16699 12 2.16699H12.833V1.33301C12.8332 1.05713 13.0571 0.833189 13.333 0.833008Z" fill="currentColor"/></svg>`,
   play: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.29334 4.22471C10.382 4.84317 11.2375 5.32917 11.8469 5.77436C12.4605 6.22261 12.9144 6.69113 13.0769 7.3088C13.1961 7.7618 13.1961 8.23827 13.0769 8.69127C12.9144 9.30893 12.4605 9.77747 11.8469 10.2257C11.2375 10.6709 10.382 11.1569 9.29341 11.7753C8.24181 12.3728 7.35501 12.8766 6.68181 13.1629C6.00321 13.4516 5.38453 13.5979 4.78325 13.4275C4.34135 13.3023 3.93928 13.0646 3.61538 12.7378C3.1758 12.2943 2.99935 11.6813 2.91587 10.9436C2.83299 10.2113 2.833 9.25267 2.83301 8.03347V7.96667C2.833 6.7474 2.83299 5.78877 2.91587 5.05647C2.99935 4.31877 3.1758 3.70578 3.61538 3.26227C3.93928 2.93549 4.34135 2.69781 4.78325 2.5726C5.38453 2.40221 6.00321 2.5485 6.68181 2.83714C7.35501 3.12348 8.24181 3.62727 9.29334 4.22471Z" fill="currentColor"/></svg>`,
+
+  textInput: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1 3C1 2.44772 1.44772 2 2 2H14C14.5523 2 15 2.44772 15 3C15 3.55228 14.5523 4 14 4H2C1.44772 4 1 3.55228 1 3Z" fill="currentColor"/><path d="M1 8C1 7.44772 1.44772 7 2 7H9C9.55228 7 10 7.44772 10 8C10 8.55228 9.55228 9 9 9H2C1.44772 9 1 8.55228 1 8Z" fill="currentColor"/><path d="M1 13C1 12.4477 1.44772 12 2 12H11C11.5523 12 12 12.4477 12 13C12 13.5523 11.5523 14 11 14H2C1.44771 14 1 13.5523 1 13Z" fill="currentColor"/></svg>`,
+  resolution: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13.333 1.5C14.3454 1.5 15.1658 2.32064 15.166 3.33301V10C15.166 11.0125 14.3455 11.833 13.333 11.833H8.5V13.5H10.666C10.9422 13.5 11.166 13.7239 11.166 14C11.166 14.2761 10.9422 14.5 10.666 14.5H5.33301C5.05701 14.4998 4.83301 14.276 4.83301 14C4.83301 13.724 5.05701 13.5002 5.33301 13.5H7.5V11.833H2.66602C1.65378 11.8327 0.833008 11.0123 0.833008 10V3.33301C0.833184 2.32085 1.65389 1.50034 2.66602 1.5H13.333ZM2.66602 2.5C2.20618 2.50034 1.83318 2.87313 1.83301 3.33301V10C1.83301 10.46 2.20607 10.8327 2.66602 10.833H13.333C13.7932 10.833 14.166 10.4602 14.166 10V3.33301C14.1658 2.87292 13.7931 2.5 13.333 2.5H2.66602Z" fill="currentColor"/></svg>`,
+  count: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M13.333 4.83301C14.3453 4.83301 15.1657 5.6538 15.166 6.66602V13.333C15.166 14.3455 14.3455 15.166 13.333 15.166H6.66602C5.6538 15.1657 4.83301 14.3453 4.83301 13.333V6.66602C4.83336 5.65402 5.65402 4.83336 6.66602 4.83301H13.333ZM6.66602 5.83301C6.2063 5.83336 5.83336 6.2063 5.83301 6.66602V13.333C5.83301 13.793 6.20608 14.1657 6.66602 14.166H13.333C13.7932 14.166 14.166 13.7932 14.166 13.333V6.66602C14.1657 6.20608 13.793 5.83301 13.333 5.83301H6.66602Z" fill="currentColor"/><path d="M9.33301 0.833008C10.3423 0.833008 11.1657 1.65684 11.166 2.66602C11.166 2.94216 10.9422 3.16602 10.666 3.16602C10.3902 3.16566 10.166 2.94194 10.166 2.66602C10.1657 2.20912 9.78998 1.83301 9.33301 1.83301H2.66602C2.20934 1.83337 1.83337 2.20934 1.83301 2.66602V9.33301C1.83301 9.78998 2.20912 10.1657 2.66602 10.166C2.94194 10.166 3.16566 10.3902 3.16602 10.666C3.16602 10.9422 2.94216 11.166 2.66602 11.166C1.65684 11.1657 0.833008 10.3423 0.833008 9.33301V2.66602C0.833367 1.65706 1.65706 0.833367 2.66602 0.833008H9.33301Z" fill="currentColor"/></svg>`,
+  close: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M14 7C14 3.13401 10.866 0 7 0C3.13401 0 0 3.13401 0 7C0 10.866 3.13401 14 7 14C10.866 14 14 10.866 14 7Z" fill="var(--Colors-Neutral-Neutral-1)"/><path d="M7 13.5625C10.6244 13.5625 13.5625 10.6244 13.5625 7C13.5625 3.37563 10.6244 0.4375 7 0.4375C3.37563 0.4375 0.4375 3.37563 0.4375 7C0.4375 10.6244 3.37563 13.5625 7 13.5625Z" stroke="var(--Colors-Neutral-Neutral-Alpha-4)" stroke-width="0.875"/><path d="M9.31563 4.06563C9.48648 3.89479 9.76343 3.89479 9.93428 4.06563C10.1051 4.23648 10.1051 4.51343 9.93428 4.68428L7.61776 6.99996L9.93343 9.31563C10.1043 9.4865 10.1043 9.76344 9.93343 9.93428C9.76256 10.105 9.48558 10.1051 9.31478 9.93428L6.99996 7.61861L4.68514 9.93428C4.51434 10.1051 4.23736 10.105 4.06649 9.93428C3.89562 9.76344 3.89564 9.4865 4.06649 9.31563L6.38131 6.99996L4.06563 4.68428C3.89479 4.51343 3.89479 4.23648 4.06563 4.06563C4.23649 3.89479 4.51344 3.89479 4.68428 4.06563L6.99996 6.38131L9.31563 4.06563Z" fill="currentColor"/></svg>`,
 };
 
 export class NodeManager {
@@ -150,7 +193,12 @@ export class NodeManager {
     this.resizing = null;
     this.promptResizing = null;
     this.editingTextNodeId = null;
+    this.generationTimers = new Map();
+    this.openGenerationMenu = null;
     this.lastTextPointerDown = { id: null, time: 0 };
+    document.addEventListener('pointerdown', (event) => {
+      if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
+    }, true);
     this.updateTransform();
   }
 
@@ -178,6 +226,7 @@ export class NodeManager {
   createNode(type, x, y) {
     const id = this.nextId++;
     const cfg = NODE_CONFIG[type] || NODE_CONFIG.text;
+    const isGeneration = type === 'generation' || type === 'img2img';
     const node = {
       id,
       type,
@@ -185,11 +234,12 @@ export class NodeManager {
       y,
       w: cfg.w,
       h: cfg.h,
-      minW: cfg.w,
-      minH: cfg.h,
-      data: { text: '', prompt: '', promptHeight: 116, image: null, status: 'idle' },
+      minW: isGeneration ? 300 : cfg.w,
+      minH: isGeneration ? 200 : cfg.h,
+      data: { text: '', prompt: '', promptHeight: isGeneration ? 151 : 116, image: null, status: 'idle' },
       container: null,
     };
+    if (isGeneration) this.ensureGenerationData(node);
     node.container = this.createNodeElement(node);
     this.nodes.set(id, node);
     this.layer?.appendChild(node.container);
@@ -259,18 +309,7 @@ export class NodeManager {
     }
 
     if (node.type === 'generation' || node.type === 'img2img') {
-      return `
-        <div class="canvas-node-content canvas-gen-node-content">
-          <div class="canvas-upload-zone">
-            <span class="canvas-upload-icon">${this.inlineIcon('generate')}</span>
-            <span>双击可上传素材，可直接生成</span>
-          </div>
-          <button class="canvas-generate-button" type="button">
-            <span>${this.inlineIcon('generate')}</span>
-            <span>生成</span>
-          </button>
-        </div>
-      `;
+      return this.renderGenerationBody(node);
     }
 
     if (node.type === 'image') {
@@ -288,6 +327,401 @@ export class NodeManager {
         <span>预览节点（拖入图像）</span>
       </div>
     `;
+  }
+
+  ensureGenerationData(node) {
+    node.data ||= {};
+    Object.assign(node.data, { ...GENERATION_DEFAULTS, ...node.data });
+    node.data.count = Number(node.data.count) || 1;
+    node.data.results = Array.isArray(node.data.results) ? node.data.results : [];
+    return node.data;
+  }
+
+  getGenerationRatio(node) {
+    const data = this.ensureGenerationData(node);
+    if (data.ratio === '自动') return 1;
+    if (data.ratio === '自定义') {
+      const width = Math.max(1, Number(data.customRatioWidth) || 1);
+      const height = Math.max(1, Number(data.customRatioHeight) || 1);
+      return width / height;
+    }
+    const [width, height] = String(data.ratio).split(':').map(Number);
+    return width > 0 && height > 0 ? width / height : 1;
+  }
+
+  ratioPartsFromDimensions(width, height) {
+    const target = Math.max(1, Number(width)) / Math.max(1, Number(height));
+    let best = { width: 1, height: 1, score: Infinity };
+    for (let w = 1; w <= 21; w += 1) {
+      for (let h = 1; h <= 21; h += 1) {
+        const score = Math.abs(w / h - target) / target + Math.max(w, h) * 0.0008;
+        if (score < best.score) best = { width: w, height: h, score };
+      }
+    }
+    return best;
+  }
+
+  calculateGenerationSize(node) {
+    const data = this.ensureGenerationData(node);
+    const resolution = GENERATION_RESOLUTION_LIMITS[data.resolution] ? data.resolution : '1K';
+    const fixedRatio = data.ratio === '自动' ? '1:1' : data.ratio;
+    const fixedSize = !data.fitImage && GENERATION_SIZE_MAP[fixedRatio]?.[resolution];
+    let width;
+    let height;
+    if (fixedSize) {
+      [width, height] = fixedSize.split('x').map(Number);
+    } else {
+      const ratio = data.ratio === '自动' ? 1 : Math.max(0.001, this.getGenerationRatio(node));
+      const { longSide, pixelLimit } = GENERATION_RESOLUTION_LIMITS[resolution];
+      const rawWidth = ratio >= 1 ? longSide : Math.min(longSide * ratio, Math.sqrt(pixelLimit * ratio));
+      const rawHeight = ratio >= 1 ? Math.min(longSide / ratio, Math.sqrt(pixelLimit / ratio)) : longSide;
+      const round = data.alignTo16 ? (value) => Math.floor(value / 16) * 16 : Math.round;
+      width = Math.max(64, round(rawWidth));
+      height = Math.max(64, round(rawHeight));
+    }
+    data.customWidth = width;
+    data.customHeight = height;
+    return { width, height };
+  }
+
+  fitGenerationRatioToFirstImage(id) {
+    const node = this.nodes.get(id);
+    const input = node && this.getGenerationInputs(node).find((item) => item.kind === 'image' && item.value);
+    if (!node || !input) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => {
+        const parts = this.ratioPartsFromDimensions(image.naturalWidth, image.naturalHeight);
+        const data = this.ensureGenerationData(node);
+        data.fitImage = true;
+        data.ratio = '自定义';
+        data.customRatioWidth = parts.width;
+        data.customRatioHeight = parts.height;
+        this.calculateGenerationSize(node);
+        this.refreshGenerationNode(node);
+        resolve(true);
+      };
+      image.onerror = () => resolve(false);
+      image.src = input.value;
+    });
+  }
+
+  getGenerationLayout(node) {
+    const container = node.container;
+    const content = container?.querySelector(".canvas-gen-node-content");
+    const children = Array.from(content?.children || []);
+    const stage = children.find((child) => child.classList.contains("generation-stage"));
+    const inputs = children.find((child) => child.classList.contains("generation-input-list"));
+    const runButton = children.find((child) => child.classList.contains("generation-run-btn"));
+    if (!container || !content || !stage || !inputs || !runButton) return { horizontalInset: 22, chromeHeight: 114 };
+
+    const style = getComputedStyle(content);
+    const px = (value) => parseFloat(value) || 0;
+    return {
+      horizontalInset: container.offsetWidth - stage.offsetWidth,
+      chromeHeight: container.offsetHeight - content.clientHeight
+        + px(style.paddingTop) + px(style.paddingBottom)
+        + inputs.offsetHeight + runButton.offsetHeight + px(style.rowGap) * 2,
+    };
+  }
+
+  getGenerationHeight(node, width, ratio, layout) {
+    if (node.data.results.length > 1) {
+      const tileWidth = (width - 32) / 2;
+      const rows = node.data.results.length > 2 ? 2 : 1;
+      return Math.max(200, 24 + rows * (tileWidth / ratio) + (rows - 1) * 8);
+    }
+    return Math.max(200, 24 + (width - 24) / ratio);
+  }
+
+  applyGenerationRatio(node) {
+    if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
+    const data = this.ensureGenerationData(node);
+    const ratio = this.getGenerationRatio(node);
+    const targetWidth = data.results.length > 1 ? 512 : 300;
+    node.w = targetWidth;
+    node.h = this.getGenerationHeight(node, targetWidth, ratio);
+    if (node.container) {
+      node.container.style.width = `${node.w}px`;
+      node.container.style.height = `${node.h}px`;
+    }
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+  }
+
+  getGenerationInputs(node) {
+    const connections = this.state.connectionManager?.connections || [];
+    let textIndex = 0;
+    let imageIndex = 0;
+    return connections
+      .filter((connection) => connection.toNodeId === node.id)
+      .map((connection) => this.nodes.get(connection.fromNodeId))
+      .filter(Boolean)
+      .map((source) => {
+        const kind = source.type === 'text' || source.type === 'text2img' ? 'text' : 'image';
+        const input = {
+          id: source.id,
+          kind,
+          index: kind === 'text' ? ++textIndex : ++imageIndex,
+          value: kind === 'text' ? source.data.text || source.data.prompt || '' : source.data.image || '',
+        };
+        input.label = `${input.kind === 'text' ? '文本' : '图片'}${input.index}`;
+        return input;
+      });
+  }
+
+  renderGenerationInputs(node) {
+    const inputs = this.getGenerationInputs(node);
+    if (!inputs.length) return '<span class="generation-input-empty">连接文本或图片节点作为输入来源</span>';
+    return inputs.map((input) => `
+      <div class="generation-input-item" data-source-id="${input.id}" title="${escapeHtml(input.label)}">
+        <div class="generation-input-preview generation-input-${input.kind}">
+          ${input.kind === 'text'
+            ? this.inlineIcon('textInput')
+            : input.value
+              ? `<img src="${escapeHtml(input.value)}" alt="">`
+              : this.inlineIcon('preview')}
+        </div>
+        <span class="generation-input-badge">
+          <span class="generation-input-index">${input.index}</span>
+          <button class="generation-input-remove" type="button" data-source-id="${input.id}" aria-label="删除${escapeHtml(input.label)}">${this.inlineIcon('close')}</button>
+        </span>
+        <span class="generation-input-label">${escapeHtml(input.label)}</span>
+      </div>
+    `).join('');
+  }
+
+  renderGenerationMenu(node, menu) {
+    const data = this.ensureGenerationData(node);
+    const hasImageInput = this.getGenerationInputs(node).some((input) => input.kind === 'image' && input.value);
+    const option = (key, value, label = value) => `
+      <button class="generation-param-option${String(data[key]) === String(value) ? ' is-selected' : ''}" type="button" data-key="${key}" data-value="${escapeHtml(value)}">
+        <span>${escapeHtml(label)}</span><span class="generation-option-check">${String(data[key]) === String(value) ? '✓' : ''}</span>
+      </button>
+    `;
+
+    if (menu === 'platform') return GENERATION_PLATFORMS.map((value) => option('platform', value)).join('');
+    if (menu === 'model') return GENERATION_MODELS.map((value) => option('model', value)).join('');
+    if (menu === 'count') return [1, 2, 4].map((value) => option('count', value, `${value}张`)).join('');
+    if (menu !== 'resolution') return '';
+
+    const ratioOption = (value) => {
+      const [width, height] = value === '自动' ? [1, 1] : value.split(':').map(Number);
+      return `
+        <button class="generation-param-option generation-ratio-option${data.ratio === value && !data.fitImage ? ' is-selected' : ''}" type="button" data-key="ratio" data-value="${value}">
+          <span class="generation-ratio-icon" style="--ratio-value:${width}/${height}"><span class="generation-ratio-shape"></span></span>
+          <span>${value}</span>
+        </button>
+      `;
+    };
+
+    return `
+      <div class="generation-menu-section">
+        <span class="generation-menu-title">质量</span>
+        <div class="generation-menu-segment">${['自动', '低', '中', '高'].map((value) => option('quality', value)).join('')}</div>
+      </div>
+      <div class="generation-menu-section">
+        <span class="generation-menu-title">清晰度</span>
+        <div class="generation-menu-segment">${['1K', '2K', '4K'].map((value) => option('resolution', value)).join('')}</div>
+      </div>
+      <div class="generation-menu-section">
+        <span class="generation-menu-title">比例</span>
+        <div class="generation-ratio-grid">${GENERATION_RATIOS.map(ratioOption).join('')}</div>
+        <div class="generation-ratio-custom-row">
+          <button class="generation-fit-image${data.fitImage ? ' is-selected' : ''}" type="button" ${hasImageInput ? '' : 'disabled title="请先连接图片节点"'}>适配图片</button>
+          <div class="generation-custom-ratio" aria-label="自定义比例">
+            <input class="generation-param-input" type="number" min="1" data-key="customRatioWidth" value="${data.customRatioWidth}">
+            <span>:</span>
+            <input class="generation-param-input" type="number" min="1" data-key="customRatioHeight" value="${data.customRatioHeight}">
+          </div>
+        </div>
+      </div>
+      <div class="generation-custom-size-heading">
+        <span>自定义尺寸</span>
+        <span class="generation-align-control">16倍数对齐 <button class="generation-param-toggle${data.alignTo16 ? ' is-on' : ''}" type="button" data-key="alignTo16" data-value="${!data.alignTo16}" aria-pressed="${data.alignTo16}"><span></span></button></span>
+      </div>
+      <div class="generation-custom-size">
+        <label>W <input class="generation-param-input" type="number" min="16" data-key="customWidth" value="${data.customWidth}"></label>
+        <label>H <input class="generation-param-input" type="number" min="16" data-key="customHeight" value="${data.customHeight}"></label>
+      </div>
+    `;
+  }
+
+  renderGenerationParamGroup(node, menu, icon, label) {
+    const isOpen = this.openGenerationMenu === `${node.id}:${menu}`;
+    return `
+      <div class="generation-param-group">
+        <button class="generation-param-trigger" type="button" data-menu="${menu}" aria-expanded="${isOpen}">
+          <span class="canvas-node-icon">${this.inlineIcon(icon)}</span><span>${escapeHtml(label)}</span>
+        </button>
+        ${isOpen ? `<div class="generation-param-menu generation-param-menu-${menu}">${this.renderGenerationMenu(node, menu)}</div>` : ''}
+      </div>
+    `;
+  }
+
+  formatGenerationElapsed(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return minutes ? `${minutes}m ${rest}s` : `${rest}s`;
+  }
+
+  renderGenerationTile(result, fallbackStatus, elapsed) {
+    const status = result?.status || fallbackStatus;
+    const time = this.formatGenerationElapsed(result?.elapsed ?? elapsed);
+    const badge = `<span class="generation-time-badge ${status === 'generating' ? 'is-generating' : 'is-complete'}">${time}</span>`;
+    if (status === 'generating') {
+      return `<div class="generation-result-tile generation-tile-generating">${badge}<span class="generation-spinner"></span><span class="generation-progress-label">图片生成中</span></div>`;
+    }
+    if (status === 'success') {
+      const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果">` : '<span class="generation-result-placeholder"></span>';
+      return `<div class="generation-result-tile generation-tile-success">${image}${badge}</div>`;
+    }
+    return `<div class="generation-result-tile generation-tile-error">${badge}<span>${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span></div>`;
+  }
+
+  renderGenerationBody(node) {
+    const data = this.ensureGenerationData(node);
+    const promptEmptyClass = data.prompt?.trim() ? '' : ' is-empty';
+    let stage;
+    if (data.status === 'idle') {
+      stage = `<div class="generation-idle-shell"><div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('optimize')}</span><span>双击可上传素材，可直接生成</span></div></div>`;
+    } else if (data.results.length > 1) {
+      const results = Array.from({ length: data.results.length }, (_, index) => data.results[index] || null);
+      stage = `<div class="generation-multi-grid">${results.map((result) => this.renderGenerationTile(result, data.status, data.elapsed)).join('')}</div>`;
+    } else {
+      stage = `<div class="generation-single-state">${this.renderGenerationTile(data.results[0], data.status, data.elapsed)}</div>`;
+    }
+
+    return `
+      <div class="canvas-node-content canvas-gen-node-content">
+        ${stage}
+        <div class="generation-node-params-panel">
+          <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
+          <div class="generation-prompt-box" style="height:${data.promptHeight || 151}px">
+            <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="可直接文字生图，或由上游节点提供">${escapeHtml(data.prompt)}</div>
+            <button class="generation-prompt-resize" type="button" aria-label="调整提示词高度"></button>
+          </div>
+          <div class="generation-params-footer">
+            <div class="generation-param-actions">
+              ${this.renderGenerationParamGroup(node, 'platform', 'platform', data.platform)}
+              ${this.renderGenerationParamGroup(node, 'model', 'model', data.model)}
+              ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${data.ratio}`)}
+              ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
+            </div>
+            <div class="generation-param-utilities">
+              <button class="generation-param-icon-button" type="button" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
+              <button class="generation-param-icon-button" type="button" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
+              <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"><span>${this.inlineIcon('play')}</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  refreshGenerationNode(node) {
+    if (!node?.container) return;
+    const selected = this.selectedIds.has(node.id);
+    const fresh = this.createNodeElement(node);
+    fresh.classList.toggle('selected', selected);
+    fresh.classList.toggle('params-open', selected && this.selectedIds.size === 1);
+    node.container.replaceWith(fresh);
+    node.container = fresh;
+    this.updateParamPanels();
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+  }
+
+  updateGenerationElapsed(node) {
+    node.container?.querySelectorAll('.generation-time-badge.is-generating').forEach((element) => {
+      element.textContent = this.formatGenerationElapsed(node.data.elapsed);
+    });
+  }
+
+  clearGenerationTimer(id) {
+    const timers = this.generationTimers.get(id);
+    if (!timers) return;
+    clearInterval(timers.interval);
+    clearTimeout(timers.timeout);
+    this.generationTimers.delete(id);
+  }
+
+  runGeneration(id) {
+    const node = this.nodes.get(id);
+    if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
+    this.clearGenerationTimer(id);
+    const data = this.ensureGenerationData(node);
+    data.status = 'generating';
+    this.applyGenerationRatio(node);
+    data.elapsed = 0;
+    data.results = [];
+    data.error = '';
+    this.refreshGenerationNode(node);
+
+    const startedAt = performance.now();
+    const interval = setInterval(() => {
+      data.elapsed = (performance.now() - startedAt) / 1000;
+      this.updateGenerationElapsed(node);
+    }, 100);
+    const timeout = setTimeout(() => {
+      clearInterval(interval);
+      this.generationTimers.delete(id);
+      if (!this.nodes.has(id)) return;
+      data.elapsed = (performance.now() - startedAt) / 1000;
+      data.status = 'success';
+      data.results = Array.from({ length: data.count }, (_, index) => ({
+        id: `${id}-${Date.now()}-${index}`,
+        index,
+        status: 'success',
+        elapsed: data.elapsed,
+      }));
+      this.refreshGenerationNode(node);
+    }, 1200);
+    this.generationTimers.set(id, { interval, timeout });
+  }
+
+  closeGenerationMenu() {
+    if (!this.openGenerationMenu) return;
+    this.openGenerationMenu = null;
+    this.layer?.querySelectorAll('.generation-param-menu').forEach((menu) => menu.remove());
+    this.layer?.querySelectorAll('.generation-param-trigger[aria-expanded="true"]').forEach((trigger) => trigger.setAttribute('aria-expanded', 'false'));
+  }
+
+  toggleGenerationMenu(id, menu) {
+    const key = `${id}:${menu}`;
+    if (this.openGenerationMenu === key) {
+      this.closeGenerationMenu();
+      return;
+    }
+    this.openGenerationMenu = key;
+    const node = this.nodes.get(id);
+    if (node) this.refreshGenerationNode(node);
+  }
+
+  setGenerationOption(id, key, value) {
+    const node = this.nodes.get(id);
+    if (!node) return;
+    const data = this.ensureGenerationData(node);
+    if (['count', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight'].includes(key)) value = Number(value);
+    if (value === 'true' || value === 'false') value = value === 'true';
+    data[key] = value;
+    if (key === 'ratio') {
+      data.fitImage = false;
+      const [width, height] = value === '自动' ? [1, 1] : String(value).split(':').map(Number);
+      data.customRatioWidth = width;
+      data.customRatioHeight = height;
+    }
+    if (key === 'customRatioWidth' || key === 'customRatioHeight') {
+      data.fitImage = false;
+      if (data.customRatioWidth > 0 && data.customRatioHeight > 0) data.ratio = '自定义';
+    }
+    if (['ratio', 'resolution', 'customRatioWidth', 'customRatioHeight', 'alignTo16'].includes(key)) {
+      this.calculateGenerationSize(node);
+    }
+    const keepOpen = this.openGenerationMenu === `${id}:resolution`;
+    if (!keepOpen) this.openGenerationMenu = null;
+    this.refreshGenerationNode(node);
   }
 
   refreshAllNodeVisuals() {
@@ -380,10 +814,17 @@ export class NodeManager {
 
   updateParamPanels() {
     const activeId = this.selectedIds.size === 1 ? Array.from(this.selectedIds)[0] : null;
+    if (this.openGenerationMenu && Number(this.openGenerationMenu.split(':')[0]) !== activeId) this.closeGenerationMenu();
     for (const [, node] of this.nodes) {
       const isTextNode = node.type === 'text' || node.type === 'text2img';
+      const isGenerationNode = node.type === 'generation' || node.type === 'img2img';
       const isEditing = this.editingTextNodeId === node.id;
-      node.container?.classList.toggle('params-open', Boolean(isTextNode && node.id === activeId && !isEditing));
+      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && ((isTextNode && !isEditing) || isGenerationNode)));
+      if (isGenerationNode) {
+        node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
+          list.innerHTML = this.renderGenerationInputs(node);
+        });
+      }
     }
   }
 
@@ -418,6 +859,8 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!node) return false;
 
+    this.clearGenerationTimer(id);
+    if (this.openGenerationMenu?.startsWith(`${id}:`)) this.closeGenerationMenu();
     this.state.connectionManager?.removeConnectionsForNode(id);
     if (this.dragging?.id === id) this.dragging = null;
     if (this.lastSelectedId === id) this.lastSelectedId = null;
@@ -468,7 +911,10 @@ export class NodeManager {
   startResize(id, nodeW, nodeH, pointerX, pointerY) {
     const node = this.nodes.get(id);
     if (!node) return;
-    this.resizing = { id, nodeW, nodeH, pointerX, pointerY };
+    const isGeneration = (node.type === "generation" || node.type === "img2img") && ['generating', 'success'].includes(node.data.status);
+    const ratio = isGeneration ? this.getGenerationRatio(node) : null;
+    const layout = isGeneration ? this.getGenerationLayout(node) : null;
+    this.resizing = { id, nodeW, nodeH, pointerX, pointerY, ratio, ...(layout || {}) };
   }
 
   updateResize(pointerX, pointerY) {
@@ -476,8 +922,16 @@ export class NodeManager {
     const { id, nodeW, nodeH, pointerX: px, pointerY: py } = this.resizing;
     const node = this.nodes.get(id);
     if (!node) return;
-    const newW = Math.max(node.minW || NODE_W, nodeW + (pointerX - px));
-    const newH = Math.max(node.minH || NODE_H, nodeH + (pointerY - py));
+    let newW;
+    let newH;
+    if (this.resizing.ratio) {
+      const ratio = this.resizing.ratio;
+      newW = Math.max(node.minW || 300, nodeW + (pointerX - px));
+      newH = this.getGenerationHeight(node, newW, ratio, this.resizing);
+    } else {
+      newW = Math.max(node.minW || NODE_W, nodeW + (pointerX - px));
+      newH = Math.max(node.minH || NODE_H, nodeH + (pointerY - py));
+    }
     node.w = newW;
     node.h = newH;
     node.container.style.width = `${newW}px`;
@@ -594,7 +1048,7 @@ export class NodeManager {
     if (!node?.container) return false;
     const prompt = String(value ?? '');
     node.data.prompt = prompt;
-    const editor = node.container.querySelector('.text-node-prompt-editor');
+    const editor = node.container.querySelector('.text-node-prompt-editor, .generation-prompt-editor');
     if (editor) {
       editor.textContent = prompt;
       editor.classList.toggle('is-empty', !prompt.trim());
@@ -609,6 +1063,10 @@ export class NodeManager {
     const promptEditor = container.querySelector('.text-node-prompt-editor');
     const promptBox = container.querySelector('.text-node-prompt-box');
     const promptResize = container.querySelector('.text-node-prompt-resize');
+    const generationPanel = container.querySelector('.generation-node-params-panel');
+    const generationPromptEditor = container.querySelector('.generation-prompt-editor');
+    const generationPromptBox = container.querySelector('.generation-prompt-box');
+    const generationPromptResize = container.querySelector('.generation-prompt-resize');
     const inputPort = container.querySelector('.canvas-node-port-in');
     const outputPort = container.querySelector('.canvas-node-port-out');
 
@@ -645,8 +1103,20 @@ export class NodeManager {
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
     });
 
-    paramsPanel?.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
+    generationPromptEditor?.addEventListener('input', () => {
+      const node = this.nodes.get(id);
+      if (node) node.data.prompt = generationPromptEditor.textContent;
+      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
+    });
+
+    paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    generationPanel?.addEventListener('click', (event) => {
+      const button = event.target.closest('.generation-input-remove');
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
     });
 
     promptResize?.addEventListener('pointerdown', (e) => {
@@ -670,6 +1140,65 @@ export class NodeManager {
       promptResize.addEventListener('pointermove', move);
       promptResize.addEventListener('pointerup', done);
       promptResize.addEventListener('pointercancel', done);
+    });
+
+    generationPromptResize?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const node = this.nodes.get(id);
+      if (!node || !generationPromptBox) return;
+      this.startPromptResize(id, generationPromptBox, e.clientY);
+      generationPromptResize.setPointerCapture?.(e.pointerId);
+      const move = (event) => this.updatePromptResize(event.clientY);
+      const done = (event) => {
+        this.endPromptResize();
+        generationPromptResize.removeEventListener('pointermove', move);
+        generationPromptResize.removeEventListener('pointerup', done);
+        generationPromptResize.removeEventListener('pointercancel', done);
+        if (generationPromptResize.hasPointerCapture?.(event.pointerId)) generationPromptResize.releasePointerCapture(event.pointerId);
+      };
+      generationPromptResize.addEventListener('pointermove', move);
+      generationPromptResize.addEventListener('pointerup', done);
+      generationPromptResize.addEventListener('pointercancel', done);
+    });
+
+    container.querySelectorAll('.generation-run-btn').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.runGeneration(id);
+      });
+    });
+
+    container.querySelectorAll('.generation-param-trigger').forEach((button) => {
+      button.addEventListener('pointerdown', (event) => event.stopPropagation());
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleGenerationMenu(id, button.dataset.menu);
+      });
+    });
+
+    container.querySelectorAll('.generation-param-option, .generation-param-toggle').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.setGenerationOption(id, button.dataset.key, button.dataset.value);
+      });
+    });
+
+    container.querySelectorAll('.generation-param-input').forEach((input) => {
+      input.addEventListener('change', (event) => {
+        event.stopPropagation();
+        this.setGenerationOption(id, input.dataset.key, input.value);
+      });
+    });
+
+    container.querySelector('.generation-fit-image')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.fitGenerationRatioToFirstImage(id);
     });
 
     resizeHandle?.addEventListener('pointerdown', (e) => {
@@ -708,7 +1237,7 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
-      if (e.target.closest('.canvas-text-template')) {
+      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn')) {
         e.stopPropagation();
         return;
       }

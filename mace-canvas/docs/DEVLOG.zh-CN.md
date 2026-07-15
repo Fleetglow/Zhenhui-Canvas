@@ -1,4 +1,103 @@
-# 开发日志
+---
+
+## 2026-07-15 23:45 - 生成节点六状态视觉实现
+
+**完成内容**：
+- 重构六状态 DOM 结构：idle、generating、success、error、single-result、multi-result
+- 按 Figma 规范实现单图与多图样式层次
+- 修正高度计算：单图考虑 padding 偏移，多图支持 2×2 grid 布局
+- 扩展回归检查脚本验证六状态结构
+
+**技术细节**：
+- `.generation-single-state`：单图容器，12px padding，圆角 12px
+- `.generation-multi-grid`：多图网格，2 列自适应，8px gap
+- `.generation-result-tile`：图块基类，支持 generating/success/error 状态
+- 单图高度：`24 + (width - 24) / ratio`（考虑 12px padding）
+- 多图高度：`24 + rows * (tileWidth / ratio) + gap`
+
+**验证**：
+- ✅ 回归检查全部通过
+- ✅ 样式结构验证通过
+- ✅ 尺寸计算验证通过
+- ✅ 生产构建成功
+
+**状态**：开发服务器运行中 (http://localhost:3004)，等待视觉确认
+
+---
+
+## 2026-07-15 20:30 - 生成节点分辨率菜单
+
+### 今日完成
+
+- 按 Figma `305:9790` 重做生成节点分辨率下拉菜单：菜单宽 368px，比例区为 4 列 80×56 卡片。
+- 比例图标改用 CSS 按实际比例绘制矩形，无需维护 SVG 文件，并自动适配亮暗主题和选中态。
+- 增加“适配图片”和自定义比例 W:H 输入；适配图片读取首张有效输入图片的原始尺寸，并近似为分子、分母不超过 21 的比例。无图片时按钮禁用。
+- 比例、1K/2K/4K 与自定义尺寸联动：常见预设比例沿用 Cat Canvas 固定尺寸表，21:9、9:21 和自定义比例使用最长边及像素上限动态计算。
+- 动态尺寸支持 16 倍数向下对齐；用户仍可手动覆盖 W/H，手动尺寸不反向修改比例。
+- 默认 `2K · 16:9` 的自定义尺寸同步修正为 2048×1152。
+- 点击下拉菜单和触发按钮以外的任意区域会关闭菜单；监听使用捕获阶段，避免被画布或节点的停止冒泡拦截。
+- 比例、清晰度、自定义比例和适配图片只更新参数与 W/H，不再改变 idle 节点外框。
+- 生成节点默认和最小尺寸统一为 300×200；点击运行进入生成中状态时才按比例调整外框，成功状态沿用该尺寸。
+
+### 验证记录
+
+- 新增回归断言并完成 RED→GREEN：首次因缺少 `GENERATION_SIZE_MAP` 失败，实施后通过。
+- 生成节点、主题、DOM 节点、画布交互、连线、节点删除、文本节点、小地图、网格和 token 检查通过。
+- `node --check src/NodeManager.js`、`git diff --check` 和生产构建通过，Vite 转换 730 个模块。
+- 浏览器复核菜单宽度、4 列比例卡片、CSS 比例矩形及选中态；菜单源码保持在触发按钮上方左对齐。
+
+## 2026-07-15（生成节点与参数浮层）
+
+### 今日完成
+
+- 根据 Figma 完善生成节点主体：
+  - 支持 `idle`、`generating`、`success`、`error` 四种状态。
+  - 支持一次生成多个结果，并以网格形式展示。
+  - 节点尺寸会根据生成比例联动，支持自定义宽高和 16 像素倍数对齐。
+  - 上游连接变化后会刷新参数浮层中的输入来源。
+- 完善生成节点参数设置浮层：
+  - 单击生成节点显示参数浮层；浮层样式参考 Figma 节点 `293:2267`。
+  - 参数下拉菜单参考 Figma 节点 `785:3573`，显示在按钮上方并与按钮左对齐，背景使用 `var(--Panel-solid)`。
+  - 浮层增加与文本节点参数浮层一致的鼠标光晕追踪效果。
+  - 没有上游连接时隐藏输入缩略项，使提示词区域顶到浮层上方。
+  - 输入来源角标表示同类型来源序号，例如文本1、文本2、图片1、图片2，不表示数量。
+  - 输入缩略项 hover 时将序号角标替换为关闭按钮，点击可删除对应连接。
+- 完善生成参数与交互：
+  - 支持平台、模型、生成数量、比例和自定义宽高等参数。
+  - 比例变化与节点尺寸、结果区域保持同步；自定义尺寸按 16 像素倍数约束。
+
+### 回归修复
+
+- 修复提示词文本区域无法调整高度：
+  - 根因是 `.generation-prompt-box` 的 `flex: 1 1 auto` 与固定面板高度共同抵消内联高度变化。
+  - 参数面板改为 `height: auto`，提示词区域改为 `flex: 0 0 auto`。
+  - 浏览器实测提示词区域可从 151px 调整到 211px，参数浮层同步从 217px 增长到 277px。
+- 修复下拉菜单被节点圆形接口和 resize 手柄遮挡：
+  - 菜单打开时将 `.canvas-gen-node-content` 提升到 `z-index: 4`，跨过接口和 resize 手柄所在层级。
+  - 菜单打开期间禁用 resize 手柄指针事件，避免误触。
+  - 使用 `elementFromPoint()` 验证交叠位置的最上层元素属于菜单。
+
+### 验证记录
+
+- `node --check frontend/src/main.js` 通过。
+- `node --check frontend/src/NodeManager.js` 通过。
+- `node --check frontend/src/ConnectionManager.js` 通过。
+- `node frontend/scripts/check-generation-node.mjs` 通过。
+- `node frontend/scripts/check-theme-support.mjs` 通过。
+- `node frontend/scripts/check-dom-node-rendering.mjs` 通过。
+- `node frontend/scripts/check-canvas-interactions.mjs` 通过。
+- `node frontend/scripts/check-connections.mjs` 通过。
+- `node frontend/scripts/check-node-delete.mjs` 通过。
+- `node frontend/scripts/check-text-node-style.mjs` 通过。
+- `npm --prefix frontend run build` 生产构建通过。
+- `git diff --check` 通过。
+- 浏览器复核通过：提示词高度可拖动、浮层高度自适应、菜单层级正确，控制台无错误。
+
+### 后续建议
+
+- 将生成按钮接入真实图像生成服务，并补充生成中取消、失败重试和错误详情。
+- 将平台、模型、尺寸和生成数量等参数纳入项目持久化。
+- 补充浏览器级自动化测试，覆盖输入连接序号、删除连接、下拉菜单层级和提示词高度调整。
 
 ## 2026-07-14（模板网格宽度与主要按钮动效）
 

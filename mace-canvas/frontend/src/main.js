@@ -1353,7 +1353,7 @@ function clearActiveGlow() {
 
 document.addEventListener('mousemove', (e) => {
   // 检查是否在参数浮层上
-  const paramsPanel = e.target.closest('.text-node-params-panel');
+  const paramsPanel = e.target.closest('.text-node-params-panel, .generation-node-params-panel');
   if (paramsPanel) {
     const panelRect = paramsPanel.getBoundingClientRect();
     const panelX = ((e.clientX - panelRect.left) / panelRect.width) * 100;
@@ -1388,7 +1388,7 @@ document.addEventListener('mousemove', (e) => {
   activeGlowCard = card;
   
   // 隐藏浮层光晕
-  const panel = targetNode.querySelector('.text-node-params-panel');
+  const panel = targetNode.querySelector('.text-node-params-panel, .generation-node-params-panel');
   activeGlowPanel = panel || activeGlowPanel;
   activeGlowPanel?.style.setProperty('--glow-opacity', '0');
 });

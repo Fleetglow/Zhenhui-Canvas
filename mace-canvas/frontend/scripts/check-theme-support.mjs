@@ -11,7 +11,7 @@ const nodeManagerSource = readFileSync(join(root, 'src', 'NodeManager.js'), 'utf
 const iconsSource = readFileSync(join(root, 'src', 'icons.js'), 'utf8');
 const darkCss = readFileSync(join(root, 'src', 'design-tokens-dark.css'), 'utf8');
 
-assert.doesNotMatch(indexSource, /var\(--Panel-solid/);
+assert.match(indexSource, /\.generation-param-menu\s*\{[\s\S]*?background:\s*var\(--Panel-solid\)/);
 assert.doesNotMatch(nodeManagerSource, /--Panel-solid/);
 
 function cssBlock(selector) {

@@ -1,6 +1,6 @@
 # 猫猫画布智能体交接文档
 
-更新日期：2026-07-14
+更新日期：2026-07-15
 项目根目录：`D:\AI\ZhenHui Canvas`  
 前端目录：`D:\AI\ZhenHui Canvas\mace-canvas\frontend`  
 最近验证的开发服务地址：`http://127.0.0.1:3004/`（返回 `HTTP 200`）
@@ -20,12 +20,12 @@
 
 ## 2. 项目概况
 
-猫猫画布是一个面向 AI 图像创作的无限画布节点工具。当前主要完成的是前端画布交互、节点 DOM/SVG 渲染、节点端口拖拽连线、Figma 变量接入、基础视觉还原、地图控件、画布背景色设置、节点 resize、文本节点编辑与参数浮层，以及文本节点提示词模板库。后端仍是 FastAPI mock，占位为主。
+猫猫画布是一个面向 AI 图像创作的无限画布节点工具。当前主要完成的是前端画布交互、节点 DOM/SVG 渲染、节点端口拖拽连线、Figma 变量接入、基础视觉还原、地图控件、画布背景色设置、节点 resize、文本节点编辑与参数浮层、提示词模板库，以及生成节点主体和参数设置浮层。后端仍是 FastAPI mock，占位为主。
 
 当前节点类型包括：
 
 - 文本节点：支持双击编辑、空状态提示、完整提示词模板库、翻译/优化入口，以及单击打开参数浮层。
-- 生成节点：未来用于调用图像生成接口。
+- 生成节点：已完成主体、状态展示、结果网格、比例联动和参数设置浮层，真实图像生成接口尚未接入。
 - 图片节点：未来用于展示或承载图片输入输出。
 - 文生图 / 图生图 / 预览节点：当前仍偏占位，后续需要接入真实业务能力。
 
@@ -75,6 +75,7 @@ mace-canvas/
       check-prompt-template-state.mjs 模板与分组状态回归检查
       check-prompt-template-ui.mjs    模板库结构、样式和交互回归检查
       check-connections.mjs      节点端口拖拽连线回归检查
+      check-generation-node.mjs   生成节点主体、参数浮层和菜单回归检查
       check-*.mjs                现有回归检查脚本
     src/
       main.js                    画布初始化、缩放平移、快捷键、小地图、主题切换、颜色面板、框选与连线全局事件
@@ -190,6 +191,26 @@ frontend/tokens/figma
 - 参数浮层目前去掉了阴影，只保留边框和背景；运行按钮 hover 背景为 `--Colors-Neutral-Neutral-11`。
 - 运行按钮使用共享类 `primary-bubble-effect` 播放气泡 Hover 动效，颜色来自 `--Colors-Neutral-Neutral-12`；按下时缩放至 `0.96`，并支持 `prefers-reduced-motion` 降级。
 
+生成节点：
+
+- 生成节点已按 Figma 完成主体与参数设置浮层，主体支持 `idle`、`generating`、`success`、`error` 状态。
+- 支持一次生成多个结果并以网格展示；比例、节点尺寸和结果区域会联动更新。
+- 支持平台、模型、生成数量、预设比例和自定义宽高；自定义宽高按 16 像素倍数约束。
+- 分辨率菜单已按 Figma `305:9790` 更新为 368px 宽、4 列 80×56 比例卡片；比例图标由 CSS 根据比例绘制，不依赖 SVG。
+- “适配图片”读取第一张有效输入图片并填入简洁比例；无图片时按钮禁用。自定义比例和 1K/2K/4K 会联动计算 W/H。
+- 常见预设比例沿用 Cat Canvas 固定尺寸表；21:9、9:21、适配图片和自定义比例使用最长边及像素上限动态计算，并支持 16 倍数对齐。
+- 修改比例、清晰度、自定义比例或适配图片只更新参数与 W/H，不改变 idle 节点外框；点击运行进入生成中状态时才按比例调整节点，成功状态沿用该尺寸。
+- 生成节点默认尺寸和最小尺寸均为 300×200。idle 状态允许自由 resize；生成中和成功状态按当前生成比例等比 resize。
+- 参数下拉菜单使用文档捕获阶段的外部点击检测，点击菜单和触发按钮之外的画布、节点或其他 UI 都会关闭菜单。
+- 单击生成节点打开参数浮层，浮层参考 Figma 节点 `293:2267`；参数下拉菜单参考 `785:3573`。
+- 下拉菜单显示在触发按钮上方并与按钮左对齐，背景必须使用 `var(--Panel-solid)`。
+- 参数浮层复用文本节点浮层的鼠标光晕追踪效果。
+- 没有上游连接时不渲染输入缩略项，提示词区域直接顶到面板上方。
+- 输入来源角标是同类型来源序号，不是数量：文本1、文本2、图片1、图片2分别独立编号。
+- 输入缩略项 hover 时隐藏序号角标并显示关闭按钮，点击删除对应连接；连接变化后必须刷新参数浮层。
+- 提示词区域使用 `flex: 0 0 auto`，参数面板使用 `height: auto`，否则拖动高度会被 flex 布局抵消。
+- 菜单打开时 `.canvas-gen-node-content` 提升到 `z-index: 4`，避免被端口和 resize 手柄遮挡；同时禁用 resize 手柄指针事件。
+
 提示词模板库：
 
 - 入口是文本节点底部模板库图标，只有存在目标文本节点时才能执行追加或替换。
@@ -255,6 +276,7 @@ frontend/tokens/figma
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-token-names.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-token-source.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-theme-support.mjs"
+rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-generation-node.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-text-node-style.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-dom-node-rendering.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-canvas-interactions.mjs"
@@ -268,6 +290,9 @@ rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\fronten
 本轮新增并通过 `node scripts/check-connections.mjs`；同时通过画布交互、节点删除、DOM 节点渲染、小地图刷新检查和 `npm run build`。
 
 模板网格宽度和主要按钮动效已完成源码回归检查，`npm run build` 通过。`npm run test:templates` 的状态检查通过，UI 检查仍被产品已移除的底部 `copy-template` 按钮旧断言阻断。
+
+- 生成节点本轮已通过 `check-generation-node.mjs`、主题、DOM 节点渲染、画布交互、连线、节点删除和文本节点样式检查，并通过 `node --check`、生产构建和 `git diff --check`。浏览器已复核提示词高度拖动、参数面板自适应、菜单层级与控制台状态。
+- 分辨率菜单本轮完成静态检查 RED→GREEN，并再次通过上述生成节点相关回归、生产构建和 `git diff --check`；浏览器复核 368px 菜单、4 列比例卡片、CSS 比例图标和选中态。
 
 服务已在 `http://127.0.0.1:3004/` 验证，首页返回 `HTTP 200`。
 
@@ -283,6 +308,10 @@ https://www.figma.com/design/Z7YKAHsxlsBKkGxscb8PeT/猫猫画布
 
 - 文本节点：`574:2768`
 - 文本节点参数浮层：`575:2975`
+- 生成节点主体：`1253:5043`
+- 生成节点参数浮层：`293:2267`
+- 生成节点参数下拉菜单：`785:3573`
+- 生成节点分辨率下拉菜单：`305:9790`
 - 左上角项目控件：`925:3505`
 - 背景网格参考：`155:431`
 - 小地图早期参考：`181:21`
@@ -302,20 +331,33 @@ F:\Users\Desktop\新建文件夹
 
 ## 9. 当前 Git 状态提醒
 
-- 本轮提交包含节点端口拖拽连线、模板网格自适应宽度、主要按钮气泡 Hover 动效及对应文档和回归检查。
-- 文本编辑态滚轮修复提交为 `5379e39`，设计记录提交为 `558e0f4`。
-- 最新提交哈希以 `git log -1 --oneline` 为准；继续开发前先查看 `git status --short`。
+- 生成节点六状态实现仍处于未提交状态，继续开发前必须保留现有改动，不要回滚：
+  - `mace-canvas/frontend/index.html`（六状态 DOM 与样式）
+  - `mace-canvas/frontend/src/NodeManager.js`（高度计算逻辑）
+  - `mace-canvas/frontend/src/ConnectionManager.js`
+  - `mace-canvas/frontend/src/main.js`
+  - `mace-canvas/frontend/scripts/check-generation-node.mjs`（回归检查，未跟踪）
+  - `docs/DEVLOG.zh-CN.md`（新增 23:45 条目）
+  - `docs/AGENT_HANDOVER.zh-CN.md`（本次更新）
+- 根目录 `.cache/` 为未跟踪验证产物，其中包含生成节点浏览器复核截图；提交前按实际需要清理或忽略，不要整目录提交。
+- 本次仅更新开发日志和交接文档，按约定不自动提交。
 - 不自动 push，除非用户明确要求。
 - `frontend/dist` 是构建产物，通常不要提交。
 
+**最新完成**（2026-07-15 23:45）：
+- ✅ 六状态视觉实现：idle、generating、success、error、single-result、multi-result
+- ✅ 单图/多图样式重构：padding、grid、圆角按 Figma 规范
+- ✅ 高度计算修正：单图考虑 padding 偏移，多图支持 2×2 布局
+- ✅ 回归检查、样式验证、构建验证全部通过
+- 开发服务器运行中 (http://localhost:3004)，等待用户视觉确认
+
 ## 10. 最新提交记录
 
-- 本轮：完善节点连线、模板网格宽度和主要按钮动效（哈希以 `git log -1 --oneline` 为准）
+- `52d7661` 补充生成节点比例自适应与缩放设计
+- `4a16908` 记录生成节点交互与参数浮层设计
+- `6cffb7a` 优化网格视图宽度，增加特殊按钮hover动效
 - `5379e39` 修复文本编辑态滚轮缩放冲突
 - `558e0f4` 记录文本编辑态滚轮滚动设计
-- `ac87b04` 实现网格卡片hover交互与图标替换
-- `56864b9` 实现提示词模板网格视图和全宽页面样式
-- `292290a` 实现提示词模板库工具栏切换按钮和网格视图三状态渲染
 
 ## 11. 架构注意事项
 
@@ -335,6 +377,11 @@ const wy = (event.clientY - rect.top - state.position.y) / state.scale;
 
 节点创建、拖动、框选、连线端口、小地图都要区分屏幕坐标和世界坐标。
 
+层级：
+
+- 子元素自身的高 `z-index` 无法跨越父 stacking context；生成参数菜单被端口或 resize 手柄遮挡时，应调整 `.canvas-gen-node-content` 所在层级，而不是只继续提高菜单自身层级。
+- 菜单打开期间禁用 resize 手柄指针事件，避免视觉层级修复后仍发生误触。
+
 事件：
 
 - 鼠标在非编辑态节点上时仍应能滚轮缩放。
@@ -343,6 +390,13 @@ const wy = (event.clientY - rect.top - state.position.y) / state.scale;
 - 节点按钮可以处理 hover/click，但不能破坏基础画布交互。
 
 ## 12. 下一步建议
+
+P1：接入生成节点真实能力。
+
+- 将生成按钮接入真实图像生成接口。
+- 补充生成中取消、失败重试、错误详情和结果持久化。
+- 保存平台、模型、数量、比例、自定义尺寸和提示词等参数。
+- 增加浏览器级回归测试，覆盖输入序号、删除连接、菜单层级和提示词高度拖动。
 
 P1：继续完善节点连线。
 
@@ -354,7 +408,7 @@ P1：节点按钮真实交互。
 
 - 翻译提示词。
 - 优化提示词。
-- 生成按钮接入后端。
+- 文本节点运行按钮接入 LLM 后端。
 
 P1：模板库数据持久化。
 

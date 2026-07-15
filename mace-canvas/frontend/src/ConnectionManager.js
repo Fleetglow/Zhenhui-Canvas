@@ -13,6 +13,7 @@ export class ConnectionManager {
     const conn = { fromNodeId, toNodeId };
     this.connections.push(conn);
     this.redrawConnection(conn);
+    this.state.nodeManager?.updateParamPanels();
   }
 
   redrawConnection(conn) {
@@ -39,6 +40,17 @@ export class ConnectionManager {
     this.connections.forEach(conn => this.redrawConnection(conn));
   }
 
+  removeConnection(fromNodeId, toNodeId) {
+    const index = this.connections.findIndex((connection) =>
+      connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
+    );
+    if (index < 0) return false;
+    this.connections[index].graphics?.destroy();
+    this.connections.splice(index, 1);
+    this.state.nodeManager?.updateParamPanels();
+    return true;
+  }
+
   removeConnectionsForNode(nodeId) {
     this.connections.forEach(conn => {
       if (conn.fromNodeId === nodeId || conn.toNodeId === nodeId) {
@@ -48,6 +60,7 @@ export class ConnectionManager {
     this.connections = this.connections.filter(conn =>
       conn.fromNodeId !== nodeId && conn.toNodeId !== nodeId
     );
+    this.state.nodeManager?.updateParamPanels();
   }
 
   startDrawConnection(nodeId) {
