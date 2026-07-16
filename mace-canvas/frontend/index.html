@@ -1422,13 +1422,24 @@
       margin-bottom: 12px;
     }
     .generation-menu-title {
-      color: var(--Text-Second);
-      font-size: 11px;
+      color: var(--Text-Main);
+      font-size: 14px;
+      line-height: 20px;
     }
     .generation-menu-segment {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 4px;
+      gap: 8px;
+    }
+    .generation-param-menu-resolution .generation-menu-segment .generation-param-option {
+      height: 32px;
+      min-height: 32px;
+      padding: 0 8px;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      border-radius: var(--Radius-8);
+      font-size: 13px;
+      line-height: 20px;
+      letter-spacing: .0031em;
     }
     .generation-menu-segment .generation-param-option,
     .generation-ratio-grid .generation-param-option {
@@ -1454,8 +1465,15 @@
       padding: 0 12px;
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
       border-radius: var(--Radius-8);
+      font-size: 13px;
+      line-height: 20px;
+      letter-spacing: .0031em;
     }
-    .generation-ratio-option.is-selected { border-color: var(--Colors-Neutral-Neutral-Alpha-10); }
+    .generation-ratio-option.is-selected,
+    .generation-fit-image.is-selected {
+      border-color: var(--Colors-Neutral-Neutral-Alpha-4);
+      background: var(--Colors-Neutral-Neutral-3);
+    }
     .generation-ratio-icon {
       width: 16px;
       height: 16px;
@@ -1482,7 +1500,8 @@
       border-radius: var(--Radius-8);
       background: transparent;
       color: var(--Text-Main);
-      font: 13px var(--font);
+      font: 13px/20px var(--font);
+      letter-spacing: .0031em;
     }
     .generation-fit-image { cursor: pointer; }
     .generation-fit-image:disabled {
@@ -1514,37 +1533,40 @@
     }
     .generation-param-toggle {
       position: relative;
-      width: 32px;
-      height: 18px;
-      padding: 0;
-      border: 0;
+      width: 28px;
+      height: 16px;
+      padding: 1px;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-6);
+      box-sizing: border-box;
       border-radius: var(--Radius-9999);
       background: var(--Colors-Neutral-Neutral-Alpha-5);
       cursor: pointer;
     }
     .generation-param-toggle span {
       position: absolute;
-      top: 3px;
-      left: 3px;
-      width: 12px;
-      height: 12px;
+      top: 0;
+      left: 0;
+      width: 14px;
+      height: 14px;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-6);
+      box-sizing: border-box;
       border-radius: var(--Radius-9999);
       background: var(--Panel-default);
       transition: transform .15s ease;
     }
     .generation-param-toggle.is-on {
-      background: var(--Colors-Neutral-Neutral-12);
+      background: var(--Colors-Accent-Accent-9);
     }
     .generation-param-toggle.is-on span {
-      transform: translateX(14px);
+      transform: translateX(12px);
     }
     .generation-custom-size {
-      display: flex;
-      align-items: center;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 8px;
       margin: 8px 0 0;
-      color: var(--Text-Second);
-      font-size: 12px;
+      font-size: 13px;
+      line-height: 20px;
     }
     .generation-custom-size-heading {
       display: flex;
@@ -1559,10 +1581,15 @@
       gap: 8px;
     }
     .generation-custom-size label {
-      flex: 1 1 0;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
+      height: 32px;
+      padding: 0 12px;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      border-radius: var(--Radius-8);
+      box-sizing: border-box;
+      color: var(--Text-Disable);
     }
     .generation-param-input {
       width: 100%;
@@ -1579,6 +1606,14 @@
     }
     .generation-param-input:focus {
       border-color: var(--Colors-Neutral-Neutral-Alpha-10);
+    }
+    .generation-custom-size .generation-param-input {
+      height: 30px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--Text-Main);
+      font-size: 13px;
     }
     .canvas-simple-node-content {
       display: flex;

@@ -96,6 +96,11 @@ assert.match(source, /const GENERATION_SIZE_MAP = \{[\s\S]*?'1:1':[\s\S]*?'1024x
 assert.match(source, /const GENERATION_RESOLUTION_LIMITS = \{[\s\S]*?'1K':\s*\{\s*longSide:\s*1536,\s*pixelLimit:\s*1572864\s*\}[\s\S]*?'4K':\s*\{\s*longSide:\s*3840,\s*pixelLimit:\s*8294400\s*\}/);
 assert.match(source, /customRatioWidth:\s*16[\s\S]*?customRatioHeight:\s*9/);
 assert.match(source, /calculateGenerationSize\(node/);
+assert.match(source, /resolveAutomaticRatio/);
+assert.match(source, /getGenerationPrompt\(node\)/);
+assert.match(source, /loadGenerationImageDimensions\(node\)/);
+assert.match(source, /resolveAutomaticGenerationRatio\(node\)/);
+assert.match(source, /async runGeneration\(id\)[\s\S]*?await this\.resolveAutomaticGenerationRatio\(node\)[\s\S]*?data\.status = 'generating'/);
 assert.match(source, /ratioPartsFromDimensions\(width, height\)/);
 assert.match(source, /fitGenerationRatioToFirstImage\(id\)/);
 assert.match(source, /new Image\(\)[\s\S]*?naturalWidth[\s\S]*?naturalHeight/);
@@ -105,9 +110,16 @@ assert.match(source, /hasImageInput[\s\S]*?disabled title="请先连接图片节
 assert.match(source, /data-key="customRatioWidth"[\s\S]*?data-key="customRatioHeight"/);
 assert.match(source, /generation-custom-size-heading[\s\S]*?16倍数对齐/);
 assert.match(htmlSource, /\.generation-param-menu-resolution\s*\{[\s\S]*?width:\s*368px/);
+assert.match(htmlSource, /\.generation-menu-title\s*\{[\s\S]*?color:\s*var\(--Text-Main\)[\s\S]*?font-size:\s*14px[\s\S]*?line-height:\s*20px/);
+assert.match(htmlSource, /\.generation-menu-segment\s*\{[\s\S]*?gap:\s*8px/);
+assert.match(htmlSource, /\.generation-param-menu-resolution \.generation-menu-segment \.generation-param-option\s*\{[\s\S]*?height:\s*32px[\s\S]*?border:\s*1px solid var\(--Colors-Neutral-Neutral-Alpha-4\)[\s\S]*?font-size:\s*13px/);
 assert.match(htmlSource, /\.generation-ratio-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(4,\s*80px\)/);
 assert.match(htmlSource, /\.generation-ratio-option\s*\{[\s\S]*?width:\s*80px[\s\S]*?height:\s*56px/);
+assert.match(htmlSource, /\.generation-ratio-option\.is-selected,[\s\S]*?border-color:\s*var\(--Colors-Neutral-Neutral-Alpha-4\)[\s\S]*?background:\s*var\(--Colors-Neutral-Neutral-3\)/);
 assert.match(htmlSource, /\.generation-ratio-shape\s*\{[\s\S]*?aspect-ratio:\s*var\(--ratio-value\)/);
+assert.match(htmlSource, /\.generation-param-toggle\s*\{[\s\S]*?width:\s*28px[\s\S]*?height:\s*16px/);
+assert.match(htmlSource, /\.generation-param-toggle\.is-on\s*\{[\s\S]*?background:\s*var\(--Colors-Accent-Accent-9\)/);
+assert.match(source, /<label><span>W<\/span><input[\s\S]*?<label><span>H<\/span><input/);
 
 assert.match(source, /formatGenerationElapsed\(seconds\)/);
 assert.match(source, /renderGenerationTile\(result, fallbackStatus, elapsed\)/);

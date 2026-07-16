@@ -2,6 +2,7 @@
 // Nodes are rendered as HTML and inline SVG so text/icons stay sharp at any zoom.
 
 import { icons as svgIcons } from './icons.js';
+import { calculateGenerationDimensions, resolveAutomaticRatio } from './generationRatioResolver.js';
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -139,6 +140,8 @@ const GENERATION_DEFAULTS = {
   fitImage: false,
   customRatioWidth: 16,
   customRatioHeight: 9,
+  automaticRatioWidth: 3,
+  automaticRatioHeight: 4,
   customWidth: 2048,
   customHeight: 1152,
   alignTo16: true,
@@ -339,7 +342,7 @@ export class NodeManager {
 
   getGenerationRatio(node) {
     const data = this.ensureGenerationData(node);
-    if (data.ratio === '自动') return 1;
+    if (data.ratio === '自动') return data.automaticRatioWidth / data.automaticRatioHeight;
     if (data.ratio === '自定义') {
       const width = Math.max(1, Number(data.customRatioWidth) || 1);
       const height = Math.max(1, Number(data.customRatioHeight) || 1);
@@ -364,20 +367,25 @@ export class NodeManager {
   calculateGenerationSize(node) {
     const data = this.ensureGenerationData(node);
     const resolution = GENERATION_RESOLUTION_LIMITS[data.resolution] ? data.resolution : '1K';
-    const fixedRatio = data.ratio === '自动' ? '1:1' : data.ratio;
+    const fixedRatio = data.ratio === '自动' ? `${data.automaticRatioWidth}:${data.automaticRatioHeight}` : data.ratio;
     const fixedSize = !data.fitImage && GENERATION_SIZE_MAP[fixedRatio]?.[resolution];
     let width;
     let height;
     if (fixedSize) {
       [width, height] = fixedSize.split('x').map(Number);
     } else {
-      const ratio = data.ratio === '自动' ? 1 : Math.max(0.001, this.getGenerationRatio(node));
-      const { longSide, pixelLimit } = GENERATION_RESOLUTION_LIMITS[resolution];
-      const rawWidth = ratio >= 1 ? longSide : Math.min(longSide * ratio, Math.sqrt(pixelLimit * ratio));
-      const rawHeight = ratio >= 1 ? Math.min(longSide / ratio, Math.sqrt(pixelLimit / ratio)) : longSide;
-      const round = data.alignTo16 ? (value) => Math.floor(value / 16) * 16 : Math.round;
-      width = Math.max(64, round(rawWidth));
-      height = Math.max(64, round(rawHeight));
+      const ratioParts = data.ratio === '自动'
+        ? [data.automaticRatioWidth, data.automaticRatioHeight]
+        : data.ratio === '自定义'
+          ? [data.customRatioWidth, data.customRatioHeight]
+          : String(data.ratio).split(':').map(Number);
+      ({ width, height } = calculateGenerationDimensions(
+        ratioParts[0],
+        ratioParts[1],
+        GENERATION_RESOLUTION_LIMITS[resolution].longSide,
+        GENERATION_RESOLUTION_LIMITS[resolution].pixelLimit,
+        data.alignTo16,
+      ));
     }
     data.customWidth = width;
     data.customHeight = height;
@@ -470,6 +478,33 @@ export class NodeManager {
       });
   }
 
+  getGenerationPrompt(node) {
+    const inputs = this.getGenerationInputs(node);
+    return [...inputs.filter((input) => input.kind === 'text').map((input) => input.value), node.data.prompt]
+      .filter((value) => String(value || '').trim())
+      .join('\n');
+  }
+
+  loadGenerationImageDimensions(node) {
+    const inputs = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value);
+    return Promise.all(inputs.map((input) => new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve({ index: input.index, width: image.naturalWidth, height: image.naturalHeight });
+      image.onerror = () => resolve(null);
+      image.src = input.value;
+    }))).then((images) => images.filter(Boolean));
+  }
+
+  async resolveAutomaticGenerationRatio(node) {
+    const data = this.ensureGenerationData(node);
+    if (data.ratio !== '自动') return;
+    const images = await this.loadGenerationImageDimensions(node);
+    const ratio = resolveAutomaticRatio(this.getGenerationPrompt(node), images);
+    data.automaticRatioWidth = ratio.width;
+    data.automaticRatioHeight = ratio.height;
+    this.calculateGenerationSize(node);
+  }
+
   renderGenerationInputs(node) {
     const inputs = this.getGenerationInputs(node);
     if (!inputs.length) return '<span class="generation-input-empty">连接文本或图片节点作为输入来源</span>';
@@ -541,8 +576,8 @@ export class NodeManager {
         <span class="generation-align-control">16倍数对齐 <button class="generation-param-toggle${data.alignTo16 ? ' is-on' : ''}" type="button" data-key="alignTo16" data-value="${!data.alignTo16}" aria-pressed="${data.alignTo16}"><span></span></button></span>
       </div>
       <div class="generation-custom-size">
-        <label>W <input class="generation-param-input" type="number" min="16" data-key="customWidth" value="${data.customWidth}"></label>
-        <label>H <input class="generation-param-input" type="number" min="16" data-key="customHeight" value="${data.customHeight}"></label>
+        <label><span>W</span><input class="generation-param-input" type="number" min="16" data-key="customWidth" value="${data.customWidth}"></label>
+        <label><span>H</span><input class="generation-param-input" type="number" min="16" data-key="customHeight" value="${data.customHeight}"></label>
       </div>
     `;
   }
@@ -647,11 +682,13 @@ export class NodeManager {
     this.generationTimers.delete(id);
   }
 
-  runGeneration(id) {
+  async runGeneration(id) {
     const node = this.nodes.get(id);
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
     this.clearGenerationTimer(id);
     const data = this.ensureGenerationData(node);
+    await this.resolveAutomaticGenerationRatio(node);
+    if (!this.nodes.has(id)) return;
     data.status = 'generating';
     this.applyGenerationRatio(node);
     data.elapsed = 0;
@@ -708,9 +745,13 @@ export class NodeManager {
     data[key] = value;
     if (key === 'ratio') {
       data.fitImage = false;
-      const [width, height] = value === '自动' ? [1, 1] : String(value).split(':').map(Number);
+      const [width, height] = value === '自动' ? [3, 4] : String(value).split(':').map(Number);
       data.customRatioWidth = width;
       data.customRatioHeight = height;
+      if (value === '自动') {
+        data.automaticRatioWidth = width;
+        data.automaticRatioHeight = height;
+      }
     }
     if (key === 'customRatioWidth' || key === 'customRatioHeight') {
       data.fitImage = false;
