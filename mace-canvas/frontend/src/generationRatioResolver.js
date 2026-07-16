@@ -62,6 +62,10 @@ function referencedImageIndex(prompt) {
   return editMatches.length ? Number(editMatches.sort((a, b) => a.index - b.index).at(-1)[1]) : null;
 }
 
+export function alignGenerationDimension(value) {
+  return Math.max(16, Math.round((Number(value) || 16) / 16) * 16);
+}
+
 export function calculateGenerationDimensions(widthRatio, heightRatio, longSide, pixelLimit, alignTo16) {
   const ratio = normalizeRatio(widthRatio, heightRatio);
   const maxScale = Math.min(

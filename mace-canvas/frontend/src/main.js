@@ -907,6 +907,8 @@ function finishBoxSelect(e) {
 function isCanvasWheelTarget(target) {
   if (!target?.closest) return false;
   if (target.closest('#project-controls, #toolbar, #map-controls, #context-menu')) return false;
+  const menu = target.closest('.generation-param-menu, .text-node-param-menu');
+  if (menu && menu.scrollHeight > menu.clientHeight) return false;
   if (target.closest('.canvas-node.text-editing .canvas-text-editor')) return false;
   return !!target.closest('.canvas-node, #canvas-container canvas');
 }

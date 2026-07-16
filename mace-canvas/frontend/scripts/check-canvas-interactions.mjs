@@ -45,6 +45,12 @@ assert.match(
 
 assert.match(
   mainSource,
+  /function isCanvasWheelTarget\(target\)[\s\S]*?const menu = target\.closest\('\.generation-param-menu, \.text-node-param-menu'\)[\s\S]*?menu\.scrollHeight > menu\.clientHeight[\s\S]*?return false/,
+  'only scrollable generation parameter menus should keep native wheel scrolling'
+);
+
+assert.match(
+  mainSource,
   /function isCanvasWheelTarget\(target\)[\s\S]*?target\.closest\('\.canvas-node\.text-editing \.canvas-text-editor'\)[\s\S]*?return false/,
   'editing text should keep native wheel scrolling instead of zooming the canvas'
 );

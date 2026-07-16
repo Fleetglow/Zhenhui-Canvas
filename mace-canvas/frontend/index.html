@@ -740,6 +740,50 @@
       align-items: center;
       gap: 8px;
     }
+    .text-node-param-group {
+      position: relative;
+    }
+    .text-node-param-menu {
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + 8px);
+      width: max-content;
+      min-width: 140px;
+      max-width: 220px;
+      max-height: 180px;
+      overflow-x: hidden;
+      overflow-y: auto;
+      padding: 8px;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      border-radius: var(--Radius-12);
+      background: var(--Panel-solid);
+      box-shadow: var(--panel-shadow);
+      z-index: 40;
+    }
+    .text-node-param-option {
+      width: 100%;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: var(--Radius-8);
+      background: transparent;
+      color: var(--Text-Main);
+      font: 13px/20px var(--font);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .text-node-param-option:hover,
+    .text-node-param-option.is-selected {
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+    }
+    .text-node-param-option.is-selected {
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      font-weight: 600;
+    }
     .text-node-param-btn,
     .text-node-run-btn {
       height: 32px;
@@ -1025,8 +1069,8 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 24px;
-      height: 24px;
+      width: 32px;
+      height: 32px;
       color: var(--Colors-Neutral-Neutral-Alpha-7);
     }
 
@@ -1391,6 +1435,56 @@
       padding: 12px;
       border-radius: var(--Radius-12);
     }
+    .generation-param-menu-platform,
+    .generation-param-menu-model {
+      width: max-content;
+      min-width: 0;
+      max-width: 220px;
+      max-height: 180px;
+      overflow-x: hidden;
+      overflow-y: auto;
+      padding: 8px;
+      border-radius: var(--Radius-12);
+      scrollbar-width: thin;
+      scrollbar-color: var(--Colors-Neutral-Neutral-Alpha-5) transparent;
+    }
+    .generation-param-menu-platform::-webkit-scrollbar,
+    .generation-param-menu-model::-webkit-scrollbar {
+      width: 12px;
+    }
+    .generation-param-menu-platform::-webkit-scrollbar-thumb,
+    .generation-param-menu-model::-webkit-scrollbar-thumb {
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      border: 4px solid transparent;
+      border-radius: var(--Radius-6);
+      background-clip: padding-box;
+    }
+    .generation-param-menu-platform .generation-param-option,
+    .generation-param-menu-model .generation-param-option {
+      height: 28px;
+      min-height: 28px;
+      padding: 0 12px;
+      border-radius: var(--Radius-8);
+      font-size: 13px;
+      line-height: 20px;
+      letter-spacing: .0031em;
+    }
+    .generation-param-menu-count {
+      width: 100px;
+      min-width: 100px;
+    }
+    .generation-param-menu-count .generation-param-option {
+      border-radius: var(--Radius-8);
+      font-size: 13px;
+      line-height: 20px;
+      letter-spacing: .0031em;
+    }
+    .generation-param-menu-platform .generation-param-option.is-selected,
+    .generation-param-menu-model .generation-param-option.is-selected,
+    .generation-param-menu-count .generation-param-option.is-selected {
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      font-weight: 600;
+    }
     .generation-param-option {
       width: 100%;
       min-height: 30px;
@@ -1412,8 +1506,22 @@
     .generation-param-option.is-selected {
       background: var(--Colors-Neutral-Neutral-Alpha-3);
     }
-    .generation-option-check {
-      color: var(--Text-Second);
+    .generation-option-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .generation-option-dot {
+      width: 4px;
+      height: 4px;
+      flex: 0 0 4px;
+      border-radius: var(--Radius-9999);
+      background: var(--Text-Main);
+      visibility: hidden;
+    }
+    .generation-option-dot.is-visible {
+      visibility: visible;
     }
     .generation-menu-section {
       display: flex;
@@ -1446,8 +1554,8 @@
       justify-content: center;
       text-align: center;
     }
-    .generation-menu-segment .generation-option-check,
-    .generation-ratio-grid .generation-option-check {
+    .generation-menu-segment .generation-option-dot,
+    .generation-ratio-grid .generation-option-dot {
       display: none;
     }
     .generation-ratio-grid {

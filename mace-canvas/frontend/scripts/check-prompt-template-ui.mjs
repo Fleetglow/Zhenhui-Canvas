@@ -240,11 +240,13 @@ preferenceLibrary.storage = {
   getItem: () => storedView,
   setItem: (_, value) => { storedView = value; },
 };
-assert.equal(preferenceLibrary.readViewMode(), 'grid');
+assert.equal(preferenceLibrary.readViewMode(), 'list');
 storedView = 'list';
 assert.equal(preferenceLibrary.readViewMode(), 'list');
-storedView = 'unknown';
+storedView = 'grid';
 assert.equal(preferenceLibrary.readViewMode(), 'grid');
+storedView = 'unknown';
+assert.equal(preferenceLibrary.readViewMode(), 'list');
 preferenceLibrary.ui = { viewMode: 'grid' };
 preferenceLibrary.setViewMode('list');
 assert.equal(preferenceLibrary.ui.viewMode, 'list');

@@ -9,7 +9,7 @@ const connectionSource = readFileSync(join(here, '..', 'src', 'ConnectionManager
 const htmlSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
 
-assert.match(source, /const GENERATION_DEFAULTS = \{[\s\S]*?platform:\s*'APIQIK 主站'[\s\S]*?model:\s*'gpt-image-2'[\s\S]*?count:\s*1[\s\S]*?ratio:\s*'16:9'/);
+assert.match(source, /const GENERATION_DEFAULTS = \{[\s\S]*?platform:\s*'APIQIK 主站'[\s\S]*?model:\s*'gpt-image-2'[\s\S]*?count:\s*1[\s\S]*?quality:\s*'自动'[\s\S]*?resolution:\s*'1K'[\s\S]*?ratio:\s*'3:4'[\s\S]*?customRatioWidth:\s*3[\s\S]*?customRatioHeight:\s*4[\s\S]*?customWidth:\s*1008[\s\S]*?customHeight:\s*1344[\s\S]*?alignTo16:\s*true/);
 assert.match(source, /generationTimers = new Map\(\)/);
 assert.match(source, /openGenerationMenu = null/);
 assert.match(source, /ensureGenerationData\(node\)/);
@@ -48,6 +48,24 @@ assert.match(source, /document\.addEventListener\('pointerdown', \(event\) => \{
 assert.match(source, /const isGeneration = \(node\.type === "generation" \|\| node\.type === "img2img"\) && \['generating', 'success'\]\.includes\(node\.data\.status\)/);
 assert.match(source, /if \(this\.resizing\.ratio\) \{[\s\S]*?newH = this\.getGenerationHeight\(node, newW, ratio, this\.resizing\)/);
 assert.doesNotMatch(source, /newH = newW \/ ratio/);
+assert.match(source, /step="\$\{data\.alignTo16 \? 16 : 1\}"[^>]*data-key="customWidth"/);
+assert.match(source, /step="\$\{data\.alignTo16 \? 16 : 1\}"[^>]*data-key="customHeight"/);
+assert.match(source, /alignGenerationDimension/);
+assert.match(source, /key === 'alignTo16' && value[\s\S]*?customWidth = alignGenerationDimension\(data\.customWidth\)[\s\S]*?customHeight = alignGenerationDimension\(data\.customHeight\)/);
+assert.match(source, /\['customWidth', 'customHeight'\]\.includes\(key\) && data\.alignTo16[\s\S]*?alignGenerationDimension\(value\)/);
+assert.match(source, /const TEXT_DEFAULTS = \{[\s\S]*?platform:[\s\S]*?model:/);
+assert.match(source, /lastTextSettings = \{ \.\.\.TEXT_DEFAULTS \}/);
+assert.match(source, /lastGenerationSettings = this\.getGenerationSettings\(GENERATION_DEFAULTS\)/);
+assert.match(source, /data: \{[\s\S]*?\.\.\.\(isGeneration \? this\.lastGenerationSettings : this\.lastTextSettings\)/);
+assert.match(source, /renderTextParamGroup\(node, 'platform'/);
+assert.match(source, /renderTextParamGroup\(node, 'model'/);
+assert.match(source, /setTextOption\(id, key, value\)[\s\S]*?this\.lastTextSettings\[key\] = value/);
+assert.match(source, /setGenerationOption\(id, key, value\)[\s\S]*?this\.lastGenerationSettings = this\.getGenerationSettings\(data\)/);
+assert.match(source, /openTextMenu/);
+assert.match(source, /text-node-param-menu/);
+assert.match(source, /aiEdit:[\s\S]*?viewBox="0 0 32 32"/);
+assert.match(source, /generation-idle-icon">\$\{this\.inlineIcon\('aiEdit'\)\}/);
+assert.doesNotMatch(source, /generation-idle-icon">\$\{this\.inlineIcon\('optimize'\)\}/);
 assert.match(source, /generation-idle-shell/);
 assert.match(source, /customWidth[\s\S]*?customHeight[\s\S]*?alignTo16/);
 assert.match(connectionSource, /createConnection\(fromNodeId, toNodeId\)[\s\S]*?nodeManager\?\.updateParamPanels\(\)/);
@@ -55,6 +73,15 @@ assert.match(connectionSource, /removeConnectionsForNode\(nodeId\)[\s\S]*?nodeMa
 
 assert.match(htmlSource, /\.generation-node-params-panel\s*\{[\s\S]*?width:\s*640px[\s\S]*?background:\s*var\(--Panel-default\)[\s\S]*?border-radius:\s*var\(--Radius-12\)/);
 assert.match(htmlSource, /\.generation-param-menu\s*\{[\s\S]*?bottom:\s*calc\(100% \+ 8px\)[\s\S]*?left:\s*0/);
+assert.match(htmlSource, /\.generation-param-menu-platform,[\s\S]*?\.generation-param-menu-model\s*\{[\s\S]*?width:\s*max-content[\s\S]*?max-width:\s*220px[\s\S]*?max-height:\s*180px[\s\S]*?overflow-x:\s*hidden[\s\S]*?overflow-y:\s*auto[\s\S]*?padding:\s*8px[\s\S]*?border-radius:\s*var\(--Radius-12\)/);
+assert.match(htmlSource, /\.generation-param-menu-platform \.generation-param-option,[\s\S]*?\.generation-param-menu-model \.generation-param-option\s*\{[\s\S]*?height:\s*28px[\s\S]*?padding:\s*0 12px[\s\S]*?font-size:\s*13px[\s\S]*?line-height:\s*20px/);
+const countMenuOptionStyle = htmlSource.match(/\.generation-param-menu-count \.generation-param-option\s*\{[^}]*\}/)?.[0] ?? '';
+assert.doesNotMatch(countMenuOptionStyle, /\n\s+height:/);
+assert.match(htmlSource, /\.generation-param-menu-count\s*\{[\s\S]*?width:\s*100px/);
+assert.match(htmlSource, /\.generation-option-label\s*\{[\s\S]*?overflow:\s*hidden[\s\S]*?text-overflow:\s*ellipsis[\s\S]*?white-space:\s*nowrap/);
+assert.match(htmlSource, /\.generation-option-dot\s*\{[\s\S]*?width:\s*4px[\s\S]*?height:\s*4px[\s\S]*?border-radius:\s*var\(--Radius-9999\)/);
+assert.match(source, /generation-option-label[\s\S]*?generation-option-dot/);
+assert.doesNotMatch(source, /generation-option-check[^\n]*✓/);
 assert.match(htmlSource, /\.generation-idle-shell/);
 assert.match(htmlSource, /\.generation-input-list/);
 assert.match(htmlSource, /\.generation-multi-grid/);
@@ -94,7 +121,7 @@ assert.ok(panelSource.indexOf('<div class="generation-prompt-box"') < panelSourc
 
 assert.match(source, /const GENERATION_SIZE_MAP = \{[\s\S]*?'1:1':[\s\S]*?'1024x1024'[\s\S]*?'4096x4096'[\s\S]*?'1:3':[\s\S]*?'512x1536'[\s\S]*?'1280x3840'/);
 assert.match(source, /const GENERATION_RESOLUTION_LIMITS = \{[\s\S]*?'1K':\s*\{\s*longSide:\s*1536,\s*pixelLimit:\s*1572864\s*\}[\s\S]*?'4K':\s*\{\s*longSide:\s*3840,\s*pixelLimit:\s*8294400\s*\}/);
-assert.match(source, /customRatioWidth:\s*16[\s\S]*?customRatioHeight:\s*9/);
+assert.match(source, /customRatioWidth:\s*3[\s\S]*?customRatioHeight:\s*4/);
 assert.match(source, /calculateGenerationSize\(node/);
 assert.match(source, /resolveAutomaticRatio/);
 assert.match(source, /getGenerationPrompt\(node\)/);

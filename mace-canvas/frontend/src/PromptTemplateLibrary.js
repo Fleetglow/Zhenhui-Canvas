@@ -85,9 +85,10 @@ export class PromptTemplateLibrary {
 
   readViewMode() {
     try {
-      return this.storage?.getItem(VIEW_MODE_STORAGE_KEY) === 'list' ? 'list' : 'grid';
+      const value = this.storage?.getItem(VIEW_MODE_STORAGE_KEY);
+      return value === 'grid' ? 'grid' : 'list';
     } catch {
-      return 'grid';
+      return 'list';
     }
   }
 
