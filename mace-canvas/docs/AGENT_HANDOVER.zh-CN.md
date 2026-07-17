@@ -213,6 +213,13 @@ frontend/tokens/figma
 - 参数下拉菜单使用文档捕获阶段的外部点击检测，点击菜单和触发按钮之外的画布、节点或其他 UI 都会关闭菜单。下拉菜单有垂直滚动条时滚轮滚动菜单；没有滚动条时仍缩放画布。
 - 平台下拉菜单已按 Figma `305:7682` 对齐；平台和模型菜单宽度随内容自适应，最大 220px，最大高度 180px，仅垂直滚动，超长文字单行省略。选中项为浅灰底、细描边、600 字重和右侧小圆点。数量菜单固定宽度 100px，保留原有高度规则，仅同步字体、圆角和选中标识。
 - 单击生成节点打开参数浮层，浮层参考 Figma 节点 `293:2267`；参数下拉菜单参考 `785:3573`。
+- 开发环境提供“状态”预览菜单，可直接切换空闲、生成中、单图成功、多图成功、单图失败和多图混合；入口由 `import.meta.env.DEV` 限制，生产界面不显示。
+- Mock 生成成功和开发状态预览使用 `frontend/public/generated-placeholders` 中的 5 张绿色图片作为临时结果图，真实生成接口接入后应替换该数据来源。
+- 生成中使用 12px、800ms 的四方块 3D Loading；影子使用 `Colors/Neutral/Neutral Alpha/3`，动画与提示文字间距为 24px，并支持 `prefers-reduced-motion`。
+- 节点卡片使用普通 1px `border` 描边：默认 `Neutral Alpha/4`、hover `Neutral Alpha/7`、selected `Neutral Alpha/10`；所有状态的卡片底色均为 `Panel/default`。
+- 空闲状态保留 16px 外层 padding；单图生成中、成功和失败状态的 `.generation-single-state` 均为 `padding: 0`。失败图块自身没有背景色，透出节点卡片的 `Panel/default`。
+- 多图网格保留 12px padding 和 8px gap，每个结果图块有独立 1px 描边；默认 `Neutral Alpha/4`，hover 只将描边改为 `Neutral Alpha/12`。
+- 生成中耗时角标文字固定使用 `Colors/Default/white`，不随亮暗主题变化；其他耗时角标使用 `Text/White`。
 - 下拉菜单显示在触发按钮上方并与按钮左对齐，背景必须使用 `var(--Panel-solid)`。
 - 参数浮层复用文本节点浮层的鼠标光晕追踪效果。
 - 没有上游连接时不渲染输入缩略项，提示词区域直接顶到面板上方。
@@ -308,6 +315,7 @@ rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\fronten
 - 生成节点本轮已通过 `check-generation-node.mjs`、主题、DOM 节点渲染、画布交互、连线、节点删除和文本节点样式检查，并通过 `node --check`、生产构建和 `git diff --check`。浏览器已复核提示词高度拖动、参数面板自适应、菜单层级与控制台状态。
 - 分辨率菜单本轮完成静态检查 RED→GREEN，并再次通过上述生成节点相关回归、生产构建和 `git diff --check`；浏览器复核 368px 菜单、4 列比例卡片、CSS 比例图标和选中态。
 - 2026-07-17 生成节点 idle 上传图片本轮通过 `node --check`、`check-text-node-style.mjs`（端口可见性断言已改为节点通用规则）、`check-canvas-interactions.mjs`、`check-dom-node-rendering.mjs`、`check-node-delete.mjs`、`check-minimap-refresh.mjs`、`check-theme-support.mjs`、`check-connections.mjs`、`check-grid-style.mjs` 和生产构建。`check-generation-node.mjs` 存在一处改动前就已失败的断言（与本次改动无关）。Playwright 实测双击上传、比例自适应、resize 联动比例、圆角同心、手柄多背景可见度，控制台无报错。
+- 2026-07-17 生成状态预览、四方块 Loading、成功占位图及多状态视觉调整的中间版本通过专项检查、浏览器复核和生产构建；按用户最终要求恢复普通节点描边、统一卡片为 `Panel/default` 并调整多图 hover 描边后，未再次运行测试或构建。
 
 服务已在 `http://127.0.0.1:3004/` 验证，首页返回 `HTTP 200`。
 

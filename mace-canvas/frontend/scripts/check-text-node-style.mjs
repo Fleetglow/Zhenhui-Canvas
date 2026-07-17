@@ -115,7 +115,7 @@ assertCssRule('.canvas-node-card', /border:\s*1px solid var\(--Colors-Neutral-Ne
 
 assert.match(
   indexSource,
-  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?box-shadow:\s*var\(--panel-shadow\);[\s\S]*?transform:\s*translateY\(-2px\) scale\(1\.02\);/,
+  /\.canvas-node\.hover:not\(\.selected\) \.canvas-node-card\s*\{[\s\S]*?border-color:\s*var\(--Colors-Neutral-Neutral-Alpha-7\);[\s\S]*?box-shadow:\s*var\(--panel-shadow\);[\s\S]*?transform:\s*translateY\(-2px\) scale\(1\.02\);/,
   'text node hover should apply the project panel-shadow with lift and scale feedback'
 );
 

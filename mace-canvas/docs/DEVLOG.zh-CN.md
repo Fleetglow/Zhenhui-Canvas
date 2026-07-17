@@ -1,5 +1,26 @@
 ---
 
+## 2026-07-17 - 生成节点状态预览、加载动画与结果占位图
+
+### 完成内容
+
+- 增加仅开发环境可见的生成状态预览菜单，可直接切换空闲、生成中、单图成功、多图成功、单图失败和多图混合状态。
+- 将生成中的圆形 Spinner 替换为四个 3D 方块动画；尺寸为 12px、周期为 800ms，影子使用 `Colors/Neutral/Neutral Alpha/3`，动画与“图片生成中”文字间距为 24px。
+- 从 `F:\Users\Pictures\Camera Roll\绿色` 选取 5 张图片复制到 `frontend/public/generated-placeholders`，用于 Mock 生成成功和开发状态预览的临时结果图。
+- 单图生成中、成功和失败状态的 `.generation-single-state` 均使用 `padding: 0`；失败图块移除独立背景色，显示节点卡片的 `Panel/default` 底色。
+- 空闲状态恢复 `Panel/default` 面板底色和 16px 外层 padding，内部上传区域继续使用 24px padding 与 `Radius/8` 圆角。
+- 节点卡片最终恢复原有普通 `border` 描边：默认 `Neutral Alpha/4`、hover `Neutral Alpha/7`、selected `Neutral Alpha/10`，不再使用伪元素覆盖式内描边。
+- 多图状态为每个结果图块增加独立描边：默认 `Neutral Alpha/4`，hover 仅将描边改为 `Neutral Alpha/12`。
+- 生成中耗时角标文字固定使用 `Colors/Default/white`；其他角标沿用 `Text/White`。
+- 补充生成状态预览、加载动画、成功占位图、失败样式、空闲样式和耗时角标专项检查脚本。
+
+### 验证记录
+
+- 本轮中间版本曾通过新增专项检查、相关既有检查、浏览器状态复核和 Vite 生产构建。
+- 按用户最终要求恢复普通节点描边、统一单图卡片为 `Panel/default`，并将多图 hover 描边改为 `Neutral Alpha/12` 后，没有再次运行测试或构建。
+
+---
+
 ## 2026-07-17 - 连线去重、选中与删除
 
 ### 完成内容

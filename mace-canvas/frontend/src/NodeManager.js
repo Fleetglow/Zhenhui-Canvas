@@ -159,6 +159,13 @@ const GENERATION_SETTING_KEYS = ['platform', 'model', 'count', 'quality', 'resol
 
 const GENERATION_PLATFORMS = ['APIQIK 主站', '柏拉图AI', 'Pixel API', '65535', 'APIMART', 'Tellme API'];
 const GENERATION_MODELS = ['gpt-image-2', 'gpt-image-1', 'kling-omni-image'];
+const GENERATION_PLACEHOLDER_IMAGES = [
+  '/generated-placeholders/1.jpg',
+  '/generated-placeholders/2.jpg',
+  '/generated-placeholders/3.jpg',
+  '/generated-placeholders/4.jpg',
+  '/generated-placeholders/5.jpg',
+];
 const TEXT_PLATFORMS = GENERATION_PLATFORMS;
 const TEXT_MODELS = ['gpt-5.5', 'gpt-5.4', 'deepseek-v3.2'];
 const GENERATION_RATIOS = ['自动', '1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', '3:1', '1:3'];
@@ -622,6 +629,14 @@ export class NodeManager {
     if (menu === 'platform') return GENERATION_PLATFORMS.map((value) => option('platform', value)).join('');
     if (menu === 'model') return GENERATION_MODELS.map((value) => option('model', value)).join('');
     if (menu === 'count') return [1, 2, 4].map((value) => option('count', value, `${value}张`)).join('');
+    if (menu === 'preview') return [
+      ['idle', '空闲'],
+      ['generating', '生成中'],
+      ['success-single', '单图成功'],
+      ['success-multi', '多图成功'],
+      ['error-single', '单图失败'],
+      ['mixed', '多图混合'],
+    ].map(([value, label]) => option('previewState', value, label)).join('');
     if (menu !== 'resolution') return '';
 
     const ratioOption = (value) => {
@@ -690,7 +705,8 @@ export class NodeManager {
     const time = this.formatGenerationElapsed(result?.elapsed ?? elapsed);
     const badge = `<span class="generation-time-badge ${status === 'generating' ? 'is-generating' : 'is-complete'}">${time}</span>`;
     if (status === 'generating') {
-      return `<div class="generation-result-tile generation-tile-generating">${badge}<span class="generation-spinner"></span><span class="generation-progress-label">图片生成中</span></div>`;
+      const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
+      return `<div class="generation-result-tile generation-tile-generating">${badge}${loader}<span class="generation-progress-label">图片生成中</span></div>`;
     }
     if (status === 'success') {
       const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果">` : '<span class="generation-result-placeholder"></span>';
@@ -727,6 +743,7 @@ export class NodeManager {
           </div>
           <div class="generation-params-footer">
             <div class="generation-param-actions">
+              ${import.meta.env.DEV ? this.renderGenerationParamGroup(node, 'preview', 'generate', '状态') : ''}
               ${this.renderGenerationParamGroup(node, 'platform', 'platform', data.platform)}
               ${this.renderGenerationParamGroup(node, 'model', 'model', data.model)}
               ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${data.ratio}`)}
@@ -774,6 +791,40 @@ export class NodeManager {
     this.generationTimers.delete(id);
   }
 
+  setGenerationPreview(id, value) {
+    const node = this.nodes.get(id);
+    if (!node) return;
+    const previews = {
+      idle: ['idle', []],
+      generating: ['generating', ['generating']],
+      'success-single': ['success', ['success']],
+      'success-multi': ['success', ['success', 'success', 'success', 'success']],
+      'error-single': ['error', ['error']],
+      mixed: ['success', ['success', 'generating', 'error', 'success']],
+    };
+    const preview = previews[value];
+    if (!preview) return;
+    this.clearGenerationTimer(id);
+    const data = this.ensureGenerationData(node);
+    data.previewState = value;
+    data.status = preview[0];
+    data.elapsed = 8;
+    data.results = preview[1].map((status, index) => ({
+      id: `preview-${index}`,
+      status,
+      elapsed: 8,
+      url: status === 'success' ? GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length] : undefined,
+    }));
+    this.openGenerationMenu = null;
+    if (data.status === 'idle') {
+      node.w = NODE_W;
+      node.h = NODE_H;
+    } else {
+      this.applyGenerationRatio(node);
+    }
+    this.refreshGenerationNode(node);
+  }
+
   async runGeneration(id) {
     const node = this.nodes.get(id);
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
@@ -804,6 +855,7 @@ export class NodeManager {
         index,
         status: 'success',
         elapsed: data.elapsed,
+        url: GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length],
       }));
       this.refreshGenerationNode(node);
     }, 1200);
@@ -831,6 +883,10 @@ export class NodeManager {
   setGenerationOption(id, key, value) {
     const node = this.nodes.get(id);
     if (!node) return;
+    if (key === 'previewState') {
+      this.setGenerationPreview(id, value);
+      return;
+    }
     const data = this.ensureGenerationData(node);
     if (['count', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight'].includes(key)) value = Number(value);
     if (value === 'true' || value === 'false') value = value === 'true';
