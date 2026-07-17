@@ -499,13 +499,14 @@
     }
     .canvas-node-resize-handle {
       position: absolute;
-      right: 6px;
-      bottom: 6px;
-      width: 14px;
-      height: 14px;
+      right: 2px;
+      bottom: 2px;
+      width: 22px;
+      height: 22px;
       padding: 0;
       border: none;
-      background: transparent;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--Panel-solid) 50%, transparent);
       cursor: nwse-resize;
       opacity: 0;
       pointer-events: none;
@@ -516,12 +517,12 @@
     .canvas-node-resize-handle::before {
       content: '';
       position: absolute;
-      right: 0;
-      bottom: 0;
+      right: 5px;
+      bottom: 5px;
       width: 10px;
       height: 10px;
-      border-right: 2px solid var(--Colors-Neutral-Neutral-Alpha-10);
-      border-bottom: 2px solid var(--Colors-Neutral-Neutral-Alpha-10);
+      border-right: 2px solid var(--Colors-Neutral-Neutral-12);
+      border-bottom: 2px solid var(--Colors-Neutral-Neutral-12);
       border-bottom-right-radius: 8px;
     }
     .canvas-node-resize-handle::after {
@@ -531,11 +532,11 @@
     }
     .canvas-node.hover .canvas-node-resize-handle,
     .canvas-node.selected .canvas-node-resize-handle {
-      opacity: 0.42;
+      opacity: 1;
       pointer-events: auto;
     }
     .canvas-node.resizing .canvas-node-resize-handle {
-      opacity: 0.68;
+      opacity: 1;
       pointer-events: auto;
     }
     .canvas-node:has(.generation-param-menu) .canvas-gen-node-content {
@@ -1014,6 +1015,43 @@
       width: 32px;
       height: 32px;
       color: var(--Colors-Neutral-Neutral-Alpha-7);
+    }
+    .generation-idle-shell.has-image {
+      padding: 0;
+    }
+    .generation-idle-preview {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      border-radius: calc(var(--Radius-12) - 1px);
+    }
+    .generation-idle-preview img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .generation-idle-image-remove {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 20px;
+      height: 20px;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      border: 0;
+      border-radius: var(--Radius-9999);
+      background: var(--Colors-Neutral-Neutral-Alpha-11);
+      color: var(--Colors-Default-white);
+      cursor: pointer;
+    }
+    .generation-idle-preview:hover .generation-idle-image-remove {
+      display: inline-flex;
     }
 
     .generation-single-state,
@@ -1705,12 +1743,12 @@
     .canvas-node-port-out {
       right: -8px;
     }
-    .canvas-node-text .canvas-node-port {
+    .canvas-node .canvas-node-port {
       opacity: 0;
       pointer-events: none;
     }
-    .canvas-node-text.selected .canvas-node-port,
-    .canvas-node-text.hover .canvas-node-port {
+    .canvas-node.selected .canvas-node-port,
+    .canvas-node.hover .canvas-node-port {
       opacity: 1;
       pointer-events: auto;
     }

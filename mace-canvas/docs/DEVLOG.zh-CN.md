@@ -1,5 +1,40 @@
 ---
 
+## 2026-07-17 - 生成节点 idle 状态上传图片
+
+### 完成内容
+
+- 生成节点 idle 状态支持双击上传图片：
+  - 双击空白区域打开文件选择框，读取图片为 `data:` URL 存入 `node.data.image`。
+  - 上传成功后按图片真实宽高比自动调整节点尺寸，记录比例到 `node.data.idleImageRatio`。
+  - 预览图铺满节点框（`object-fit: cover`），hover 时右上角显示删除按钮，点击后清空图片并恢复默认 300×200 尺寸和占位提示。
+  - 图片仅用于预览和作为下游节点的图片输入源，不参与自动比例解析、生成参数或结果持久化。
+- resize 手柄在 idle 状态且已上传图片时按图片比例联动缩放，不再走自由宽高独立拖拽的分支；`getGenerationInputs` 沿用现有逻辑将该图片作为图片输入源提供给下游。
+- 节点端口（输入/输出）可见性规则从文本节点独有改为对所有节点类型统一生效：默认隐藏，hover 或选中时才显示。
+- resize 手柄视觉修正：
+  - 图片预览层圆角改为 `calc(var(--Radius-12) - 1px)`，避免和外层卡片圆角出现双层不同心的问题。
+  - 手柄改为半透明圆形背板（`color-mix` 实现 50% 透明度，跟随 `--Panel-solid` 明暗主题）+ 内部加粗加大圆角的 L 型折线，不再依赖描边和投影滤镜堆叠，在任意底图颜色下都能保持清晰对比度。
+
+### 技术要点
+
+- 在 `pointerdown` 事件回调里同步调用文件 input 的 `.click()` 会被 Chromium 当作非用户手势拦截，静默不弹窗；改为 `setTimeout(() => idleFileInput.click(), 0)` 延后到下一个事件循环即可正常触发文件选择框。
+- idle 状态上传图片走独立的双击检测（复用文本节点已有的 `lastTextPointerDown` 时间戳判断逻辑），因为 DOM 节点的拖动处理会拦截原生 `dblclick` 事件。
+
+### 验证记录
+
+- `node --check src/NodeManager.js` 通过。
+- `check-text-node-style.mjs`（端口可见性断言已更新为节点通用规则）、`check-canvas-interactions.mjs`、`check-dom-node-rendering.mjs`、`check-node-delete.mjs`、`check-minimap-refresh.mjs`、`check-theme-support.mjs`、`check-connections.mjs`、`check-grid-style.mjs` 均通过。
+- `npm run build` 生产构建通过。
+- Playwright 实测：双击上传弹出文件选择框、图片预览铺满、hover 删除按钮、删除后恢复占位；上传 2:1 图片后节点变为 300×150（受最小高度 200 约束时验证 1:3 竖图变为 300×900）；resize 手柄拖动时联动保持图片比例（400×200 图片，拖宽到 500px 后高度联动为 250px，比例保持 2:1）；圆角、手柄背板在白/黑/红/灰底图和明暗主题下均清晰可辨，控制台无报错。
+- `check-generation-node.mjs` 存在一处预先于本次改动就已失败的断言（`.text-node-params-panel::before` 相关样式），与本次改动无关，在改动前的 master 上同样失败。
+
+### 后续建议
+
+- 上传图片当前只支持单张，且仅用于预览/下游输入，暂未接入图生图真实业务参数；后续如需让上传图片参与生成流程，需要单独设计与 `getGenerationInputs` 的关系。
+- idle 状态图片数据目前不参与项目持久化（尚无持久化机制），刷新页面会丢失。
+
+---
+
 ## 2026-07-16 - 节点参数继承与文本参数菜单
 
 ### 完成内容

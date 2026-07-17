@@ -95,8 +95,8 @@ assert.match(
 
 assert.match(
   indexSource,
-  /\.canvas-node-text \.canvas-node-port[\s\S]*?opacity:\s*0[\s\S]*?\.canvas-node-text\.selected \.canvas-node-port,[\s\S]*?\.canvas-node-text\.hover \.canvas-node-port[\s\S]*?opacity:\s*1/,
-  'text node connection points should appear only when the text node is hovered or selected'
+  /\.canvas-node \.canvas-node-port[\s\S]*?opacity:\s*0[\s\S]*?\.canvas-node\.selected \.canvas-node-port,[\s\S]*?\.canvas-node\.hover \.canvas-node-port[\s\S]*?opacity:\s*1/,
+  'node connection points should appear only when the node is hovered or selected'
 );
 
 assertCssRule('.canvas-node-label', /left:\s*-1px;/, 'text node label should sit 1px left like Figma');

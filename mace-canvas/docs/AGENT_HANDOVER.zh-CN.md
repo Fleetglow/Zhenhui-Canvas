@@ -1,9 +1,9 @@
 # 猫猫画布智能体交接文档
 
-更新日期：2026-07-16
+更新日期：2026-07-17
 项目根目录：`D:\AI\ZhenHui Canvas`  
 前端目录：`D:\AI\ZhenHui Canvas\mace-canvas\frontend`  
-最近验证的开发服务地址：`http://127.0.0.1:3004/`（返回 `HTTP 200`）
+最近验证的开发服务地址：`http://127.0.0.1:3004/`（2026-07-17 复核仍返回 `HTTP 200`）
 
 这份文档给后续接手开发的智能体使用。重点记录当前真实架构、变量规则、验证方式、已知工作区状态和下一步开发建议。
 
@@ -175,6 +175,8 @@ frontend/tokens/figma
 - 文本节点基础样式按 Figma 节点 `574:2768` 调整过，参数浮层参考 Figma 节点 `575:2975`。
 - 节点按钮有 hover 背景状态。
 - 节点支持右下角 resize 控件，默认尺寸是最小尺寸，resize 后同步 DOM 宽高、连线和小地图。
+- resize 手柄为半透明圆形背板（`color-mix` 实现 50% 透明度，跟随 `--Panel-solid` 明暗主题）+ 内部 L 型折线，不使用描边或投影滤镜；默认隐藏，hover/选中时显示，resizing 时保持显示。
+- 节点输入/输出端口默认隐藏，hover 或选中时才显示；该规则对所有节点类型统一生效，不再局限于文本节点。
 - 节点 hover 边框为 `--Colors-Neutral-Neutral-Alpha-7`，selected 边框为 `--Colors-Neutral-Neutral-Alpha-10`。
 - `--panel-shadow` 当前使用 `--Colors-Neutral-Neutral-Alpha-3` 作为颜色来源。
 
@@ -194,6 +196,7 @@ frontend/tokens/figma
 生成节点：
 
 - 生成节点已按 Figma 完成主体与参数设置浮层，主体支持 `idle`、`generating`、`success`、`error` 状态；idle 状态使用用户提供的 32×32 `icon_AI编辑.svg`。
+- idle 状态支持双击空白区域上传图片：上传后按图片真实宽高比自动调整节点尺寸并记录到 `node.data.idleImageRatio`；resize 时按该比例联动缩放。预览图 hover 时右上角显示删除按钮，删除后清空 `image`/`idleImageRatio` 并恢复默认 300×200 尺寸。该图片仅用于预览和作为下游节点的图片输入源，不参与自动比例解析、生成参数或结果持久化。
 - 文本节点参数浮层的平台与模型按钮已接入下拉菜单，菜单复用选中圆点、最大尺寸、滚动和外部点击关闭规则。
 - 文本节点会记录最近一次平台、模型设置；生成节点会记录最近一次业务参数设置。新建同类节点自动继承最近设置，但不继承提示词、生成状态、计时、错误或生成结果。
 - 支持一次生成多个结果并以网格展示；比例、节点尺寸和结果区域会联动更新。
@@ -299,6 +302,7 @@ rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\fronten
 
 - 生成节点本轮已通过 `check-generation-node.mjs`、主题、DOM 节点渲染、画布交互、连线、节点删除和文本节点样式检查，并通过 `node --check`、生产构建和 `git diff --check`。浏览器已复核提示词高度拖动、参数面板自适应、菜单层级与控制台状态。
 - 分辨率菜单本轮完成静态检查 RED→GREEN，并再次通过上述生成节点相关回归、生产构建和 `git diff --check`；浏览器复核 368px 菜单、4 列比例卡片、CSS 比例图标和选中态。
+- 2026-07-17 生成节点 idle 上传图片本轮通过 `node --check`、`check-text-node-style.mjs`（端口可见性断言已改为节点通用规则）、`check-canvas-interactions.mjs`、`check-dom-node-rendering.mjs`、`check-node-delete.mjs`、`check-minimap-refresh.mjs`、`check-theme-support.mjs`、`check-connections.mjs`、`check-grid-style.mjs` 和生产构建。`check-generation-node.mjs` 存在一处改动前就已失败的断言（与本次改动无关）。Playwright 实测双击上传、比例自适应、resize 联动比例、圆角同心、手柄多背景可见度，控制台无报错。
 
 服务已在 `http://127.0.0.1:3004/` 验证，首页返回 `HTTP 200`。
 
@@ -337,33 +341,21 @@ F:\Users\Desktop\新建文件夹
 
 ## 9. 当前 Git 状态提醒
 
-- 生成节点六状态实现仍处于未提交状态，继续开发前必须保留现有改动，不要回滚：
-  - `mace-canvas/frontend/index.html`（六状态 DOM 与样式）
-  - `mace-canvas/frontend/src/NodeManager.js`（高度计算逻辑）
-  - `mace-canvas/frontend/src/ConnectionManager.js`
-  - `mace-canvas/frontend/src/main.js`
-  - `mace-canvas/frontend/scripts/check-generation-node.mjs`（回归检查，未跟踪）
-  - `docs/DEVLOG.zh-CN.md`（新增 23:45 条目）
-  - `docs/AGENT_HANDOVER.zh-CN.md`（本次更新）
-- 根目录 `.cache/` 为未跟踪验证产物，其中包含生成节点浏览器复核截图；提交前按实际需要清理或忽略，不要整目录提交。
-- 本次仅更新开发日志和交接文档，按约定不自动提交。
+- 本轮生成节点 idle 状态上传图片功能已提交，工作区应保持干净。若发现未提交改动，先确认是否为后续新工作，不要直接回滚。
 - 不自动 push，除非用户明确要求。
 - `frontend/dist` 是构建产物，通常不要提交。
 
-**最新完成**（2026-07-15 23:45）：
-- ✅ 六状态视觉实现：idle、generating、success、error、single-result、multi-result
-- ✅ 单图/多图样式重构：padding、grid、圆角按 Figma 规范
-- ✅ 高度计算修正：单图考虑 padding 偏移，多图支持 2×2 布局
-- ✅ 回归检查、样式验证、构建验证全部通过
-- 开发服务器运行中 (http://localhost:3004)，等待用户视觉确认
+**最新完成**（2026-07-17）：
+- ✅ 生成节点 idle 状态双击上传图片，预览铺满节点、hover 显示删除按钮
+- ✅ 上传图片后节点按真实比例自适应尺寸，resize 时保持该比例
+- ✅ 节点端口默认隐藏规则从文本节点扩展到所有节点类型
+- ✅ resize 手柄视觉修正为半透明圆形背板 + L 型折线，避免被底图图案影响可见度
+- ✅ 图片预览层圆角修正为与外层卡片同心（`calc(var(--Radius-12) - 1px)`）
+- ✅ 回归检查、生产构建、Playwright 浏览器实测全部通过
 
 ## 10. 最新提交记录
 
-- `52d7661` 补充生成节点比例自适应与缩放设计
-- `4a16908` 记录生成节点交互与参数浮层设计
-- `6cffb7a` 优化网格视图宽度，增加特殊按钮hover动效
-- `5379e39` 修复文本编辑态滚轮缩放冲突
-- `558e0f4` 记录文本编辑态滚轮滚动设计
+见 `git log -5 --oneline`。
 
 ## 11. 架构注意事项
 

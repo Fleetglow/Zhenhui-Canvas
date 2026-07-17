@@ -349,6 +349,33 @@ export class NodeManager {
     `;
   }
 
+  applyIdleImageRatio(node, dataUrl) {
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => {
+        if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+          const ratio = image.naturalWidth / image.naturalHeight;
+          node.data.idleImageRatio = ratio;
+          const width = Math.max(node.minW || NODE_W, node.w || NODE_W);
+          node.w = width;
+          node.h = Math.max(node.minH || NODE_H, width / ratio);
+        }
+        resolve();
+      };
+      image.onerror = () => resolve();
+      image.src = dataUrl;
+    });
+  }
+
+  readImageFile(file) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+  }
+
   ensureGenerationData(node) {
     node.data ||= {};
     Object.assign(node.data, { ...GENERATION_DEFAULTS, ...node.data });
@@ -677,7 +704,11 @@ export class NodeManager {
     const promptEmptyClass = data.prompt?.trim() ? '' : ' is-empty';
     let stage;
     if (data.status === 'idle') {
-      stage = `<div class="generation-idle-shell"><div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div></div>`;
+      const hasImage = Boolean(data.image);
+      stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
+        ? `<div class="generation-idle-preview"><img src="${escapeHtml(data.image)}" alt="上传图片"><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('close')}</button></div>`
+        : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
+      }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
       const results = Array.from({ length: data.results.length }, (_, index) => data.results[index] || null);
       stage = `<div class="generation-multi-grid">${results.map((result) => this.renderGenerationTile(result, data.status, data.elapsed)).join('')}</div>`;
@@ -1020,7 +1051,8 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!node) return;
     const isGeneration = (node.type === "generation" || node.type === "img2img") && ['generating', 'success'].includes(node.data.status);
-    const ratio = isGeneration ? this.getGenerationRatio(node) : null;
+    const isIdleImage = (node.type === "generation" || node.type === "img2img") && node.data.status === 'idle' && node.data.image;
+    const ratio = isGeneration ? this.getGenerationRatio(node) : isIdleImage ? node.data.idleImageRatio : null;
     const layout = isGeneration ? this.getGenerationLayout(node) : null;
     this.resizing = { id, nodeW, nodeH, pointerX, pointerY, ratio, ...(layout || {}) };
   }
@@ -1035,7 +1067,9 @@ export class NodeManager {
     if (this.resizing.ratio) {
       const ratio = this.resizing.ratio;
       newW = Math.max(node.minW || 300, nodeW + (pointerX - px));
-      newH = this.getGenerationHeight(node, newW, ratio, this.resizing);
+      newH = node.data.status === 'idle'
+        ? Math.max(node.minH || NODE_H, newW / ratio)
+        : this.getGenerationHeight(node, newW, ratio, this.resizing);
     } else {
       newW = Math.max(node.minW || NODE_W, nodeW + (pointerX - px));
       newH = Math.max(node.minH || NODE_H, nodeH + (pointerY - py));
@@ -1177,6 +1211,8 @@ export class NodeManager {
     const generationPromptResize = container.querySelector('.generation-prompt-resize');
     const inputPort = container.querySelector('.canvas-node-port-in');
     const outputPort = container.querySelector('.canvas-node-port-out');
+    const idleShell = container.querySelector('.generation-idle-shell');
+    const idleFileInput = container.querySelector('.generation-idle-file-input');
 
     outputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -1197,6 +1233,33 @@ export class NodeManager {
       e.preventDefault();
       e.stopPropagation();
       this.startTextEditing(id);
+    });
+
+    idleFileInput?.addEventListener('click', (e) => e.stopPropagation());
+    idleFileInput?.addEventListener('change', async (e) => {
+      const [file] = e.target.files || [];
+      e.target.value = '';
+      if (!file) return;
+      const dataUrl = await this.readImageFile(file);
+      if (!dataUrl) return;
+      const node = this.nodes.get(id);
+      if (!node) return;
+      this.ensureGenerationData(node).image = dataUrl;
+      await this.applyIdleImageRatio(node, dataUrl);
+      this.refreshGenerationNode(node);
+    });
+
+    container.querySelector('.generation-idle-image-remove')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const node = this.nodes.get(id);
+      if (!node) return;
+      const data = this.ensureGenerationData(node);
+      data.image = null;
+      data.idleImageRatio = null;
+      node.w = NODE_W;
+      node.h = NODE_H;
+      this.refreshGenerationNode(node);
     });
 
     textEditor?.addEventListener('input', () => {
@@ -1361,7 +1424,7 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
-      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn')) {
+      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove')) {
         e.stopPropagation();
         return;
       }
@@ -1374,6 +1437,18 @@ export class NodeManager {
           e.preventDefault();
           e.stopPropagation();
           this.startTextEditing(id);
+          return;
+        }
+      }
+      const isIdleShellTarget = Boolean(e.target.closest('.generation-idle-shell'));
+      if (isIdleShellTarget && !e.target.closest('.generation-idle-image-remove')) {
+        const now = performance.now();
+        const isDoubleClick = this.lastTextPointerDown.id === id && now - this.lastTextPointerDown.time <= 360;
+        this.lastTextPointerDown = { id, time: now };
+        if (isDoubleClick) {
+          e.preventDefault();
+          e.stopPropagation();
+          setTimeout(() => idleFileInput?.click(), 0);
           return;
         }
       }
