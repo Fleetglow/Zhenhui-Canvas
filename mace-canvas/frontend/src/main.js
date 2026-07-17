@@ -439,6 +439,7 @@ function toggleColorPanel() {
   else openColorPanel();
 }
 
+
 function updateColorPanel() {
   const input = document.getElementById('color-input');
   const preview = document.getElementById('color-preview');
@@ -1151,6 +1152,7 @@ function bindEvents() {
   document.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', toggleTheme);
   updateThemeButton();
 
+
   // ===== 画布背景色设置面板 =====
   document.querySelector('[data-action="open-color-panel"]')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1236,6 +1238,7 @@ function bindEvents() {
     if (e.target.closest('[data-action="open-color-panel"]')) return;
     closeColorPanel();
   });
+
 
   // ===== 地图控件按钮 =====
   document.querySelector('[data-action="toggle-map"]')?.addEventListener('click', toggleMinimap);
@@ -1341,61 +1344,6 @@ function createNodeAt(type, canvasX, canvasY) {
   scheduleMinimapRender();
 }
 
-// ===== 鼠标追踪光晕效果 =====
-// 监听整个文档以覆盖节点和浮层
-let activeGlowCard = null;
-let activeGlowPanel = null;
-
-function clearActiveGlow() {
-  activeGlowCard?.style.setProperty('--glow-opacity', '0');
-  activeGlowPanel?.style.setProperty('--glow-opacity', '0');
-  activeGlowCard = null;
-  activeGlowPanel = null;
-}
-
-document.addEventListener('mousemove', (e) => {
-  // 检查是否在参数浮层上
-  const paramsPanel = e.target.closest('.text-node-params-panel, .generation-node-params-panel');
-  if (paramsPanel) {
-    const panelRect = paramsPanel.getBoundingClientRect();
-    const panelX = ((e.clientX - panelRect.left) / panelRect.width) * 100;
-    const panelY = ((e.clientY - panelRect.top) / panelRect.height) * 100;
-    paramsPanel.style.setProperty('--glow-x', `${panelX}%`);
-    paramsPanel.style.setProperty('--glow-y', `${panelY}%`);
-    paramsPanel.style.setProperty('--glow-opacity', '1');
-    activeGlowPanel = paramsPanel;
-    
-    // 隐藏对应节点的光晕
-    activeGlowCard = paramsPanel.closest('.canvas-node')?.querySelector('.canvas-node-card') || activeGlowCard;
-    activeGlowCard?.style.setProperty('--glow-opacity', '0');
-    return;
-  }
-  
-  // 检查是否在节点上
-  const targetNode = e.target.closest('.canvas-node.hover, .canvas-node.selected');
-  if (!targetNode) {
-    clearActiveGlow();
-    return;
-  }
-  
-  const card = targetNode.querySelector('.canvas-node-card');
-  if (!card) return;
-  
-  const rect = card.getBoundingClientRect();
-  const x = ((e.clientX - rect.left) / rect.width) * 100;
-  const y = ((e.clientY - rect.top) / rect.height) * 100;
-  card.style.setProperty('--glow-x', `${x}%`);
-  card.style.setProperty('--glow-y', `${y}%`);
-  card.style.setProperty('--glow-opacity', '1');
-  activeGlowCard = card;
-  
-  // 隐藏浮层光晕
-  const panel = targetNode.querySelector('.text-node-params-panel, .generation-node-params-panel');
-  activeGlowPanel = panel || activeGlowPanel;
-  activeGlowPanel?.style.setProperty('--glow-opacity', '0');
-});
-
-document.addEventListener('mouseleave', clearActiveGlow);
 
 // ===== 启动 =====
 init().then(() => {

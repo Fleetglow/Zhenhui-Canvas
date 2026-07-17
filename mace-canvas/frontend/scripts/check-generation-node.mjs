@@ -63,7 +63,11 @@ assert.match(source, /setTextOption\(id, key, value\)[\s\S]*?this\.lastTextSetti
 assert.match(source, /setGenerationOption\(id, key, value\)[\s\S]*?this\.lastGenerationSettings = this\.getGenerationSettings\(data\)/);
 assert.match(source, /openTextMenu/);
 assert.match(source, /text-node-param-menu/);
-assert.match(source, /aiEdit:[\s\S]*?viewBox="0 0 32 32"/);
+assert.match(source, /aiEdit:[^\n]*fill="var\(--Colors-Neutral-Neutral-Alpha-4\)" fill-opacity="1"/);
+assert.match(source, /platform:[^\n]*M4\.20443 6\.84028/);
+assert.match(source, /model:[^\n]*M8 0\.832031/);
+assert.match(source, /count:[^\n]*M13\.333 4\.83301/);
+assert.match(source, /resolution:[^\n]*M13\.333 1\.5/);
 assert.match(source, /generation-idle-icon">\$\{this\.inlineIcon\('aiEdit'\)\}/);
 assert.doesNotMatch(source, /generation-idle-icon">\$\{this\.inlineIcon\('optimize'\)\}/);
 assert.match(source, /generation-idle-shell/);

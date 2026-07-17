@@ -6,6 +6,10 @@ import assert from 'node:assert/strict';
 const here = dirname(fileURLToPath(import.meta.url));
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
+const htmlSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
+
+assert.doesNotMatch(htmlSource, /node-glow|glow-opacity|glow-x|glow-y|settings-panel|node-glow-toggle/);
+assert.doesNotMatch(mainSource, /NODE_GLOW|nodeGlow|ActiveGlow|activeGlow|glow-opacity|glow-x|glow-y|SettingsPanel/);
 
 assert.match(
   mainSource,
