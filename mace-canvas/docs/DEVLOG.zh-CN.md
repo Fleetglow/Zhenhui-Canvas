@@ -1,5 +1,35 @@
 ---
 
+## 2026-07-17 - 连线去重、选中与删除
+
+### 完成内容
+
+- 相同起点和终点的正式连线只保留一条，重复拖拽连接不会增加连接数量。
+- 支持点击贝塞尔连线进行选择；命中范围固定为约 8px 屏幕距离，不随画布缩放失真。
+- 选中连线使用 5px、不透明描边，未选中连线保持 3px、0.7 透明度。
+- `Delete` / `Backspace` 优先删除选中连线；删除节点时同步清理关联连线及其选中状态。
+- 点击节点、点击空白处、开始框选或开始新连线时会清除连线选择，避免节点与连线同时保留选择状态。
+- 文本节点和生成节点运行按钮统一替换为用户提供的 `icon_播放01.svg`，并保持 `currentColor` 主题适配。
+- 运行按钮在原有气泡动画基础上增加斜切遮罩滑出 Hover 效果：遮罩滑出后显示 `--Colors-Accent-Accent-9`，按下缩放调整为 0.95。
+
+### 技术要点
+
+- 连线命中检测复用正式连线的三次贝塞尔控制点，将曲线采样为 24 段后计算点到线段的最短距离。
+- `ConnectionManager` 统一维护 `selectedConnection`，选择变化时只重绘前后两条受影响连线。
+- `createConnection()` 返回布尔值，重复连接直接返回 `false`，不创建 Graphics，也不刷新参数面板。
+- 运行按钮的深色斜切遮罩使用 `inset: 0 -60%` 扩大覆盖范围，避免默认状态右上角和左下角提前露出 Accent 色。
+- 文本节点和生成节点复用同一组运行按钮样式，不增加新的脚本分支或依赖。
+
+### 验证记录
+
+- `node --check` 已通过 `ConnectionManager.js`、`main.js`、`NodeManager.js` 和 `check-connections.mjs`。
+- `check-connections.mjs`、`check-canvas-interactions.mjs`、`check-node-delete.mjs`、`check-dom-node-rendering.mjs`、`check-minimap-refresh.mjs`、`check-text-node-style.mjs`、`check-theme-support.mjs`、`check-token-names.mjs`、`check-grid-style.mjs` 均通过。
+- `npm.cmd run build` 通过，Vite 转换 731 个模块；`git diff --check` 通过。
+- `agent-browser` 实测页面加载和控制台正常；创建文本节点与生成节点后首次连线输入项为 1，重复连接后仍为 1；点击连线后描边加粗且节点选择清除，按 `Delete` 后连线和输入项消失。
+- `check-generation-node.mjs` 仍被既有 resize 比例分支旧断言阻断，断言要求出现 `newH = this.getGenerationHeight(node, newW, ratio, this.resizing)`；与本轮连线改动无关。
+
+---
+
 ## 2026-07-17 - 生成节点 idle 状态上传图片
 
 ### 完成内容

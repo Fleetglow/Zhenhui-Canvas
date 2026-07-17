@@ -818,6 +818,7 @@ function finishPan(e) {
   if (wasPanning && clearSelectionOnClick && !didPan) {
     state.nodeManager?.finishTextEditing();
     state.nodeManager?.deselectAll();
+    state.connectionManager?.clearSelection();
   }
   return { wasPanning, didPan };
 }
@@ -839,6 +840,7 @@ function ensureBoxSelectElement() {
 
 function beginBoxSelect(e) {
   e.preventDefault();
+  state.connectionManager?.clearSelection();
   state.isBoxSelecting = true;
   state.didPan = false;
   state.boxSelectStart = getCanvasPointFromEvent(e);
@@ -1017,6 +1019,12 @@ function bindEvents() {
     const point = getCanvasPointFromEvent(e);
     const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
     if (clickedNode) return;
+    if (state.connectionManager?.selectConnectionAt(point.wx, point.wy)) {
+      e.preventDefault();
+      state.nodeManager?.finishTextEditing();
+      state.nodeManager?.deselectAll();
+      return;
+    }
 
     if (e.shiftKey || state.interactionMode === 'select') {
       beginBoxSelect(e);
@@ -1125,6 +1133,10 @@ function bindEvents() {
       return;
     }
     if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+    if (state.connectionManager?.deleteSelectedConnection()) {
+      e.preventDefault();
+      return;
+    }
     if (state.nodeManager?.deleteSelectedNode()) {
       e.preventDefault();
       scheduleMinimapRender();

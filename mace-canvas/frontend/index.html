@@ -1393,6 +1393,48 @@
       height: 16px;
       display: inline-flex;
     }
+    .text-node-run-btn,
+    .generation-panel-run,
+    .text-node-run-btn:hover,
+    .generation-panel-run:hover {
+      --primary-bubble-color: var(--Colors-Accent-Accent-9);
+      background: var(--Colors-Accent-Accent-9);
+    }
+    .text-node-run-btn > span,
+    .generation-panel-run > span {
+      position: absolute;
+      inset: 0;
+      width: auto;
+      height: auto;
+      align-items: center;
+      justify-content: center;
+      border-radius: inherit;
+      overflow: hidden;
+      z-index: 1;
+    }
+    .text-node-run-btn > span::before,
+    .generation-panel-run > span::before {
+      position: absolute;
+      inset: 0 -60%;
+      z-index: -1;
+      content: "";
+      background: var(--Colors-Neutral-Neutral-12);
+      transform: skew(30deg);
+      transition: transform .4s cubic-bezier(.3, 1, .8, 1);
+    }
+    .text-node-run-btn:hover > span::before,
+    .generation-panel-run:hover > span::before {
+      transform: translate3d(100%, 0, 0);
+    }
+    .text-node-run-btn > span svg,
+    .generation-panel-run > span svg {
+      width: 16px;
+      height: 16px;
+    }
+    .text-node-run-btn:active,
+    .generation-panel-run:active {
+      transform: scale(.95);
+    }
     .generation-param-menu {
       position: absolute;
       bottom: calc(100% + 8px);

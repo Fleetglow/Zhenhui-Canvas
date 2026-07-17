@@ -2,6 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
+import { ConnectionManager } from '../src/ConnectionManager.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
@@ -38,6 +39,33 @@ assert.match(
   'finishing a connection should reject self-connections'
 );
 
+let selectedStrokeWidth = 0;
+const graphics = {
+  clear() {},
+  moveTo() {},
+  bezierCurveTo() {},
+  setStrokeStyle(style) { selectedStrokeWidth = style.width; },
+  stroke() {},
+  destroy() {},
+};
+const manager = new ConnectionManager({
+  scale: 1,
+  nodeManager: {
+    getOutputPoint: () => ({ x: 0, y: 100 }),
+    getInputPoint: () => ({ x: 100, y: 0 }),
+    updateParamPanels() {},
+  },
+});
+const connection = { fromNodeId: 1, toNodeId: 2, graphics };
+manager.connections.push(connection);
+assert.equal(manager.createConnection(1, 2), false, 'duplicate connections should be rejected');
+assert.equal(manager.connections.length, 1, 'rejecting a duplicate should keep one connection');
+assert.equal(manager.selectConnectionAt(50, 50), true, 'clicking near a connection should select it');
+assert.equal(manager.selectedConnection, connection, 'the hit connection should become selected');
+assert.equal(selectedStrokeWidth, 5, 'a selected connection should use the emphasized stroke');
+assert.equal(manager.deleteSelectedConnection(), true, 'the selected connection should be deletable');
+assert.equal(manager.connections.length, 0, 'deleting the selected connection should remove it');
+
 assert.match(
   mainSource,
   /function handleDocumentPointerMove\(e\)[\s\S]*?drawingConnection[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?updateDrawingConnection\(point\.wx, point\.wy\)/,
@@ -52,8 +80,20 @@ assert.match(
 
 assert.match(
   mainSource,
+  /state\.connectionManager\?\.selectConnectionAt\(point\.wx, point\.wy\)[\s\S]*?state\.nodeManager\?\.deselectAll\(\)/,
+  'clicking a connection should select it and clear node selection'
+);
+
+assert.match(
+  mainSource,
+  /e\.key !== 'Delete'[\s\S]*?deleteSelectedConnection\(\)[\s\S]*?deleteSelectedNode\(\)/,
+  'Delete should remove a selected connection before checking node selection'
+);
+
+assert.match(
+  mainSource,
   /document\.addEventListener\('keydown'[\s\S]*?e\.key === 'Escape'[\s\S]*?cancelDrawConnection\(\)/,
   'Escape should cancel the temporary connection'
 );
 
-console.log('connection drag rules are wired');
+console.log('connection drag, dedupe, selection, and deletion rules are wired');

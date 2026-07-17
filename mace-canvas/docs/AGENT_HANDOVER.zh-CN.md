@@ -83,7 +83,7 @@ mace-canvas/
       PromptTemplateLibrary.js   提示词模板库弹窗、表单、分组管理、Tooltip 与删除确认交互
       promptTemplateState.js     模板、分组、搜索、校验、排序、删除策略和提示词合并规则
       prompt-template-library.css 提示词模板库独立样式
-      ConnectionManager.js       Pixi 正式连线、临时连线及创建、取消、重绘逻辑
+      ConnectionManager.js       Pixi 正式/临时连线、去重、命中选择、删除与重绘逻辑
       icons.js                   行内 SVG 图标注册表
       design-tokens.css          亮色 CSS 变量，自动生成
       design-tokens-dark.css     暗色 CSS 变量，自动生成
@@ -190,8 +190,9 @@ frontend/tokens/figma
 - 参数浮层 prompt 区底部胶囊控件可拖动调整高度，命中区域已扩大。
 - 参数浮层平台、模型、运行图标来自用户导出的 SVG，已改为 `currentColor` 以适配暗色模式。
 - 文本节点底部三个按钮为模板库、翻译、优化，均在左侧，间距为 8px；模板库只显示图标并已接入完整功能。
-- 参数浮层目前去掉了阴影，只保留边框和背景；运行按钮 hover 背景为 `--Colors-Neutral-Neutral-11`。
-- 运行按钮使用共享类 `primary-bubble-effect` 播放气泡 Hover 动效，颜色来自 `--Colors-Neutral-Neutral-12`；按下时缩放至 `0.96`，并支持 `prefers-reduced-motion` 降级。
+- 参数浮层目前去掉了阴影，只保留边框和背景。
+- 文本节点和生成节点运行按钮均使用用户提供的 `icon_播放01.svg`，SVG 颜色由 `currentColor` 控制。
+- 运行按钮保留共享类 `primary-bubble-effect` 的气泡 Hover 动效，并增加斜切遮罩滑出效果：默认由 `--Colors-Neutral-Neutral-12` 完整覆盖，hover 时在 0.4 秒内滑出并显示 `--Colors-Accent-Accent-9`；按下时缩放至 `0.95`，继续支持 `prefers-reduced-motion` 降级。
 
 生成节点：
 
@@ -251,7 +252,10 @@ frontend/tokens/figma
 - 文档级 `pointermove` 使用世界坐标更新临时连线。
 - 在非输入端口释放或按 `Escape` 会取消临时连线。
 - 开始新连线会先清理旧临时连线，节点不能连接到自身。
-- 节点移动、resize 和删除时，现有 `ConnectionManager` 会重绘或清理相关正式连线。
+- 相同起点和终点的正式连线会去重，重复拖拽不会增加连接数量。
+- 点击贝塞尔连线可选中，命中范围保持约 8px 屏幕距离；选中描边为 5px、不透明，普通描边为 3px、0.7 透明度。
+- `Delete` / `Backspace` 优先删除选中连线；点击节点、空白处、开始框选或开始新连线会清除连线选择。
+- 节点移动、resize 和删除时，现有 `ConnectionManager` 会重绘或清理相关正式连线；删除节点会同步清理关联连线的选中状态。
 
 画布背景色：
 
@@ -290,13 +294,14 @@ rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\fronten
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-dom-node-rendering.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-canvas-interactions.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-minimap-refresh.mjs"
+rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-connections.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-node-delete.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; node scripts/check-grid-style.mjs"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; npm run test:templates"
 rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; npm run build"
 ```
 
-本轮新增并通过 `node scripts/check-connections.mjs`；同时通过画布交互、节点删除、DOM 节点渲染、小地图刷新检查和 `npm run build`。
+2026-07-17 连线去重、选择和删除已通过 `node scripts/check-connections.mjs`、画布交互、节点删除、DOM 节点渲染、小地图刷新、文本节点样式、主题和网格检查，并通过 `node --check`、`npm.cmd run build` 与 `git diff --check`。`agent-browser` 实测重复连接不增加输入项、点击连线后描边加粗且节点选择清除、按 `Delete` 后连线消失，页面无错误覆盖层，控制台无报错。`check-generation-node.mjs` 仍被既有 resize 比例分支旧断言阻断，与本轮连线改动无关。
 
 模板网格宽度和主要按钮动效已完成源码回归检查，`npm run build` 通过。`npm run test:templates` 的状态检查通过，UI 检查仍被产品已移除的底部 `copy-template` 按钮旧断言阻断。
 
@@ -341,11 +346,17 @@ F:\Users\Desktop\新建文件夹
 
 ## 9. 当前 Git 状态提醒
 
-- 本轮生成节点 idle 状态上传图片功能已提交，工作区应保持干净。若发现未提交改动，先确认是否为后续新工作，不要直接回滚。
+- 2026-07-17 连线去重、选中与删除，以及文本节点和生成节点运行按钮的播放图标、Hover 动效已完成并纳入同一批提交。
 - 不自动 push，除非用户明确要求。
 - `frontend/dist` 是构建产物，通常不要提交。
 
 **最新完成**（2026-07-17）：
+- ✅ 相同起点和终点的正式连线去重
+- ✅ 点击贝塞尔连线选中，使用固定屏幕命中范围和加粗高亮描边
+- ✅ `Delete` / `Backspace` 删除选中连线，节点/空白/框选/新连线会清除连线选择
+- ✅ 连线专项回归、相关检查、生产构建和 `agent-browser` 实测通过
+- ✅ 文本节点和生成节点运行按钮替换为 `icon_播放01.svg`
+- ✅ 运行按钮保留气泡动画，并增加 Accent/9 斜切遮罩滑出 Hover 效果和 0.95 按下缩放
 - ✅ 生成节点 idle 状态双击上传图片，预览铺满节点、hover 显示删除按钮
 - ✅ 上传图片后节点按真实比例自适应尺寸，resize 时保持该比例
 - ✅ 节点端口默认隐藏规则从文本节点扩展到所有节点类型
@@ -398,9 +409,7 @@ P1：接入生成节点真实能力。
 
 P1：继续完善节点连线。
 
-- 增加重复连线去重规则。
-- 增加连接选中与删除交互。
-- 视需要补充连接 hover、选中等视觉状态。
+- 视需要补充连接 hover 视觉状态。
 
 P1：节点按钮真实交互。
 
