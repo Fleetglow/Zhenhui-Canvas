@@ -10,6 +10,8 @@ const idleInner = html.match(/\.generation-idle-inner\s*\{([\s\S]*?)\n\s*\}/)?.[
 
 assert.match(idleShell, /padding:\s*16px/);
 assert.match(idleInner, /border-radius:\s*var\(--Radius-8\)/);
+assert.match(html, /\.generation-idle-preview\s*\{[\s\S]*?border-radius:\s*calc\(var\(--Radius-12\) - 1px\)/);
+assert.match(html, /\.generation-single-state > \.generation-result-tile\s*\{[\s\S]*?border-radius:\s*calc\(var\(--Radius-12\) - 1px\)/);
 assert.doesNotMatch(html, /\.canvas-node-card:has\(\.canvas-gen-node-content\)\s*\{/);
 assert.doesNotMatch(html, /\.canvas-node-card:has\(\.generation-single-state > \.generation-tile-(?:generating|success)\)/);
 assert.match(html, /\.canvas-node-card\s*\{[\s\S]*?background:\s*var\(--Panel-default\)/);

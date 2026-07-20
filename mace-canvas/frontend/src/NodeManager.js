@@ -363,6 +363,8 @@ export class NodeManager {
         if (image.naturalWidth > 0 && image.naturalHeight > 0) {
           const ratio = image.naturalWidth / image.naturalHeight;
           node.data.idleImageRatio = ratio;
+          node.data.idleImageWidth = image.naturalWidth;
+          node.data.idleImageHeight = image.naturalHeight;
           const width = Math.max(node.minW || NODE_W, node.w || NODE_W);
           node.w = width;
           node.h = Math.max(node.minH || NODE_H, width / ratio);
@@ -700,7 +702,7 @@ export class NodeManager {
     return minutes ? `${minutes}m ${rest}s` : `${rest}s`;
   }
 
-  renderGenerationTile(result, fallbackStatus, elapsed) {
+  renderGenerationTile(result, fallbackStatus, elapsed, index = 0) {
     const status = result?.status || fallbackStatus;
     const time = this.formatGenerationElapsed(result?.elapsed ?? elapsed);
     const badge = `<span class="generation-time-badge ${status === 'generating' ? 'is-generating' : 'is-complete'}">${time}</span>`;
@@ -709,8 +711,11 @@ export class NodeManager {
       return `<div class="generation-result-tile generation-tile-generating">${badge}${loader}<span class="generation-progress-label">图片生成中</span></div>`;
     }
     if (status === 'success') {
-      const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果">` : '<span class="generation-result-placeholder"></span>';
-      return `<div class="generation-result-tile generation-tile-success">${image}${badge}</div>`;
+      const width = Number(result?.width) || 0;
+      const height = Number(result?.height) || 0;
+      const resolution = width && height ? `${width} × ${height}` : '';
+      const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果" data-result-index="${index}">` : '<span class="generation-result-placeholder"></span>';
+      return `<div class="generation-result-tile generation-tile-success" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
     }
     return `<div class="generation-result-tile generation-tile-error">${badge}<span>${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span></div>`;
   }
@@ -721,15 +726,16 @@ export class NodeManager {
     let stage;
     if (data.status === 'idle') {
       const hasImage = Boolean(data.image);
+      const idleResolution = data.idleImageWidth && data.idleImageHeight ? `${data.idleImageWidth} × ${data.idleImageHeight}` : '';
       stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
-        ? `<div class="generation-idle-preview"><img src="${escapeHtml(data.image)}" alt="上传图片"><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('close')}</button></div>`
+        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(data.image)}" alt="上传图片"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
         : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
       const results = Array.from({ length: data.results.length }, (_, index) => data.results[index] || null);
-      stage = `<div class="generation-multi-grid">${results.map((result) => this.renderGenerationTile(result, data.status, data.elapsed)).join('')}</div>`;
+      stage = `<div class="generation-multi-grid">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index)).join('')}</div>`;
     } else {
-      stage = `<div class="generation-single-state">${this.renderGenerationTile(data.results[0], data.status, data.elapsed)}</div>`;
+      stage = `<div class="generation-single-state">${this.renderGenerationTile(data.results[0], data.status, data.elapsed, 0)}</div>`;
     }
 
     return `
@@ -783,6 +789,28 @@ export class NodeManager {
     });
   }
 
+  removeGenerationResult(id, index) {
+    const node = this.nodes.get(id);
+    if (!node) return;
+    const data = this.ensureGenerationData(node);
+    if (!Number.isInteger(index) || index < 0 || index >= data.results.length) return;
+    if (data.results.length <= 1) {
+      this.clearGenerationTimer(id);
+      data.previewState = 'idle';
+      data.status = 'idle';
+      data.elapsed = 0;
+      data.results = [];
+      data.error = '';
+      node.w = NODE_W;
+      node.h = data.idleImageRatio ? Math.max(NODE_H, NODE_W / data.idleImageRatio) : NODE_H;
+    } else {
+      data.results.splice(index, 1);
+      data.status = data.results.some((result) => result.status === 'success') ? 'success' : (data.results[0]?.status || 'idle');
+      this.applyGenerationRatio(node);
+    }
+    this.refreshGenerationNode(node);
+  }
+
   clearGenerationTimer(id) {
     const timers = this.generationTimers.get(id);
     if (!timers) return;
@@ -814,6 +842,8 @@ export class NodeManager {
       status,
       elapsed: 8,
       url: status === 'success' ? GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length] : undefined,
+      width: status === 'success' ? 3840 : undefined,
+      height: status === 'success' ? 2160 : undefined,
     }));
     this.openGenerationMenu = null;
     if (data.status === 'idle') {
@@ -856,6 +886,8 @@ export class NodeManager {
         status: 'success',
         elapsed: data.elapsed,
         url: GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length],
+        width: 3840,
+        height: 2160,
       }));
       this.refreshGenerationNode(node);
     }, 1200);
@@ -1118,16 +1150,19 @@ export class NodeManager {
     const { id, nodeW, nodeH, pointerX: px, pointerY: py } = this.resizing;
     const node = this.nodes.get(id);
     if (!node) return;
+    const minW = (node.type === 'generation' || node.type === 'img2img') && node.data.results?.length > 1
+      ? 512
+      : (node.minW || NODE_W);
     let newW;
     let newH;
     if (this.resizing.ratio) {
       const ratio = this.resizing.ratio;
-      newW = Math.max(node.minW || 300, nodeW + (pointerX - px));
+      newW = Math.max(minW, nodeW + (pointerX - px));
       newH = node.data.status === 'idle'
         ? Math.max(node.minH || NODE_H, newW / ratio)
         : this.getGenerationHeight(node, newW, ratio, this.resizing);
     } else {
-      newW = Math.max(node.minW || NODE_W, nodeW + (pointerX - px));
+      newW = Math.max(minW, nodeW + (pointerX - px));
       newH = Math.max(node.minH || NODE_H, nodeH + (pointerY - py));
     }
     node.w = newW;
@@ -1313,9 +1348,36 @@ export class NodeManager {
       const data = this.ensureGenerationData(node);
       data.image = null;
       data.idleImageRatio = null;
+      data.idleImageWidth = null;
+      data.idleImageHeight = null;
       node.w = NODE_W;
       node.h = NODE_H;
       this.refreshGenerationNode(node);
+    });
+
+    container.querySelectorAll('.generation-result-delete').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.removeGenerationResult(id, Number(button.dataset.resultIndex));
+      });
+    });
+
+    container.querySelectorAll('.generation-tile-success img').forEach((image) => {
+      const updateResolution = () => {
+        if (!image.naturalWidth || !image.naturalHeight) return;
+        const index = Number(image.dataset.resultIndex);
+        const node = this.nodes.get(id);
+        const result = node && this.ensureGenerationData(node).results[index];
+        if (result) {
+          result.width = image.naturalWidth;
+          result.height = image.naturalHeight;
+        }
+        const label = image.closest('.generation-tile-success')?.querySelector('.generation-result-resolution');
+        if (label) label.textContent = `${image.naturalWidth} × ${image.naturalHeight}`;
+      };
+      if (image.complete) updateResolution();
+      else image.addEventListener('load', updateResolution, { once: true });
     });
 
     textEditor?.addEventListener('input', () => {
@@ -1480,7 +1542,7 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
-      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove')) {
+      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete')) {
         e.stopPropagation();
         return;
       }
@@ -1512,6 +1574,7 @@ export class NodeManager {
         e.stopPropagation();
         return;
       }
+      e.target.closest('.generation-tile-success, .generation-idle-preview')?.classList.add('is-drag-source');
       e.preventDefault();
       e.stopPropagation();
       this.state.connectionManager?.clearSelection();
@@ -1539,6 +1602,7 @@ export class NodeManager {
       if (!this.dragging || this.dragging.id !== id) return;
       this.endDrag();
       container.classList.remove('dragging');
+      container.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));
       if (container.hasPointerCapture?.(e.pointerId)) container.releasePointerCapture(e.pointerId);
     };
 

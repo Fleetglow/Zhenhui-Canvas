@@ -112,6 +112,7 @@ assertCssRule('.canvas-node-card', /display:\s*flex;/, 'text node card should us
 assertCssRule('.canvas-node-card', /flex-direction:\s*column;/, 'text node card should stack the body and toolbar vertically');
 assertCssRule('.canvas-node-card', /border-radius:\s*var\(--Radius-12\);/, 'text node card should use the Figma 12px radius token');
 assertCssRule('.canvas-node-card', /border:\s*1px solid var\(--Colors-Neutral-Neutral-Alpha-4\);/, 'text node card should use the Figma default border token');
+assert.match(indexSource, /\.canvas-node-card::before\s*\{[\s\S]*?background:\s*var\(--Panel-default\);[\s\S]*?backdrop-filter:\s*blur\(12px\) saturate\(115%\)/);
 
 assert.match(
   indexSource,

@@ -482,8 +482,19 @@
       overflow: visible;
       border-radius: var(--Radius-12);
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
-      background: var(--Panel-default);
+      background: transparent;
       transition: box-shadow 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
+    }
+    .canvas-node-card::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      border-radius: inherit;
+      background: var(--Panel-default);
+      backdrop-filter: blur(12px) saturate(115%);
+      -webkit-backdrop-filter: blur(12px) saturate(115%);
+      pointer-events: none;
     }
     
     .canvas-node.hover:not(.selected) .canvas-node-card {
@@ -546,6 +557,8 @@
       pointer-events: none;
     }
     .canvas-node-content {
+      position: relative;
+      z-index: 1;
       width: 100%;
       height: 100%;
     }
@@ -605,6 +618,8 @@
       border-radius: 12px;
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
       background: var(--Panel-default);
+      backdrop-filter: blur(20px) saturate(120%);
+      -webkit-backdrop-filter: blur(20px) saturate(120%);
       z-index: 20;
       cursor: default;
       transform: translateX(-50%);
@@ -1034,24 +1049,28 @@
       height: 100%;
       object-fit: cover;
     }
-    .generation-idle-image-remove {
+    .generation-idle-image-remove,
+    .generation-result-delete {
       position: absolute;
       top: 8px;
       right: 8px;
-      width: 20px;
-      height: 20px;
+      z-index: 3;
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 0;
-      border: 0;
+      width: 24px;
+      height: 24px;
+      padding: 4px;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
       border-radius: var(--Radius-9999);
-      background: var(--Colors-Neutral-Neutral-Alpha-11);
-      color: var(--Colors-Default-white);
+      background: var(--Panel-solid);
+      color: var(--Text-Main);
       cursor: pointer;
     }
-    .generation-idle-preview:hover .generation-idle-image-remove {
-      display: inline-flex;
+    .generation-idle-image-remove svg,
+    .generation-result-delete svg {
+      width: 16px;
+      height: 16px;
     }
 
     .generation-single-state,
@@ -1071,7 +1090,7 @@
     .generation-single-state > .generation-result-tile {
       width: 100%;
       height: 100%;
-      border-radius: var(--Radius-12);
+      border-radius: calc(var(--Radius-12) - 1px);
     }
     .generation-multi-grid {
       display: grid;
@@ -1158,6 +1177,38 @@
     }
     .generation-time-badge.is-complete {
       background: var(--Colors-Neutral-Neutral-12);
+    }
+    .generation-result-resolution {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 2;
+      display: none;
+      align-items: center;
+      min-height: 24px;
+      padding: 2px 8px;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      border-radius: var(--Radius-9999);
+      background: var(--Panel-solid);
+      color: var(--Text-Main);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 18px;
+      white-space: nowrap;
+    }
+    .generation-idle-preview:hover .generation-result-resolution,
+    .generation-idle-preview:hover .generation-idle-image-remove,
+    .generation-tile-success:hover .generation-result-resolution,
+    .generation-tile-success:hover .generation-result-delete,
+    .canvas-node.dragging .generation-idle-preview.is-drag-source .generation-result-resolution,
+    .canvas-node.dragging .generation-idle-preview.is-drag-source .generation-idle-image-remove,
+    .canvas-node.dragging .generation-tile-success.is-drag-source .generation-result-resolution,
+    .canvas-node.dragging .generation-tile-success.is-drag-source .generation-result-delete {
+      display: inline-flex;
+    }
+    .generation-tile-success:hover .generation-time-badge,
+    .canvas-node.dragging .generation-tile-success.is-drag-source .generation-time-badge {
+      display: none;
     }
     .generation-loader-boxes {
       --size: 12px;
@@ -1269,6 +1320,8 @@
       width: 640px;
       height: auto;
       background: var(--Panel-default);
+      backdrop-filter: blur(20px) saturate(120%);
+      -webkit-backdrop-filter: blur(20px) saturate(120%);
       border-radius: var(--Radius-12);
       display: none;
       flex-direction: column;
@@ -1280,7 +1333,6 @@
       transform: translateX(-50%);
       z-index: 20;
       cursor: default;
-      isolation: isolate;
     }
     .canvas-node.params-open .generation-node-params-panel {
       display: flex;
