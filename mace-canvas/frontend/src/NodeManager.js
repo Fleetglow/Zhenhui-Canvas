@@ -106,6 +106,24 @@ function readThemeColors() {
 
 const NODE_W = 300;
 const NODE_H = 200;
+const GENERATION_MULTI_COLUMNS = 2;
+const GENERATION_MULTI_TILE_MIN_LONG_SIDE = 180;
+const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 32;
+const PREVIEW_COLUMNS = 4;
+const PREVIEW_MIN_COLUMNS = 2;
+const PREVIEW_TILE_SIZE = 180;
+const PREVIEW_GAP = 8;
+const PREVIEW_PADDING = 12;
+const PREVIEW_SECTION_GAP = 12;
+const PREVIEW_HEADER_HEIGHT = 28;
+
+function isGenerationNode(node) {
+  return node?.type === 'generation' || node?.type === 'img2img';
+}
+
+function isPreviewNode(node) {
+  return node?.type === 'preview';
+}
 
 function readTextNodeStyle(theme) {
   return {
@@ -127,7 +145,7 @@ const NODE_CONFIG = {
   image:     { w: NODE_W, h: NODE_H, label: '图像', icon: 'preview' },
   text2img:  { w: NODE_W, h: NODE_H, label: '文生图', icon: 'text2img' },
   img2img:   { w: NODE_W, h: NODE_H, label: '图生图', icon: 'img2img' },
-  preview:   { w: NODE_W, h: NODE_H, label: '预览', icon: 'preview' },
+  preview:   { w: 512, h: 264, label: '预览', icon: 'preview' },
 };
 
 const TEXT_DEFAULTS = {
@@ -196,6 +214,8 @@ const PARAM_ICONS = {
   resolution: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13.333 1.5C14.3454 1.5 15.1658 2.32064 15.166 3.33301V10C15.166 11.0125 14.3455 11.833 13.333 11.833H8.5V13.5H10.666C10.9422 13.5 11.166 13.7239 11.166 14C11.166 14.2761 10.9422 14.5 10.666 14.5H5.33301C5.05701 14.4998 4.83301 14.276 4.83301 14C4.83301 13.724 5.05701 13.5002 5.33301 13.5H7.5V11.833H2.66602C1.65378 11.8327 0.833008 11.0123 0.833008 10V3.33301C0.833184 2.32085 1.65389 1.50034 2.66602 1.5H13.333ZM2.66602 2.5C2.20618 2.50034 1.83318 2.87313 1.83301 3.33301V10C1.83301 10.46 2.20607 10.8327 2.66602 10.833H13.333C13.7932 10.833 14.166 10.4602 14.166 10V3.33301C14.1658 2.87292 13.7931 2.5 13.333 2.5H2.66602Z" fill="#1C2024"/></svg>`,
   count: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M13.333 4.83301C14.3453 4.83301 15.1657 5.6538 15.166 6.66602V13.333C15.166 14.3455 14.3455 15.166 13.333 15.166H6.66602C5.6538 15.1657 4.83301 14.3453 4.83301 13.333V6.66602C4.83336 5.65402 5.65402 4.83336 6.66602 4.83301H13.333ZM6.66602 5.83301C6.2063 5.83336 5.83336 6.2063 5.83301 6.66602V13.333C5.83301 13.793 6.20608 14.1657 6.66602 14.166H13.333C13.7932 14.166 14.166 13.7932 14.166 13.333V6.66602C14.1657 6.20608 13.793 5.83301 13.333 5.83301H6.66602Z" fill="#1C2024"/><path d="M9.33301 0.833008C10.3423 0.833008 11.1657 1.65684 11.166 2.66602C11.166 2.94216 10.9422 3.16602 10.666 3.16602C10.3902 3.16566 10.166 2.94194 10.166 2.66602C10.1657 2.20912 9.78998 1.83301 9.33301 1.83301H2.66602C2.20934 1.83337 1.83337 2.20934 1.83301 2.66602V9.33301C1.83301 9.78998 2.20912 10.1657 2.66602 10.166C2.94194 10.166 3.16566 10.3902 3.16602 10.666C3.16602 10.9422 2.94216 11.166 2.66602 11.166C1.65684 11.1657 0.833008 10.3423 0.833008 9.33301V2.66602C0.833367 1.65706 1.65706 0.833367 2.66602 0.833008H9.33301Z" fill="#1C2024"/></svg>`,
   close: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="7" cy="7" r="6.5" stroke="currentColor"/><path d="M4.5 4.5L9.5 9.5M9.5 4.5L4.5 9.5" stroke="currentColor" stroke-linecap="round"/></svg>`,
+  previewArrowLeft: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.5 3.5L5 8L9.5 12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  previewArrowRight: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L11 8L6.5 12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
 
 export class NodeManager {
@@ -258,11 +278,12 @@ export class NodeManager {
       y,
       w: cfg.w,
       h: cfg.h,
-      minW: isGeneration ? 300 : cfg.w,
+      minW: isGeneration ? 300 : type === 'preview' ? 300 : cfg.w,
       minH: isGeneration ? 200 : cfg.h,
       data: {
         text: '', prompt: '', promptHeight: isGeneration ? 151 : 116, image: null, status: 'idle',
         ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
+        ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
       },
       container: null,
     };
@@ -348,12 +369,137 @@ export class NodeManager {
       `;
     }
 
+    if (node.type === 'preview') {
+      return this.renderPreviewBody(node);
+    }
+
     return `
       <div class="canvas-node-content canvas-simple-node-content">
         <span class="canvas-upload-icon">${this.inlineIcon('preview')}</span>
         <span>预览节点（拖入图像）</span>
       </div>
     `;
+  }
+
+  renderPreviewBody(node) {
+    const images = Array.isArray(node.data.images) ? node.data.images : [];
+    const columns = Math.max(PREVIEW_MIN_COLUMNS, Number(node.data.columns) || PREVIEW_COLUMNS);
+    const tiles = images.map((image, index) => {
+      const ratio = image.width > 0 && image.height > 0 ? image.width / image.height : 1;
+      const mediaWidth = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio);
+      const mediaHeight = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio);
+      return `
+        <div class="preview-image-tile">
+          <div class="preview-image-media" style="width:${mediaWidth}px;height:${mediaHeight}px">
+            <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}">
+          </div>
+          <span class="preview-image-elapsed">${this.formatGenerationElapsed(image.elapsed)}</span>
+          <button class="preview-image-delete" type="button" data-image-index="${index}" aria-label="删除图片">${this.inlineIcon('template-delete')}</button>
+        </div>
+      `;
+    }).join('');
+    return `
+      <div class="canvas-node-content canvas-preview-node-content">
+        <div class="preview-node-header">
+          <div class="preview-node-title-group">
+            <span class="preview-node-title">预览</span>
+            <span class="preview-node-count">${images.length}</span>
+          </div>
+          <div class="preview-columns-control">
+            <span>自定义列数</span>
+            <div class="preview-columns-stepper">
+              <button class="preview-columns-button" type="button" data-preview-columns="decrement" aria-label="减少列数">${this.inlineIcon('previewArrowLeft')}</button>
+              <span class="preview-columns-value">${columns}</span>
+              <button class="preview-columns-button" type="button" data-preview-columns="increment" aria-label="增加列数">${this.inlineIcon('previewArrowRight')}</button>
+            </div>
+          </div>
+        </div>
+        ${images.length ? `<div class="preview-image-grid" style="grid-template-columns:repeat(${columns}, ${PREVIEW_TILE_SIZE}px); gap:${PREVIEW_GAP}px">${tiles}</div>` : '<div class="preview-empty">连接生成节点后，生成结果会自动添加到这里</div>'}
+      </div>
+    `;
+  }
+
+  getPreviewWidth(columns) {
+    const count = Math.max(PREVIEW_MIN_COLUMNS, Number(columns) || PREVIEW_COLUMNS);
+    return PREVIEW_PADDING * 2 + count * PREVIEW_TILE_SIZE + (count - 1) * PREVIEW_GAP;
+  }
+
+  getPreviewHeight(node) {
+    const columns = Math.max(PREVIEW_MIN_COLUMNS, Number(node.data.columns) || PREVIEW_COLUMNS);
+    const images = Array.isArray(node.data.images) ? node.data.images : [];
+    const rows = Math.max(1, Math.ceil(images.length / columns));
+    return PREVIEW_PADDING * 2
+      + PREVIEW_HEADER_HEIGHT
+      + PREVIEW_SECTION_GAP
+      + rows * PREVIEW_TILE_SIZE
+      + (rows - 1) * PREVIEW_GAP;
+  }
+
+  updatePreviewSize(node) {
+    if (!isPreviewNode(node)) return;
+    node.h = this.getPreviewHeight(node);
+  }
+
+  fitPreviewSize(node) {
+    if (!isPreviewNode(node)) return;
+    node.w = node.data.images?.length ? this.getPreviewWidth(node.data.columns) : 512;
+    node.h = this.getPreviewHeight(node);
+    node.container.style.width = `${node.w}px`;
+    node.container.style.height = `${node.h}px`;
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+  }
+
+  setPreviewColumns(id, value) {
+    const node = this.nodes.get(id);
+    if (!isPreviewNode(node)) return;
+    node.data.columns = Math.max(PREVIEW_MIN_COLUMNS, Number(value) || PREVIEW_COLUMNS);
+    node.w = this.getPreviewWidth(node.data.columns);
+    this.updatePreviewSize(node);
+    this.refreshNode(node);
+  }
+
+  removePreviewImage(id, index) {
+    const node = this.nodes.get(id);
+    if (!isPreviewNode(node)) return;
+    node.data.images.splice(index, 1);
+    if (!node.data.images.length) node.w = 512;
+    this.updatePreviewSize(node);
+    this.refreshNode(node);
+  }
+
+  appendGenerationResultsToPreviews(node, batchId) {
+    if (!isGenerationNode(node)) return;
+    const connections = this.state.connectionManager?.connections || [];
+    connections
+      .filter((connection) => connection.fromNodeId === node.id)
+      .map((connection) => this.nodes.get(connection.toNodeId))
+      .filter(isPreviewNode)
+      .forEach((preview) => {
+        preview.data.receivedBatches ||= [];
+        if (preview.data.receivedBatches.includes(batchId)) return;
+        const generationData = this.ensureGenerationData(node);
+        const resultWidth = Math.max(1, Number(generationData.customWidth) || 1);
+        const resultHeight = Math.max(1, Number(generationData.customHeight) || 1);
+        const results = generationData.results
+          .filter((result) => result?.status === 'success' && result.url)
+          .map((result) => ({
+            id: `${batchId}-${result.id}`,
+            url: result.url,
+            width: resultWidth,
+            height: resultHeight,
+            elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
+            sourceNodeId: node.id,
+            sourceResultId: result.id,
+            receivedAt: Date.now(),
+          }));
+        if (!results.length) return;
+        preview.data.images.push(...results);
+        preview.data.receivedBatches.push(batchId);
+        preview.w = this.getPreviewWidth(preview.data.columns);
+        this.updatePreviewSize(preview);
+        this.refreshNode(preview);
+      });
   }
 
   applyIdleImageRatio(node, dataUrl) {
@@ -487,10 +633,16 @@ export class NodeManager {
     };
   }
 
+  getGenerationMultiMinWidth(ratio) {
+    const tileWidth = GENERATION_MULTI_TILE_MIN_LONG_SIDE * Math.min(1, ratio);
+    return GENERATION_MULTI_COLUMNS * tileWidth + GENERATION_MULTI_GRID_HORIZONTAL_SPACE;
+  }
+
   getGenerationHeight(node, width, ratio, layout) {
-    if (node.data.results.length > 1) {
-      const tileWidth = (width - 32) / 2;
-      const rows = node.data.results.length > 2 ? 2 : 1;
+    const resultCount = Math.max(node.data.results.length, Number(node.data.count) || 1);
+    if (resultCount > 1) {
+      const tileWidth = (width - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
+      const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
       return Math.max(200, 24 + rows * (tileWidth / ratio) + (rows - 1) * 8);
     }
     return Math.max(200, 24 + (width - 24) / ratio);
@@ -500,7 +652,9 @@ export class NodeManager {
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
     const data = this.ensureGenerationData(node);
     const ratio = this.getGenerationRatio(node);
-    const targetWidth = data.results.length > 1 ? 512 : 300;
+    const targetWidth = Math.max(data.results.length, Number(data.count) || 1) > 1
+      ? this.getGenerationMultiMinWidth(ratio)
+      : NODE_W;
     node.w = targetWidth;
     node.h = this.getGenerationHeight(node, targetWidth, ratio);
     if (node.container) {
@@ -767,10 +921,6 @@ export class NodeManager {
   }
 
   refreshNode(node) {
-    this.refreshGenerationNode(node);
-  }
-
-  refreshGenerationNode(node) {
     if (!node?.container) return;
     const selected = this.selectedIds.has(node.id);
     const fresh = this.createNodeElement(node);
@@ -781,6 +931,10 @@ export class NodeManager {
     this.updateParamPanels();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
+  }
+
+  refreshGenerationNode(node) {
+    this.refreshNode(node);
   }
 
   updateGenerationElapsed(node) {
@@ -842,8 +996,8 @@ export class NodeManager {
       status,
       elapsed: 8,
       url: status === 'success' ? GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length] : undefined,
-      width: status === 'success' ? 3840 : undefined,
-      height: status === 'success' ? 2160 : undefined,
+      width: status === 'success' ? Math.max(1, Number(data.customWidth) || 1) : undefined,
+      height: status === 'success' ? Math.max(1, Number(data.customHeight) || 1) : undefined,
     }));
     this.openGenerationMenu = null;
     if (data.status === 'idle') {
@@ -863,13 +1017,14 @@ export class NodeManager {
     await this.resolveAutomaticGenerationRatio(node);
     if (!this.nodes.has(id)) return;
     data.status = 'generating';
-    this.applyGenerationRatio(node);
     data.elapsed = 0;
     data.results = [];
     data.error = '';
+    this.applyGenerationRatio(node);
     this.refreshGenerationNode(node);
 
     const startedAt = performance.now();
+    const batchId = `${id}-${Date.now()}`;
     const interval = setInterval(() => {
       data.elapsed = (performance.now() - startedAt) / 1000;
       this.updateGenerationElapsed(node);
@@ -880,16 +1035,20 @@ export class NodeManager {
       if (!this.nodes.has(id)) return;
       data.elapsed = (performance.now() - startedAt) / 1000;
       data.status = 'success';
+      const resultWidth = Math.max(1, Number(data.customWidth) || 1);
+      const resultHeight = Math.max(1, Number(data.customHeight) || 1);
       data.results = Array.from({ length: data.count }, (_, index) => ({
         id: `${id}-${Date.now()}-${index}`,
         index,
         status: 'success',
         elapsed: data.elapsed,
         url: GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length],
-        width: 3840,
-        height: 2160,
+        width: resultWidth,
+        height: resultHeight,
       }));
+      this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
+      this.appendGenerationResultsToPreviews(node, batchId);
     }, 1200);
     this.generationTimers.set(id, { interval, timeout });
   }
@@ -1138,8 +1297,8 @@ export class NodeManager {
   startResize(id, nodeW, nodeH, pointerX, pointerY) {
     const node = this.nodes.get(id);
     if (!node) return;
-    const isGeneration = (node.type === "generation" || node.type === "img2img") && ['generating', 'success'].includes(node.data.status);
-    const isIdleImage = (node.type === "generation" || node.type === "img2img") && node.data.status === 'idle' && node.data.image;
+    const isGeneration = isGenerationNode(node) && ['generating', 'success'].includes(node.data.status);
+    const isIdleImage = isGenerationNode(node) && node.data.status === 'idle' && node.data.image;
     const ratio = isGeneration ? this.getGenerationRatio(node) : isIdleImage ? node.data.idleImageRatio : null;
     const layout = isGeneration ? this.getGenerationLayout(node) : null;
     this.resizing = { id, nodeW, nodeH, pointerX, pointerY, ratio, ...(layout || {}) };
@@ -1150,9 +1309,11 @@ export class NodeManager {
     const { id, nodeW, nodeH, pointerX: px, pointerY: py } = this.resizing;
     const node = this.nodes.get(id);
     if (!node) return;
-    const minW = (node.type === 'generation' || node.type === 'img2img') && node.data.results?.length > 1
-      ? 512
-      : (node.minW || NODE_W);
+    const minW = isPreviewNode(node)
+      ? (node.data.images?.length ? this.getPreviewWidth(PREVIEW_MIN_COLUMNS) : 512)
+      : isGenerationNode(node) && Math.max(node.data.results?.length || 0, Number(node.data.count) || 1) > 1
+        ? this.getGenerationMultiMinWidth(this.getGenerationRatio(node))
+        : (node.minW || NODE_W);
     let newW;
     let newH;
     if (this.resizing.ratio) {
@@ -1167,6 +1328,13 @@ export class NodeManager {
     }
     node.w = newW;
     node.h = newH;
+    if (isPreviewNode(node)) {
+      node.data.columns = Math.max(PREVIEW_MIN_COLUMNS, Math.floor((newW - PREVIEW_PADDING * 2 + PREVIEW_GAP) / (PREVIEW_TILE_SIZE + PREVIEW_GAP)));
+      node.container.querySelector('.preview-columns-value').textContent = String(node.data.columns);
+      const grid = node.container.querySelector('.preview-image-grid');
+      if (grid) grid.style.gridTemplateColumns = `repeat(${node.data.columns}, ${PREVIEW_TILE_SIZE}px)`;
+      newH = Math.max(newH, this.getPreviewHeight(node));
+    }
     node.container.style.width = `${newW}px`;
     node.container.style.height = `${newH}px`;
     this.state.connectionManager?.redraw();
@@ -1363,6 +1531,26 @@ export class NodeManager {
       });
     });
 
+    container.querySelectorAll('.preview-columns-button').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const node = this.nodes.get(id);
+        if (!isPreviewNode(node)) return;
+        const current = Math.max(1, Number(node.data.columns) || PREVIEW_COLUMNS);
+        const next = button.dataset.previewColumns === 'increment' ? current + 1 : current - 1;
+        this.setPreviewColumns(id, next);
+      });
+    });
+
+    container.querySelectorAll('.preview-image-delete').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.removePreviewImage(id, Number(button.dataset.imageIndex));
+      });
+    });
+
     container.querySelectorAll('.generation-tile-success img').forEach((image) => {
       const updateResolution = () => {
         if (!image.naturalWidth || !image.naturalHeight) return;
@@ -1506,6 +1694,13 @@ export class NodeManager {
       this.fitGenerationRatioToFirstImage(id);
     });
 
+    resizeHandle?.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const node = this.nodes.get(id);
+      if (node) this.fitPreviewSize(node);
+    });
+
     resizeHandle?.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
@@ -1542,7 +1737,7 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
-      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete')) {
+      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete')) {
         e.stopPropagation();
         return;
       }
