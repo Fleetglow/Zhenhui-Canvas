@@ -106,6 +106,8 @@ function readThemeColors() {
 
 const NODE_W = 300;
 const NODE_H = 200;
+const GENERATION_SINGLE_TILE_MIN_LONG_SIDE = 240;
+const GENERATION_SINGLE_HORIZONTAL_SPACE = 24;
 const GENERATION_MULTI_COLUMNS = 2;
 const GENERATION_MULTI_TILE_MIN_LONG_SIDE = 180;
 const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 32;
@@ -230,6 +232,7 @@ export class NodeManager {
     this.selectedIds = new Set();
     this.lastSelectedId = null;
     this.dragging = null;
+    this.previewImageDragging = null;
     this.resizing = null;
     this.promptResizing = null;
     this.editingTextNodeId = null;
@@ -242,6 +245,20 @@ export class NodeManager {
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
+    }, true);
+    document.addEventListener('dragover', (event) => {
+      if (!this.previewImageDragging) return;
+      const canvasRect = this.state.app?.canvas?.getBoundingClientRect();
+      if (!canvasRect || event.clientX < canvasRect.left || event.clientX > canvasRect.right || event.clientY < canvasRect.top || event.clientY > canvasRect.bottom) return;
+      event.preventDefault();
+      this.previewImageDragging.clientX = event.clientX;
+      this.previewImageDragging.clientY = event.clientY;
+    }, true);
+    document.addEventListener('drop', (event) => {
+      if (!this.previewImageDragging) return;
+      const canvasRect = this.state.app?.canvas?.getBoundingClientRect();
+      if (!canvasRect || event.clientX < canvasRect.left || event.clientX > canvasRect.right || event.clientY < canvasRect.top || event.clientY > canvasRect.bottom) return;
+      event.preventDefault();
     }, true);
     this.updateTransform();
   }
@@ -389,10 +406,11 @@ export class NodeManager {
       const mediaWidth = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio);
       const mediaHeight = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio);
       return `
-        <div class="preview-image-tile">
+        <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" draggable="true" data-image-id="${escapeHtml(image.id)}">
           <div class="preview-image-media" style="width:${mediaWidth}px;height:${mediaHeight}px">
-            <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}">
+            <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}" draggable="false" data-image-id="${escapeHtml(image.id)}">
           </div>
+          <div class="preview-image-error"><span>${this.inlineIcon('preview')}</span><span>图片加载失败</span></div>
           <span class="preview-image-elapsed">${this.formatGenerationElapsed(image.elapsed)}</span>
           <button class="preview-image-delete" type="button" data-image-index="${index}" aria-label="删除图片">${this.inlineIcon('template-delete')}</button>
         </div>
@@ -457,6 +475,47 @@ export class NodeManager {
     node.w = this.getPreviewWidth(node.data.columns);
     this.updatePreviewSize(node);
     this.refreshNode(node);
+  }
+
+  createGenerationNodeFromPreview(image, clientX, clientY) {
+    if (!image?.url || image.loadError) return false;
+    const canvas = this.state.app?.canvas;
+    const canvasRect = canvas?.getBoundingClientRect();
+    if (!canvasRect || clientX < canvasRect.left || clientX > canvasRect.right || clientY < canvasRect.top || clientY > canvasRect.bottom) return false;
+    if (document.elementFromPoint(clientX, clientY)?.closest('.canvas-node')) return false;
+    const scale = this.state.scale || 1;
+    const worldX = (clientX - canvasRect.left - this.state.position.x) / scale;
+    const worldY = (clientY - canvasRect.top - this.state.position.y) / scale;
+    const ratio = Math.max(1, Number(image.width) || 1) / Math.max(1, Number(image.height) || 1);
+    const width = NODE_W;
+    const height = Math.max(NODE_H, width / ratio);
+    const generationNodeId = this.createNode('generation', worldX - width / 2, worldY - height / 2);
+    const generationNode = this.nodes.get(generationNodeId);
+    if (!generationNode) return false;
+    const data = this.ensureGenerationData(generationNode);
+    data.image = image.url;
+    data.idleImageRatio = ratio;
+    data.idleImageWidth = image.width;
+    data.idleImageHeight = image.height;
+    data.status = 'idle';
+    data.results = [];
+    generationNode.w = width;
+    generationNode.h = height;
+    this.refreshGenerationNode(generationNode);
+    return true;
+  }
+
+  commitPreviewImageOrder(id, grid) {
+    const node = this.nodes.get(id);
+    if (!isPreviewNode(node) || !grid) return false;
+    const images = Array.isArray(node.data.images) ? node.data.images : [];
+    const imageById = new Map(images.map((image) => [String(image.id), image]));
+    const orderedIds = Array.from(grid.querySelectorAll('.preview-image-tile')).map((tile) => tile.dataset.imageId);
+    if (orderedIds.length !== images.length || orderedIds.some((imageId) => !imageById.has(imageId))) return false;
+    const nextImages = orderedIds.map((imageId) => imageById.get(imageId));
+    const changed = nextImages.some((image, index) => image !== images[index]);
+    if (changed) node.data.images = nextImages;
+    return changed;
   }
 
   removePreviewImage(id, index) {
@@ -633,6 +692,11 @@ export class NodeManager {
     };
   }
 
+  getGenerationSingleMinWidth(ratio) {
+    const tileWidth = GENERATION_SINGLE_TILE_MIN_LONG_SIDE * Math.min(1, ratio);
+    return tileWidth + GENERATION_SINGLE_HORIZONTAL_SPACE;
+  }
+
   getGenerationMultiMinWidth(ratio) {
     const tileWidth = GENERATION_MULTI_TILE_MIN_LONG_SIDE * Math.min(1, ratio);
     return GENERATION_MULTI_COLUMNS * tileWidth + GENERATION_MULTI_GRID_HORIZONTAL_SPACE;
@@ -643,9 +707,9 @@ export class NodeManager {
     if (resultCount > 1) {
       const tileWidth = (width - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
       const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
-      return Math.max(200, 24 + rows * (tileWidth / ratio) + (rows - 1) * 8);
+      return 24 + rows * (tileWidth / ratio) + (rows - 1) * 8;
     }
-    return Math.max(200, 24 + (width - 24) / ratio);
+    return GENERATION_SINGLE_HORIZONTAL_SPACE + (width - GENERATION_SINGLE_HORIZONTAL_SPACE) / ratio;
   }
 
   applyGenerationRatio(node) {
@@ -654,7 +718,7 @@ export class NodeManager {
     const ratio = this.getGenerationRatio(node);
     const targetWidth = Math.max(data.results.length, Number(data.count) || 1) > 1
       ? this.getGenerationMultiMinWidth(ratio)
-      : NODE_W;
+      : this.getGenerationSingleMinWidth(ratio);
     node.w = targetWidth;
     node.h = this.getGenerationHeight(node, targetWidth, ratio);
     if (node.container) {
@@ -1311,8 +1375,10 @@ export class NodeManager {
     if (!node) return;
     const minW = isPreviewNode(node)
       ? (node.data.images?.length ? this.getPreviewWidth(PREVIEW_MIN_COLUMNS) : 512)
-      : isGenerationNode(node) && Math.max(node.data.results?.length || 0, Number(node.data.count) || 1) > 1
-        ? this.getGenerationMultiMinWidth(this.getGenerationRatio(node))
+      : isGenerationNode(node) && ['generating', 'success'].includes(node.data.status)
+        ? Math.max(node.data.results?.length || 0, Number(node.data.count) || 1) > 1
+          ? this.getGenerationMultiMinWidth(this.getGenerationRatio(node))
+          : this.getGenerationSingleMinWidth(this.getGenerationRatio(node))
         : (node.minW || NODE_W);
     let newW;
     let newH;
@@ -1551,6 +1617,89 @@ export class NodeManager {
       });
     });
 
+    const previewGrid = container.querySelector('.preview-image-grid');
+    container.querySelectorAll('.preview-image-tile').forEach((tile) => {
+      tile.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || event.target.closest('.preview-image-delete')) return;
+        event.stopPropagation();
+        this.selectNode(id, event.shiftKey);
+      });
+      tile.addEventListener('dragstart', (event) => {
+        event.stopPropagation();
+        tile.classList.add('is-dragging');
+        this.previewImageDragging = {
+          nodeId: id,
+          imageId: tile.dataset.imageId,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        };
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', tile.dataset.imageId || '');
+        }
+      });
+      tile.addEventListener('drag', (event) => {
+        if (!this.previewImageDragging || (!event.clientX && !event.clientY)) return;
+        this.previewImageDragging.clientX = event.clientX;
+        this.previewImageDragging.clientY = event.clientY;
+      });
+      tile.addEventListener('dragend', (event) => {
+        event.stopPropagation();
+        tile.classList.remove('is-dragging');
+        const dragState = this.previewImageDragging;
+        this.previewImageDragging = null;
+        const clientX = event.clientX || dragState?.clientX || 0;
+        const clientY = event.clientY || dragState?.clientY || 0;
+        const nodeRect = container.getBoundingClientRect();
+        const droppedOutsideNode = clientX < nodeRect.left || clientX > nodeRect.right || clientY < nodeRect.top || clientY > nodeRect.bottom;
+        const node = this.nodes.get(id);
+        if (droppedOutsideNode && node) {
+          const image = node.data.images?.find((item) => String(item.id) === dragState?.imageId);
+          this.createGenerationNodeFromPreview(image, clientX, clientY);
+        } else {
+          this.commitPreviewImageOrder(id, previewGrid);
+        }
+        if (node) this.refreshNode(node);
+      });
+    });
+    previewGrid?.addEventListener('dragover', (event) => {
+      const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
+      if (!draggingTile) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      if (this.previewImageDragging && (event.clientX || event.clientY)) {
+        this.previewImageDragging.clientX = event.clientX;
+        this.previewImageDragging.clientY = event.clientY;
+      }
+      const targetTile = event.target.closest('.preview-image-tile');
+      if (!targetTile) {
+        previewGrid.appendChild(draggingTile);
+        return;
+      }
+      if (targetTile === draggingTile) return;
+      const targetRect = targetTile.getBoundingClientRect();
+      const beforeTarget = event.clientX < targetRect.left + targetRect.width / 2;
+      previewGrid.insertBefore(draggingTile, beforeTarget ? targetTile : targetTile.nextSibling);
+    });
+    previewGrid?.addEventListener('drop', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+
+    container.querySelectorAll('.preview-image-media img').forEach((image) => {
+      const tile = image.closest('.preview-image-tile');
+      const updateLoadState = (failed) => {
+        const node = this.nodes.get(id);
+        const previewImage = node?.data.images?.find((item) => String(item.id) === image.dataset.imageId);
+        if (previewImage) previewImage.loadError = failed;
+        tile?.classList.toggle('is-error', failed);
+      };
+      image.addEventListener('load', () => updateLoadState(false), { once: true });
+      image.addEventListener('error', () => updateLoadState(true), { once: true });
+      if (image.complete) updateLoadState(!image.naturalWidth);
+    });
+
     container.querySelectorAll('.generation-tile-success img').forEach((image) => {
       const updateResolution = () => {
         if (!image.naturalWidth || !image.naturalHeight) return;
@@ -1737,7 +1886,7 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
-      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete')) {
+      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
         e.stopPropagation();
         return;
       }

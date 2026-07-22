@@ -163,9 +163,12 @@ const generationBodyMarkup = source.match(/  renderGenerationBody\(node\) \{[\s\
 assert.doesNotMatch(generationBodyMarkup.slice(0, generationBodyMarkup.indexOf('generation-node-params-panel')), /generation-input-list|canvas-generate-button/);
 assert.match(source, /data\.status = 'generating';[\s\S]*?data\.results = \[\];[\s\S]*?this\.applyGenerationRatio\(node\);/);
 assert.match(source, /data\.results = Array\.from\([\s\S]*?this\.applyGenerationRatio\(node\);[\s\S]*?this\.refreshGenerationNode\(node\);/);
+assert.match(source, /const GENERATION_SINGLE_TILE_MIN_LONG_SIDE = 240;/);
+assert.match(source, /getGenerationSingleMinWidth\(ratio\)[\s\S]*?GENERATION_SINGLE_TILE_MIN_LONG_SIDE \* Math\.min\(1, ratio\)/);
 assert.match(source, /const GENERATION_MULTI_TILE_MIN_LONG_SIDE = 180;/);
 assert.match(source, /getGenerationMultiMinWidth\(ratio\)[\s\S]*?GENERATION_MULTI_TILE_MIN_LONG_SIDE \* Math\.min\(1, ratio\)/);
-assert.match(source, /const targetWidth = Math\.max\(data\.results\.length, Number\(data\.count\) \|\| 1\) > 1[\s\S]*?this\.getGenerationMultiMinWidth\(ratio\)[\s\S]*?: NODE_W/);
+assert.match(source, /getGenerationHeight\(node, width, ratio, layout\)[\s\S]*?return 24 \+ rows \* \(tileWidth \/ ratio\)[\s\S]*?return GENERATION_SINGLE_HORIZONTAL_SPACE \+ \(width - GENERATION_SINGLE_HORIZONTAL_SPACE\) \/ ratio/);
+assert.match(source, /const targetWidth = Math\.max\(data\.results\.length, Number\(data\.count\) \|\| 1\) > 1[\s\S]*?this\.getGenerationMultiMinWidth\(ratio\)[\s\S]*?: this\.getGenerationSingleMinWidth\(ratio\)/);
 assert.match(htmlSource, /\.generation-idle-shell\s*\{[\s\S]*?padding:\s*16px/);
 assert.match(htmlSource, /\.generation-idle-inner\s*\{[\s\S]*?border:\s*1px dashed[\s\S]*?padding:\s*24px/);
 assert.match(htmlSource, /\.generation-multi-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)[\s\S]*?gap:\s*8px[\s\S]*?padding:\s*12px/);
@@ -188,4 +191,16 @@ assert.match(htmlSource, /\.preview-columns-button,[\s\S]*?width:\s*28px[\s\S]*?
 assert.match(htmlSource, /\.preview-image-elapsed\s*\{[\s\S]*?background:\s*var\(--Colors-Neutral-Neutral-12\)[\s\S]*?color:\s*var\(--Text-White\)/);
 assert.match(htmlSource, /\.preview-image-delete\s*\{[\s\S]*?align-items:\s*center[\s\S]*?justify-content:\s*center/);
 
-console.log('generation node state, parameters, ratio sizing, menus, and source ordering are wired');
+assert.match(source, /draggable="true" data-image-id/);
+assert.match(source, /commitPreviewImageOrder\(id, grid\)/);
+assert.match(source, /tile\.addEventListener\('dragstart'/);
+assert.match(source, /previewGrid\?\.addEventListener\('dragover'/);
+assert.match(source, /image\.addEventListener\('error'/);
+assert.match(htmlSource, /\.preview-image-tile\.is-error[\s\S]*?\.preview-image-error/);
+
+assert.match(source, /preview-image-tile[\s\S]*?addEventListener\('pointerdown'[\s\S]*?this\.selectNode\(id, event\.shiftKey\)/);
+assert.match(source, /createGenerationNodeFromPreview\(image, clientX, clientY\)[\s\S]*?this\.createNode\('generation'/);
+assert.match(source, /createGenerationNodeFromPreview\(image, clientX, clientY\)[\s\S]*?data\.image = image\.url[\s\S]*?data\.idleImageRatio/);
+assert.match(source, /droppedOutsideNode[\s\S]*?createGenerationNodeFromPreview/);
+
+console.log('generation node state, parameters, ratio sizing, menus, source ordering, preview image organization, and canvas extraction are wired');

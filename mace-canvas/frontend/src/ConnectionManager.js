@@ -24,10 +24,7 @@ export class ConnectionManager {
     const fromNode = this.state.nodeManager?.nodes?.get(fromNodeId);
     const toNode = this.state.nodeManager?.nodes?.get(toNodeId);
     if (!fromNode || !toNode || fromNode.type === 'preview') return false;
-    if (toNode.type === 'preview') {
-      if (!['generation', 'img2img'].includes(fromNode.type)) return false;
-      if (this.connections.some((connection) => connection.toNodeId === toNodeId)) return false;
-    }
+    if (toNode.type === 'preview' && !['generation', 'img2img'].includes(fromNode.type)) return false;
     if (this.connections.some((connection) =>
       connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
     )) return false;
