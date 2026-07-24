@@ -11,6 +11,9 @@ import { mergePrompt } from './promptTemplateState.js';
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
+const COMPOUND_CREATE_TYPES = new Set(['text2img', 'img2img']);
+const COMPOUND_NODE_GAP = 80;
+const DEFAULT_NODE_WIDTH = 300;
 
 // ===== 全局状态 =====
 const state = {
@@ -47,6 +50,9 @@ const state = {
   // 小地图变换缓存（由 updateMinimap 实时更新）
   _mm: null,
 };
+
+let pendingConnectionCreate = null;
+let suppressContextMenuCloseClick = false;
 
 function cssVar(name, fallback) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -969,8 +975,30 @@ function handleDocumentPointerMove(e) {
 }
 
 function handleDocumentPointerUp(e) {
-  if (state.connectionManager?.drawingConnection && !e.target.closest?.('.canvas-node-port-in')) {
-    state.connectionManager.cancelDrawConnection();
+  const drawingConnection = state.connectionManager?.drawingConnection;
+  if (drawingConnection) {
+    const { fromNodeId } = drawingConnection;
+    const point = getCanvasPointFromEvent(e);
+    const targetElement = e.target.closest?.('.canvas-node-card')?.closest('.canvas-node');
+    const targetElementId = Number(targetElement?.dataset.nodeId);
+    const targetNode = (Number.isFinite(targetElementId) && state.nodeManager?.nodes?.get(targetElementId))
+      || state.nodeManager?.getNodeAt(point.wx, point.wy);
+    const canvasRect = state.app?.canvas?.getBoundingClientRect();
+    const insideCanvas = Boolean(canvasRect
+      && e.clientX >= canvasRect.left
+      && e.clientX <= canvasRect.right
+      && e.clientY >= canvasRect.top
+      && e.clientY <= canvasRect.bottom);
+    const blockedTarget = e.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu');
+
+    e.preventDefault();
+    e.stopPropagation();
+    if (targetNode) {
+      state.connectionManager.finishDrawConnection(targetNode.id);
+    } else {
+      state.connectionManager.cancelDrawConnection();
+      if (insideCanvas && !blockedTarget) showContextMenu(e.clientX, e.clientY, { fromNodeId });
+    }
   }
   if (!state.isPanning) return;
   finishPan(e);
@@ -1092,20 +1120,27 @@ function bindEvents() {
     showContextMenu(e.clientX, e.clientY);
   });
 
-  // 双击空白处创建节点
+  // 双击空白处创建节点；双击连线时优先断开
   canvas.addEventListener('dblclick', (e) => {
     const point = getCanvasPointFromEvent(e);
     const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
     if (clickedNode) return;
+    if (state.connectionManager?.removeConnectionAt(point.wx, point.wy)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     showContextMenu(e.clientX, e.clientY);
   });
 
   // 点击其他地方关闭菜单
   document.addEventListener('click', (e) => {
-    const menu = document.getElementById('context-menu');
-    if (!menu.contains(e.target)) {
-      menu.style.display = 'none';
+    if (suppressContextMenuCloseClick) {
+      suppressContextMenuCloseClick = false;
+      return;
     }
+    const menu = document.getElementById('context-menu');
+    if (!menu.contains(e.target)) closeContextMenu();
   });
 
   // 菜单项点击
@@ -1154,10 +1189,14 @@ function bindEvents() {
     item.addEventListener('click', () => {
       const type = item.dataset.nodeType;
       const menu = document.getElementById('context-menu');
-      const x = parseInt(menu.dataset.x) || 0;
-      const y = parseInt(menu.dataset.y) || 0;
-      createNodeAt(type, x, y);
-      menu.style.display = 'none';
+      const pending = pendingConnectionCreate;
+      const x = pending?.canvasX ?? (parseInt(menu.dataset.x) || 0);
+      const y = pending?.canvasY ?? (parseInt(menu.dataset.y) || 0);
+      const createdId = createNodeAt(type, x, y);
+      if (pending && createdId != null) {
+        state.connectionManager?.createConnection(pending.fromNodeId, createdId);
+      }
+      closeContextMenu();
     });
   });
 
@@ -1267,6 +1306,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       state.connectionManager?.cancelDrawConnection();
+      closeContextMenu();
       closeShortcuts();
       closeColorPanel();
       return;
@@ -1329,14 +1369,70 @@ function bindEvents() {
 }
 
 // ===== 显示创建菜单 =====
-function showContextMenu(x, y) {
+function resetContextMenu(menu) {
+  menu.querySelectorAll('.menu-item').forEach((item) => {
+    item.hidden = false;
+  });
+  menu.querySelectorAll('.menu-separator').forEach((separator) => {
+    separator.hidden = false;
+  });
+}
+
+function updateContextMenuSeparators(menu) {
+  const children = Array.from(menu.children);
+  menu.querySelectorAll('.menu-separator').forEach((separator) => {
+    const index = children.indexOf(separator);
+    const hasVisibleBefore = children.slice(0, index).some((item) => item.matches?.('.menu-item') && !item.hidden);
+    const hasVisibleAfter = children.slice(index + 1).some((item) => item.matches?.('.menu-item') && !item.hidden);
+    separator.hidden = !(hasVisibleBefore && hasVisibleAfter);
+  });
+}
+
+function closeContextMenu() {
   const menu = document.getElementById('context-menu');
+  if (!menu) return;
+  menu.style.display = 'none';
+  pendingConnectionCreate = null;
+  resetContextMenu(menu);
+}
+
+function showContextMenu(x, y, { fromNodeId = null } = {}) {
+  const menu = document.getElementById('context-menu');
+  if (!menu) return false;
+  resetContextMenu(menu);
+
   // 保存画布坐标（用于创建节点时转换）
   const rect = state.app.canvas.getBoundingClientRect();
   const sx = x - rect.left;
   const sy = y - rect.top;
-  menu.dataset.x = Math.round((sx - state.position.x) / state.scale);
-  menu.dataset.y = Math.round((sy - state.position.y) / state.scale);
+  const canvasX = Math.round((sx - state.position.x) / state.scale);
+  const canvasY = Math.round((sy - state.position.y) / state.scale);
+  menu.dataset.x = String(canvasX);
+  menu.dataset.y = String(canvasY);
+  pendingConnectionCreate = null;
+
+  if (fromNodeId != null) {
+    const fromNode = state.nodeManager?.nodes?.get(fromNodeId);
+    let visibleCount = 0;
+    menu.querySelectorAll('.menu-item[data-node-type]').forEach((item) => {
+      const nodeType = item.dataset.nodeType;
+      const compatible = Boolean(fromNode
+        && !COMPOUND_CREATE_TYPES.has(nodeType)
+        && state.connectionManager?.canConnectTypes(fromNode.type, nodeType));
+      item.hidden = !compatible;
+      if (compatible) visibleCount += 1;
+    });
+    updateContextMenuSeparators(menu);
+    if (!visibleCount) {
+      menu.style.display = 'none';
+      return false;
+    }
+    pendingConnectionCreate = { fromNodeId, canvasX, canvasY };
+    suppressContextMenuCloseClick = true;
+    setTimeout(() => {
+      suppressContextMenuCloseClick = false;
+    }, 0);
+  }
 
   menu.style.display = 'block';
   menu.style.left = x + 'px';
@@ -1348,12 +1444,43 @@ function showContextMenu(x, y) {
     if (r.right > window.innerWidth) menu.style.left = (x - r.width) + 'px';
     if (r.bottom > window.innerHeight) menu.style.top = (y - r.height) + 'px';
   });
+  return true;
 }
 
 // ===== 在指定位置创建节点 =====
+function createSingleNodeAt(type, canvasX, canvasY) {
+  return state.nodeManager.createNode(type, canvasX, canvasY);
+}
+
+function createTextToImageChain(canvasX, canvasY) {
+  const textId = createSingleNodeAt('text', canvasX, canvasY);
+  const generationId = createSingleNodeAt(
+    'generation',
+    canvasX + DEFAULT_NODE_WIDTH + COMPOUND_NODE_GAP,
+    canvasY,
+  );
+  state.connectionManager?.createConnection(textId, generationId);
+  return generationId;
+}
+
+function createImageToImageChain(canvasX, canvasY) {
+  const sourceGenerationId = createSingleNodeAt('generation', canvasX, canvasY);
+  const targetGenerationId = createSingleNodeAt(
+    'generation',
+    canvasX + DEFAULT_NODE_WIDTH + COMPOUND_NODE_GAP,
+    canvasY,
+  );
+  state.connectionManager?.createConnection(sourceGenerationId, targetGenerationId);
+  return targetGenerationId;
+}
+
 function createNodeAt(type, canvasX, canvasY) {
-  state.nodeManager.createNode(type, canvasX, canvasY);
+  let id;
+  if (type === 'text2img') id = createTextToImageChain(canvasX, canvasY);
+  else if (type === 'img2img') id = createImageToImageChain(canvasX, canvasY);
+  else id = createSingleNodeAt(type, canvasX, canvasY);
   scheduleMinimapRender();
+  return id;
 }
 
 

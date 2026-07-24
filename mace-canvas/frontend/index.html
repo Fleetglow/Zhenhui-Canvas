@@ -383,6 +383,10 @@
       font-weight: 600; /* Figma: Semibold (boldWeight=600) */
     }
     .menu-item:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    #context-menu .menu-item[hidden],
+    #context-menu .menu-separator[hidden] {
+      display: none !important;
+    }
     .menu-item .menu-icon {
       width: 14px; height: 14px;
       display: flex; align-items: center; justify-content: center;
@@ -1899,7 +1903,7 @@
       height: 28px;
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: flex-start;
       gap: 12px;
       flex: 0 0 28px;
     }

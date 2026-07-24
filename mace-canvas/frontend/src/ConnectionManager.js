@@ -20,11 +20,21 @@ export class ConnectionManager {
     this.selectedConnection = null;
   }
 
-  createConnection(fromNodeId, toNodeId) {
+  canConnectTypes(fromType, toType) {
+    if (!fromType || !toType || fromType === 'preview') return false;
+    if (toType === 'preview' && !['generation', 'img2img'].includes(fromType)) return false;
+    return true;
+  }
+
+  canConnect(fromNodeId, toNodeId) {
     const fromNode = this.state.nodeManager?.nodes?.get(fromNodeId);
     const toNode = this.state.nodeManager?.nodes?.get(toNodeId);
-    if (!fromNode || !toNode || fromNode.type === 'preview') return false;
-    if (toNode.type === 'preview' && !['generation', 'img2img'].includes(fromNode.type)) return false;
+    if (!fromNode || !toNode || fromNodeId === toNodeId) return false;
+    return this.canConnectTypes(fromNode.type, toNode.type);
+  }
+
+  createConnection(fromNodeId, toNodeId) {
+    if (!this.canConnect(fromNodeId, toNodeId)) return false;
     if (this.connections.some((connection) =>
       connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
     )) return false;
@@ -85,15 +95,18 @@ export class ConnectionManager {
     return false;
   }
 
-  selectConnectionAt(x, y) {
+  findConnectionAt(x, y) {
     const threshold = 8 / Math.max(this.state.scale || 1, 0.1);
-    let selected = null;
     for (let index = this.connections.length - 1; index >= 0; index -= 1) {
       if (this.isConnectionNear(this.connections[index], x, y, threshold)) {
-        selected = this.connections[index];
-        break;
+        return this.connections[index];
       }
     }
+    return null;
+  }
+
+  selectConnectionAt(x, y) {
+    const selected = this.findConnectionAt(x, y);
     this.selectConnection(selected);
     return Boolean(selected);
   }
@@ -112,6 +125,12 @@ export class ConnectionManager {
 
   deleteSelectedConnection() {
     const connection = this.selectedConnection;
+    if (!connection) return false;
+    return this.removeConnection(connection.fromNodeId, connection.toNodeId);
+  }
+
+  removeConnectionAt(x, y) {
+    const connection = this.findConnectionAt(x, y);
     if (!connection) return false;
     return this.removeConnection(connection.fromNodeId, connection.toNodeId);
   }

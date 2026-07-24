@@ -179,6 +179,8 @@ assert.match(source, /const PREVIEW_TILE_SIZE = 180;/);
 assert.match(source, /const PREVIEW_MIN_COLUMNS = 2;/);
 assert.match(source, /preview:.*w: 512/);
 assert.match(source, /preview-node-title[\s\S]*?自定义列数[\s\S]*?preview-columns-stepper/);
+assert.match(htmlSource, /\.preview-node-header\s*\{[\s\S]*?justify-content:\s*flex-start[\s\S]*?gap:\s*12px/);
+assert.match(source, /preview-columns-button'[\s\S]*?addEventListener\('pointerdown'[\s\S]*?selectedIds\.has\(id\)[\s\S]*?selectNode\(id, event\.shiftKey\)[\s\S]*?addEventListener\('click'/);
 assert.match(source, /preview-image-media[\s\S]*?PREVIEW_TILE_SIZE \* ratio[\s\S]*?PREVIEW_TILE_SIZE \/ ratio/);
 assert.match(source, /width: resultWidth,[\s\S]*?height: resultHeight/);
 assert.match(source, /preview-image-elapsed/);

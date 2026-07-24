@@ -1598,6 +1598,11 @@ export class NodeManager {
     });
 
     container.querySelectorAll('.preview-columns-button').forEach((button) => {
+      button.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        event.stopPropagation();
+        if (!this.selectedIds.has(id)) this.selectNode(id, event.shiftKey);
+      });
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
