@@ -85,12 +85,75 @@ assert.equal(manager.createConnection(1, 2), false, 'duplicate connections shoul
 assert.equal(manager.connections.length, 1, 'rejecting a duplicate should keep one connection');
 assert.equal(manager.selectConnectionAt(50, 50), true, 'clicking near a connection should select it');
 assert.equal(manager.selectedConnection, connection, 'the hit connection should become selected');
-assert.equal(selectedStrokeWidth, 5, 'a selected connection should use the emphasized stroke');
+assert.equal(selectedStrokeWidth, 2, 'connections should use the thinner 2px stroke');
 assert.equal(manager.deleteSelectedConnection(), true, 'the selected connection should be deletable');
 assert.equal(manager.connections.length, 0, 'deleting the selected connection should remove it');
 assert.equal(manager.canConnectTypes('generation', 'preview'), true, 'generation should connect to preview');
 assert.equal(manager.canConnectTypes('text', 'preview'), false, 'text should not connect to preview');
 assert.equal(manager.canConnectTypes('preview', 'generation'), false, 'preview should not be a connection source');
+
+assert.match(
+  nodeManagerSource,
+  /getInputPoint\(nodeId\)[\s\S]*?x: node\.x,[\s\S]*?getOutputPoint\(nodeId\)[\s\S]*?x: node\.x \+ node\.w/,
+  'connection endpoints should meet the node card edges without an 8px gap'
+);
+
+assert.match(
+  connectionManagerSource,
+  /--Colors-Neutral-Neutral-Alpha-8[\s\S]*?setStrokeStyle\(\{ width: 2, color: stroke\.color, alpha: stroke\.alpha \}\)/,
+  'connection strokes should use Neutral Alpha 8 at 2px'
+);
+
+assert.match(
+  mainSource,
+  /function toggleTheme\(\)[\s\S]*?nodeManager\?\.refreshTheme\(\)[\s\S]*?connectionManager\?\.redraw\(\)/,
+  'theme changes should redraw connections with the current token value'
+);
+
+assert.match(
+  connectionManagerSource,
+  /const ANIMATION_DURATION = 1500/,
+  'selected connection pulse should complete in 1.5s'
+);
+
+assert.match(
+  connectionManagerSource,
+  /isConnectionAnimated\(conn\)[\s\S]*?selectedIds\.has\(conn\.fromNodeId\)[\s\S]*?selectedIds\.has\(conn\.toNodeId\)/,
+  'selected nodes should animate both incoming and outgoing connections'
+);
+
+assert.match(
+  connectionManagerSource,
+  /prefers-reduced-motion: reduce[\s\S]*?syncAnimationTicker\(\)[\s\S]*?ticker\.add\(this\.animationTick\)[\s\S]*?ticker\.remove\(this\.animationTick\)/,
+  'connection animation should respect reduced motion and detach its ticker'
+);
+
+assert.match(
+  connectionManagerSource,
+  /readAnimationStroke\(\)[\s\S]*?Colors-Neutral-Neutral-Alpha-12/,
+  'short pulse overlay should use Neutral Alpha 12'
+);
+
+assert.match(
+  connectionManagerSource,
+  /drawConnectionAnimation\(conn, progress\)[\s\S]*?drawAnimationRange\(graphics, from, to, progress, 0\.15\)/,
+  'selected connections should render only the 15% short pulse overlay'
+);
+
+assert.doesNotMatch(
+  connectionManagerSource,
+  /ANIMATION_MODES|animationMode|Math\.sin\(progress|index < 10/,
+  'discarded dash, breathing, and mode-switching code should be removed'
+);
+
+assert.match(
+  connectionManagerSource,
+  /connection\.animationGraphics\?\.destroy\(\)[\s\S]*?conn\.animationGraphics\?\.destroy\(\)/,
+  'deleting a connection or node should destroy animation graphics'
+);
+
+assert.doesNotMatch(mainSource, /setupConnectionAnimationPreview|mace-connection-animation/);
+assert.doesNotMatch(htmlSource, /connection-animation/);
 
 assert.match(
   mainSource,

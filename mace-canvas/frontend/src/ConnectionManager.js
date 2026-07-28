@@ -10,6 +10,61 @@ function pointSegmentDistanceSquared(px, py, ax, ay, bx, by) {
   return (px - x) ** 2 + (py - y) ** 2;
 }
 
+function readTokenStroke(token, fallback) {
+  if (typeof document === 'undefined') return fallback;
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(token)
+    .trim();
+  const rgba = value.match(/^rgba?\(([^)]+)\)$/i);
+  if (!rgba) return fallback;
+  const [r, g, b, a] = rgba[1].split(',').map((part) => Number(part.trim()));
+  if (![r, g, b].every(Number.isFinite)) return fallback;
+  return {
+    color: (r << 16) + (g << 8) + b,
+    alpha: Number.isFinite(a) ? a : 1,
+  };
+}
+
+function readConnectionStroke() {
+  return readTokenStroke(
+    '--Colors-Neutral-Neutral-Alpha-8',
+    { color: 0x000830, alpha: 0.27450981736183167 }
+  );
+}
+
+function readAnimationStroke() {
+  return readTokenStroke(
+    '--Colors-Neutral-Neutral-Alpha-12',
+    { color: 0x000509, alpha: 0.8901960849761963 }
+  );
+}
+
+function getCurvePoint(from, to, t) {
+  const inverse = 1 - t;
+  const controlOffset = Math.abs(to.x - from.x) * 0.5;
+  return {
+    x: inverse ** 3 * from.x
+      + 3 * inverse ** 2 * t * (from.x + controlOffset)
+      + 3 * inverse * t ** 2 * (to.x - controlOffset)
+      + t ** 3 * to.x,
+    y: inverse ** 3 * from.y
+      + 3 * inverse ** 2 * t * from.y
+      + 3 * inverse * t ** 2 * to.y
+      + t ** 3 * to.y,
+  };
+}
+
+function drawCurveRange(graphics, from, to, start, end, steps = 12) {
+  const first = getCurvePoint(from, to, start);
+  graphics.moveTo(first.x, first.y);
+  for (let index = 1; index <= steps; index += 1) {
+    const point = getCurvePoint(from, to, start + ((end - start) * index) / steps);
+    graphics.lineTo(point.x, point.y);
+  }
+}
+
+const ANIMATION_DURATION = 1500;
+
 // Mace Canvas - connection manager (PixiJS v8)
 // Manages node-to-node Bezier connections.
 export class ConnectionManager {
@@ -18,6 +73,84 @@ export class ConnectionManager {
     this.connections = [];
     this.drawingConnection = null;
     this.selectedConnection = null;
+    this.animationElapsed = 0;
+    this.animationTickerAttached = false;
+    this.animationTick = (ticker) => this.updateAnimations(ticker?.deltaMS || 16.67);
+    this.reducedMotionQuery = typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+    this.reducedMotion = Boolean(this.reducedMotionQuery?.matches);
+    this.reducedMotionQuery?.addEventListener?.('change', (event) => {
+      this.reducedMotion = event.matches;
+      this.syncAnimationTicker();
+    });
+    if (this.state.connectionLayer) this.state.connectionLayer.sortableChildren = true;
+    this.syncAnimationTicker();
+  }
+
+  syncAnimationTicker() {
+    const ticker = this.state.app?.ticker;
+    const shouldRun = Boolean(ticker && !this.reducedMotion);
+    if (shouldRun && !this.animationTickerAttached) {
+      ticker.add(this.animationTick);
+      this.animationTickerAttached = true;
+    } else if (!shouldRun && this.animationTickerAttached) {
+      ticker.remove(this.animationTick);
+      this.animationTickerAttached = false;
+    }
+    if (!shouldRun) this.clearAnimationGraphics();
+  }
+
+  clearAnimationGraphics(conn = null) {
+    const connections = conn ? [conn] : this.connections;
+    connections.forEach((connection) => connection.animationGraphics?.clear());
+  }
+
+  isConnectionAnimated(conn) {
+    const selectedIds = this.state.nodeManager?.selectedIds || this.state.selectedNodeIds;
+    return selectedIds instanceof Set
+      && (selectedIds.has(conn.fromNodeId) || selectedIds.has(conn.toNodeId));
+  }
+
+  ensureAnimationGraphics(conn) {
+    if (!conn.animationGraphics) {
+      conn.animationGraphics = new PIXI.Graphics();
+      conn.animationGraphics.zIndex = 1;
+      this.state.connectionLayer.addChild(conn.animationGraphics);
+    }
+    return conn.animationGraphics;
+  }
+
+  drawAnimationRange(graphics, from, to, start, length) {
+    const end = start + length;
+    if (end <= 1) {
+      drawCurveRange(graphics, from, to, start, end);
+      return;
+    }
+    drawCurveRange(graphics, from, to, start, 1);
+    drawCurveRange(graphics, from, to, 0, end - 1);
+  }
+
+  drawConnectionAnimation(conn, progress) {
+    const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
+    const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
+    if (!from || !to) return;
+    const graphics = this.ensureAnimationGraphics(conn);
+    const stroke = readAnimationStroke();
+    graphics.clear();
+    this.drawAnimationRange(graphics, from, to, progress, 0.15);
+    graphics.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha });
+    graphics.stroke();
+  }
+
+  updateAnimations(deltaMS) {
+    if (this.reducedMotion) return;
+    this.animationElapsed = (this.animationElapsed + deltaMS) % ANIMATION_DURATION;
+    const progress = this.animationElapsed / ANIMATION_DURATION;
+    this.connections.forEach((conn) => {
+      if (this.isConnectionAnimated(conn)) this.drawConnectionAnimation(conn, progress);
+      else this.clearAnimationGraphics(conn);
+    });
   }
 
   canConnectTypes(fromType, toType) {
@@ -61,8 +194,8 @@ export class ConnectionManager {
     const dx = Math.abs(to.x - from.x) * 0.5;
     g.moveTo(from.x, from.y);
     g.bezierCurveTo(from.x + dx, from.y, to.x - dx, to.y, to.x, to.y);
-    const selected = conn === this.selectedConnection;
-    g.setStrokeStyle({ width: selected ? 5 : 3, color: 0x4F46E5, alpha: selected ? 1 : 0.7 });
+    const stroke = readConnectionStroke();
+    g.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha });
     g.stroke();
   }
 
@@ -147,6 +280,7 @@ export class ConnectionManager {
     const [connection] = this.connections.splice(index, 1);
     if (this.selectedConnection === connection) this.selectedConnection = null;
     connection.graphics?.destroy();
+    connection.animationGraphics?.destroy();
     this.state.nodeManager?.updateParamPanels();
     return true;
   }
@@ -158,6 +292,7 @@ export class ConnectionManager {
     this.connections.forEach(conn => {
       if (conn.fromNodeId === nodeId || conn.toNodeId === nodeId) {
         conn.graphics?.destroy();
+        conn.animationGraphics?.destroy();
       }
     });
     this.connections = this.connections.filter(conn =>
@@ -184,7 +319,8 @@ export class ConnectionManager {
     const dx = Math.abs(mouseX - from.x) * 0.5;
     g.moveTo(from.x, from.y);
     g.bezierCurveTo(from.x + dx, from.y, mouseX - dx, mouseY, mouseX, mouseY);
-    g.setStrokeStyle({ width: 3, color: 0x4F46E5, alpha: 0.5, dashPattern: [6, 4] });
+    const stroke = readConnectionStroke();
+    g.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha, dashPattern: [6, 4] });
     g.stroke();
   }
 

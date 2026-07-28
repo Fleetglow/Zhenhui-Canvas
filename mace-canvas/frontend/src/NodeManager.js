@@ -1972,12 +1972,12 @@ export class NodeManager {
   getInputPoint(nodeId) {
     const node = this.nodes.get(nodeId);
     if (!node) return null;
-    return { x: node.x - 8, y: node.y + node.h / 2 };
+    return { x: node.x, y: node.y + node.h / 2 };
   }
 
   getOutputPoint(nodeId) {
     const node = this.nodes.get(nodeId);
     if (!node) return null;
-    return { x: node.x + node.w + 8, y: node.y + node.h / 2 };
+    return { x: node.x + node.w, y: node.y + node.h / 2 };
   }
 }

@@ -498,6 +498,7 @@ function toggleTheme() {
   }
   updateThemeButton();
   state.nodeManager?.refreshTheme();
+  state.connectionManager?.redraw();
   applyThemeToCanvas();
   updateColorPanel();
 }
