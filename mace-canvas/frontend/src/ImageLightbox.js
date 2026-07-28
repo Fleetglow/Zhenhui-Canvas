@@ -1,0 +1,496 @@
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function gcd(a, b) {
+  return b ? gcd(b, a % b) : a;
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (total < 60) return `${total}s`;
+  return `${Math.floor(total / 60)}m ${String(total % 60).padStart(2, '0')}s`;
+}
+
+function formatCreatedAt(value) {
+  if (!value) return '';
+  return new Date(value).toLocaleString('zh-CN', { hour12: false }).replace(/\s+/g, ' ');
+}
+
+function normalizeFormat(value) {
+  const format = String(value || '').toLowerCase().replace(/^image\//, '').replace('svg+xml', 'svg');
+  return format === 'jpeg' ? 'jpg' : format;
+}
+
+function themedIcon(svgText) {
+  if (!svgText) return '';
+  const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+  const svg = doc.documentElement;
+  if (svg.nodeName.toLowerCase() !== 'svg') return '';
+  svg.removeAttribute('width');
+  svg.removeAttribute('height');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.querySelectorAll('[fill], [stroke]').forEach((element) => {
+    for (const attribute of ['fill', 'stroke']) {
+      const value = element.getAttribute(attribute) || '';
+      if (/^(#1C2024|#1F2533)$/i.test(value) || /--Colors-Neutral-Neutral-(?:1|12)\b/.test(value)) {
+        element.setAttribute(attribute, 'currentColor');
+      }
+    }
+  });
+  return svg.outerHTML;
+}
+
+export class ImageLightbox {
+  constructor({ icons, onAction }) {
+    this.icons = icons;
+    this.onAction = onAction;
+    this.root = null;
+    this.nodeId = null;
+    this.images = [];
+    this.index = 0;
+    this.compare = false;
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.split = 50;
+    this.panDrag = null;
+    this.sliderDrag = null;
+    this.returnFocus = null;
+    this.renderVersion = 0;
+  }
+
+  icon(name) {
+    return themedIcon(this.icons[name]);
+  }
+
+  ensureRoot() {
+    if (this.root) return;
+    this.root = document.createElement('div');
+    this.root.className = 'il-root';
+    this.root.innerHTML = `
+      <div class="il-shell" role="dialog" aria-modal="true" aria-label="图片预览">
+        <section class="il-stage">
+          <img class="il-result" alt="">
+          <div class="il-original-wrap" hidden><img class="il-original" alt=""></div>
+          <div class="il-meta-pill"><span data-il="resolution">--</span><span class="il-separator">丨</span><span data-il="elapsed">0s</span></div>
+          <button class="il-download" type="button">${this.icon('preview-download')}<span>下载</span></button>
+          <button class="il-nav il-prev" type="button" aria-label="上一张">${this.icon('previewArrowLeft')}</button>
+          <button class="il-nav il-next" type="button" aria-label="下一张">${this.icon('previewArrowRight')}</button>
+          <div class="il-map-pill">
+            <span class="il-counter"><span data-il="page">1</span><span>/</span><span data-il="total">1</span></span>
+            <span class="il-separator">丨</span>
+            <button class="il-zoom" type="button" data-il="zoom" title="恢复到原图实际比例">100%</button>
+          </div>
+          <div class="il-compare-rail" hidden>
+            <span class="il-compare-line"></span>
+            <span class="il-compare-handle">${this.icon('preview-compare-handle')}</span>
+          </div>
+        </section>
+        <aside class="il-panel">
+          <header class="il-panel-header"><button class="il-close" type="button" aria-label="关闭">${this.icon('template-close')}</button></header>
+          <div class="il-panel-body">
+            <section class="il-section il-prompt-section">
+              <div class="il-section-title"><span>提示词</span><button class="il-copy" type="button" aria-label="复制提示词">${this.icon('template-copy')}</button></div>
+              <div class="il-prompt" data-il="prompt"></div>
+              <button class="il-expand" type="button">展开</button>
+            </section>
+            <section class="il-section il-refs-section">
+              <div class="il-section-title">参考图</div>
+              <div class="il-refs" data-il="refs"></div>
+            </section>
+            <section class="il-section">
+              <div class="il-section-title">参数配置</div>
+              <div class="il-params">
+                <div><span>平台</span><strong data-il="platform">--</strong></div>
+                <div><span>模型</span><strong data-il="model">--</strong></div>
+                <div><span>尺寸</span><strong data-il="size">--</strong></div>
+                <div><span>质量</span><strong data-il="quality">--</strong></div>
+                <div><span>比例</span><strong data-il="ratio">--</strong></div>
+                <div><span>格式</span><strong data-il="format">--</strong></div>
+              </div>
+            </section>
+            <div class="il-created" data-il="created"></div>
+            <div class="il-actions">
+              <button type="button" data-action="rerun">${this.icon('template-replace')}<span>再次运行</span></button>
+              <button type="button" data-action="img2img">${this.icon('img2img')}<span>图生图</span></button>
+              <button type="button" data-action="send">${this.icon('preview-send')}<span>发送到画布</span></button>
+              <button type="button" data-action="delete">${this.icon('template-delete')}<span>删除记录</span></button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+    this.elements = Object.fromEntries(Array.from(this.root.querySelectorAll('[data-il]')).map((element) => [element.dataset.il, element]));
+    this.stage = this.root.querySelector('.il-stage');
+    this.result = this.root.querySelector('.il-result');
+    this.originalWrap = this.root.querySelector('.il-original-wrap');
+    this.original = this.root.querySelector('.il-original');
+    this.rail = this.root.querySelector('.il-compare-rail');
+    this.prompt = this.elements.prompt;
+    this.refsSection = this.root.querySelector('.il-refs-section');
+    this.expandButton = this.root.querySelector('.il-expand');
+    this.bindEvents();
+  }
+
+  bindEvents() {
+    this.root.addEventListener('pointerdown', (event) => {
+      if (event.target === this.root) this.close();
+    });
+    this.root.querySelector('.il-close').addEventListener('click', () => this.close());
+    this.root.querySelector('.il-prev').addEventListener('click', () => this.navigate(-1));
+    this.root.querySelector('.il-next').addEventListener('click', () => this.navigate(1));
+    this.root.querySelector('.il-download').addEventListener('click', () => this.download());
+    this.root.querySelector('.il-copy').addEventListener('click', () => this.copyPrompt());
+    this.expandButton.addEventListener('click', () => this.togglePrompt());
+    this.elements.zoom.addEventListener('click', () => this.setNaturalZoom());
+    this.root.querySelector('.il-actions').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-action]');
+      if (button) this.runAction(button.dataset.action, button);
+    });
+    this.stage.addEventListener('wheel', (event) => this.handleWheel(event), { passive: false });
+    this.stage.addEventListener('pointerdown', (event) => this.startPan(event));
+    this.stage.addEventListener('pointermove', (event) => this.movePan(event));
+    this.stage.addEventListener('pointerup', (event) => this.endPan(event));
+    this.stage.addEventListener('pointercancel', (event) => this.endPan(event));
+    this.rail.addEventListener('pointerdown', (event) => this.startSlider(event));
+    this.rail.addEventListener('pointermove', (event) => this.moveSlider(event));
+    this.rail.addEventListener('pointerup', (event) => this.endSlider(event));
+    this.rail.addEventListener('pointercancel', (event) => this.endSlider(event));
+    document.addEventListener('keydown', (event) => this.handleKeydown(event), true);
+  }
+
+  open({ nodeId, imageId, images, compare = false, trigger = null }) {
+    this.ensureRoot();
+    this.nodeId = nodeId;
+    this.images = Array.isArray(images) ? images : [];
+    this.index = Math.max(0, this.images.findIndex((image) => String(image.id) === String(imageId)));
+    this.returnFocus = trigger;
+    this.root.classList.add('is-open');
+    this.renderCurrent(compare);
+    requestAnimationFrame(() => this.root.querySelector('.il-close')?.focus());
+  }
+
+  close() {
+    if (!this.root?.classList.contains('is-open')) return;
+    this.root.classList.remove('is-open', 'is-compare', 'is-panning');
+    this.result.src = '';
+    this.original.src = '';
+    this.original.alt = '';
+    this.originalWrap.hidden = true;
+    this.rail.hidden = true;
+    this.returnFocus?.focus?.();
+    this.returnFocus = null;
+    this.renderVersion++;
+  }
+
+  currentImage() {
+    return this.images[this.index] || null;
+  }
+
+  renderCurrent(compare) {
+    const image = this.currentImage();
+    if (!image?.url) return this.close();
+    const refs = image.meta?.refs?.length
+      ? image.meta.refs
+      : image.compareUrl
+        ? [{ url: image.compareUrl, name: '参考图1' }]
+        : [];
+    this.compare = Boolean(compare && refs[0]?.url);
+    this.root.classList.toggle('is-compare', this.compare);
+    this.resetView();
+    const version = ++this.renderVersion;
+    this.result.onload = () => {
+      if (version !== this.renderVersion) return;
+      this.renderMeasuredData();
+      this.updateZoomReadout();
+    };
+    this.result.src = image.url;
+    this.applyResultGeometry(image);
+    this.originalWrap.hidden = !this.compare;
+    this.rail.hidden = !this.compare;
+    if (this.compare) {
+      this.original.alt = '参考图';
+      this.original.src = refs[0].url;
+    } else {
+      this.original.src = '';
+      this.original.alt = '';
+    }
+    this.elements.page.textContent = String(this.index + 1);
+    this.elements.total.textContent = String(this.images.length);
+    const single = this.images.length < 2;
+    this.root.querySelector('.il-prev').hidden = single;
+    this.root.querySelector('.il-next').hidden = single;
+    this.elements.resolution.textContent = '--';
+    this.elements.elapsed.textContent = formatDuration(image.elapsed);
+    this.renderInfo(image, version);
+    if (this.result.complete && this.result.naturalWidth) this.result.onload();
+  }
+
+  renderInfo(image, version) {
+    const meta = image.meta || {};
+    const prompt = meta.prompt || '';
+    const refs = meta.refs?.length
+      ? meta.refs
+      : image.compareUrl
+        ? [{ url: image.compareUrl, name: '参考图1' }]
+        : [];
+    this.prompt.textContent = prompt || '无提示词';
+    this.prompt.classList.remove('is-expanded');
+    this.expandButton.textContent = '展开';
+    this.elements.refs.innerHTML = refs.map((ref) => `<img src="${escapeHtml(ref.url)}" alt="${escapeHtml(ref.name || '参考图')}" title="${escapeHtml(ref.name || '')}">`).join('');
+    this.refsSection.hidden = !refs.length;
+    this.elements.platform.textContent = meta.platform || '--';
+    this.elements.model.textContent = meta.model || '--';
+    this.elements.quality.textContent = meta.request?.quality || meta.quality || '--';
+    this.elements.size.textContent = '--';
+    this.elements.ratio.textContent = '--';
+    this.elements.format.textContent = image.format || '--';
+    const created = formatCreatedAt(meta.createdAt || image.receivedAt);
+    this.elements.created.textContent = [created && `创建于 ${created}`, `耗时${formatDuration(image.elapsed)}`].filter(Boolean).join(' · ');
+    requestAnimationFrame(() => {
+      if (version !== this.renderVersion) return;
+      this.expandButton.hidden = this.prompt.scrollHeight <= this.prompt.clientHeight + 1;
+    });
+    this.detectFormat(image).then((format) => {
+      if (version !== this.renderVersion || !format) return;
+      image.format = format;
+      this.elements.format.textContent = format;
+    });
+  }
+
+  renderMeasuredData() {
+    const image = this.currentImage();
+    const width = Number(image?.width) || this.result.naturalWidth;
+    const height = Number(image?.height) || this.result.naturalHeight;
+    if (!width || !height) return;
+    const divisor = gcd(width, height);
+    const size = `${width}x${height}`;
+    const ratio = `${width / divisor}:${height / divisor}`;
+    this.elements.resolution.textContent = size;
+    this.elements.size.textContent = size;
+    this.elements.ratio.textContent = ratio;
+  }
+
+  applyResultGeometry(image) {
+    const rect = this.stage.getBoundingClientRect();
+    const width = Math.max(1, Number(image.width) || this.result.naturalWidth || 1);
+    const height = Math.max(1, Number(image.height) || this.result.naturalHeight || 1);
+    const ratio = width / height;
+    const stageRatio = rect.width / rect.height;
+    const displayWidth = stageRatio > ratio ? rect.height * ratio : rect.width;
+    const displayHeight = stageRatio > ratio ? rect.height : rect.width / ratio;
+    Object.assign(this.result.style, {
+      width: `${displayWidth}px`,
+      height: `${displayHeight}px`,
+      left: `${(rect.width - displayWidth) / 2}px`,
+      top: `${(rect.height - displayHeight) / 2}px`,
+      right: 'auto',
+      bottom: 'auto',
+      objectFit: 'fill',
+    });
+  }
+
+  navigate(direction) {
+    if (this.images.length < 2) return;
+    this.index = (this.index + direction + this.images.length) % this.images.length;
+    this.renderCurrent(false);
+  }
+
+  resetView() {
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.split = 50;
+    this.setSplit(50);
+    this.applyTransform();
+  }
+
+  fitScale() {
+    const image = this.currentImage();
+    const width = Number(image?.width) || this.result.naturalWidth;
+    const height = Number(image?.height) || this.result.naturalHeight;
+    const rect = this.stage.getBoundingClientRect();
+    return width && height && rect.width && rect.height ? Math.min(rect.width / width, rect.height / height) : 1;
+  }
+
+  updateZoomReadout() {
+    this.elements.zoom.textContent = `${Math.round(this.fitScale() * this.zoom * 100)}%`;
+  }
+
+  applyTransform() {
+    const transform = `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})`;
+    [this.result, this.original].forEach((image) => {
+      image.style.transform = transform;
+      image.style.transformOrigin = '0 0';
+    });
+    this.updateZoomReadout();
+  }
+
+  handleWheel(event) {
+    if (!this.root.classList.contains('is-open') || !this.result.naturalWidth) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = this.stage.getBoundingClientRect();
+    const localX = event.clientX - rect.left;
+    const localY = event.clientY - rect.top;
+    const beforeX = (localX - this.pan.x) / this.zoom;
+    const beforeY = (localY - this.pan.y) / this.zoom;
+    const fit = this.fitScale();
+    const currentPercent = fit * this.zoom * 100;
+    const nextPercent = clamp(currentPercent * (event.deltaY > 0 ? 0.9 : 1.1), 10, 800);
+    this.zoom = nextPercent / (fit * 100);
+    this.pan = { x: localX - beforeX * this.zoom, y: localY - beforeY * this.zoom };
+    this.applyTransform();
+  }
+
+  setNaturalZoom() {
+    const fit = this.fitScale();
+    if (!fit) return;
+    const rect = this.stage.getBoundingClientRect();
+    const localX = rect.width / 2;
+    const localY = rect.height / 2;
+    const beforeX = (localX - this.pan.x) / this.zoom;
+    const beforeY = (localY - this.pan.y) / this.zoom;
+    this.zoom = 1 / fit;
+    this.pan = { x: localX - beforeX * this.zoom, y: localY - beforeY * this.zoom };
+    this.applyTransform();
+  }
+
+  startPan(event) {
+    if (event.button !== 0 || event.target.closest('button, .il-compare-rail')) return;
+    this.panDrag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX: this.pan.x, panY: this.pan.y };
+    this.stage.setPointerCapture(event.pointerId);
+    this.root.classList.add('is-panning');
+    event.preventDefault();
+  }
+
+  movePan(event) {
+    if (!this.panDrag || event.pointerId !== this.panDrag.pointerId) return;
+    this.pan = {
+      x: this.panDrag.panX + event.clientX - this.panDrag.x,
+      y: this.panDrag.panY + event.clientY - this.panDrag.y,
+    };
+    this.applyTransform();
+  }
+
+  endPan(event) {
+    if (!this.panDrag || event.pointerId !== this.panDrag.pointerId) return;
+    if (this.stage.hasPointerCapture(event.pointerId)) this.stage.releasePointerCapture(event.pointerId);
+    this.panDrag = null;
+    this.root.classList.remove('is-panning');
+  }
+
+  startSlider(event) {
+    if (event.button !== 0) return;
+    this.sliderDrag = event.pointerId;
+    this.rail.setPointerCapture(event.pointerId);
+    this.updateSplit(event.clientX);
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  moveSlider(event) {
+    if (event.pointerId !== this.sliderDrag) return;
+    this.updateSplit(event.clientX);
+  }
+
+  endSlider(event) {
+    if (event.pointerId !== this.sliderDrag) return;
+    if (this.rail.hasPointerCapture(event.pointerId)) this.rail.releasePointerCapture(event.pointerId);
+    this.sliderDrag = null;
+  }
+
+  updateSplit(clientX) {
+    const rect = this.stage.getBoundingClientRect();
+    if (!rect.width) return;
+    this.setSplit(clamp(((clientX - rect.left) / rect.width) * 100, 0, 100));
+  }
+
+  setSplit(percent) {
+    this.split = percent;
+    if (!this.originalWrap || !this.rail) return;
+    this.originalWrap.style.clipPath = `inset(0 ${100 - percent}% 0 0)`;
+    this.rail.style.left = `${percent}%`;
+  }
+
+  togglePrompt() {
+    const expanded = this.prompt.classList.toggle('is-expanded');
+    this.expandButton.textContent = expanded ? '收起' : '展开';
+  }
+
+  async copyPrompt() {
+    const text = this.currentImage()?.meta?.prompt || '';
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+  }
+
+  async detectFormat(image) {
+    if (image.format) return image.format;
+    const dataMime = image.url.match(/^data:image\/([a-z0-9.+-]+)/i)?.[1];
+    if (dataMime) return normalizeFormat(dataMime);
+    const cleanUrl = image.url.split(/[?#]/)[0];
+    const extension = cleanUrl.match(/\.([a-z0-9]+)$/i)?.[1];
+    if (extension && /^(png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(extension)) return normalizeFormat(extension);
+    try {
+      const response = await fetch(image.url);
+      if (!response.ok) return '';
+      return normalizeFormat((await response.blob()).type);
+    } catch {
+      return '';
+    }
+  }
+
+  async download() {
+    const image = this.currentImage();
+    if (!image?.url) return;
+    const response = await fetch(image.url);
+    if (!response.ok) return;
+    const blob = await response.blob();
+    const format = image.format || normalizeFormat(blob.type) || 'png';
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `image-${Date.now()}.${format}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  async runAction(action, button) {
+    const image = this.currentImage();
+    if (!image || typeof this.onAction !== 'function') return;
+    button.disabled = true;
+    try {
+      const completed = await this.onAction(action, {
+        nodeId: this.nodeId,
+        image,
+        naturalWidth: Number(image.width) || this.result.naturalWidth,
+        naturalHeight: Number(image.height) || this.result.naturalHeight,
+      });
+      if (completed !== false) this.close();
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  handleKeydown(event) {
+    if (!this.root?.classList.contains('is-open')) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.close();
+      return;
+    }
+    const direction = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : 0;
+    if (!direction) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.navigate(direction);
+  }
+}

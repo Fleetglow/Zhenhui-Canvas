@@ -7,6 +7,7 @@ import { NodeManager } from './NodeManager.js';
 import { ConnectionManager } from './ConnectionManager.js';
 import { icons as svgIcons } from './icons.js';
 import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
+import { ImageLightbox } from './ImageLightbox.js';
 import { mergePrompt } from './promptTemplateState.js';
 
 const GRID_SIZE = 24;
@@ -21,6 +22,8 @@ const state = {
   nodeManager: null,
   connectionManager: null,
   promptTemplateLibrary: null,
+  imageLightbox: null,
+  focusSelection: null,
   scale: 1,
   position: { x: 0, y: 0 },
   isPanning: false,
@@ -200,8 +203,17 @@ async function init() {
   state.world.addChild(state.nodeLayer);
 
   // 初始化管理器
+  state.focusSelection = focusSelection;
   state.nodeManager = new NodeManager(state);
   state.connectionManager = new ConnectionManager(state);
+  state.imageLightbox = new ImageLightbox({
+    icons: {
+      ...svgIcons,
+      previewArrowLeft: state.nodeManager.inlineIcon('previewArrowLeft'),
+      previewArrowRight: state.nodeManager.inlineIcon('previewArrowRight'),
+    },
+    onAction: (action, context) => state.nodeManager.handlePreviewImageAction(action, context),
+  });
   state.promptTemplateLibrary = new PromptTemplateLibrary({
     icons: svgIcons,
     onApplyPrompt: ({ nodeId, content, mode }) => {

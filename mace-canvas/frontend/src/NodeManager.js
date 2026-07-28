@@ -233,6 +233,7 @@ export class NodeManager {
     this.lastSelectedId = null;
     this.dragging = null;
     this.previewImageDragging = null;
+    this.previewClickTimer = null;
     this.resizing = null;
     this.promptResizing = null;
     this.editingTextNodeId = null;
@@ -527,6 +528,51 @@ export class NodeManager {
     this.refreshNode(node);
   }
 
+  openPreviewImage(nodeId, imageId, compare, trigger) {
+    const node = this.nodes.get(nodeId);
+    if (!isPreviewNode(node)) return false;
+    const image = node.data.images?.find((item) => String(item.id) === String(imageId));
+    if (!image?.url || image.loadError) return false;
+    this.state.imageLightbox?.open({
+      nodeId,
+      imageId,
+      images: node.data.images,
+      compare: Boolean(compare && (image.compareUrl || image.meta?.refs?.[0]?.url)),
+      trigger,
+    });
+    return true;
+  }
+
+  getGenerationSnapshot(node, data, createdAt) {
+    const inputs = this.getGenerationInputs(node);
+    const refs = [];
+    const addRef = (url, name) => {
+      if (url && !refs.some((ref) => ref.url === url)) refs.push({ url, name });
+    };
+    addRef(data.image, '参考图1');
+    inputs.filter((input) => input.kind === 'image').forEach((input) => addRef(input.value, input.label));
+    const request = this.getGenerationSettings(data);
+    const prompt = this.getGenerationPrompt(node);
+    return {
+      createdAt,
+      status: 'success',
+      platform: data.platform || '',
+      nodeType: node.type,
+      model: data.model || '',
+      request,
+      prompt,
+      refs,
+      runMs: Math.round((Number(data.elapsed) || 0) * 1000),
+      run: {
+        nodeType: node.type,
+        node: { ...request, type: node.type },
+        prompt,
+        refs,
+        taskLabel: data.model || '',
+      },
+    };
+  }
+
   appendGenerationResultsToPreviews(node, batchId) {
     if (!isGenerationNode(node)) return;
     const connections = this.state.connectionManager?.connections || [];
@@ -538,6 +584,8 @@ export class NodeManager {
         preview.data.receivedBatches ||= [];
         if (preview.data.receivedBatches.includes(batchId)) return;
         const generationData = this.ensureGenerationData(node);
+        const createdAt = Date.now();
+        const snapshot = this.getGenerationSnapshot(node, generationData, createdAt);
         const resultWidth = Math.max(1, Number(generationData.customWidth) || 1);
         const resultHeight = Math.max(1, Number(generationData.customHeight) || 1);
         const results = generationData.results
@@ -550,7 +598,18 @@ export class NodeManager {
             elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
             sourceNodeId: node.id,
             sourceResultId: result.id,
-            receivedAt: Date.now(),
+            receivedAt: createdAt,
+            compareUrl: snapshot.refs[0]?.url || '',
+            meta: {
+              ...snapshot,
+              request: { ...snapshot.request },
+              refs: snapshot.refs.map((ref) => ({ ...ref })),
+              run: {
+                ...snapshot.run,
+                node: { ...snapshot.run.node },
+                refs: snapshot.run.refs.map((ref) => ({ ...ref })),
+              },
+            },
           }));
         if (!results.length) return;
         preview.data.images.push(...results);
@@ -559,6 +618,76 @@ export class NodeManager {
         this.updatePreviewSize(preview);
         this.refreshNode(preview);
       });
+  }
+
+  findFreeNodePosition(width, height, gap = 40) {
+    const canvasRect = this.state.app.canvas.getBoundingClientRect();
+    const centerX = (canvasRect.width / 2 - this.state.position.x) / this.state.scale;
+    const centerY = (canvasRect.height / 2 - this.state.position.y) / this.state.scale;
+    const startX = centerX - width / 2;
+    const startY = centerY - height / 2;
+    const collides = (x, y) => Array.from(this.nodes.values()).some((node) => (
+      x < node.x + node.w + gap
+      && x + width + gap > node.x
+      && y < node.y + node.h + gap
+      && y + height + gap > node.y
+    ));
+    for (let column = 0; ; column++) {
+      const x = Math.round(startX + column * (width + gap));
+      for (let row = 0; row < 20; row++) {
+        const y = Math.round(startY + row * (height + gap));
+        if (!collides(x, y)) return { x, y };
+      }
+    }
+  }
+
+  async createPreviewDerivedNode(image, type, { naturalWidth = 0, naturalHeight = 0, rerun = false } = {}) {
+    const meta = image.meta || {};
+    const width = NODE_W;
+    const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
+    const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
+    const height = Math.max(NODE_H, width / (imageWidth / imageHeight));
+    const position = this.findFreeNodePosition(width, height);
+    const nodeId = this.createNode(type, position.x, position.y);
+    const node = this.nodes.get(nodeId);
+    if (!node) return false;
+    const data = this.ensureGenerationData(node);
+    if (rerun) {
+      Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
+      data.prompt = meta.prompt || '';
+      data.image = meta.refs?.[0]?.url || null;
+    } else {
+      data.image = image.url;
+      data.idleImageWidth = imageWidth;
+      data.idleImageHeight = imageHeight;
+      data.idleImageRatio = imageWidth / imageHeight;
+    }
+    data.status = 'idle';
+    data.results = [];
+    node.w = width;
+    node.h = height;
+    if (rerun && data.image) await this.applyIdleImageRatio(node, data.image);
+    this.refreshGenerationNode(node);
+    this.selectNode(nodeId);
+    this.state.focusSelection?.();
+    return true;
+  }
+
+  async handlePreviewImageAction(action, { nodeId, image, naturalWidth, naturalHeight }) {
+    if (action === 'delete') {
+      const node = this.nodes.get(nodeId);
+      const index = node?.data.images?.findIndex((item) => String(item.id) === String(image.id)) ?? -1;
+      if (index < 0) return false;
+      this.removePreviewImage(nodeId, index);
+      return true;
+    }
+    if (action === 'rerun') {
+      const type = image.meta?.nodeType === 'img2img' ? 'img2img' : 'generation';
+      return this.createPreviewDerivedNode(image, type, { rerun: true });
+    }
+    if (action === 'img2img') return this.createPreviewDerivedNode(image, 'img2img', { naturalWidth, naturalHeight });
+    if (action === 'send') return this.createPreviewDerivedNode(image, 'generation', { naturalWidth, naturalHeight });
+    return false;
   }
 
   applyIdleImageRatio(node, dataUrl) {
@@ -1629,8 +1758,25 @@ export class NodeManager {
         event.stopPropagation();
         this.selectNode(id, event.shiftKey);
       });
+      tile.addEventListener('click', (event) => {
+        if (event.detail > 1 || event.target.closest('.preview-image-delete')) return;
+        event.stopPropagation();
+        clearTimeout(this.previewClickTimer);
+        const imageId = tile.dataset.imageId;
+        this.previewClickTimer = setTimeout(() => this.openPreviewImage(id, imageId, false, tile), 250);
+      });
+      tile.addEventListener('dblclick', (event) => {
+        if (event.target.closest('.preview-image-delete')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        clearTimeout(this.previewClickTimer);
+        this.previewClickTimer = null;
+        this.openPreviewImage(id, tile.dataset.imageId, true, tile);
+      });
       tile.addEventListener('dragstart', (event) => {
         event.stopPropagation();
+        clearTimeout(this.previewClickTimer);
+        this.previewClickTimer = null;
         tile.classList.add('is-dragging');
         this.previewImageDragging = {
           nodeId: id,
