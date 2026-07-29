@@ -3,9 +3,13 @@
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional, List
+from pydantic import BaseModel, Field
+from typing import Any, Dict, Optional, List
+from pathlib import Path
+import json
 import uvicorn
+
+PROJECT_FILE = Path(__file__).resolve().parents[1] / ".mace" / "project.json"
 
 # 创建 FastAPI 应用
 app = FastAPI(title="Mace Canvas API", version="0.1.0")
@@ -34,8 +38,20 @@ class ImageToTextRequest(BaseModel):
 
 class ConfigModel(BaseModel):
     baseURL: str
-    apiKey: str
+    apiKey: str = ""
     model: str
+
+class ProjectModel(BaseModel):
+    version: int = 1
+    nodes: List[Dict[str, Any]] = Field(default_factory=list)
+    connections: List[Dict[str, Any]] = Field(default_factory=list)
+    viewport: Dict[str, Any] = Field(default_factory=lambda: {"x": 0, "y": 0, "scale": 1})
+    theme: str = "light"
+    canvasBackground: Dict[str, Any] = Field(default_factory=lambda: {"light": None, "dark": None})
+    generationLogs: List[Dict[str, Any]] = Field(default_factory=list)
+
+def project_dict(project: ProjectModel):
+    return project.model_dump() if hasattr(project, "model_dump") else project.dict()
 
 # 健康检查
 @app.get("/api/health")
@@ -81,6 +97,29 @@ async def get_config():
 async def save_config(config: ConfigModel):
     # TODO: 保存到数据库或环境变量
     return {"success": True}
+
+@app.get("/api/project")
+async def load_project():
+    if not PROJECT_FILE.exists():
+        return project_dict(ProjectModel())
+    try:
+        return project_dict(ProjectModel(**json.loads(PROJECT_FILE.read_text(encoding="utf-8"))))
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"项目读取失败：{error}") from error
+
+@app.put("/api/project")
+async def save_project(project: ProjectModel):
+    try:
+        PROJECT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = PROJECT_FILE.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(project_dict(project), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(PROJECT_FILE)
+        return {"success": True}
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"项目保存失败：{error}") from error
 
 # 启动服务
 if __name__ == "__main__":

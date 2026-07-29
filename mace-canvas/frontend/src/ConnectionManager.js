@@ -88,6 +88,24 @@ export class ConnectionManager {
     this.syncAnimationTicker();
   }
 
+  serializeConnections() {
+    return this.connections.map(({ fromNodeId, toNodeId }) => ({ fromNodeId, toNodeId }));
+  }
+
+  restoreConnections(savedConnections = []) {
+    this.cancelDrawConnection();
+    this.connections.forEach((connection) => {
+      connection.graphics?.destroy();
+      connection.animationGraphics?.destroy();
+    });
+    this.connections = [];
+    this.selectedConnection = null;
+    savedConnections.forEach((connection) => {
+      this.createConnection(Number(connection.fromNodeId), Number(connection.toNodeId));
+    });
+    this.redraw();
+  }
+
   syncAnimationTicker() {
     const ticker = this.state.app?.ticker;
     const shouldRun = Boolean(ticker && !this.reducedMotion);

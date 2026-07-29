@@ -41,6 +41,10 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
+function cloneSerializable(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
 function cssVar(name, fallback) {
   if (typeof document === 'undefined') return fallback;
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -284,6 +288,86 @@ export class NodeManager {
   updateTransform() {
     if (!this.layer) return;
     this.layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${this.state.scale})`;
+  }
+
+  serializeNodes() {
+    return Array.from(this.nodes.values()).map((node) => {
+      const data = cloneSerializable(node.data);
+      if (isGenerationNode(node) && data.status === 'generating') {
+        data.status = 'idle';
+        data.elapsed = 0;
+        data.results = [];
+        data.error = '';
+      }
+      return {
+        id: node.id,
+        type: node.type,
+        x: node.x,
+        y: node.y,
+        w: node.w,
+        h: node.h,
+        minW: node.minW,
+        minH: node.minH,
+        data,
+      };
+    });
+  }
+
+  restoreNodes(savedNodes = []) {
+    this.generationTimers.forEach(({ interval, timeout }) => {
+      clearInterval(interval);
+      clearTimeout(timeout);
+    });
+    this.generationTimers.clear();
+    this.deselectAll(false);
+    this.layer?.replaceChildren();
+    this.nodes.clear();
+    this.nextId = 1;
+
+    savedNodes.forEach((saved) => {
+      const id = Number(saved?.id);
+      if (!Number.isFinite(id)) return;
+      const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
+      const cfg = NODE_CONFIG[type];
+      const isGeneration = type === 'generation' || type === 'img2img';
+      const data = {
+        text: '',
+        prompt: '',
+        promptHeight: isGeneration ? 151 : 116,
+        image: null,
+        status: 'idle',
+        ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
+        ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
+        ...cloneSerializable(saved.data || {}),
+      };
+      if (isGeneration && data.status === 'generating') {
+        data.status = 'idle';
+        data.elapsed = 0;
+        data.results = [];
+        data.error = '';
+      }
+      const node = {
+        id,
+        type,
+        x: Number(saved.x) || 0,
+        y: Number(saved.y) || 0,
+        w: Number(saved.w) || cfg.w,
+        h: Number(saved.h) || cfg.h,
+        minW: Number(saved.minW) || (isGeneration ? 300 : type === 'preview' ? 300 : cfg.w),
+        minH: Number(saved.minH) || (isGeneration ? 200 : cfg.h),
+        data,
+        container: null,
+      };
+      if (isGeneration) this.ensureGenerationData(node);
+      node.container = this.createNodeElement(node);
+      this.nodes.set(id, node);
+      this.layer?.appendChild(node.container);
+      this.nextId = Math.max(this.nextId, id + 1);
+      if (type === 'text' || type === 'text2img') this.lastTextSettings = { platform: data.platform, model: data.model };
+      if (isGeneration) this.lastGenerationSettings = this.getGenerationSettings(data);
+    });
+
+    this.requestMinimapRender();
   }
 
   createNode(type, x, y) {

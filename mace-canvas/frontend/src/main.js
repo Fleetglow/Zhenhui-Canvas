@@ -57,6 +57,91 @@ const state = {
   _mm: null,
 };
 
+const PROJECT_SAVE_INTERVAL = 1000;
+let projectReady = false;
+let projectSaveBusy = false;
+let projectRetryAt = 0;
+let lastSavedProject = '';
+let projectSaveTimer = null;
+
+function projectSnapshot() {
+  return {
+    version: 1,
+    nodes: state.nodeManager?.serializeNodes() || [],
+    connections: state.connectionManager?.serializeConnections() || [],
+    viewport: { x: state.position.x, y: state.position.y, scale: state.scale },
+    theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
+    canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
+    generationLogs: state.generationLogs,
+  };
+}
+
+function applyProject(project) {
+  if (project?.theme === 'dark') {
+    document.documentElement.dataset.theme = 'dark';
+    localStorage.setItem('mace-canvas-theme', 'dark');
+  } else {
+    delete document.documentElement.dataset.theme;
+    localStorage.setItem('mace-canvas-theme', 'light');
+  }
+  state.canvasBgLight = project?.canvasBackground?.light || null;
+  state.canvasBgDark = project?.canvasBackground?.dark || null;
+  state.position.x = Number(project?.viewport?.x) || 0;
+  state.position.y = Number(project?.viewport?.y) || 0;
+  state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
+  state.generationLogs.splice(0, state.generationLogs.length, ...JSON.parse(JSON.stringify(project?.generationLogs || [])));
+  state.nodeManager.refreshTheme();
+  state.nodeManager.restoreNodes(project?.nodes || []);
+  state.connectionManager.restoreConnections(project?.connections || []);
+  updateThemeButton();
+  applyThemeToCanvas();
+  updateTransform();
+  updateColorPanel();
+}
+
+async function loadProject() {
+  try {
+    const response = await fetch('/api/project');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    applyProject(await response.json());
+  } catch (error) {
+    console.warn('项目恢复失败，将使用空白画布：', error);
+  } finally {
+    lastSavedProject = JSON.stringify(projectSnapshot());
+    projectReady = true;
+  }
+}
+
+async function saveProject(force = false) {
+  if (!projectReady || projectSaveBusy || (!force && Date.now() < projectRetryAt)) return;
+  const serialized = JSON.stringify(projectSnapshot());
+  if (!force && serialized === lastSavedProject) return;
+  projectSaveBusy = true;
+  try {
+    const response = await fetch('/api/project', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: serialized,
+      keepalive: force,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    lastSavedProject = serialized;
+    projectRetryAt = 0;
+  } catch (error) {
+    projectRetryAt = Date.now() + 5000;
+    console.warn('项目自动保存失败：', error);
+  } finally {
+    projectSaveBusy = false;
+  }
+}
+
+function startProjectAutosave() {
+  clearInterval(projectSaveTimer);
+  // ponytail: compare one JSON snapshot instead of wiring save hooks through every interaction path.
+  projectSaveTimer = setInterval(() => saveProject(), PROJECT_SAVE_INTERVAL);
+  window.addEventListener('pagehide', () => saveProject(true));
+}
+
 let pendingConnectionCreate = null;
 let suppressContextMenuCloseClick = false;
 
@@ -232,6 +317,9 @@ async function init() {
       return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode));
     },
   });
+
+  await loadProject();
+  startProjectAutosave();
 
   // 绘制网格
   drawGrid();
