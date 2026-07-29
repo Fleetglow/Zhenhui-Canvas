@@ -60,11 +60,13 @@ export class ImageLightbox {
     this.compare = false;
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
+    this.resultBase = { x: 0, y: 0 };
     this.split = 50;
     this.panDrag = null;
     this.sliderDrag = null;
     this.returnFocus = null;
     this.renderVersion = 0;
+    this.copyNoticeTimer = null;
   }
 
   icon(name) {
@@ -88,6 +90,7 @@ export class ImageLightbox {
             <span class="il-counter"><span data-il="page">1</span><span>/</span><span data-il="total">1</span></span>
             <span class="il-separator">丨</span>
             <button class="il-zoom" type="button" data-il="zoom" title="恢复到原图实际比例">100%</button>
+            <button class="il-fit" type="button" title="最长边铺满画布" aria-label="最大化显示">${this.icon('preview-fit')}</button>
           </div>
           <div class="il-compare-rail" hidden>
             <span class="il-compare-line"></span>
@@ -98,9 +101,11 @@ export class ImageLightbox {
           <header class="il-panel-header"><button class="il-close" type="button" aria-label="关闭">${this.icon('template-close')}</button></header>
           <div class="il-panel-body">
             <section class="il-section il-prompt-section">
-              <div class="il-section-title"><span>提示词</span><button class="il-copy" type="button" aria-label="复制提示词">${this.icon('template-copy')}</button></div>
-              <div class="il-prompt" data-il="prompt"></div>
-              <button class="il-expand" type="button">展开</button>
+              <div class="il-section-title"><span>提示词</span><button class="il-copy" type="button" aria-label="复制提示词">${this.icon('template-copy')}</button><span class="il-copy-notice" role="status"></span></div>
+              <div class="il-prompt-wrap">
+                <div class="il-prompt" data-il="prompt"></div>
+                <button class="il-expand" type="button">展开</button>
+              </div>
             </section>
             <section class="il-section il-refs-section">
               <div class="il-section-title">参考图</div>
@@ -138,6 +143,8 @@ export class ImageLightbox {
     this.prompt = this.elements.prompt;
     this.refsSection = this.root.querySelector('.il-refs-section');
     this.expandButton = this.root.querySelector('.il-expand');
+    this.copyButton = this.root.querySelector('.il-copy');
+    this.copyNotice = this.root.querySelector('.il-copy-notice');
     this.bindEvents();
   }
 
@@ -152,6 +159,7 @@ export class ImageLightbox {
     this.root.querySelector('.il-copy').addEventListener('click', () => this.copyPrompt());
     this.expandButton.addEventListener('click', () => this.togglePrompt());
     this.elements.zoom.addEventListener('click', () => this.setNaturalZoom());
+    this.root.querySelector('.il-fit').addEventListener('click', () => this.fitToStage());
     this.root.querySelector('.il-actions').addEventListener('click', (event) => {
       const button = event.target.closest('[data-action]');
       if (button) this.runAction(button.dataset.action, button);
@@ -182,6 +190,11 @@ export class ImageLightbox {
   close() {
     if (!this.root?.classList.contains('is-open')) return;
     this.root.classList.remove('is-open', 'is-compare', 'is-panning');
+    clearTimeout(this.copyNoticeTimer);
+    this.copyNoticeTimer = null;
+    this.copyNotice?.classList.remove('is-visible');
+    this.copyButton?.classList.remove('is-success');
+    if (this.copyNotice) this.copyNotice.textContent = '';
     this.result.src = '';
     this.original.src = '';
     this.original.alt = '';
@@ -206,6 +219,7 @@ export class ImageLightbox {
         : [];
     this.compare = Boolean(compare && refs[0]?.url);
     this.root.classList.toggle('is-compare', this.compare);
+    this.applyResultGeometry(image);
     this.resetView();
     const version = ++this.renderVersion;
     this.result.onload = () => {
@@ -214,7 +228,6 @@ export class ImageLightbox {
       this.updateZoomReadout();
     };
     this.result.src = image.url;
-    this.applyResultGeometry(image);
     this.originalWrap.hidden = !this.compare;
     this.rail.hidden = !this.compare;
     if (this.compare) {
@@ -236,6 +249,11 @@ export class ImageLightbox {
   }
 
   renderInfo(image, version) {
+    clearTimeout(this.copyNoticeTimer);
+    this.copyNoticeTimer = null;
+    this.copyNotice.classList.remove('is-visible');
+    this.copyButton.classList.remove('is-success');
+    this.copyNotice.textContent = '';
     const meta = image.meta || {};
     const prompt = meta.prompt || '';
     const refs = meta.refs?.length
@@ -288,11 +306,15 @@ export class ImageLightbox {
     const stageRatio = rect.width / rect.height;
     const displayWidth = stageRatio > ratio ? rect.height * ratio : rect.width;
     const displayHeight = stageRatio > ratio ? rect.height : rect.width / ratio;
+    this.resultBase = {
+      x: (rect.width - displayWidth) / 2,
+      y: (rect.height - displayHeight) / 2,
+    };
     Object.assign(this.result.style, {
       width: `${displayWidth}px`,
       height: `${displayHeight}px`,
-      left: `${(rect.width - displayWidth) / 2}px`,
-      top: `${(rect.height - displayHeight) / 2}px`,
+      left: `${this.resultBase.x}px`,
+      top: `${this.resultBase.y}px`,
       right: 'auto',
       bottom: 'auto',
       objectFit: 'fill',
@@ -326,11 +348,12 @@ export class ImageLightbox {
   }
 
   applyTransform() {
-    const transform = `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})`;
-    [this.result, this.original].forEach((image) => {
-      image.style.transform = transform;
-      image.style.transformOrigin = '0 0';
-    });
+    const resultX = this.pan.x + (this.zoom - 1) * this.resultBase.x;
+    const resultY = this.pan.y + (this.zoom - 1) * this.resultBase.y;
+    this.result.style.transform = `translate(${resultX}px, ${resultY}px) scale(${this.zoom})`;
+    this.original.style.transform = `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})`;
+    this.result.style.transformOrigin = '0 0';
+    this.original.style.transformOrigin = '0 0';
     this.updateZoomReadout();
   }
 
@@ -355,12 +378,24 @@ export class ImageLightbox {
     const fit = this.fitScale();
     if (!fit) return;
     const rect = this.stage.getBoundingClientRect();
-    const localX = rect.width / 2;
-    const localY = rect.height / 2;
-    const beforeX = (localX - this.pan.x) / this.zoom;
-    const beforeY = (localY - this.pan.y) / this.zoom;
+    const centerX = rect.width / 2;
+    const centerY = rect.height / 2;
+    const baseCenterX = this.resultBase.x + parseFloat(this.result.style.width) / 2;
+    const baseCenterY = this.resultBase.y + parseFloat(this.result.style.height) / 2;
     this.zoom = 1 / fit;
-    this.pan = { x: localX - beforeX * this.zoom, y: localY - beforeY * this.zoom };
+    this.pan = {
+      x: centerX - baseCenterX * this.zoom,
+      y: centerY - baseCenterY * this.zoom,
+    };
+    this.applyTransform();
+  }
+
+  fitToStage() {
+    const image = this.currentImage();
+    if (!image) return;
+    this.applyResultGeometry(image);
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
     this.applyTransform();
   }
 
@@ -429,7 +464,31 @@ export class ImageLightbox {
   async copyPrompt() {
     const text = this.currentImage()?.meta?.prompt || '';
     if (!text) return;
-    await navigator.clipboard.writeText(text);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      copied = document.execCommand('copy');
+      textarea.remove();
+    }
+    if (!copied) return;
+    clearTimeout(this.copyNoticeTimer);
+    this.copyNotice.textContent = '已复制';
+    this.copyButton.classList.add('is-success');
+    this.copyNotice.classList.add('is-visible');
+    this.copyNoticeTimer = setTimeout(() => {
+      this.copyButton.classList.remove('is-success');
+      this.copyNotice.classList.remove('is-visible');
+      this.copyNotice.textContent = '';
+      this.copyNoticeTimer = null;
+    }, 3000);
   }
 
   async detectFormat(image) {

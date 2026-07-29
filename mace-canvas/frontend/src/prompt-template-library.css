@@ -17,7 +17,7 @@
 .prompt-template-dialog,
 .prompt-group-dialog {
   position: relative;
-  background: var(--Panel-default, rgba(255, 255, 255, 0.8));
+  background: var(--Panel-solid);
   border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
   box-shadow: 0 8px 32px rgba(15, 23, 42, 0.08);
   border-radius: var(--Radius-12);

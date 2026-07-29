@@ -157,7 +157,9 @@
     #shortcuts-modal.open { display: flex; }
     #shortcuts-modal .shortcuts-overlay {
       position: absolute; inset: 0;
-      background: rgba(0, 5, 9, 0.4);
+      background: var(--Colors-Neutral-Neutral-Alpha-2);
+      -webkit-backdrop-filter: blur(18px);
+      backdrop-filter: blur(18px);
     }
     #shortcuts-modal .shortcuts-dialog {
       position: relative;
