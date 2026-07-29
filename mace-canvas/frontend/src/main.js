@@ -990,7 +990,7 @@ function handleDocumentPointerMove(e) {
 function handleDocumentPointerUp(e) {
   const drawingConnection = state.connectionManager?.drawingConnection;
   if (drawingConnection) {
-    const { fromNodeId } = drawingConnection;
+    const { fromNodeId, toNodeId } = drawingConnection;
     const point = getCanvasPointFromEvent(e);
     const targetElement = e.target.closest?.('.canvas-node-card')?.closest('.canvas-node');
     const targetElementId = Number(targetElement?.dataset.nodeId);
@@ -1010,7 +1010,7 @@ function handleDocumentPointerUp(e) {
       state.connectionManager.finishDrawConnection(targetNode.id);
     } else {
       state.connectionManager.cancelDrawConnection();
-      if (insideCanvas && !blockedTarget) showContextMenu(e.clientX, e.clientY, { fromNodeId });
+      if (insideCanvas && !blockedTarget) showContextMenu(e.clientX, e.clientY, { fromNodeId, toNodeId });
     }
   }
   if (!state.isPanning) return;
@@ -1207,7 +1207,8 @@ function bindEvents() {
       const y = pending?.canvasY ?? (parseInt(menu.dataset.y) || 0);
       const createdId = createNodeAt(type, x, y);
       if (pending && createdId != null) {
-        state.connectionManager?.createConnection(pending.fromNodeId, createdId);
+        if (pending.fromNodeId != null) state.connectionManager?.createConnection(pending.fromNodeId, createdId);
+        else if (pending.toNodeId != null) state.connectionManager?.createConnection(createdId, pending.toNodeId);
       }
       closeContextMenu();
     });
@@ -1409,7 +1410,7 @@ function closeContextMenu() {
   resetContextMenu(menu);
 }
 
-function showContextMenu(x, y, { fromNodeId = null } = {}) {
+function showContextMenu(x, y, { fromNodeId = null, toNodeId = null } = {}) {
   const menu = document.getElementById('context-menu');
   if (!menu) return false;
   resetContextMenu(menu);
@@ -1424,14 +1425,20 @@ function showContextMenu(x, y, { fromNodeId = null } = {}) {
   menu.dataset.y = String(canvasY);
   pendingConnectionCreate = null;
 
-  if (fromNodeId != null) {
+  if (fromNodeId != null || toNodeId != null) {
     const fromNode = state.nodeManager?.nodes?.get(fromNodeId);
+    const toNode = state.nodeManager?.nodes?.get(toNodeId);
+    const inputMenuTypes = new Set(['generation', 'text']);
     let visibleCount = 0;
     menu.querySelectorAll('.menu-item[data-node-type]').forEach((item) => {
       const nodeType = item.dataset.nodeType;
-      const compatible = Boolean(fromNode
-        && !COMPOUND_CREATE_TYPES.has(nodeType)
-        && state.connectionManager?.canConnectTypes(fromNode.type, nodeType));
+      const compatible = fromNodeId != null
+        ? Boolean(fromNode
+          && !COMPOUND_CREATE_TYPES.has(nodeType)
+          && state.connectionManager?.canConnectTypes(fromNode.type, nodeType))
+        : Boolean(toNode
+          && inputMenuTypes.has(nodeType)
+          && state.connectionManager?.canConnectTypes(nodeType, toNode.type));
       item.hidden = !compatible;
       if (compatible) visibleCount += 1;
     });
@@ -1440,7 +1447,7 @@ function showContextMenu(x, y, { fromNodeId = null } = {}) {
       menu.style.display = 'none';
       return false;
     }
-    pendingConnectionCreate = { fromNodeId, canvasX, canvasY };
+    pendingConnectionCreate = { fromNodeId, toNodeId, canvasX, canvasY };
     suppressContextMenuCloseClick = true;
     setTimeout(() => {
       suppressContextMenuCloseClick = false;

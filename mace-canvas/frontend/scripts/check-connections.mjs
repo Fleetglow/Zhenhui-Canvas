@@ -24,20 +24,26 @@ assert.match(
 
 assert.match(
   nodeManagerSource,
+  /inputPort\?\.addEventListener\('pointerdown'[\s\S]*?startDrawConnection\(id, 'input'\)[\s\S]*?outputPort\?\.addEventListener\('pointerup'[\s\S]*?drawingConnection\?\.toNodeId/,
+  'input pointerdown should start a reverse connection and output pointerup should finish it'
+);
+
+assert.match(
+  nodeManagerSource,
   /inputPort\?\.addEventListener\('pointerup'[\s\S]*?e\.preventDefault\(\);[\s\S]*?e\.stopPropagation\(\);[\s\S]*?finishDrawConnection\(id\)/,
   'input pointerup should finish the active connection without dragging the node'
 );
 
 assert.match(
   connectionManagerSource,
-  /startDrawConnection\(nodeId\)\s*{[\s\S]*?this\.cancelDrawConnection\(\);[\s\S]*?fromNodeId: nodeId/,
-  'starting a new connection should discard any unfinished connection'
+  /startDrawConnection\(nodeId, direction = 'output'\)[\s\S]*?direction === 'input' \? \{ toNodeId: nodeId \} : \{ fromNodeId: nodeId \}/,
+  'starting a connection should support both output and input origins'
 );
 
 assert.match(
   connectionManagerSource,
-  /finishDrawConnection\(toNodeId\)\s*{[\s\S]*?fromNodeId === toNodeId[\s\S]*?return;[\s\S]*?createConnection\(fromNodeId, toNodeId\)/,
-  'finishing a connection should reject self-connections'
+  /finishDrawConnection\(otherNodeId\)[\s\S]*?sourceId = fromNodeId \?\? otherNodeId[\s\S]*?targetId = toNodeId \?\? otherNodeId[\s\S]*?sourceId === targetId[\s\S]*?createConnection\(sourceId, targetId\)/,
+  'finishing a connection should preserve source-to-target direction and reject self-connections'
 );
 
 assert.match(
@@ -163,8 +169,8 @@ assert.match(
 
 assert.match(
   mainSource,
-  /function handleDocumentPointerUp\(e\)[\s\S]*?drawingConnection[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?getNodeAt\(point\.wx, point\.wy\)[\s\S]*?finishDrawConnection\(targetNode\.id\)[\s\S]*?cancelDrawConnection\(\)[\s\S]*?showContextMenu\(e\.clientX, e\.clientY, \{ fromNodeId \}\)/,
-  'releasing on a node should connect the whole card and releasing on canvas should open filtered creation'
+  /function handleDocumentPointerUp\(e\)[\s\S]*?\{ fromNodeId, toNodeId \}[\s\S]*?finishDrawConnection\(targetNode\.id\)[\s\S]*?showContextMenu\(e\.clientX, e\.clientY, \{ fromNodeId, toNodeId \}\)/,
+  'releasing either connection direction should connect a whole card or open filtered creation'
 );
 
 assert.match(
@@ -175,8 +181,8 @@ assert.match(
 
 assert.match(
   mainSource,
-  /const COMPOUND_CREATE_TYPES = new Set\(\['text2img', 'img2img'\]\)[\s\S]*?showContextMenu\(x, y, \{ fromNodeId = null \} = \{\}\)[\s\S]*?!COMPOUND_CREATE_TYPES\.has\(nodeType\)[\s\S]*?canConnectTypes\(fromNode\.type, nodeType\)[\s\S]*?pendingConnectionCreate = \{ fromNodeId, canvasX, canvasY \}[\s\S]*?suppressContextMenuCloseClick = true/,
-  'connection creation menu should exclude compound entries, filter compatible node types, and survive the trailing drag click'
+  /showContextMenu\(x, y, \{ fromNodeId = null, toNodeId = null \} = \{\}\)[\s\S]*?inputMenuTypes = new Set\(\['generation', 'text'\]\)[\s\S]*?canConnectTypes\(nodeType, toNode\.type\)[\s\S]*?pendingConnectionCreate = \{ fromNodeId, toNodeId, canvasX, canvasY \}/,
+  'input-origin creation menu should show only generation and text sources'
 );
 
 assert.match(
@@ -199,8 +205,8 @@ assert.match(
 
 assert.match(
   mainSource,
-  /const createdId = createNodeAt\(type, x, y\)[\s\S]*?createConnection\(pending\.fromNodeId, createdId\)[\s\S]*?closeContextMenu\(\)/,
-  'choosing a filtered menu item should create and connect the new node'
+  /const createdId = createNodeAt\(type, x, y\)[\s\S]*?createConnection\(pending\.fromNodeId, createdId\)[\s\S]*?createConnection\(createdId, pending\.toNodeId\)[\s\S]*?closeContextMenu\(\)/,
+  'choosing a filtered menu item should auto-connect in either direction'
 );
 
 assert.match(

@@ -301,36 +301,40 @@ export class ConnectionManager {
     this.state.nodeManager?.updateParamPanels();
   }
 
-  startDrawConnection(nodeId) {
+  startDrawConnection(nodeId, direction = 'output') {
     this.cancelDrawConnection();
     this.clearSelection();
-    this.drawingConnection = { fromNodeId: nodeId };
+    this.drawingConnection = direction === 'input' ? { toNodeId: nodeId } : { fromNodeId: nodeId };
     this.drawingConnection.graphics = new PIXI.Graphics();
     this.state.connectionLayer.addChild(this.drawingConnection.graphics);
   }
 
   updateDrawingConnection(mouseX, mouseY) {
     if (!this.drawingConnection) return;
-    const from = this.state.nodeManager.getOutputPoint(this.drawingConnection.fromNodeId);
-    if (!from) return;
+    const { fromNodeId, toNodeId } = this.drawingConnection;
+    const from = fromNodeId != null ? this.state.nodeManager.getOutputPoint(fromNodeId) : { x: mouseX, y: mouseY };
+    const to = toNodeId != null ? this.state.nodeManager.getInputPoint(toNodeId) : { x: mouseX, y: mouseY };
+    if (!from || !to) return;
 
     const g = this.drawingConnection.graphics;
     g.clear();
-    const dx = Math.abs(mouseX - from.x) * 0.5;
+    const dx = Math.abs(to.x - from.x) * 0.5;
     g.moveTo(from.x, from.y);
-    g.bezierCurveTo(from.x + dx, from.y, mouseX - dx, mouseY, mouseX, mouseY);
+    g.bezierCurveTo(from.x + dx, from.y, to.x - dx, to.y, to.x, to.y);
     const stroke = readConnectionStroke();
     g.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha, dashPattern: [6, 4] });
     g.stroke();
   }
 
-  finishDrawConnection(toNodeId) {
+  finishDrawConnection(otherNodeId) {
     if (!this.drawingConnection) return;
-    const { fromNodeId, graphics } = this.drawingConnection;
+    const { fromNodeId, toNodeId, graphics } = this.drawingConnection;
     graphics.destroy();
     this.drawingConnection = null;
-    if (fromNodeId === toNodeId) return;
-    this.createConnection(fromNodeId, toNodeId);
+    const sourceId = fromNodeId ?? otherNodeId;
+    const targetId = toNodeId ?? otherNodeId;
+    if (sourceId === targetId) return;
+    this.createConnection(sourceId, targetId);
   }
 
   cancelDrawConnection() {

@@ -243,6 +243,7 @@ export class NodeManager {
     this.lastTextSettings = { ...TEXT_DEFAULTS };
     this.lastGenerationSettings = this.getGenerationSettings(GENERATION_DEFAULTS);
     this.lastTextPointerDown = { id: null, time: 0 };
+    this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
@@ -543,6 +544,38 @@ export class NodeManager {
     return true;
   }
 
+  openGenerationResult(nodeId, resultIndex, trigger) {
+    const node = this.nodes.get(nodeId);
+    if (!isGenerationNode(node)) return false;
+    const data = this.ensureGenerationData(node);
+    const selected = data.results[resultIndex];
+    if (selected?.status !== 'success' || !selected.url) return false;
+    const createdAt = selected.receivedAt || Date.now();
+    const fallbackMeta = this.getGenerationSnapshot(node, data, createdAt);
+    const images = data.results
+      .filter((result) => result?.status === 'success' && result.url)
+      .map((result) => ({
+        id: result.id,
+        url: result.url,
+        width: Number(result.width) || Number(data.customWidth) || 1,
+        height: Number(result.height) || Number(data.customHeight) || 1,
+        elapsed: Number(result.elapsed) || Number(data.elapsed) || 0,
+        receivedAt: result.receivedAt || createdAt,
+        sourceNodeId: node.id,
+        sourceResultId: result.id,
+        meta: result.meta || fallbackMeta,
+      }));
+    if (!images.some((image) => String(image.id) === String(selected.id))) return false;
+    this.state.imageLightbox?.open({
+      nodeId,
+      imageId: selected.id,
+      images,
+      compare: false,
+      trigger,
+    });
+    return true;
+  }
+
   getGenerationSnapshot(node, data, createdAt) {
     const inputs = this.getGenerationInputs(node);
     const refs = [];
@@ -676,10 +709,20 @@ export class NodeManager {
   async handlePreviewImageAction(action, { nodeId, image, naturalWidth, naturalHeight }) {
     if (action === 'delete') {
       const node = this.nodes.get(nodeId);
-      const index = node?.data.images?.findIndex((item) => String(item.id) === String(image.id)) ?? -1;
-      if (index < 0) return false;
-      this.removePreviewImage(nodeId, index);
-      return true;
+      if (isPreviewNode(node)) {
+        const index = node.data.images?.findIndex((item) => String(item.id) === String(image.id)) ?? -1;
+        if (index < 0) return false;
+        this.removePreviewImage(nodeId, index);
+        return true;
+      }
+      if (isGenerationNode(node)) {
+        const data = this.ensureGenerationData(node);
+        const index = data.results.findIndex((result) => String(result.id) === String(image.id));
+        if (index < 0) return false;
+        this.removeGenerationResult(nodeId, index);
+        return true;
+      }
+      return false;
     }
     if (action === 'rerun') {
       const type = image.meta?.nodeType === 'img2img' ? 'img2img' : 'generation';
@@ -1184,6 +1227,8 @@ export class NodeManager {
     data.previewState = value;
     data.status = preview[0];
     data.elapsed = 8;
+    const createdAt = Date.now();
+    const snapshot = preview[1].includes('success') ? this.getGenerationSnapshot(node, data, createdAt) : null;
     data.results = preview[1].map((status, index) => ({
       id: `preview-${index}`,
       status,
@@ -1191,6 +1236,8 @@ export class NodeManager {
       url: status === 'success' ? GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length] : undefined,
       width: status === 'success' ? Math.max(1, Number(data.customWidth) || 1) : undefined,
       height: status === 'success' ? Math.max(1, Number(data.customHeight) || 1) : undefined,
+      receivedAt: status === 'success' ? createdAt : undefined,
+      meta: status === 'success' ? snapshot : undefined,
     }));
     this.openGenerationMenu = null;
     if (data.status === 'idle') {
@@ -1230,14 +1277,18 @@ export class NodeManager {
       data.status = 'success';
       const resultWidth = Math.max(1, Number(data.customWidth) || 1);
       const resultHeight = Math.max(1, Number(data.customHeight) || 1);
+      const createdAt = Date.now();
+      const snapshot = this.getGenerationSnapshot(node, data, createdAt);
       data.results = Array.from({ length: data.count }, (_, index) => ({
-        id: `${id}-${Date.now()}-${index}`,
+        id: `${id}-${createdAt}-${index}`,
         index,
         status: 'success',
         elapsed: data.elapsed,
         url: GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length],
         width: resultWidth,
         height: resultHeight,
+        receivedAt: createdAt,
+        meta: snapshot,
       }));
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
@@ -1668,6 +1719,15 @@ export class NodeManager {
     const idleShell = container.querySelector('.generation-idle-shell');
     const idleFileInput = container.querySelector('.generation-idle-file-input');
 
+    inputPort?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const node = this.nodes.get(id);
+      if (!node || (!isGenerationNode(node) && !['text', 'text2img'].includes(node.type))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.state.connectionManager?.startDrawConnection(id, 'input');
+    });
+
     outputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -1677,7 +1737,15 @@ export class NodeManager {
 
     inputPort?.addEventListener('pointerup', (e) => {
       const connectionManager = this.state.connectionManager;
-      if (!connectionManager?.drawingConnection) return;
+      if (connectionManager?.drawingConnection?.fromNodeId == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      connectionManager.finishDrawConnection(id);
+    });
+
+    outputPort?.addEventListener('pointerup', (e) => {
+      const connectionManager = this.state.connectionManager;
+      if (connectionManager?.drawingConnection?.toNodeId == null) return;
       e.preventDefault();
       e.stopPropagation();
       connectionManager.finishDrawConnection(id);
@@ -1725,6 +1793,7 @@ export class NodeManager {
         this.removeGenerationResult(id, Number(button.dataset.resultIndex));
       });
     });
+
 
     container.querySelectorAll('.preview-columns-button').forEach((button) => {
       button.addEventListener('pointerdown', (event) => {
@@ -2040,6 +2109,21 @@ export class NodeManager {
       if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
         e.stopPropagation();
         return;
+      }
+      const generationResultTile = e.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
+      if (generationResultTile) {
+        const resultIndex = Number(generationResultTile.dataset.resultIndex);
+        const now = performance.now();
+        const previous = this.lastGenerationResultPointerDown;
+        const isDoubleClick = previous.id === id && previous.index === resultIndex && now - previous.time <= 360;
+        this.lastGenerationResultPointerDown = { id, index: resultIndex, time: now };
+        if (isDoubleClick) {
+          this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
+          e.preventDefault();
+          e.stopPropagation();
+          this.openGenerationResult(id, resultIndex, generationResultTile);
+          return;
+        }
       }
       const isTextEditorTarget = Boolean(e.target.closest('.canvas-text-editor'));
       if (isTextEditorTarget && !container.classList.contains('text-editing')) {

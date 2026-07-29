@@ -159,6 +159,8 @@ assert.match(source, /generation-single-state/);
 assert.match(source, /generation-time-badge/);
 assert.match(source, /generation-multi-grid/);
 assert.match(source, /generation-tile-generating[\s\S]*?generation-tile-success[\s\S]*?generation-tile-error/);
+assert.match(source, /openGenerationResult\(nodeId, resultIndex, trigger\)[\s\S]*?compare:\s*false/);
+assert.match(source, /lastGenerationResultPointerDown[\s\S]*?generation-result-tile\.generation-tile-success\[data-result-index\][\s\S]*?isDoubleClick[\s\S]*?openGenerationResult/);
 const generationBodyMarkup = source.match(/  renderGenerationBody\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 assert.doesNotMatch(generationBodyMarkup.slice(0, generationBodyMarkup.indexOf('generation-node-params-panel')), /generation-input-list|canvas-generate-button/);
 assert.match(source, /data\.status = 'generating';[\s\S]*?data\.results = \[\];[\s\S]*?this\.applyGenerationRatio\(node\);/);
