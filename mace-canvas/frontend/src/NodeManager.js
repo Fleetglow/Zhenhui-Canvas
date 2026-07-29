@@ -1249,65 +1249,103 @@ export class NodeManager {
     this.refreshGenerationNode(node);
   }
 
+  recordGenerationFailure(node, data, batchId, startedAt, error) {
+    const message = error?.message || String(error || '上游生图接口错误，请重试');
+    const createdAt = Date.now();
+    data.elapsed = (performance.now() - startedAt) / 1000;
+    data.status = 'error';
+    data.error = message;
+    data.results = [{
+      id: `${batchId}-error`,
+      index: 0,
+      status: 'error',
+      elapsed: data.elapsed,
+      error: message,
+    }];
+    const snapshot = this.getGenerationSnapshot(node, data, createdAt);
+    this.state.generationLog?.add({
+      ...snapshot,
+      batchId,
+      resultIndex: null,
+      resultCount: Math.max(1, Number(data.count) || 1),
+      status: 'failed',
+      error: message,
+      outputs: [],
+    });
+    this.applyGenerationRatio(node);
+    this.refreshGenerationNode(node);
+  }
+
   async runGeneration(id) {
     const node = this.nodes.get(id);
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
     this.clearGenerationTimer(id);
     const data = this.ensureGenerationData(node);
-    await this.resolveAutomaticGenerationRatio(node);
-    if (!this.nodes.has(id)) return;
-    data.status = 'generating';
-    data.elapsed = 0;
-    data.results = [];
-    data.error = '';
-    this.applyGenerationRatio(node);
-    this.refreshGenerationNode(node);
-
     const startedAt = performance.now();
     const batchId = `${id}-${Date.now()}`;
-    const interval = setInterval(() => {
-      data.elapsed = (performance.now() - startedAt) / 1000;
-      this.updateGenerationElapsed(node);
-    }, 100);
-    const timeout = setTimeout(() => {
-      clearInterval(interval);
-      this.generationTimers.delete(id);
+    try {
+      await this.resolveAutomaticGenerationRatio(node);
       if (!this.nodes.has(id)) return;
-      data.elapsed = (performance.now() - startedAt) / 1000;
-      data.status = 'success';
-      const resultWidth = Math.max(1, Number(data.customWidth) || 1);
-      const resultHeight = Math.max(1, Number(data.customHeight) || 1);
-      const createdAt = Date.now();
-      const snapshot = this.getGenerationSnapshot(node, data, createdAt);
-      data.results = Array.from({ length: data.count }, (_, index) => ({
-        id: `${id}-${createdAt}-${index}`,
-        index,
-        status: 'success',
-        elapsed: data.elapsed,
-        url: GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length],
-        width: resultWidth,
-        height: resultHeight,
-        receivedAt: createdAt,
-        meta: snapshot,
-      }));
-      data.results.forEach(({ id: resultId, url, width, height, elapsed, receivedAt }) => {
-        this.state.generationLog?.add({
-          ...snapshot,
-          outputs: [{
-            id: resultId,
-            url,
-            width,
-            height,
-            elapsed,
-            receivedAt,
-          }],
-        });
-      });
+      data.status = 'generating';
+      data.elapsed = 0;
+      data.results = [];
+      data.error = '';
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
-      this.appendGenerationResultsToPreviews(node, batchId);
-    }, 1200);
-    this.generationTimers.set(id, { interval, timeout });
+
+      const interval = setInterval(() => {
+        data.elapsed = (performance.now() - startedAt) / 1000;
+        this.updateGenerationElapsed(node);
+      }, 100);
+      const timeout = setTimeout(() => {
+        clearInterval(interval);
+        this.generationTimers.delete(id);
+        if (!this.nodes.has(id)) return;
+        try {
+          data.elapsed = (performance.now() - startedAt) / 1000;
+          data.status = 'success';
+          const resultWidth = Math.max(1, Number(data.customWidth) || 1);
+          const resultHeight = Math.max(1, Number(data.customHeight) || 1);
+          const createdAt = Date.now();
+          const snapshot = this.getGenerationSnapshot(node, data, createdAt);
+          data.results = Array.from({ length: data.count }, (_, index) => ({
+            id: `${id}-${createdAt}-${index}`,
+            index,
+            status: 'success',
+            elapsed: data.elapsed,
+            url: GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length],
+            width: resultWidth,
+            height: resultHeight,
+            receivedAt: createdAt,
+            meta: snapshot,
+          }));
+          [...data.results].reverse().forEach(({ id: resultId, index, url, width, height, elapsed, receivedAt }) => {
+            this.state.generationLog?.add({
+              ...snapshot,
+              batchId,
+              resultIndex: index,
+              resultCount: data.results.length,
+              outputs: [{
+                id: resultId,
+                url,
+                width,
+                height,
+                elapsed,
+                receivedAt,
+              }],
+            });
+          });
+          this.applyGenerationRatio(node);
+          this.refreshGenerationNode(node);
+          this.appendGenerationResultsToPreviews(node, batchId);
+        } catch (error) {
+          this.recordGenerationFailure(node, data, batchId, startedAt, error);
+        }
+      }, 1200);
+      this.generationTimers.set(id, { interval, timeout });
+    } catch (error) {
+      this.recordGenerationFailure(node, data, batchId, startedAt, error);
+    }
   }
 
   closeGenerationMenu() {
