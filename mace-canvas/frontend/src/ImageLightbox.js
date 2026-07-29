@@ -546,7 +546,13 @@ export class ImageLightbox {
       this.close();
       return;
     }
-    const direction = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : 0;
+    const key = event.key.toLowerCase();
+    const plainKey = event.ctrlKey || event.metaKey || event.altKey ? '' : key;
+    const direction = ['arrowleft', 'arrowup', 'a', 'w'].includes(plainKey)
+      ? -1
+      : ['arrowright', 'arrowdown', 'd', 's'].includes(plainKey)
+        ? 1
+        : 0;
     if (!direction) return;
     event.preventDefault();
     event.stopImmediatePropagation();

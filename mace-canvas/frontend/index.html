@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/src/design-tokens-radius.css" />
   <link rel="stylesheet" href="/src/prompt-template-library.css" />
   <link rel="stylesheet" href="/src/image-lightbox.css" />
+  <link rel="stylesheet" href="/src/generation-log.css" />
   <style>
     /* ========== 全局重置 & Design Tokens ========== */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2263,6 +2264,9 @@
 
     <!-- 右侧工具条 Figma #242:2216, h=40, borderRadius=12px -->
     <div id="toolbar" class="panel">
+      <button class="toolbar-btn" title="生成日志" data-action="open-generation-log">
+        <span class="ui-icon" data-icon="generation-log" data-icon-tone="neutral" aria-hidden="true"></span>
+      </button>
       <button class="toolbar-btn" title="颜色设置" data-action="open-color-panel">
         <span class="ui-icon" data-icon="color-settings" data-icon-tone="preserve" aria-hidden="true"></span>
       </button>

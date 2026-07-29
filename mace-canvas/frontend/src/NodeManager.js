@@ -1290,6 +1290,19 @@ export class NodeManager {
         receivedAt: createdAt,
         meta: snapshot,
       }));
+      data.results.forEach(({ id: resultId, url, width, height, elapsed, receivedAt }) => {
+        this.state.generationLog?.add({
+          ...snapshot,
+          outputs: [{
+            id: resultId,
+            url,
+            width,
+            height,
+            elapsed,
+            receivedAt,
+          }],
+        });
+      });
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
       this.appendGenerationResultsToPreviews(node, batchId);

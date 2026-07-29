@@ -1,0 +1,61 @@
+.gl-root {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--Text-Main);
+  font-family: var(--font);
+}
+
+.gl-root.is-open { display: flex; }
+.gl-backdrop { position: absolute; inset: 0; background: var(--Colors-Neutral-Neutral-Alpha-2); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.gl-dialog { position: relative; width: min(1200px, calc(100vw - 32px)); height: min(800px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; background: var(--Panel-solid); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); box-shadow: 0 8px 32px var(--Colors-Neutral-Neutral-Alpha-3); }
+.gl-header { min-height: 60px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); }
+.gl-header > div { display: flex; align-items: baseline; gap: 8px; }
+.gl-header h2 { font-size: 20px; line-height: 28px; font-weight: 600; }
+.gl-header span { color: var(--Text-Second); font-size: 12px; line-height: 16px; }
+.gl-icon-button,
+.gl-delete { border: 0; background: transparent; color: var(--Text-Main); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--Radius-8); }
+.gl-icon-button { width: 28px; height: 28px; }
+.gl-delete { width: 24px; height: 24px; flex: 0 0 24px; }
+.gl-icon-button:hover,
+.gl-delete:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.gl-delete:hover { color: var(--Colors-Semantic-Error-9); }
+.gl-icon { width: 16px; height: 16px; display: inline-flex; flex: 0 0 auto; }
+.gl-icon svg { width: 100%; height: 100%; display: block; }
+.gl-close .gl-icon { width: 24px; height: 24px; }
+.gl-grid { flex: 1; min-height: 0; padding: 16px; overflow-y: auto; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 16px; }
+.gl-card { min-width: 0; overflow: hidden; background: var(--Panel-default); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); }
+.gl-card:hover { border-color: var(--Colors-Neutral-Neutral-Alpha-7); }
+.gl-card.is-failed { border-color: var(--Colors-Semantic-Error-9); }
+.gl-media { position: relative; width: 100%; aspect-ratio: 16 / 10; padding: 0; overflow: hidden; border: 0; border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); background: var(--Colors-Neutral-Neutral-Alpha-3); color: var(--Text-Second); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.gl-media img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.gl-placeholder { cursor: default; flex-direction: column; gap: 8px; font-size: 12px; line-height: 16px; }
+.gl-placeholder.is-failed { color: var(--Colors-Semantic-Error-9); }
+.gl-count { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; color: var(--Colors-Default-white); background: var(--Colors-Neutral-Neutral-12); border-radius: var(--Radius-9999); font-size: 12px; line-height: 16px; }
+.gl-card-body { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.gl-meta { min-width: 0; display: flex; align-items: flex-start; gap: 4px; }
+.gl-tags { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.gl-tags > span { max-width: 100%; padding: 2px 6px; color: var(--Text-Second); background: var(--Colors-Neutral-Neutral-Alpha-3); border-radius: var(--Radius-4); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.gl-meta .gl-status.is-success { color: var(--Colors-Semantic-Success-9); }
+.gl-meta .gl-status.is-failed { color: var(--Colors-Semantic-Error-9); }
+.gl-card time { color: var(--Text-Disable); font-size: 11px; line-height: 16px; }
+.gl-prompt,
+.gl-error { overflow: hidden; font-size: 12px; line-height: 18px; display: -webkit-box; -webkit-box-orient: vertical; }
+.gl-prompt { color: var(--Text-Second); -webkit-line-clamp: 2; }
+.gl-error { color: var(--Colors-Semantic-Error-9); -webkit-line-clamp: 1; }
+.gl-empty { grid-column: 1 / -1; padding: 80px 16px; color: var(--Text-Second); text-align: center; }
+
+@media (max-width: 1100px) {
+  .gl-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (max-width: 880px) {
+  .gl-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .gl-grid { grid-template-columns: 1fr; }
+}
