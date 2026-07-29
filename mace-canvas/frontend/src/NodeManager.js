@@ -1381,7 +1381,7 @@ export class NodeManager {
         data.elapsed = (performance.now() - startedAt) / 1000;
         this.updateGenerationElapsed(node);
       }, 100);
-      const timeout = setTimeout(() => {
+      const timeout = setTimeout(async () => {
         clearInterval(interval);
         this.generationTimers.delete(id);
         if (!this.nodes.has(id)) return;
@@ -1392,12 +1392,16 @@ export class NodeManager {
           const resultHeight = Math.max(1, Number(data.customHeight) || 1);
           const createdAt = Date.now();
           const snapshot = this.getGenerationSnapshot(node, data, createdAt);
+          const outputUrls = await Promise.all(Array.from({ length: data.count }, async (_, index) => {
+            const source = GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length];
+            return this.state.persistImageUrl ? this.state.persistImageUrl(source, 'output') : source;
+          }));
           data.results = Array.from({ length: data.count }, (_, index) => ({
             id: `${id}-${createdAt}-${index}`,
             index,
             status: 'success',
             elapsed: data.elapsed,
-            url: GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length],
+            url: outputUrls[index],
             width: resultWidth,
             height: resultHeight,
             receivedAt: createdAt,
@@ -1899,10 +1903,11 @@ export class NodeManager {
       if (!file) return;
       const dataUrl = await this.readImageFile(file);
       if (!dataUrl) return;
+      const imageUrl = await this.state.persistAsset?.(dataUrl, 'input', file.name) || dataUrl;
       const node = this.nodes.get(id);
       if (!node) return;
-      this.ensureGenerationData(node).image = dataUrl;
-      await this.applyIdleImageRatio(node, dataUrl);
+      this.ensureGenerationData(node).image = imageUrl;
+      await this.applyIdleImageRatio(node, imageUrl);
       this.refreshGenerationNode(node);
     });
 

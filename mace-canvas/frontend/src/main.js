@@ -26,6 +26,8 @@ const state = {
   imageLightbox: null,
   generationLog: null,
   generationLogs: [],
+  persistAsset: null,
+  persistImageUrl: null,
   focusSelection: null,
   scale: 1,
   position: { x: 0, y: 0 },
@@ -140,6 +142,45 @@ function startProjectAutosave() {
   // ponytail: compare one JSON snapshot instead of wiring save hooks through every interaction path.
   projectSaveTimer = setInterval(() => saveProject(), PROJECT_SAVE_INTERVAL);
   window.addEventListener('pagehide', () => saveProject(true));
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('图片读取失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function persistAsset(dataUrl, kind = 'input', name = 'image') {
+  if (!dataUrl?.startsWith('data:image/')) return dataUrl || null;
+  try {
+    const response = await fetch('/api/assets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataUrl, kind, name }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()).url || null;
+  } catch (error) {
+    console.warn('图片资源保存失败：', error);
+    return null;
+  }
+}
+
+async function persistImageUrl(url, kind = 'output') {
+  if (!url || url.startsWith('/api/assets/')) return url;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const name = url.split(/[?#]/)[0].split('/').pop() || 'generated-image';
+    return await persistAsset(await blobToDataUrl(blob), kind, name) || url;
+  } catch (error) {
+    console.warn('生成图片落盘失败：', error);
+    return url;
+  }
 }
 
 let pendingConnectionCreate = null;
@@ -292,6 +333,8 @@ async function init() {
 
   // 初始化管理器
   state.focusSelection = focusSelection;
+  state.persistAsset = persistAsset;
+  state.persistImageUrl = persistImageUrl;
   state.nodeManager = new NodeManager(state);
   state.connectionManager = new ConnectionManager(state);
   state.imageLightbox = new ImageLightbox({
