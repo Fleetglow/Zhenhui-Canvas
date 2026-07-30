@@ -1117,6 +1117,7 @@ function handleDocumentPointerDown(e) {
 
 function handleDocumentPointerMove(e) {
   const point = getCanvasPointFromEvent(e);
+  state.lastPointerWorld = { x: point.wx, y: point.wy };
   state.connectionManager?.updateHoverAt(point.wx, point.wy, e.target);
   if (state.connectionManager?.drawingConnection) {
     state.connectionManager.updateDrawingConnection(point.wx, point.wy);
@@ -1302,7 +1303,24 @@ function bindEvents() {
 
   // 菜单项点击
   document.addEventListener('keydown', (e) => {
-    if (isTextEditingTarget(e.target)) return;
+    if (isTextEditingTarget(e.target) || isTextEditingTarget(document.activeElement)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      if (window.getSelection?.().toString()) return;
+      if (state.nodeManager?.copySelectedNodes()) e.preventDefault();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      const rect = canvas.getBoundingClientRect();
+      const point = state.lastPointerWorld || {
+        x: (rect.width / 2 - state.position.x) / state.scale,
+        y: (rect.height / 2 - state.position.y) / state.scale,
+      };
+      if (state.nodeManager?.pasteCopiedNodes(point.x, point.y)) {
+        e.preventDefault();
+        scheduleMinimapRender();
+      }
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       if (state.nodeManager?.selectAllNodes()) {
         e.preventDefault();

@@ -248,6 +248,7 @@ export class NodeManager {
     this.lastGenerationSettings = this.getGenerationSettings(GENERATION_DEFAULTS);
     this.lastTextPointerDown = { id: null, time: 0 };
     this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
+    this.clipboard = { nodes: [], connections: [] };
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
@@ -397,6 +398,110 @@ export class NodeManager {
     this.selectNode(id);
     this.requestMinimapRender();
     return id;
+  }
+
+  createNodeFromSnapshot(saved, x = saved.x, y = saved.y) {
+    const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
+    const cfg = NODE_CONFIG[type];
+    const isGeneration = type === 'generation' || type === 'img2img';
+    const data = {
+      text: '', prompt: '', promptHeight: isGeneration ? 151 : 116, image: null, status: 'idle',
+      ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
+      ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
+      ...cloneSerializable(saved.data || {}),
+    };
+    if (isGeneration && data.status === 'generating') {
+      data.status = 'idle';
+      data.elapsed = 0;
+      data.results = [];
+      data.error = '';
+    }
+    const node = {
+      id: this.nextId++, type, x, y,
+      w: Number(saved.w) || cfg.w,
+      h: Number(saved.h) || cfg.h,
+      minW: Number(saved.minW) || (isGeneration ? 300 : type === 'preview' ? 300 : cfg.w),
+      minH: Number(saved.minH) || (isGeneration ? 200 : cfg.h),
+      data,
+      container: null,
+    };
+    if (isGeneration) this.ensureGenerationData(node);
+    node.container = this.createNodeElement(node);
+    this.nodes.set(node.id, node);
+    this.layer?.appendChild(node.container);
+    return node;
+  }
+
+  preserveCopiedConnections() {
+    return localStorage.getItem('mace-copy-preserve-connections') !== '0';
+  }
+
+  selectedSnapshots() {
+    return this.serializeNodes().filter((node) => this.selectedIds.has(node.id));
+  }
+
+  copySelectedNodes() {
+    const nodes = this.selectedSnapshots();
+    if (!nodes.length) return false;
+    const selected = new Set(nodes.map((node) => node.id));
+    this.clipboard = {
+      nodes: cloneSerializable(nodes),
+      connections: this.preserveCopiedConnections()
+        ? this.state.connectionManager.serializeConnections()
+          .filter((connection) => selected.has(connection.fromNodeId) || selected.has(connection.toNodeId))
+        : [],
+    };
+    return true;
+  }
+
+  duplicateSnapshots(snapshots, connections, dx, dy) {
+    if (!snapshots.length) return new Map();
+    const idMap = new Map();
+    const copies = snapshots.map((snapshot) => {
+      const copy = this.createNodeFromSnapshot(snapshot, snapshot.x + dx, snapshot.y + dy);
+      idMap.set(snapshot.id, copy.id);
+      return copy;
+    });
+    connections.forEach((connection) => {
+      this.state.connectionManager?.createConnection(
+        idMap.get(connection.fromNodeId) || connection.fromNodeId,
+        idMap.get(connection.toNodeId) || connection.toNodeId,
+      );
+    });
+    this.deselectAll(false);
+    copies.forEach((copy) => {
+      this.selectedIds.add(copy.id);
+      this.setSelected(copy.id, true);
+      this.selectedId = copy.id;
+    });
+    this.state.selectedNodeId = this.selectedId;
+    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.updateParamPanels();
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+    return idMap;
+  }
+
+  pasteCopiedNodes(x, y) {
+    const snapshots = cloneSerializable(this.clipboard.nodes || []);
+    if (!snapshots.length) return false;
+    const xs = snapshots.map((node) => node.x);
+    const ys = snapshots.map((node) => node.y);
+    const centerX = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const centerY = (Math.min(...ys) + Math.max(...ys)) / 2;
+    this.duplicateSnapshots(snapshots, cloneSerializable(this.clipboard.connections || []), x - centerX, y - centerY);
+    return true;
+  }
+
+  duplicateSelectedNodes() {
+    const snapshots = this.selectedSnapshots();
+    if (!snapshots.length) return new Map();
+    const selected = new Set(snapshots.map((node) => node.id));
+    const connections = this.preserveCopiedConnections()
+      ? this.state.connectionManager.serializeConnections()
+        .filter((connection) => selected.has(connection.fromNodeId) || selected.has(connection.toNodeId))
+      : [];
+    return this.duplicateSnapshots(snapshots, connections, 0, 0);
   }
 
   createNodeElement(node) {
@@ -1649,25 +1754,33 @@ export class NodeManager {
   startDrag(id, nodeX, nodeY, pointerX, pointerY) {
     const node = this.nodes.get(id);
     if (!node) return;
-    this.dragging = { id, nodeX, nodeY, pointerX, pointerY };
+    const ids = this.selectedIds.has(id) ? [...this.selectedIds] : [id];
+    const items = ids.map((nodeId) => {
+      const item = this.nodes.get(nodeId);
+      return item && { id: nodeId, x: item.x, y: item.y };
+    }).filter(Boolean);
+    this.dragging = { id, nodeX, nodeY, pointerX, pointerY, items, container: node.container };
   }
 
   updateDrag(pointerX, pointerY) {
     if (!this.dragging) return;
-    const { id, nodeX, nodeY, pointerX: px, pointerY: py } = this.dragging;
-    const node = this.nodes.get(id);
-    if (!node) return;
-    let newX = nodeX + (pointerX - px);
-    let newY = nodeY + (pointerY - py);
-    if (this.state.snapEnabled) {
+    const { pointerX: px, pointerY: py, items } = this.dragging;
+    let dx = pointerX - px;
+    let dy = pointerY - py;
+    if (this.state.snapEnabled && items.length) {
+      const anchor = items.find((item) => item.id === this.dragging.id) || items[0];
       const grid = this.state.gridSize;
-      newX = Math.round(newX / grid) * grid;
-      newY = Math.round(newY / grid) * grid;
+      dx = Math.round((anchor.x + dx) / grid) * grid - anchor.x;
+      dy = Math.round((anchor.y + dy) / grid) * grid - anchor.y;
     }
-    node.x = newX;
-    node.y = newY;
-    node.container.style.left = `${newX}px`;
-    node.container.style.top = `${newY}px`;
+    items.forEach((item) => {
+      const node = this.nodes.get(item.id);
+      if (!node) return;
+      node.x = item.x + dx;
+      node.y = item.y + dy;
+      node.container.style.left = `${node.x}px`;
+      node.container.style.top = `${node.y}px`;
+    });
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
   }
@@ -2300,27 +2413,30 @@ export class NodeManager {
 
       if (e.shiftKey) {
         this.toggleNodeSelection(id);
-      } else if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) {
+      } else if (!this.selectedIds.has(id)) {
         this.selectNode(id);
       }
 
-      const node = this.nodes.get(id);
+      let dragId = id;
+      if (e.altKey) dragId = this.duplicateSelectedNodes().get(id) || id;
+      const node = this.nodes.get(dragId);
       const point = this.clientToWorld(e.clientX, e.clientY);
-      this.startDrag(id, node.x, node.y, point.x, point.y);
-      container.classList.add('dragging');
+      this.startDrag(dragId, node.x, node.y, point.x, point.y);
+      node.container.classList.add('dragging');
       container.setPointerCapture?.(e.pointerId);
     });
 
     container.addEventListener('pointermove', (e) => {
-      if (!this.dragging || this.dragging.id !== id) return;
+      if (!this.dragging) return;
       const point = this.clientToWorld(e.clientX, e.clientY);
       this.updateDrag(point.x, point.y);
     });
 
     const finish = (e) => {
-      if (!this.dragging || this.dragging.id !== id) return;
+      if (!this.dragging) return;
+      const dragContainer = this.dragging.container;
       this.endDrag();
-      container.classList.remove('dragging');
+      dragContainer?.classList.remove('dragging');
       container.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));
       if (container.hasPointerCapture?.(e.pointerId)) container.releasePointerCapture(e.pointerId);
     };
