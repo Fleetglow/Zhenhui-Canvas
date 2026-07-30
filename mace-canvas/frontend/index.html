@@ -20,6 +20,23 @@
       --font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
 
+    * { scrollbar-width: thin; scrollbar-color: var(--Colors-Neutral-Neutral-Alpha-8) var(--Colors-Neutral-Neutral-Alpha-3); }
+    *::-webkit-scrollbar { width: 12px; height: 12px; }
+    *::-webkit-scrollbar-track {
+      border: 4px solid transparent;
+      border-radius: 6px;
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      background-clip: content-box;
+    }
+    *::-webkit-scrollbar-thumb {
+      min-height: 24px;
+      border: 4px solid transparent;
+      border-radius: 6px;
+      background: var(--Colors-Neutral-Neutral-Alpha-8);
+      background-clip: content-box;
+    }
+    *::-webkit-scrollbar-corner { background: transparent; }
+
     html, body {
       width: 100%; height: 100%; overflow: hidden;
       background: var(--Background-Canvas); font-family: var(--font);
@@ -421,6 +438,31 @@
       pointer-events: none;
       transform-origin: 0 0;
     }
+    .connection-disconnect-btn {
+      position: absolute;
+      z-index: 4;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      border-radius: var(--Radius-9999);
+      background: var(--Panel-solid);
+      color: var(--Text-Main);
+      box-shadow: var(--panel-shadow);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      transform: translate(-50%, -50%);
+      pointer-events: auto;
+      cursor: pointer;
+    }
+    .connection-disconnect-btn.is-visible { display: flex; }
+    .connection-disconnect-btn:hover {
+      border-color: var(--Colors-Semantic-Error-Alpha-6);
+      background: var(--Colors-Semantic-Error-2);
+      color: var(--Colors-Semantic-Error-11);
+    }
+    .connection-disconnect-btn svg { display: block; width: 16px; height: 16px; }
     .canvas-node {
       position: absolute;
       pointer-events: auto;
@@ -1618,19 +1660,6 @@
       overflow-y: auto;
       padding: 8px;
       border-radius: var(--Radius-12);
-      scrollbar-width: thin;
-      scrollbar-color: var(--Colors-Neutral-Neutral-Alpha-5) transparent;
-    }
-    .generation-param-menu-platform::-webkit-scrollbar,
-    .generation-param-menu-model::-webkit-scrollbar {
-      width: 12px;
-    }
-    .generation-param-menu-platform::-webkit-scrollbar-thumb,
-    .generation-param-menu-model::-webkit-scrollbar-thumb {
-      background: var(--Colors-Neutral-Neutral-Alpha-3);
-      border: 4px solid transparent;
-      border-radius: var(--Radius-6);
-      background-clip: padding-box;
     }
     .generation-param-menu-platform .generation-param-option,
     .generation-param-menu-model .generation-param-option {
@@ -2162,6 +2191,7 @@
   <!-- UI 覆盖层 -->
   <div id="ui-overlay">
     <div id="node-layer" class="node-html-overlay"></div>
+    <div id="connection-control-layer" class="node-html-overlay connection-control-layer"></div>
 
     <!-- 项目控件（左上） Figma #179:16 -->
     <div id="project-controls">

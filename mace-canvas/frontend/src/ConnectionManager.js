@@ -1,4 +1,5 @@
 import * as PIXI from 'pixi.js';
+import { icons as svgIcons } from './icons.js';
 
 function pointSegmentDistanceSquared(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
@@ -73,6 +74,8 @@ export class ConnectionManager {
     this.connections = [];
     this.drawingConnection = null;
     this.selectedConnection = null;
+    this.hoveredConnection = null;
+    this.disconnectButton = this.createDisconnectButton();
     this.animationElapsed = 0;
     this.animationTickerAttached = false;
     this.animationTick = (ticker) => this.updateAnimations(ticker?.deltaMS || 16.67);
@@ -88,12 +91,76 @@ export class ConnectionManager {
     this.syncAnimationTicker();
   }
 
+  createDisconnectButton() {
+    const layer = document.getElementById('connection-control-layer');
+    if (!layer || typeof document === 'undefined') return null;
+    const button = document.createElement('button');
+    button.className = 'connection-disconnect-btn';
+    button.type = 'button';
+    button.title = '断开连线';
+    button.setAttribute('aria-label', '断开连线');
+    button.innerHTML = svgIcons['template-close']
+      ?.replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"') || '';
+    button.addEventListener('pointerdown', (event) => event.stopPropagation());
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const connection = this.hoveredConnection;
+      if (connection) this.removeConnection(connection.fromNodeId, connection.toNodeId);
+    });
+    layer.appendChild(button);
+    return button;
+  }
+
+  updateTransform() {
+    const layer = this.disconnectButton?.parentElement;
+    if (!layer) return;
+    layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${this.state.scale})`;
+  }
+
+  setHoveredConnection(connection) {
+    if (connection === this.hoveredConnection) return;
+    this.hoveredConnection = connection;
+    this.updateDisconnectButton();
+  }
+
+  updateDisconnectButton() {
+    const button = this.disconnectButton;
+    const connection = this.hoveredConnection;
+    if (!button || !connection || !this.connections.includes(connection)) {
+      button?.classList.remove('is-visible');
+      return;
+    }
+    const from = this.state.nodeManager.getOutputPoint(connection.fromNodeId);
+    const to = this.state.nodeManager.getInputPoint(connection.toNodeId);
+    if (!from || !to) {
+      button.classList.remove('is-visible');
+      return;
+    }
+    const point = getCurvePoint(from, to, 0.5);
+    button.style.left = `${point.x}px`;
+    button.style.top = `${point.y}px`;
+    button.classList.add('is-visible');
+  }
+
+  updateHoverAt(x, y, target) {
+    if (target?.closest?.('.connection-disconnect-btn')) return;
+    const onCanvas = target?.closest?.('.canvas-node, #canvas-container canvas');
+    if (!onCanvas || this.drawingConnection || this.state.isPanning || this.state.nodeManager?.dragging) {
+      this.setHoveredConnection(null);
+      return;
+    }
+    const threshold = 12 / Math.max(this.state.scale || 1, 0.1);
+    this.setHoveredConnection(this.findConnectionAt(x, y, threshold));
+  }
+
   serializeConnections() {
     return this.connections.map(({ fromNodeId, toNodeId }) => ({ fromNodeId, toNodeId }));
   }
 
   restoreConnections(savedConnections = []) {
     this.cancelDrawConnection();
+    this.setHoveredConnection(null);
     this.connections.forEach((connection) => {
       connection.graphics?.destroy();
       connection.animationGraphics?.destroy();
@@ -215,6 +282,7 @@ export class ConnectionManager {
     const stroke = readConnectionStroke();
     g.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha });
     g.stroke();
+    if (conn === this.hoveredConnection) this.updateDisconnectButton();
   }
 
   isConnectionNear(conn, x, y, threshold) {
@@ -246,8 +314,7 @@ export class ConnectionManager {
     return false;
   }
 
-  findConnectionAt(x, y) {
-    const threshold = 8 / Math.max(this.state.scale || 1, 0.1);
+  findConnectionAt(x, y, threshold = 8 / Math.max(this.state.scale || 1, 0.1)) {
     for (let index = this.connections.length - 1; index >= 0; index -= 1) {
       if (this.isConnectionNear(this.connections[index], x, y, threshold)) {
         return this.connections[index];
@@ -288,6 +355,7 @@ export class ConnectionManager {
 
   redraw() {
     this.connections.forEach(conn => this.redrawConnection(conn));
+    this.updateDisconnectButton();
   }
 
   removeConnection(fromNodeId, toNodeId) {
@@ -297,6 +365,7 @@ export class ConnectionManager {
     if (index < 0) return false;
     const [connection] = this.connections.splice(index, 1);
     if (this.selectedConnection === connection) this.selectedConnection = null;
+    if (this.hoveredConnection === connection) this.setHoveredConnection(null);
     connection.graphics?.destroy();
     connection.animationGraphics?.destroy();
     this.state.nodeManager?.updateParamPanels();
@@ -306,6 +375,9 @@ export class ConnectionManager {
   removeConnectionsForNode(nodeId) {
     if (this.selectedConnection?.fromNodeId === nodeId || this.selectedConnection?.toNodeId === nodeId) {
       this.selectedConnection = null;
+    }
+    if (this.hoveredConnection?.fromNodeId === nodeId || this.hoveredConnection?.toNodeId === nodeId) {
+      this.setHoveredConnection(null);
     }
     this.connections.forEach(conn => {
       if (conn.fromNodeId === nodeId || conn.toNodeId === nodeId) {
@@ -322,6 +394,7 @@ export class ConnectionManager {
   startDrawConnection(nodeId, direction = 'output') {
     this.cancelDrawConnection();
     this.clearSelection();
+    this.setHoveredConnection(null);
     this.drawingConnection = direction === 'input' ? { toNodeId: nodeId } : { fromNodeId: nodeId };
     this.drawingConnection.graphics = new PIXI.Graphics();
     this.state.connectionLayer.addChild(this.drawingConnection.graphics);

@@ -925,6 +925,7 @@ function updateTransform() {
   state.world.position.set(state.position.x, state.position.y);
   state.world.scale.set(state.scale);
   state.nodeManager?.updateTransform();
+  state.connectionManager?.updateTransform();
   drawGrid();
   // 更新缩放显示
   document.getElementById('zoom-display').textContent = Math.round(state.scale * 100) + '%';
@@ -1115,8 +1116,9 @@ function handleDocumentPointerDown(e) {
 }
 
 function handleDocumentPointerMove(e) {
+  const point = getCanvasPointFromEvent(e);
+  state.connectionManager?.updateHoverAt(point.wx, point.wy, e.target);
   if (state.connectionManager?.drawingConnection) {
-    const point = getCanvasPointFromEvent(e);
     state.connectionManager.updateDrawingConnection(point.wx, point.wy);
   }
 
