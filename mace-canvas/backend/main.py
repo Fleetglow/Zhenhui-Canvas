@@ -15,6 +15,7 @@ import uuid
 import uvicorn
 
 PROJECT_FILE = Path(__file__).resolve().parents[1] / ".mace" / "project.json"
+SETTINGS_FILE = PROJECT_FILE.parent / "settings.json"
 ASSET_DIR = PROJECT_FILE.parent / "assets"
 ASSET_TYPES = {"input", "output"}
 IMAGE_MIME_EXTENSIONS = {
@@ -52,10 +53,9 @@ class ImageToTextRequest(BaseModel):
     imageUrl: str
     apiConfig: Optional[dict] = None
 
-class ConfigModel(BaseModel):
-    baseURL: str
-    apiKey: str = ""
-    model: str
+class ApiSettingsModel(BaseModel):
+    activePlatformId: str = ""
+    platforms: List[Dict[str, Any]] = Field(default_factory=list)
 
 class ProjectModel(BaseModel):
     version: int = 1
@@ -73,6 +73,63 @@ class AssetSaveRequest(BaseModel):
 
 def project_dict(project: ProjectModel):
     return project.model_dump() if hasattr(project, "model_dump") else project.dict()
+
+def default_settings():
+    platforms = [
+        {"id": "63355", "name": "63355", "baseURL": "https://", "apiKey": "", "imageModels": [], "textModels": []},
+        {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
+        {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "imageModels": [], "textModels": []},
+    ]
+    return {"activePlatformId": "plato-ai", "platforms": platforms}
+
+def normalize_settings(payload):
+    platforms = []
+    for item in payload.get("platforms", []):
+        platform_id = str(item.get("id") or uuid.uuid4().hex[:12])
+        platforms.append({
+            "id": platform_id,
+            "name": str(item.get("name") or "新API"),
+            "baseURL": str(item.get("baseURL") or "https://"),
+            "apiKey": str(item.get("apiKey") or ""),
+            "imageModels": [str(model) for model in item.get("imageModels", []) if str(model).strip()],
+            "textModels": [str(model) for model in item.get("textModels", []) if str(model).strip()],
+        })
+    active = str(payload.get("activePlatformId") or "")
+    if platforms and active not in {platform["id"] for platform in platforms}:
+        active = platforms[0]["id"]
+    return {"activePlatformId": active, "platforms": platforms}
+
+def load_settings(path=SETTINGS_FILE):
+    if not path.exists():
+        return default_settings()
+    try:
+        return normalize_settings(json.loads(path.read_text(encoding="utf-8")))
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"设置读取失败：{error}") from error
+
+def save_settings(payload, path=SETTINGS_FILE):
+    existing = load_settings(path) if path.exists() else {"platforms": []}
+    existing_keys = {platform["id"]: platform.get("apiKey", "") for platform in existing.get("platforms", [])}
+    incoming = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict() if hasattr(payload, "dict") else payload
+    normalized = normalize_settings(incoming)
+    for platform in normalized["platforms"]:
+        if not platform["apiKey"]:
+            platform["apiKey"] = existing_keys.get(platform["id"], "")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+    return normalized
+
+def public_settings(settings):
+    result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": []}
+    for item in settings.get("platforms", []):
+        platform = {key: value for key, value in item.items() if key != "apiKey"}
+        api_key = item.get("apiKey", "")
+        platform["hasApiKey"] = bool(api_key)
+        platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if api_key else ""
+        result["platforms"].append(platform)
+    return result
 
 def asset_path(kind: str, filename: str):
     if kind not in ASSET_TYPES or filename != Path(filename).name:
@@ -109,20 +166,13 @@ async def image_to_text(request: ImageToTextRequest):
         "text": "a cat sitting on a desk"
     }
 
-# 获取配置
-@app.get("/api/config")
-async def get_config():
-    # TODO: 从数据库或环境变量读取
-    return {
-        "baseURL": "",
-        "model": ""
-    }
+@app.get("/api/settings")
+async def get_settings():
+    return public_settings(load_settings())
 
-# 保存配置
-@app.post("/api/config")
-async def save_config(config: ConfigModel):
-    # TODO: 保存到数据库或环境变量
-    return {"success": True}
+@app.put("/api/settings")
+async def update_settings(settings: ApiSettingsModel):
+    return public_settings(save_settings(settings))
 
 @app.get("/api/project")
 async def load_project():

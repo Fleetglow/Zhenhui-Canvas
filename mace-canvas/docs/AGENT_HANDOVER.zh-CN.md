@@ -1,6 +1,6 @@
 # ZhenHui Canvas 智能体交接文档
 
-更新日期：2026-07-29
+更新日期：2026-07-30
 项目根目录：`D:\AI\ZhenHui Canvas`  
 前端目录：`D:\AI\ZhenHui Canvas\mace-canvas\frontend`  
 最近验证的开发服务地址：`http://127.0.0.1:3004/`（2026-07-29 图片预览浏览器复核使用）
@@ -20,7 +20,7 @@
 
 ## 2. 项目概况
 
-ZhenHui Canvas 是一个面向 AI 图像创作的无限画布节点工具。当前已完成前端画布交互、DOM/SVG 节点渲染、双向端口拖拽连线、Figma Design Token、地图控件、画布背景色、节点 resize、文本节点与提示词模板库、生成节点多状态及参数浮层、预览节点、全屏图片查看/参考图对比、生成日志、单项目持久化与图片资源本地落盘。后端仍使用 Mock 生成结果，真实图像生成与文本模型能力尚未接入；真实生成是下一阶段主任务。
+ZhenHui Canvas 是一个面向 AI 图像创作的无限画布节点工具。当前已完成前端画布交互、DOM/SVG 节点渲染、双向端口拖拽连线、节点复制与组合拖动、Figma Design Token、地图控件、画布背景色、节点 resize、文本节点与提示词模板库、生成节点多状态及参数浮层、预览节点、全屏图片查看/参考图对比、生成日志、设置中心、单项目持久化与图片资源本地落盘。API 平台配置已经具备后端安全持久化、平台/模型增删和排序基础，但生成节点仍使用硬编码平台与模型；后端仍使用 Mock 生成结果，真实图像生成与文本模型能力尚未接入。
 
 当前节点类型包括：
 
@@ -94,6 +94,7 @@ mace-canvas/
       check-prompt-template-ui.mjs    模板库结构、样式和交互回归检查
       check-connections.mjs      节点端口拖拽连线回归检查
       check-generation-node.mjs   生成节点主体、参数浮层和菜单回归检查
+      check-settings-interactions.mjs 设置 API 交互与响应式结构检查
       check-*.mjs                现有回归检查脚本
     src/
       main.js                    画布初始化、缩放平移、快捷键、小地图、主题切换、颜色面板、框选与连线全局事件
@@ -105,6 +106,8 @@ mace-canvas/
       image-lightbox.css         图片预览独立样式
       GenerationLog.js           生成日志数据、弹窗、删除和跨记录图片浏览
       generation-log.css         生成日志独立样式
+      SettingsPanel.js           设置中心、通用设置、API 配置、数据保存、关于与赞助弹窗
+      settings-panel.css         设置中心独立样式
       ConnectionManager.js       Pixi 正式/临时连线、双向拖线、去重、命中选择、删除与重绘逻辑
       icons.js                   行内 SVG 图标注册表
       design-tokens.css          亮色 CSS 变量，自动生成
@@ -112,9 +115,12 @@ mace-canvas/
       design-tokens-radius.css   圆角变量，自动生成
       design-tokens.js           JS token 映射，自动生成
   backend/
-    main.py                      FastAPI 项目保存、图片资源接口及 Mock 生成后端
+    main.py                      FastAPI 项目/API 设置保存、图片资源接口及 Mock 生成后端
+  tests/
+    test_api_settings.py         API Key 后端保存与前端脱敏读取检查
   .mace/                         运行时项目数据，已被 Git 忽略
     project.json                 单项目状态
+    settings.json                API 平台配置与后端专属密钥
     assets/input/                上传参考图
     assets/output/               生成结果图片
 ```
@@ -183,6 +189,8 @@ frontend/tokens/figma
 - `Shift + 点击节点` 多选，再点已选节点取消选择。
 - `Shift + 空白拖动` 框选节点（追加选中），框选矩形挂在 `body` 上，`z-index` 为 `900`，避免被节点压住。
 - `Ctrl + A` 全选节点。
+- `Ctrl/Cmd + C` / `Ctrl/Cmd + V` 复制粘贴单个或多个选中节点；粘贴使用旧 ID → 新 ID 映射，并按设置决定是否复制相关连线。
+- `Alt + 左键拖动` 复制当前选中节点后继续拖动；多选节点普通拖动时保持组合相对位置。
 - `Delete` / `Backspace` 删除选中节点。
 - `F` 聚焦视图：有选中节点时聚焦选中节点，无选中节点时聚焦所有节点。
 - 空白处双击或右键打开创建节点菜单。
@@ -313,6 +321,7 @@ frontend/tokens/figma
 - 文档级 `pointermove` 使用世界坐标更新临时连线；按 `Escape` 或不满足创建条件时取消。
 - 相同起点和终点的正式连线去重；预览节点不能作为来源，预览目标只接受生成或图生图来源，非法连接静默拒绝。
 - 单击连线选择；双击命中同一贝塞尔曲线立即断开；`Delete` / `Backspace` 优先删除选中连线。
+- 鼠标悬停正式连线时，贝塞尔中点显示圆形断开按钮；按钮位于独立 `#connection-control-layer`，不能放回会被 `restoreNodes()` 清空的 `#node-layer`。
 - 正式线和临时线为 2px `Neutral Alpha/8`；选中节点的全部输入/输出线叠加约 15% 线长、1.5 秒周期的 `Neutral Alpha/12` 短流光，`prefers-reduced-motion` 时停用。
 - 节点移动、resize、主题切换和删除会重绘或清理相关 Graphics；删除节点同步移除关联连接和动画层。
 
@@ -340,9 +349,29 @@ frontend/tokens/figma
 - 节点卡片和大部分参数浮层使用 `Panel/default`；提示词模板库主面板、分组弹窗、图片预览右侧栏和删除确认气泡使用 `Panel/solid`。不要再把所有业务面板概括为同一个 Panel Token。
 - 模板库遮罩统一使用 `Colors/Neutral/Neutral Alpha/2` 与 `backdrop-filter: blur(18px)`。
 
+设置中心：
+
+- 右侧工具栏设置入口打开 `SettingsPanel`；弹窗为 Figma `651:15541` 对应的四页结构：通用、API 配置、数据保存、关于。
+- 通用设置使用 `localStorage` 保存：启动时加载最近画布、复制节点时保持连线、显示图片生成时间、鼠标滚轮缩放、X 键删除节点、输出至预览。
+- “输出至预览”在点击生成时立即查找或创建右侧预览节点并连接；生成成功后写入本次捕获的预览节点，失败时保留空预览和连线。
+- API 配置通过 `GET/PUT /api/settings` 保存到 `.mace/settings.json`。完整 API Key 只存在后端文件中；读取接口只返回 `hasApiKey` 和末四位掩码，空白 Key 保存表示保留旧密钥。
+- API 页支持平台切换、输入编辑、新增/删除/保存平台、手动增删生图/文本模型；真实“拉取模型”仍禁用。平台列表高度随数量实时变化，六点手柄用于原生拖动排序，排序后保存数组顺序。
+- 删除平台使用与提示词模板库同构的按钮锚定气泡确认框，不再使用浏览器原生 `confirm`；点击外部或按 `Esc` 关闭。
+- API 页在完整弹窗宽度保持 Figma 比例；小屏时平台栏在 180–240px 间收缩，右侧内容填满剩余宽度且不产生水平滚动。数据保存页按钮强制单行。
+- 数据保存页当前只有 Figma 静态结构，目录迁移、打开目录、ZIP 导入导出和清除数据仍禁用；关于页的赞助弹窗使用用户原始支付宝/微信二维码，支持关闭按钮、`Esc` 和点击外部遮罩关闭。
+- 关于页的检查更新和 GitHub 入口仍禁用：当前没有发布更新机制，也没有已确认的规范仓库 URL。
+
 ## 7. 当前验证记录
 
-2026-07-29 最新状态：
+2026-07-30 最新状态：
+
+- 统一滚动条、连线悬浮断开按钮、节点复制粘贴、多选组合拖动和 `Alt` 拖动复制已完成真实浏览器验证；复制后的内外部连线映射符合 Cat Canvas 语义。
+- “输出至预览”已在浏览器验证：点击生成时立即创建并连接预览节点，后续生成复用同一预览节点。
+- 设置四页主要 Figma 几何、API 小屏响应式、数据保存按钮单行、赞助二维码和 API 基础交互已经过浏览器测量或操作验证。
+- API 设置安全检查通过：`python tests/test_api_settings.py` 为 1/1 OK；公开读取不返回 `apiKey`，只返回掩码。`node frontend/scripts/check-settings-interactions.mjs` 通过。
+- 平台列表自适应高度已浏览器验证：3 项为 212px，4 项为 260px，删除后恢复 212px。
+- 2026-07-30 最后补充的平台删除气泡、拖动排序和赞助弹窗点击外部关闭已完成源码与语法检查，但尚未进行最终浏览器验收；新会话应先验证这三项，不要直接标记为用户已验收。
+- 本批次未运行完整生产构建；按用户约定只执行了聚焦检查、语法检查和 `git diff --check`。
 
 - 图片预览普通/对比模式、生成节点结果查看和输入端反向创建节点均已完成浏览器验收。
 - 生成日志已由用户完成浏览器验收：一次生成 4 张会产生 4 条记录；全记录方向键与 `W/A/S/D` 翻页、标签换行、5 列布局、删除和派生操作正常。
@@ -418,14 +447,21 @@ F:\Users\Desktop\新建文件夹
 
 ## 9. 当前 Git 状态提醒
 
-- 本轮生成日志、项目持久化和图片资源落盘在 `feature/generation-log` 开发并完成用户验收；本次文档收尾后合并到 `master`，现役开发应从 `master` 继续。
+- 2026-07-30 设置与画布交互批次在 `feature/settings-and-canvas-interactions` 开发；包含设置中心、API 配置安全持久化、复制/组合拖动、连线悬浮断开和输出至预览。
 - 本地提交尚未推送远程；除非用户明确要求，不自动 push。
 - `2026-07-21-preview-node-connection-plan.zh-CN.md`、`superpowers/specs/2026-07-24-connection-interaction-design.md`、`frontend/AGENT_HANDOVER.zh-CN.md` 与 `frontend/DEVLOG.zh-CN.md` 已由用户删除或整合，不要恢复。
 - 工作区长期存在未跟踪的 `.learnings/`、`mace-canvas/.hermes/` 和异常 `nul`，不要误加入业务提交；未获确认前不要删除。
 - `frontend/dist` 是构建产物，通常不要提交。
 
-**最新完成**（2026-07-29）：
+**最新完成**（2026-07-30）：
 
+- ✅ 统一全局滚动条并增加连线中点断开入口
+- ✅ 节点复制粘贴、组合拖动与 `Alt` 拖动复制
+- ✅ 设置中心四页 Figma UI 与小屏响应式
+- ✅ 通用设置接入现有画布行为
+- ✅ API 平台配置后端安全持久化、平台/模型增删和排序基础
+- ✅ 生成点击时创建或复用预览节点
+- ⚠️ 平台删除气泡、拖动排序和赞助弹窗遮罩关闭待新会话最终浏览器验收
 - ✅ 图片预览普通/对比模式及双向节点创建已验收
 - ✅ 生成日志：每图一条、无上限、完整标签换行、1200×800、默认 5 列
 - ✅ 全日志记录翻页，支持方向键与 `W/A/S/D`
@@ -438,6 +474,9 @@ F:\Users\Desktop\新建文件夹
 ## 10. 最新提交记录
 
 ```text
+5a739eb 实现节点复制与组合拖动交互
+23f66ff 统一滚动条并增加连线断开入口
+c14cedf 同步生成日志现状与真实生成规划
 b17f9c3 实现画布图片资源本地落盘
 2d4033a 实现单项目持久化与统一启动入口
 6cd6eb0 完善生成日志批次与失败记录
@@ -481,13 +520,23 @@ const wy = (event.clientY - rect.top - state.position.y) / state.scale;
 
 ## 12. 下一步建议
 
-### P0：真实图像生成（下一阶段主任务）
+### P0：真实图像生成前置接通
 
-- 先参考 Cat Canvas 的配置与生成调用方式，第一版只接入一个 OpenAI 兼容接口，不同时扩展多个平台。
-- API Key 只保存在后端 `.mace` 配置中；前端、项目 JSON、生成日志和控制台输出都不得保存或回显密钥。
-- 用真实请求替换 `NodeManager.runGeneration()` 中的固定计时器与占位图片，发送提示词、参考图、模型、数量、宽高和质量参数。
-- 后端统一处理远程 URL / Base64 结果并复用现有图片资源接口落盘，然后将稳定 `/api/assets/output/...` URL 写回节点、预览和日志。
-- 第一阶段完成真实 `generating → success / failed`，记录真实耗时、错误信息与服务端请求标识；取消、超时和重试可在接口稳定后继续补齐。
+1. 先浏览器验收平台删除气泡、六点拖动排序、排序刷新持久化和赞助弹窗点击外部关闭；验收后不需要继续扩展设置 UI。
+2. 将设置页平台数组接入生成节点平台/模型菜单。当前 `NodeManager.js` 仍硬编码 `GENERATION_PLATFORMS` / `GENERATION_MODELS`，设置改动不会影响节点。
+3. 节点改存稳定 `platformId`，日志同时保存运行时平台名称快照；处理平台改名、删除和旧项目名称字段迁移。
+4. 修正生成节点作为上游图片来源的收集：当前 `getGenerationInputs()` 只读取 `source.data.image`，不会读取上游成功结果 `source.data.results`。最小方案按连线和结果顺序传全部成功图片并去重。
+5. 收紧本地后端边界：真实付费 API 接入前把监听地址从 `0.0.0.0` 改为 `127.0.0.1`，CORS 不再使用 `*`。
+6. 定义画布统一生成协议：前端发送 `platformId/model/prompt/count/width/height/quality/referenceImages`；后端按 `platformId` 读取密钥，统一处理远程 URL / Base64 并直接落盘。
+7. 增加生成前配置校验和过期响应保护；节点删除或重新运行后，旧请求不得覆盖新结果。
+
+### P0：真实图像生成（前置完成后）
+
+- 先参考 Cat Canvas 的配置与生成调用方式，第一版只接入一个同步 OpenAI 兼容接口，不同时扩展多个供应商专用协议。
+- API Key 只保存在后端 `.mace/settings.json`；前端、项目 JSON、生成日志和控制台输出都不得保存或回显密钥。
+- 用真实请求替换 `NodeManager.runGeneration()` 中的固定计时器与占位图片，完成真实 `generating → success / failed`。
+- 后端返回稳定 `/api/assets/output/...` URL；节点、预览和日志继续消费现有本地资源结构。
+- 保存真实耗时、错误信息与服务端请求标识；取消、超时、重试和异步任务轮询在同步接口稳定后继续补齐。
 
 ### 生成日志尚未完成部分（按实施阶段）
 

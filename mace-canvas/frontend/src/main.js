@@ -9,6 +9,7 @@ import { icons as svgIcons } from './icons.js';
 import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { GenerationLog } from './GenerationLog.js';
+import { SettingsPanel, readSetting } from './SettingsPanel.js';
 import { mergePrompt } from './promptTemplateState.js';
 
 const GRID_SIZE = 24;
@@ -25,6 +26,7 @@ const state = {
   promptTemplateLibrary: null,
   imageLightbox: null,
   generationLog: null,
+  settingsPanel: null,
   generationLogs: [],
   persistAsset: null,
   persistImageUrl: null,
@@ -361,7 +363,14 @@ async function init() {
     },
   });
 
-  await loadProject();
+  state.settingsPanel = new SettingsPanel({
+    icons: svgIcons,
+    onChange: (name) => {
+      if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
+    },
+  });
+
+  if (readSetting('loadRecent')) await loadProject();
   startProjectAutosave();
 
   // 绘制网格
@@ -1087,6 +1096,12 @@ function isCanvasPointerTarget(target) {
 function handleCanvasWheel(e) {
   if (!isCanvasWheelTarget(e.target)) return;
   e.preventDefault();
+  if (!readSetting('wheelZoom')) {
+    state.position.x -= e.deltaX;
+    state.position.y -= e.deltaY;
+    updateTransform();
+    return;
+  }
   const zoomSpeed = 0.1;
   const oldScale = state.scale;
   if (e.deltaY < 0) {
@@ -1342,7 +1357,8 @@ function bindEvents() {
       if (state.interactionMode !== 'select') toggleInteractionMode();
       return;
     }
-    if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+    const xDelete = readSetting('xDelete') && (e.key === 'x' || e.key === 'X') && !e.ctrlKey && !e.metaKey;
+    if (e.key !== 'Delete' && e.key !== 'Backspace' && !xDelete) return;
     if (state.connectionManager?.deleteSelectedConnection()) {
       e.preventDefault();
       return;
@@ -1379,6 +1395,9 @@ function bindEvents() {
   document.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', toggleTheme);
   document.querySelector('[data-action="open-generation-log"]')?.addEventListener('click', (event) => {
     state.generationLog?.open(event.currentTarget);
+  });
+  document.querySelector('[data-action="open-settings"]')?.addEventListener('click', (event) => {
+    state.settingsPanel?.open(event.currentTarget);
   });
   updateThemeButton();
 

@@ -2,6 +2,7 @@
 // Nodes are rendered as HTML and inline SVG so text/icons stay sharp at any zoom.
 
 import { icons as svgIcons } from './icons.js';
+import { readSetting } from './SettingsPanel.js';
 import { alignGenerationDimension, calculateGenerationDimensions, resolveAutomaticRatio } from './generationRatioResolver.js';
 
 function hexToNum(hex) {
@@ -795,12 +796,31 @@ export class NodeManager {
     };
   }
 
-  appendGenerationResultsToPreviews(node, batchId) {
-    if (!isGenerationNode(node)) return;
-    const connections = this.state.connectionManager?.connections || [];
-    connections
+  prepareGenerationPreviewTargets(node) {
+    if (!isGenerationNode(node) || !readSetting('outputToPreview')) return [];
+    const connected = (this.state.connectionManager?.connections || [])
       .filter((connection) => connection.fromNodeId === node.id)
       .map((connection) => this.nodes.get(connection.toNodeId))
+      .filter(isPreviewNode);
+    if (connected.length) return connected.map((preview) => preview.id);
+    const preview = this.createNodeFromSnapshot({
+      type: 'preview',
+      w: 512,
+      h: 264,
+      minW: 300,
+      minH: 264,
+      data: { columns: PREVIEW_COLUMNS, images: [], receivedBatches: [] },
+    }, node.x + node.w + 80, node.y);
+    this.state.connectionManager?.createConnection(node.id, preview.id);
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+    return [preview.id];
+  }
+
+  appendGenerationResultsToPreviews(node, batchId, previewIds = []) {
+    if (!isGenerationNode(node)) return;
+    previewIds
+      .map((id) => this.nodes.get(id))
       .filter(isPreviewNode)
       .forEach((preview) => {
         preview.data.receivedBatches ||= [];
@@ -1284,7 +1304,8 @@ export class NodeManager {
   renderGenerationTile(result, fallbackStatus, elapsed, index = 0) {
     const status = result?.status || fallbackStatus;
     const time = this.formatGenerationElapsed(result?.elapsed ?? elapsed);
-    const badge = `<span class="generation-time-badge ${status === 'generating' ? 'is-generating' : 'is-complete'}">${time}</span>`;
+    const showBadge = status === 'generating' || readSetting('showGenerationTime');
+    const badge = showBadge ? `<span class="generation-time-badge ${status === 'generating' ? 'is-generating' : 'is-complete'}">${time}</span>` : '';
     if (status === 'generating') {
       const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
       return `<div class="generation-result-tile generation-tile-generating">${badge}${loader}<span class="generation-progress-label">图片生成中</span></div>`;
@@ -1472,6 +1493,7 @@ export class NodeManager {
     const data = this.ensureGenerationData(node);
     const startedAt = performance.now();
     const batchId = `${id}-${Date.now()}`;
+    const previewIds = this.prepareGenerationPreviewTargets(node);
     try {
       await this.resolveAutomaticGenerationRatio(node);
       if (!this.nodes.has(id)) return;
@@ -1530,7 +1552,7 @@ export class NodeManager {
           });
           this.applyGenerationRatio(node);
           this.refreshGenerationNode(node);
-          this.appendGenerationResultsToPreviews(node, batchId);
+          this.appendGenerationResultsToPreviews(node, batchId, previewIds);
         } catch (error) {
           this.recordGenerationFailure(node, data, batchId, startedAt, error);
         }
