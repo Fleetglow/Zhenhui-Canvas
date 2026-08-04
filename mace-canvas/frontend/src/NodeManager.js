@@ -417,11 +417,7 @@ export class NodeManager {
   }
 
   restoreNodes(savedNodes = []) {
-    this.generationTimers.forEach(({ interval, timeout }) => {
-      clearInterval(interval);
-      clearTimeout(timeout);
-    });
-    this.generationTimers.clear();
+    Array.from(this.generationTimers.keys()).forEach((id) => this.clearGenerationTimer(id));
     this.deselectAll(false);
     this.layer?.replaceChildren();
     this.nodes.clear();
@@ -1269,12 +1265,9 @@ export class NodeManager {
 
   async resolveAutomaticGenerationRatio(node) {
     const data = this.ensureGenerationData(node);
-    if (data.ratio !== '自动') return;
+    if (data.ratio !== '自动') return null;
     const images = await this.loadGenerationImageDimensions(node);
-    const ratio = resolveAutomaticRatio(this.getGenerationPrompt(node), images);
-    data.automaticRatioWidth = ratio.width;
-    data.automaticRatioHeight = ratio.height;
-    this.calculateGenerationSize(node);
+    return resolveAutomaticRatio(this.getGenerationPrompt(node), images);
   }
 
   renderTextParamGroup(node, menu, label) {
@@ -1560,6 +1553,7 @@ export class NodeManager {
     if (!timers) return;
     clearInterval(timers.interval);
     clearTimeout(timers.timeout);
+    timers.controller?.abort();
     this.generationTimers.delete(id);
   }
 
@@ -1638,11 +1632,19 @@ export class NodeManager {
     const startedAt = performance.now();
     const batchId = `${id}-${Date.now()}`;
     let previewIds = [];
+    let controller = null;
     try {
       const configError = this.generationConfigError(data);
       if (configError) throw new Error(configError);
-      await this.resolveAutomaticGenerationRatio(node);
-      if (!this.nodes.has(id)) return;
+      controller = new AbortController();
+      this.generationTimers.set(id, { controller, interval: null });
+      const automaticRatio = await this.resolveAutomaticGenerationRatio(node);
+      if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
+      if (automaticRatio) {
+        data.automaticRatioWidth = automaticRatio.width;
+        data.automaticRatioHeight = automaticRatio.height;
+        this.calculateGenerationSize(node);
+      }
       previewIds = this.prepareGenerationPreviewTargets(node);
       data.status = 'generating';
       data.elapsed = 0;
@@ -1655,57 +1657,70 @@ export class NodeManager {
         data.elapsed = (performance.now() - startedAt) / 1000;
         this.updateGenerationElapsed(node);
       }, 100);
-      const timeout = setTimeout(async () => {
-        clearInterval(interval);
-        this.generationTimers.delete(id);
-        if (!this.nodes.has(id)) return;
-        try {
-          data.elapsed = (performance.now() - startedAt) / 1000;
-          data.status = 'success';
-          const resultWidth = Math.max(1, Number(data.customWidth) || 1);
-          const resultHeight = Math.max(1, Number(data.customHeight) || 1);
-          const createdAt = Date.now();
-          const snapshot = this.getGenerationSnapshot(node, data, createdAt);
-          const outputUrls = await Promise.all(Array.from({ length: data.count }, async (_, index) => {
-            const source = GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length];
-            return this.state.persistImageUrl ? this.state.persistImageUrl(source, 'output') : source;
-          }));
-          data.results = Array.from({ length: data.count }, (_, index) => ({
-            id: `${id}-${createdAt}-${index}`,
-            index,
-            status: 'success',
-            elapsed: data.elapsed,
-            url: outputUrls[index],
-            width: resultWidth,
-            height: resultHeight,
-            receivedAt: createdAt,
-            meta: snapshot,
-          }));
-          [...data.results].reverse().forEach(({ id: resultId, index, url, width, height, elapsed, receivedAt }) => {
-            this.state.generationLog?.add({
-              ...snapshot,
-              batchId,
-              resultIndex: index,
-              resultCount: data.results.length,
-              outputs: [{
-                id: resultId,
-                url,
-                width,
-                height,
-                elapsed,
-                receivedAt,
-              }],
-            });
-          });
-          this.applyGenerationRatio(node);
-          this.refreshGenerationNode(node);
-          this.appendGenerationResultsToPreviews(node, batchId, previewIds);
-        } catch (error) {
-          this.recordGenerationFailure(node, data, batchId, startedAt, error);
-        }
-      }, 1200);
-      this.generationTimers.set(id, { interval, timeout });
+      this.generationTimers.set(id, { interval, controller });
+      const snapshot = this.getGenerationSnapshot(node, data, Date.now());
+      const response = await fetch('/api/generate/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          platformId: data.platformId,
+          model: data.model,
+          prompt: snapshot.prompt,
+          count: Number(data.count),
+          width: Number(data.customWidth),
+          height: Number(data.customHeight),
+          quality: data.quality,
+          referenceImages: snapshot.refs.map((ref) => ref.url),
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `图片生成请求失败（HTTP ${response.status}）`);
+      if (!payload.success || !Array.isArray(payload.images)) throw new Error('图片生成响应无效');
+      if (!this.nodes.has(id) || this.generationTimers.get(id)?.controller !== controller) return;
+
+      const outputUrls = await Promise.all(payload.images.map(async (image) => (
+        this.state.persistImageUrl ? this.state.persistImageUrl(image.url, 'output') : image.url
+      )));
+      if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
+
+      clearInterval(interval);
+      this.generationTimers.delete(id);
+      data.elapsed = (performance.now() - startedAt) / 1000;
+      data.status = 'success';
+      const createdAt = Date.now();
+      data.results = payload.images.map((image, index) => ({
+        id: `${id}-${createdAt}-${index}`,
+        index,
+        status: 'success',
+        elapsed: data.elapsed,
+        url: outputUrls[index],
+        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
+        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
+        receivedAt: createdAt,
+        meta: snapshot,
+      }));
+      [...data.results].reverse().forEach(({ id: resultId, index, url, width, height, elapsed, receivedAt }) => {
+        this.state.generationLog?.add({
+          ...snapshot,
+          batchId,
+          resultIndex: index,
+          resultCount: data.results.length,
+          outputs: [{ id: resultId, url, width, height, elapsed, receivedAt }],
+        });
+      });
+      this.applyGenerationRatio(node);
+      this.refreshGenerationNode(node);
+      this.appendGenerationResultsToPreviews(node, batchId, previewIds);
     } catch (error) {
+      if (controller?.signal.aborted
+        || (controller && this.generationTimers.get(id)?.controller !== controller)
+        || (controller && !this.nodes.has(id))) return;
+      if (error?.name === 'AbortError') return;
+      if (controller && this.generationTimers.get(id)?.controller === controller) {
+        clearInterval(this.generationTimers.get(id).interval);
+        this.generationTimers.delete(id);
+      }
       this.recordGenerationFailure(node, data, batchId, startedAt, error);
     }
   }

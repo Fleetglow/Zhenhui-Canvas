@@ -1,9 +1,10 @@
 # Mace Canvas Backend
 # FastAPI 后端服务
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from typing import Any, Dict, Optional, List
 from pathlib import Path
@@ -13,6 +14,7 @@ import json
 import re
 import uuid
 import uvicorn
+from urllib.parse import urlparse
 
 PROJECT_FILE = Path(__file__).resolve().parents[1] / ".mace" / "project.json"
 SETTINGS_FILE = PROJECT_FILE.parent / "settings.json"
@@ -40,14 +42,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request: Request, _error: RequestValidationError):
+    return JSONResponse(status_code=422, content={"detail": "请求参数无效"})
+
 # 数据模型
-class GenerateRequest(BaseModel):
-    prompt: str
-    model: str = "dall-e-3"
-    size: str = "1024x1024"
-    quality: str = "standard"
-    n: int = 1
-    apiConfig: Optional[dict] = None
+class ImageGenerateRequest(BaseModel):
+    platformId: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    prompt: str = ""
+    count: int = Field(default=1, ge=1, le=4)
+    width: int = Field(default=1024, ge=16, le=8192)
+    height: int = Field(default=1024, ge=16, le=8192)
+    quality: str = "自动"
+    referenceImages: List[str] = Field(default_factory=list)
+
+    class Config:
+        extra = "forbid"
 
 class ImageToTextRequest(BaseModel):
     imageUrl: str
@@ -141,19 +152,33 @@ def asset_path(kind: str, filename: str):
 async def health_check():
     return {"status": "ok", "version": "0.1.0"}
 
-# 图像生成（Mock）
-@app.post("/api/generate")
-async def generate_image(request: GenerateRequest):
-    # TODO: 调用 OpenAI API
-    # 当前返回 mock 数据
+def resolve_image_platform(request: ImageGenerateRequest, settings):
+    platform = next((item for item in settings.get("platforms", []) if item.get("id") == request.platformId), None)
+    if not platform:
+        raise HTTPException(status_code=400, detail="图片生成平台不可用")
+    if request.model not in platform.get("imageModels", []):
+        raise HTTPException(status_code=400, detail="图片生成模型不可用")
+    base_url = str(platform.get("baseURL") or "").strip()
+    parsed_url = urlparse(base_url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
+        raise HTTPException(status_code=400, detail="图片生成平台请求配置不完整")
+    return platform
+
+# 统一图片生成协议（当前使用本地 Mock 结果，后续由平台适配器替换）
+@app.post("/api/generate/image")
+async def generate_image(request: ImageGenerateRequest):
+    resolve_image_platform(request, load_settings(SETTINGS_FILE))
     return {
         "success": True,
         "images": [
             {
-                "url": "https://example.com/mock-image.png",
-                "b64_json": None
+                "index": index,
+                "url": f"/generated-placeholders/{index % 5 + 1}.jpg",
+                "width": request.width,
+                "height": request.height,
             }
-        ]
+            for index in range(request.count)
+        ],
     }
 
 # 反推提示词（Mock）
