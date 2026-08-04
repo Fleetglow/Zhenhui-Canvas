@@ -238,11 +238,15 @@ export class SettingsPanel {
     if (target.dataset.action === 'add-model') {
       const platform = this.activePlatform();
       const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
-      const value = window.prompt('输入模型 ID')?.trim();
-      if (!platform || !value || platform[key].includes(value)) return;
-      platform[key].push(value);
+      if (!platform) return;
+      platform[key].push('');
       this.notifyApiSettingsChange(true);
       this.render();
+      // 聚焦到新添加的输入框
+      requestAnimationFrame(() => {
+        const inputs = this.root.querySelectorAll(`input[data-model-input][data-model-type="${target.dataset.modelType}"]`);
+        inputs[inputs.length - 1]?.focus();
+      });
     }
     if (target.dataset.action === 'delete-model') {
       const platform = this.activePlatform();
@@ -264,16 +268,28 @@ export class SettingsPanel {
   handleInput(event) {
     const field = event.target.dataset.field;
     const platform = this.activePlatform();
-    if (!field || !platform) return;
-    platform[field] = event.target.value;
-    if (field === 'name') {
-      const title = this.root.querySelector('.settings-api-heading h2');
-      const active = this.root.querySelector('.settings-platform-item.is-active span');
-      if (title) title.textContent = event.target.value || '新API';
-      if (active) active.textContent = event.target.value || '新API';
-      this.notifyApiSettingsChange(true);
-    } else {
-      this.apiSaveVersion += 1;
+    if (field && platform) {
+      platform[field] = event.target.value;
+      if (field === 'name') {
+        const title = this.root.querySelector('.settings-api-heading h2');
+        const active = this.root.querySelector('.settings-platform-item.is-active span');
+        if (title) title.textContent = event.target.value || '新API';
+        if (active) active.textContent = event.target.value || '新API';
+        this.notifyApiSettingsChange(true);
+      } else {
+        this.apiSaveVersion += 1;
+      }
+      return;
+    }
+    const modelInput = event.target.dataset.modelInput !== undefined;
+    if (modelInput && platform) {
+      const type = event.target.dataset.modelType;
+      const index = parseInt(event.target.dataset.modelIndex, 10);
+      const key = type === 'image' ? 'imageModels' : 'textModels';
+      if (platform[key] && platform[key][index] !== undefined) {
+        platform[key][index] = event.target.value;
+        this.apiSaveVersion += 1;
+      }
     }
   }
 
@@ -354,7 +370,7 @@ export class SettingsPanel {
     const active = this.activePlatform();
     if (!active) return '<div class="settings-api-page"></div>';
     const platform = (item) => `<button class="settings-platform-item${item.id === active.id ? ' is-active' : ''}" data-action="select-platform" data-platform-id="${escapeHtml(item.id)}"><i class="settings-platform-drag" draggable="true" data-platform-id="${escapeHtml(item.id)}" title="拖拽排序" aria-hidden="true"></i><span>${escapeHtml(item.name)}</span></button>`;
-    const model = (name, type, index) => `<div class="settings-model-item"><span>${escapeHtml(name)}</span><button data-action="delete-model" data-model-type="${type}" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
+    const model = (name, type, index) => `<div class="settings-model-item"><input data-model-input data-model-type="${type}" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button data-action="delete-model" data-model-type="${type}" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
     const modelCard = (title, type, models) => `<section class="settings-api-card settings-model-card"><header><span>${title}</span><button class="settings-outline-button" data-action="add-model" data-model-type="${type}"><b>＋</b>手动添加</button></header><div>${models.map((name, index) => model(name, type, index)).join('')}</div></section>`;
     const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '请输入 API Key');
     return `<div class="settings-api-page">

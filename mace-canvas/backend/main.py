@@ -347,6 +347,88 @@ async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536):
     except Exception:
         return ""
 
+@app.get("/api/settings/platforms/{platform_id}/fetch-models")
+async def fetch_platform_models(platform_id: str):
+    """从上游 OpenAI 兼容接口拉取 /v1/models 列表"""
+    settings = load_settings(SETTINGS_FILE)
+    platform = next((p for p in settings.get("platforms", []) if p["id"] == platform_id), None)
+    
+    if not platform:
+        raise HTTPException(status_code=404, detail="平台不存在")
+    
+    base_url = platform.get("baseURL", "").strip().rstrip("/")
+    api_key = platform.get("apiKey", "").strip()
+    
+    if not base_url or not base_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="平台未配置有效的请求地址")
+    
+    if not api_key:
+        raise HTTPException(status_code=400, detail="平台未配置 API Key")
+    
+    # 构建 /v1/models 端点
+    models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+    
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(
+                models_url,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                }
+            )
+            
+            if response.status_code == 401:
+                raise HTTPException(status_code=401, detail="API Key 无效或已过期")
+            
+            if response.status_code == 403:
+                raise HTTPException(status_code=403, detail="API Key 无权限访问模型列表")
+            
+            if response.status_code >= 400:
+                raise HTTPException(
+                    status_code=response.status_code,
+                    detail=f"上游服务返回错误：{response.text[:200]}"
+                )
+            
+            data = response.json()
+            
+            # 解析模型列表
+            models = []
+            if isinstance(data.get("data"), list):
+                models = [item.get("id", "") for item in data["data"] if isinstance(item, dict) and item.get("id")]
+            elif isinstance(data.get("models"), list):
+                models = data["models"]
+            
+            # 按名称智能分类
+            image_models = []
+            text_models = []
+            
+            image_keywords = ["image", "img", "dalle", "midjourney", "stable-diffusion", "sd", "flux", "kolors", "gpt-image"]
+            text_keywords = ["gpt", "claude", "gemini", "qwen", "deepseek", "llama", "mistral", "chat", "text"]
+            
+            for model_id in models:
+                model_lower = model_id.lower()
+                if any(kw in model_lower for kw in image_keywords):
+                    image_models.append(model_id)
+                elif any(kw in model_lower for kw in text_keywords):
+                    text_models.append(model_id)
+            
+            return {
+                "ok": True,
+                "imageModels": image_models,
+                "textModels": text_models,
+                "total": len(models),
+                "message": f"成功拉取 {len(models)} 个模型"
+            }
+            
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="连接超时，请检查网络或请求地址")
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="无法连接到上游服务，请检查请求地址")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"拉取失败：{str(e)[:200]}")
+
+
 # 统一图片生成协议
 @app.post("/api/generate/image")
 async def generate_image(request: ImageGenerateRequest):
