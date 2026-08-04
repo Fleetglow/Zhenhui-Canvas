@@ -78,6 +78,7 @@
 .settings-model-fetch .settings-primary-button { width: 100px; }
 .settings-model-card { min-height: 164px; padding: 16px; }
 .settings-model-card > header { height: 36px; display: flex; align-items: center; justify-content: space-between; color: var(--Text-Second); font-size: 12px; line-height: 16px; }
+.settings-model-card > header .settings-model-actions { display: flex; gap: 8px; }
 .settings-model-card > header .settings-outline-button { width: 100px; }
 .settings-model-card > div { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .settings-model-item { height: 40px; padding: 0 8px 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); display: flex; align-items: center; justify-content: space-between; font-size: 14px; }

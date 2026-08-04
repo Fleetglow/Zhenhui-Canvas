@@ -252,6 +252,14 @@ export class SettingsPanel {
       await this.fetchModels(target);
       return;
     }
+    if (target.dataset.action === 'clear-models') {
+      const platform = this.activePlatform();
+      const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
+      if (!platform) return;
+      platform[key] = [];
+      this.notifyApiSettingsChange(true);
+      this.render();
+    }
     if (target.dataset.action === 'delete-model') {
       const platform = this.activePlatform();
       const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
@@ -321,7 +329,6 @@ export class SettingsPanel {
     const platform = this.activePlatform();
     if (!platform) return;
     
-    // 禁用按钮并显示加载状态
     button.disabled = true;
     const originalText = button.innerHTML;
     button.innerHTML = `${this.icon('settings-pull-models')}拉取中...`;
@@ -334,44 +341,18 @@ export class SettingsPanel {
         throw new Error(data.detail || '拉取失败');
       }
       
-      // 合并新模型到现有列表，去重
-      const existingImageModels = new Set(platform.imageModels || []);
-      const existingTextModels = new Set(platform.textModels || []);
+      button.innerHTML = originalText;
+      button.disabled = false;
       
-      let addedImageCount = 0;
-      let addedTextCount = 0;
+      // 获取所有拉取到的模型（不管是否已存在）
+      const allModels = [
+        ...(data.imageModels || []).map(name => ({ name, type: 'image' })),
+        ...(data.textModels || []).map(name => ({ name, type: 'text' }))
+      ];
       
-      for (const model of data.imageModels || []) {
-        if (!existingImageModels.has(model)) {
-          platform.imageModels = platform.imageModels || [];
-          platform.imageModels.push(model);
-          addedImageCount++;
-        }
-      }
+      // 总是显示弹窗
+      this.showModelSelector(allModels);
       
-      for (const model of data.textModels || []) {
-        if (!existingTextModels.has(model)) {
-          platform.textModels = platform.textModels || [];
-          platform.textModels.push(model);
-          addedTextCount++;
-        }
-      }
-      
-      if (addedImageCount > 0 || addedTextCount > 0) {
-        this.notifyApiSettingsChange(true);
-        await this.saveApiSettings();
-        button.innerHTML = `${this.icon('settings-pull-models')}已添加 ${addedImageCount + addedTextCount} 个模型`;
-        setTimeout(() => {
-          button.innerHTML = originalText;
-          button.disabled = false;
-        }, 2000);
-      } else {
-        button.innerHTML = `${this.icon('settings-pull-models')}无新增模型`;
-        setTimeout(() => {
-          button.innerHTML = originalText;
-          button.disabled = false;
-        }, 2000);
-      }
     } catch (error) {
       console.error('拉取模型失败:', error);
       button.innerHTML = `${this.icon('settings-pull-models')}拉取失败`;
@@ -380,6 +361,210 @@ export class SettingsPanel {
         button.disabled = false;
       }, 2000);
     }
+  }
+
+  showModelSelector(allModels) {
+    const platform = this.activePlatform();
+    if (!platform) return;
+    
+    // 初始化弹窗状态
+    this.modelSelector = {
+      allModels,
+      searchQuery: '',
+      filterType: 'all', // 'all', 'image', 'text'
+      selectedModels: new Set(),
+    };
+    
+    // 标记已存在的模型
+    const existingImageModels = new Set(platform.imageModels || []);
+    const existingTextModels = new Set(platform.textModels || []);
+    
+    this.modelSelector.allModels.forEach(model => {
+      const isExisting = model.type === 'image' 
+        ? existingImageModels.has(model.name)
+        : existingTextModels.has(model.name);
+      model.isExisting = isExisting;
+    });
+    
+    // 渲染弹窗
+    this.renderModelSelector();
+  }
+
+  renderModelSelector() {
+    if (!this.modelSelector) return;
+    
+    const { allModels, searchQuery, filterType, selectedModels } = this.modelSelector;
+    
+    // 过滤模型
+    let filteredModels = allModels;
+    
+    // 按类型筛选
+    if (filterType !== 'all') {
+      filteredModels = filteredModels.filter(m => m.type === filterType);
+    }
+    
+    // 按搜索关键词筛选
+    if (searchQuery) {
+      const query = searchQuery.toLowerCase();
+      filteredModels = filteredModels.filter(m => m.name.toLowerCase().includes(query));
+    }
+    
+    // 检查是否全选
+    const allSelected = filteredModels.length > 0 && filteredModels.every(m => selectedModels.has(m.name));
+    
+    // 构建弹窗HTML
+    const modelItem = (model) => {
+      const isChecked = selectedModels.has(model.name);
+      const label = model.isExisting ? `${model.name} (已添加)` : model.name;
+      return `<div class="model-selector-item${isChecked ? ' is-checked' : ''}" data-model-name="${escapeHtml(model.name)}">
+        <div class="model-selector-checkbox">
+          <svg viewBox="0 0 16 16" fill="none"><path d="M13.5 4.5L6 12L2.5 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <span class="model-selector-label">${escapeHtml(label)}</span>
+      </div>`;
+    };
+    
+    const html = `<div class="model-selector-backdrop" data-action="close-model-selector-backdrop">
+      <div class="model-selector-dialog">
+        <header class="model-selector-header">
+          <div class="model-selector-title">
+            <h2>从上游拉取的模型</h2>
+            <p>共 ${allModels.length} 个模型</p>
+          </div>
+          <button class="model-selector-close" data-action="close-model-selector" aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </header>
+        <div class="model-selector-toolbar">
+          <div class="model-selector-search">
+            <svg viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5"/><path d="M10 10l3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <input type="text" placeholder="搜索模型..." data-action="search-models" value="${escapeHtml(searchQuery)}">
+          </div>
+          <div class="model-selector-filters">
+            <button class="model-selector-filter${filterType === 'all' ? ' is-active' : ''}" data-action="filter-models" data-filter="all">全部</button>
+            <button class="model-selector-filter${filterType === 'image' ? ' is-active' : ''}" data-action="filter-models" data-filter="image">图像</button>
+            <button class="model-selector-filter${filterType === 'text' ? ' is-active' : ''}" data-action="filter-models" data-filter="text">文本</button>
+          </div>
+        </div>
+        <div class="model-selector-body">
+          <div class="model-selector-list">
+            ${filteredModels.length > 0 ? `
+              <div class="model-selector-item is-select-all${allSelected ? ' is-checked' : ''}" data-action="toggle-all-models">
+                <div class="model-selector-checkbox">
+                  <svg viewBox="0 0 16 16" fill="none"><path d="M13.5 4.5L6 12L2.5 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </div>
+                <span class="model-selector-label">全选</span>
+              </div>
+              ${filteredModels.map(modelItem).join('')}
+            ` : '<div class="model-selector-empty">未找到匹配的模型</div>'}
+          </div>
+        </div>
+        <footer class="model-selector-footer">
+          <span class="model-selector-status">已选择 ${selectedModels.size} 个模型</span>
+          <div class="model-selector-actions">
+            <button class="model-selector-cancel" data-action="close-model-selector">取消</button>
+            <button class="model-selector-apply" data-action="apply-models" ${selectedModels.size === 0 ? 'disabled' : ''}>应用到模型列表</button>
+          </div>
+        </footer>
+      </div>
+    </div>`;
+    
+    // 移除旧弹窗
+    const oldDialog = document.querySelector('.model-selector-backdrop');
+    if (oldDialog) oldDialog.remove();
+    
+    // 插入新弹窗
+    document.body.insertAdjacentHTML('beforeend', html);
+    
+    // 绑定事件
+    const backdrop = document.querySelector('.model-selector-backdrop');
+    if (!backdrop) return;
+    
+    backdrop.addEventListener('click', (e) => {
+      const target = e.target.closest('[data-action]');
+      if (!target) {
+        // 点击模型项
+        const item = e.target.closest('.model-selector-item:not(.is-select-all)');
+        if (item) {
+          const modelName = item.dataset.modelName;
+          if (selectedModels.has(modelName)) {
+            selectedModels.delete(modelName);
+          } else {
+            selectedModels.add(modelName);
+          }
+          this.renderModelSelector();
+        }
+        return;
+      }
+      
+      const action = target.dataset.action;
+      
+      if (action === 'close-model-selector' || (action === 'close-model-selector-backdrop' && e.target === target)) {
+        this.modelSelector = null;
+        backdrop.remove();
+      } else if (action === 'toggle-all-models') {
+        const filteredModels = this.getFilteredModels();
+        const allSelected = filteredModels.every(m => selectedModels.has(m.name));
+        if (allSelected) {
+          filteredModels.forEach(m => selectedModels.delete(m.name));
+        } else {
+          filteredModels.forEach(m => selectedModels.add(m.name));
+        }
+        this.renderModelSelector();
+      } else if (action === 'filter-models') {
+        this.modelSelector.filterType = target.dataset.filter;
+        this.renderModelSelector();
+      } else if (action === 'apply-models') {
+        this.applySelectedModels();
+      }
+    });
+    
+    backdrop.querySelector('[data-action="search-models"]')?.addEventListener('input', (e) => {
+      this.modelSelector.searchQuery = e.target.value;
+      this.renderModelSelector();
+    });
+  }
+
+  getFilteredModels() {
+    const { allModels, searchQuery, filterType } = this.modelSelector;
+    let filtered = allModels;
+    
+    if (filterType !== 'all') {
+      filtered = filtered.filter(m => m.type === filterType);
+    }
+    
+    if (searchQuery) {
+      const query = searchQuery.toLowerCase();
+      filtered = filtered.filter(m => m.name.toLowerCase().includes(query));
+    }
+    
+    return filtered;
+  }
+
+  async applySelectedModels() {
+    const platform = this.activePlatform();
+    if (!platform || !this.modelSelector) return;
+    
+    const { allModels, selectedModels } = this.modelSelector;
+    
+    // 将选中的模型添加到平台配置
+    const modelsToAdd = allModels.filter(m => selectedModels.has(m.name));
+    
+    for (const model of modelsToAdd) {
+      const key = model.type === 'image' ? 'imageModels' : 'textModels';
+      platform[key] = platform[key] || [];
+      if (!platform[key].includes(model.name)) {
+        platform[key].push(model.name);
+      }
+    }
+    
+    // 关闭弹窗
+    this.modelSelector = null;
+    document.querySelector('.model-selector-backdrop')?.remove();
+    
+    // 保存并刷新
+    this.notifyApiSettingsChange(true);
+    await this.saveApiSettings();
   }
 
   handleDragStart(event) {
@@ -440,7 +625,10 @@ export class SettingsPanel {
     if (!active) return '<div class="settings-api-page"></div>';
     const platform = (item) => `<button class="settings-platform-item${item.id === active.id ? ' is-active' : ''}" data-action="select-platform" data-platform-id="${escapeHtml(item.id)}"><i class="settings-platform-drag" draggable="true" data-platform-id="${escapeHtml(item.id)}" title="拖拽排序" aria-hidden="true"></i><span>${escapeHtml(item.name)}</span></button>`;
     const model = (name, type, index) => `<div class="settings-model-item"><input data-model-input data-model-type="${type}" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button data-action="delete-model" data-model-type="${type}" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
-    const modelCard = (title, type, models) => `<section class="settings-api-card settings-model-card"><header><span>${title}</span><button class="settings-outline-button" data-action="add-model" data-model-type="${type}"><b>＋</b>手动添加</button></header><div>${models.map((name, index) => model(name, type, index)).join('')}</div></section>`;
+    const modelCard = (title, type, models) => {
+      const hasModels = models && models.length > 0;
+      return `<section class="settings-api-card settings-model-card"><header><span>${title}</span><div class="settings-model-actions">${hasModels ? `<button class="settings-outline-button" data-action="clear-models" data-model-type="${type}">清空</button>` : ''}<button class="settings-outline-button" data-action="add-model" data-model-type="${type}"><b>＋</b>手动添加</button></div></header><div>${models.map((name, index) => model(name, type, index)).join('')}</div></section>`;
+    };
     const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '请输入 API Key');
     return `<div class="settings-api-page">
       <div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">翻译优化</button></div>
