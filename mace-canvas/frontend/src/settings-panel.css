@@ -81,6 +81,7 @@
 .settings-model-card > header .settings-outline-button { width: 100px; }
 .settings-model-card > div { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .settings-model-item { height: 40px; padding: 0 8px 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); display: flex; align-items: center; justify-content: space-between; font-size: 14px; }
+.settings-model-item > input { flex: 1; height: 100%; padding: 0; border: 0; background: transparent; color: var(--Text-Main); font: inherit; font-size: 14px; outline: none; }
 .settings-model-item > button { width: 32px; height: 32px; padding: 8px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Second); opacity: 1; cursor: pointer; }
 .settings-model-item > button:hover { background: var(--Colors-Semantic-Error-Alpha-3); color: var(--Colors-Semantic-Error-11); }
 .settings-model-item .settings-icon, .settings-model-item .settings-icon svg { width: 16px; height: 16px; }
