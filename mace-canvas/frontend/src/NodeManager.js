@@ -156,13 +156,15 @@ const NODE_CONFIG = {
 };
 
 const TEXT_DEFAULTS = {
-  platform: 'APIQIK 主站',
-  model: 'gpt-5.5',
+  platformId: '',
+  platform: '',
+  model: '',
 };
 
 const GENERATION_DEFAULTS = {
-  platform: 'APIQIK 主站',
-  model: 'gpt-image-2',
+  platformId: '',
+  platform: '',
+  model: '',
   count: 1,
   quality: '自动',
   resolution: '1K',
@@ -180,10 +182,8 @@ const GENERATION_DEFAULTS = {
   error: '',
 };
 
-const GENERATION_SETTING_KEYS = ['platform', 'model', 'count', 'quality', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'automaticRatioWidth', 'automaticRatioHeight', 'customWidth', 'customHeight', 'alignTo16'];
+const GENERATION_SETTING_KEYS = ['platformId', 'platform', 'model', 'count', 'quality', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'automaticRatioWidth', 'automaticRatioHeight', 'customWidth', 'customHeight', 'alignTo16'];
 
-const GENERATION_PLATFORMS = ['APIQIK 主站', '柏拉图AI', 'Pixel API', '65535', 'APIMART', 'Tellme API'];
-const GENERATION_MODELS = ['gpt-image-2', 'gpt-image-1', 'kling-omni-image'];
 const GENERATION_PLACEHOLDER_IMAGES = [
   '/generated-placeholders/1.jpg',
   '/generated-placeholders/2.jpg',
@@ -191,8 +191,6 @@ const GENERATION_PLACEHOLDER_IMAGES = [
   '/generated-placeholders/4.jpg',
   '/generated-placeholders/5.jpg',
 ];
-const TEXT_PLATFORMS = GENERATION_PLATFORMS;
-const TEXT_MODELS = ['gpt-5.5', 'gpt-5.4', 'deepseek-v3.2'];
 const GENERATION_RATIOS = ['自动', '1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', '3:1', '1:3'];
 const GENERATION_SIZE_MAP = {
   '1:1': { '1K': '1024x1024', '2K': '2048x2048', '4K': '4096x4096' },
@@ -245,6 +243,7 @@ export class NodeManager {
     this.generationTimers = new Map();
     this.openGenerationMenu = null;
     this.openTextMenu = null;
+    this.apiSettings = { activePlatformId: '', platforms: [] };
     this.lastTextSettings = { ...TEXT_DEFAULTS };
     this.lastGenerationSettings = this.getGenerationSettings(GENERATION_DEFAULTS);
     this.lastTextPointerDown = { id: null, time: 0 };
@@ -285,6 +284,96 @@ export class NodeManager {
     const svg = PARAM_ICONS[name] || svgIcons[name];
     if (!svg) return '';
     return themeInlineSvg(svg, tone);
+  }
+
+  updateApiSettings(settings = {}) {
+    this.apiSettings = {
+      activePlatformId: String(settings.activePlatformId || ''),
+      platforms: (settings.platforms || []).map((platform) => ({
+        id: String(platform.id || ''),
+        name: String(platform.name || platform.id || '新API'),
+        imageModels: [...new Set((platform.imageModels || []).map(String).filter(Boolean))],
+        textModels: [...new Set((platform.textModels || []).map(String).filter(Boolean))],
+      })).filter((platform) => platform.id),
+    };
+    for (const node of this.nodes.values()) this.reconcileNodePlatform(node);
+    this.lastTextSettings = this.recentPlatformSettings(this.lastTextSettings, 'text');
+    this.lastGenerationSettings = {
+      ...this.lastGenerationSettings,
+      ...this.recentPlatformSettings(this.lastGenerationSettings, 'image'),
+    };
+    this.refreshAllNodeVisuals();
+  }
+
+  platformById(id) {
+    return this.apiSettings.platforms.find((platform) => platform.id === id) || null;
+  }
+
+  platformModels(platformId, kind) {
+    const platform = this.platformById(platformId);
+    return platform ? platform[kind === 'text' ? 'textModels' : 'imageModels'] : [];
+  }
+
+  defaultPlatformSettings(kind) {
+    const platform = this.platformById(this.apiSettings.activePlatformId) || this.apiSettings.platforms[0];
+    return platform ? {
+      platformId: platform.id,
+      platform: platform.name,
+      model: this.platformModels(platform.id, kind)[0] || '',
+    } : { platformId: '', platform: '', model: '' };
+  }
+
+  reconcilePlatformData(data, kind) {
+    if (!data) return null;
+    let platform = this.platformById(data.platformId);
+    if (!platform && !data.platformId && data.platform) {
+      platform = this.apiSettings.platforms.find((item) => item.name === data.platform) || null;
+      if (platform) data.platformId = platform.id;
+    }
+    if (!platform && !data.platformId && !data.platform) {
+      Object.assign(data, this.defaultPlatformSettings(kind));
+      platform = this.platformById(data.platformId);
+    }
+    if (platform) data.platform = platform.name;
+    return platform;
+  }
+
+  reconcileNodePlatform(node) {
+    if (node?.type === 'text' || node?.type === 'text2img') this.reconcilePlatformData(node.data, 'text');
+    if (isGenerationNode(node)) this.reconcilePlatformData(node.data, 'image');
+  }
+
+  recentPlatformSettings(settings, kind) {
+    const data = { ...settings };
+    const platform = this.reconcilePlatformData(data, kind);
+    if (!platform) return this.defaultPlatformSettings(kind);
+    const models = this.platformModels(platform.id, kind);
+    if (!models.includes(data.model)) data.model = models[0] || '';
+    return { platformId: data.platformId, platform: data.platform, model: data.model };
+  }
+
+  platformLabel(data) {
+    const platform = this.platformById(data?.platformId);
+    if (platform) return platform.name;
+    const stale = data?.platform || data?.platformId;
+    return stale ? `${stale}（配置失效）` : '暂无 API 平台';
+  }
+
+  modelLabel(data, kind) {
+    const platform = this.platformById(data?.platformId);
+    const models = this.platformModels(data?.platformId, kind);
+    if (!platform) return data?.model ? `${data.model}（配置失效）` : '请先选择有效平台';
+    if (!models.length) return data?.model ? `${data.model}（配置失效）` : '暂无可用模型';
+    return models.includes(data?.model) ? data.model : data?.model ? `${data.model}（配置失效）` : '请选择模型';
+  }
+
+  generationConfigError(data) {
+    const platform = this.platformById(data.platformId);
+    if (!platform) return '平台配置已失效，请重新选择';
+    const models = this.platformModels(platform.id, 'image');
+    if (!models.length) return '当前平台没有可用的生图模型';
+    if (!models.includes(data.model)) return '模型配置已失效，请重新选择';
+    return '';
   }
 
   updateTransform() {
@@ -361,12 +450,16 @@ export class NodeManager {
         container: null,
       };
       if (isGeneration) this.ensureGenerationData(node);
+      this.reconcileNodePlatform(node);
       node.container = this.createNodeElement(node);
       this.nodes.set(id, node);
       this.layer?.appendChild(node.container);
       this.nextId = Math.max(this.nextId, id + 1);
-      if (type === 'text' || type === 'text2img') this.lastTextSettings = { platform: data.platform, model: data.model };
-      if (isGeneration) this.lastGenerationSettings = this.getGenerationSettings(data);
+      if (type === 'text' || type === 'text2img') this.lastTextSettings = this.recentPlatformSettings(data, 'text');
+      if (isGeneration) this.lastGenerationSettings = {
+        ...this.getGenerationSettings(data),
+        ...this.recentPlatformSettings(data, 'image'),
+      };
     });
 
     this.requestMinimapRender();
@@ -393,6 +486,7 @@ export class NodeManager {
       container: null,
     };
     if (isGeneration) this.ensureGenerationData(node);
+    this.reconcileNodePlatform(node);
     node.container = this.createNodeElement(node);
     this.nodes.set(id, node);
     this.layer?.appendChild(node.container);
@@ -427,6 +521,7 @@ export class NodeManager {
       container: null,
     };
     if (isGeneration) this.ensureGenerationData(node);
+    this.reconcileNodePlatform(node);
     node.container = this.createNodeElement(node);
     this.nodes.set(node.id, node);
     this.layer?.appendChild(node.container);
@@ -555,8 +650,8 @@ export class NodeManager {
             </div>
             <div class="text-node-params-footer">
               <div class="text-node-param-actions">
-                ${this.renderTextParamGroup(node, 'platform', node.data.platform)}
-                ${this.renderTextParamGroup(node, 'model', node.data.model)}
+                ${this.renderTextParamGroup(node, 'platform', this.platformLabel(node.data))}
+                ${this.renderTextParamGroup(node, 'model', this.modelLabel(node.data, 'text'))}
               </div>
               <button class="text-node-run-btn primary-bubble-effect" type="button" aria-label="运行"><span>${this.inlineIcon('play')}</span></button>
             </div>
@@ -776,10 +871,11 @@ export class NodeManager {
     inputs.filter((input) => input.kind === 'image').forEach((input) => addRef(input.value, input.label));
     const request = this.getGenerationSettings(data);
     const prompt = this.getGenerationPrompt(node);
+    const platformName = this.platformById(data.platformId)?.name || data.platform || '';
     return {
       createdAt,
       status: 'success',
-      platform: data.platform || '',
+      platform: platformName,
       nodeType: node.type,
       model: data.model || '',
       request,
@@ -896,6 +992,7 @@ export class NodeManager {
     const data = this.ensureGenerationData(node);
     if (rerun) {
       Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
+      this.reconcilePlatformData(data, 'image');
       data.prompt = meta.prompt || '';
       data.image = meta.refs?.[0]?.url || null;
     } else {
@@ -1160,11 +1257,18 @@ export class NodeManager {
 
   renderTextParamGroup(node, menu, label) {
     const isOpen = this.openTextMenu === `${node.id}:${menu}`;
-    const values = menu === 'platform' ? TEXT_PLATFORMS : TEXT_MODELS;
+    const platformOptions = this.apiSettings.platforms.map((platform) => ({ value: platform.id, label: platform.name }));
+    const modelOptions = this.platformModels(node.data.platformId, 'text').map((model) => ({ value: model, label: model }));
+    const options = menu === 'platform' ? platformOptions : modelOptions;
+    const key = menu === 'platform' ? 'platformId' : 'model';
+    const current = node.data[key];
+    const items = options.length
+      ? options.map(({ value, label: optionLabel }) => `<button class="text-node-param-option${current === value ? ' is-selected' : ''}" type="button" data-text-key="${key}" data-text-value="${escapeHtml(value)}"><span>${escapeHtml(optionLabel)}</span><span class="generation-option-dot${current === value ? ' is-visible' : ''}"></span></button>`).join('')
+      : '<button class="text-node-param-option" type="button" disabled><span>暂无可用配置</span></button>';
     return `
       <div class="text-node-param-group">
         <button class="text-node-param-btn" type="button" data-text-menu="${menu}" aria-expanded="${isOpen}"><span class="canvas-node-icon">${this.inlineIcon(menu)}</span><span>${escapeHtml(label)}</span></button>
-        ${isOpen ? `<div class="text-node-param-menu">${values.map((value) => `<button class="text-node-param-option${node.data[menu] === value ? ' is-selected' : ''}" type="button" data-text-key="${menu}" data-text-value="${escapeHtml(value)}"><span>${escapeHtml(value)}</span><span class="generation-option-dot${node.data[menu] === value ? ' is-visible' : ''}"></span></button>`).join('')}</div>` : ''}
+        ${isOpen ? `<div class="text-node-param-menu">${items}</div>` : ''}
       </div>
     `;
   }
@@ -1184,8 +1288,16 @@ export class NodeManager {
   setTextOption(id, key, value) {
     const node = this.nodes.get(id);
     if (!node) return;
-    node.data[key] = value;
-    this.lastTextSettings[key] = value;
+    if (key === 'platformId') {
+      const platform = this.platformById(value);
+      if (!platform) return;
+      node.data.platformId = platform.id;
+      node.data.platform = platform.name;
+      node.data.model = this.platformModels(platform.id, 'text')[0] || '';
+    } else {
+      node.data[key] = value;
+    }
+    this.lastTextSettings = this.recentPlatformSettings(node.data, 'text');
     this.openTextMenu = null;
     this.refreshNode(node);
   }
@@ -1227,8 +1339,15 @@ export class NodeManager {
       `;
     };
 
-    if (menu === 'platform') return GENERATION_PLATFORMS.map((value) => option('platform', value)).join('');
-    if (menu === 'model') return GENERATION_MODELS.map((value) => option('model', value)).join('');
+    if (menu === 'platform') return this.apiSettings.platforms.length
+      ? this.apiSettings.platforms.map((platform) => option('platformId', platform.id, platform.name)).join('')
+      : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无 API 平台</span></button>';
+    if (menu === 'model') {
+      const models = this.platformModels(data.platformId, 'image');
+      return models.length
+        ? models.map((value) => option('model', value)).join('')
+        : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无生图模型</span></button>';
+    }
     if (menu === 'count') return [1, 2, 4].map((value) => option('count', value, `${value}张`)).join('');
     if (menu === 'preview') return [
       ['idle', '空闲'],
@@ -1350,8 +1469,8 @@ export class NodeManager {
           <div class="generation-params-footer">
             <div class="generation-param-actions">
               ${import.meta.env.DEV ? this.renderGenerationParamGroup(node, 'preview', 'generate', '状态') : ''}
-              ${this.renderGenerationParamGroup(node, 'platform', 'platform', data.platform)}
-              ${this.renderGenerationParamGroup(node, 'model', 'model', data.model)}
+              ${this.renderGenerationParamGroup(node, 'platform', 'platform', this.platformLabel(data))}
+              ${this.renderGenerationParamGroup(node, 'model', 'model', this.modelLabel(data, 'image'))}
               ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${data.ratio}`)}
               ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
             </div>
@@ -1493,10 +1612,13 @@ export class NodeManager {
     const data = this.ensureGenerationData(node);
     const startedAt = performance.now();
     const batchId = `${id}-${Date.now()}`;
-    const previewIds = this.prepareGenerationPreviewTargets(node);
+    let previewIds = [];
     try {
+      const configError = this.generationConfigError(data);
+      if (configError) throw new Error(configError);
       await this.resolveAutomaticGenerationRatio(node);
       if (!this.nodes.has(id)) return;
+      previewIds = this.prepareGenerationPreviewTargets(node);
       data.status = 'generating';
       data.elapsed = 0;
       data.results = [];
@@ -1589,10 +1711,18 @@ export class NodeManager {
       return;
     }
     const data = this.ensureGenerationData(node);
-    if (['count', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight'].includes(key)) value = Number(value);
-    if (value === 'true' || value === 'false') value = value === 'true';
-    if (['customWidth', 'customHeight'].includes(key) && data.alignTo16) value = alignGenerationDimension(value);
-    data[key] = value;
+    if (key === 'platformId') {
+      const platform = this.platformById(value);
+      if (!platform) return;
+      data.platformId = platform.id;
+      data.platform = platform.name;
+      data.model = this.platformModels(platform.id, 'image')[0] || '';
+    } else {
+      if (['count', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight'].includes(key)) value = Number(value);
+      if (value === 'true' || value === 'false') value = value === 'true';
+      if (['customWidth', 'customHeight'].includes(key) && data.alignTo16) value = alignGenerationDimension(value);
+      data[key] = value;
+    }
     if (key === 'alignTo16' && value) {
       data.customWidth = alignGenerationDimension(data.customWidth);
       data.customHeight = alignGenerationDimension(data.customHeight);

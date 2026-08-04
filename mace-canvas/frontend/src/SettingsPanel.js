@@ -34,15 +34,18 @@ function writeSetting(name, value) {
 }
 
 export class SettingsPanel {
-  constructor({ icons, onChange }) {
+  constructor({ icons, onChange, onApiSettingsChange }) {
     this.icons = icons;
     this.onChange = onChange;
+    this.onApiSettingsChange = onApiSettingsChange;
     this.page = 'general';
     this.sponsorOpen = false;
     this.apiTab = 'generate';
     this.apiSettings = defaultApiSettings();
     this.apiLoaded = false;
     this.apiNotice = '';
+    this.apiSaveVersion = 0;
+    this.apiSaveQueue = Promise.resolve();
     this.deleteConfirmation = null;
     this.draggedPlatformId = null;
     this.root = document.createElement('div');
@@ -86,42 +89,71 @@ export class SettingsPanel {
       || null;
   }
 
+  apiSettingsSnapshot() {
+    return {
+      activePlatformId: this.apiSettings.activePlatformId,
+      platforms: this.apiSettings.platforms.map(({ id, name, imageModels, textModels }) => ({
+        id,
+        name,
+        imageModels: [...(imageModels || [])],
+        textModels: [...(textModels || [])],
+      })),
+    };
+  }
+
+  notifyApiSettingsChange(changed = false) {
+    if (changed) this.apiSaveVersion += 1;
+    this.onApiSettingsChange?.(this.apiSettingsSnapshot());
+  }
+
   async loadApiSettings() {
+    const version = this.apiSaveVersion;
     try {
       const response = await fetch('/api/settings');
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const settings = await response.json();
+      if (version !== this.apiSaveVersion) return;
       settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
       this.apiSettings = settings.platforms.length ? settings : defaultApiSettings();
       this.apiLoaded = true;
       this.apiNotice = '';
+      this.notifyApiSettingsChange();
       if (this.root.classList.contains('is-open') && this.page === 'api') this.render();
     } catch (error) {
+      if (version !== this.apiSaveVersion) return;
       this.apiNotice = `配置读取失败：${error.message}`;
       if (this.root.classList.contains('is-open') && this.page === 'api') this.render();
     }
   }
 
-  async saveApiSettings() {
+  saveApiSettings() {
+    const version = ++this.apiSaveVersion;
     const payload = {
       activePlatformId: this.apiSettings.activePlatformId,
       platforms: this.apiSettings.platforms.map(({ hasApiKey, apiKeyMask, ...platform }) => platform),
     };
-    try {
-      const response = await fetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const settings = await response.json();
-      settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
-      this.apiSettings = settings;
-      this.apiNotice = '已保存';
-    } catch (error) {
-      this.apiNotice = `保存失败：${error.message}`;
-    }
-    this.render();
+    const save = async () => {
+      try {
+        const response = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const settings = await response.json();
+        if (version !== this.apiSaveVersion) return;
+        settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
+        this.apiSettings = settings;
+        this.apiNotice = '已保存';
+      } catch (error) {
+        if (version !== this.apiSaveVersion) return;
+        this.apiNotice = `保存失败：${error.message}`;
+      }
+      this.notifyApiSettingsChange();
+      this.render();
+    };
+    this.apiSaveQueue = this.apiSaveQueue.then(save, save);
+    return this.apiSaveQueue;
   }
 
   open(trigger) {
@@ -174,6 +206,7 @@ export class SettingsPanel {
     if (target.dataset.action === 'select-platform') {
       this.apiSettings.activePlatformId = target.dataset.platformId;
       this.apiNotice = '';
+      this.notifyApiSettingsChange(true);
       this.render();
     }
     if (target.dataset.action === 'add-platform') {
@@ -181,6 +214,7 @@ export class SettingsPanel {
       this.apiSettings.platforms.push({ id, name: '新API', baseURL: 'https://', apiKey: '', imageModels: [], textModels: [] });
       this.apiSettings.activePlatformId = id;
       this.apiNotice = '';
+      this.notifyApiSettingsChange(true);
       this.render();
       this.root.querySelector('[data-field="name"]')?.select();
     }
@@ -207,6 +241,7 @@ export class SettingsPanel {
       const value = window.prompt('输入模型 ID')?.trim();
       if (!platform || !value || platform[key].includes(value)) return;
       platform[key].push(value);
+      this.notifyApiSettingsChange(true);
       this.render();
     }
     if (target.dataset.action === 'delete-model') {
@@ -214,6 +249,7 @@ export class SettingsPanel {
       const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
       if (!platform) return;
       platform[key].splice(Number(target.dataset.modelIndex), 1);
+      this.notifyApiSettingsChange(true);
       this.render();
     }
   }
@@ -235,6 +271,9 @@ export class SettingsPanel {
       const active = this.root.querySelector('.settings-platform-item.is-active span');
       if (title) title.textContent = event.target.value || '新API';
       if (active) active.textContent = event.target.value || '新API';
+      this.notifyApiSettingsChange(true);
+    } else {
+      this.apiSaveVersion += 1;
     }
   }
 
@@ -254,6 +293,7 @@ export class SettingsPanel {
     this.apiSettings.platforms = this.apiSettings.platforms.filter((item) => item.id !== platformId);
     this.apiSettings.activePlatformId = this.apiSettings.platforms[0]?.id || '';
     this.deleteConfirmation = null;
+    this.notifyApiSettingsChange(true);
     await this.saveApiSettings();
   }
 
@@ -285,6 +325,7 @@ export class SettingsPanel {
     const [platform] = platforms.splice(sourceIndex, 1);
     platforms.splice(targetIndex, 0, platform);
     this.clearPlatformDrag();
+    this.notifyApiSettingsChange(true);
     await this.saveApiSettings();
   }
 

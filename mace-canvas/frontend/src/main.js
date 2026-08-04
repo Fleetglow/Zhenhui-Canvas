@@ -365,6 +365,7 @@ async function init() {
 
   state.settingsPanel = new SettingsPanel({
     icons: svgIcons,
+    onApiSettingsChange: (settings) => state.nodeManager?.updateApiSettings(settings),
     onChange: (name) => {
       if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
     },
