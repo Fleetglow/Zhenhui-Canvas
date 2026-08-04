@@ -298,6 +298,55 @@ async def download_image_to_output(url: str, width: int, height: int):
     
     return f"/api/assets/output/{filename}"
 
+async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536):
+    """将本地参考图转换为 data URL"""
+    if not ref_url or ref_url.startswith("http://") or ref_url.startswith("https://"):
+        return ref_url
+    
+    # 解析本地路径
+    if ref_url.startswith("/api/assets/"):
+        parts = ref_url.split("/")
+        if len(parts) >= 5:
+            kind = parts[3]
+            filename = parts[4]
+            if kind in ASSET_TYPES:
+                path = ASSET_DIR / kind / filename
+                if not path.exists():
+                    return ""
+            else:
+                return ""
+        else:
+            return ""
+    else:
+        return ""
+    
+    try:
+        # 读取并可能缩放图片
+        from PIL import Image
+        from io import BytesIO
+        
+        with Image.open(path) as img:
+            img.load()
+            width, height = img.size
+            
+            # 限制最长边
+            if max(width, height) > max_size:
+                img.thumbnail((max_size, max_size), Image.LANCZOS)
+            
+            # 转换模式
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGB")
+            
+            # 编码为 JPEG 或 PNG
+            buffer = BytesIO()
+            format_name = "PNG" if img.mode == "RGBA" else "JPEG"
+            img.save(buffer, format=format_name, quality=88 if format_name == "JPEG" else None)
+            encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+            mime = "image/png" if format_name == "PNG" else "image/jpeg"
+            return f"data:{mime};base64,{encoded}"
+    except Exception:
+        return ""
+
 # 统一图片生成协议
 @app.post("/api/generate/image")
 async def generate_image(request: ImageGenerateRequest):
@@ -305,8 +354,12 @@ async def generate_image(request: ImageGenerateRequest):
     
     size_ratio, resolution = convert_size_to_apimart(request.width, request.height)
     
-    # TODO: 处理参考图转 data URL
+    # 转换参考图为 data URL
     reference_images = []
+    for ref_url in request.referenceImages:
+        data_url = await convert_reference_to_data_url(ref_url)
+        if data_url:
+            reference_images.append(data_url)
     
     results = []
     for index in range(request.count):
