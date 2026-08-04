@@ -76,7 +76,7 @@
 .settings-model-fetch strong { font-size: 14px; line-height: 20px; font-weight: 500; }
 .settings-model-fetch small { color: var(--Text-Second); font-size: 12px; line-height: 16px; }
 .settings-model-fetch .settings-primary-button { width: 100px; }
-.settings-model-card { height: 164px; padding: 16px; }
+.settings-model-card { min-height: 164px; padding: 16px; }
 .settings-model-card > header { height: 36px; display: flex; align-items: center; justify-content: space-between; color: var(--Text-Second); font-size: 12px; line-height: 16px; }
 .settings-model-card > header .settings-outline-button { width: 100px; }
 .settings-model-card > div { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
