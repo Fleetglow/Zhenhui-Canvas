@@ -314,8 +314,21 @@ export class NodeManager {
     return platform ? platform[kind === 'text' ? 'textModels' : 'imageModels'] : [];
   }
 
+  platformsForKind(kind) {
+    return this.apiSettings.platforms.filter((platform) => this.platformModels(platform.id, kind).length);
+  }
+
+  fallbackPlatform(kind) {
+    const platforms = this.platformsForKind(kind);
+    return platforms.find((platform) => platform.id === this.apiSettings.activePlatformId)
+      || platforms[0]
+      || this.platformById(this.apiSettings.activePlatformId)
+      || this.apiSettings.platforms[0]
+      || null;
+  }
+
   defaultPlatformSettings(kind) {
-    const platform = this.platformById(this.apiSettings.activePlatformId) || this.apiSettings.platforms[0];
+    const platform = this.fallbackPlatform(kind);
     return platform ? {
       platformId: platform.id,
       platform: platform.name,
@@ -330,11 +343,15 @@ export class NodeManager {
       platform = this.apiSettings.platforms.find((item) => item.name === data.platform) || null;
       if (platform) data.platformId = platform.id;
     }
-    if (!platform && !data.platformId && !data.platform) {
-      Object.assign(data, this.defaultPlatformSettings(kind));
-      platform = this.platformById(data.platformId);
+    if (!platform || !this.platformModels(platform.id, kind).length) platform = this.fallbackPlatform(kind);
+    if (!platform) {
+      Object.assign(data, { platformId: '', platform: '', model: '' });
+      return null;
     }
-    if (platform) data.platform = platform.name;
+    data.platformId = platform.id;
+    data.platform = platform.name;
+    const models = this.platformModels(platform.id, kind);
+    if (!models.includes(data.model)) data.model = models[0] || '';
     return platform;
   }
 
@@ -354,17 +371,12 @@ export class NodeManager {
 
   platformLabel(data) {
     const platform = this.platformById(data?.platformId);
-    if (platform) return platform.name;
-    const stale = data?.platform || data?.platformId;
-    return stale ? `${stale}（配置失效）` : '暂无 API 平台';
+    return platform?.name || '暂无 API 平台';
   }
 
   modelLabel(data, kind) {
-    const platform = this.platformById(data?.platformId);
     const models = this.platformModels(data?.platformId, kind);
-    if (!platform) return data?.model ? `${data.model}（配置失效）` : '请先选择有效平台';
-    if (!models.length) return data?.model ? `${data.model}（配置失效）` : '暂无可用模型';
-    return models.includes(data?.model) ? data.model : data?.model ? `${data.model}（配置失效）` : '请选择模型';
+    return models.includes(data?.model) ? data.model : '暂无可用模型';
   }
 
   generationConfigError(data) {
@@ -1349,9 +1361,12 @@ export class NodeManager {
       `;
     };
 
-    if (menu === 'platform') return this.apiSettings.platforms.length
-      ? this.apiSettings.platforms.map((platform) => option('platformId', platform.id, platform.name)).join('')
+    if (menu === 'platform') {
+      const platforms = this.apiSettings.platforms;
+      return platforms.length
+      ? platforms.map((platform) => option('platformId', platform.id, platform.name)).join('')
       : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无 API 平台</span></button>';
+    }
     if (menu === 'model') {
       const models = this.platformModels(data.platformId, 'image');
       return models.length
