@@ -248,6 +248,10 @@ export class SettingsPanel {
         inputs[inputs.length - 1]?.focus();
       });
     }
+    if (target.dataset.action === 'fetch-models') {
+      await this.fetchModels(target);
+      return;
+    }
     if (target.dataset.action === 'delete-model') {
       const platform = this.activePlatform();
       const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
@@ -311,6 +315,71 @@ export class SettingsPanel {
     this.deleteConfirmation = null;
     this.notifyApiSettingsChange(true);
     await this.saveApiSettings();
+  }
+
+  async fetchModels(button) {
+    const platform = this.activePlatform();
+    if (!platform) return;
+    
+    // 禁用按钮并显示加载状态
+    button.disabled = true;
+    const originalText = button.innerHTML;
+    button.innerHTML = `${this.icon('settings-pull-models')}拉取中...`;
+    
+    try {
+      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/fetch-models`);
+      const data = await response.json();
+      
+      if (!response.ok) {
+        throw new Error(data.detail || '拉取失败');
+      }
+      
+      // 合并新模型到现有列表，去重
+      const existingImageModels = new Set(platform.imageModels || []);
+      const existingTextModels = new Set(platform.textModels || []);
+      
+      let addedImageCount = 0;
+      let addedTextCount = 0;
+      
+      for (const model of data.imageModels || []) {
+        if (!existingImageModels.has(model)) {
+          platform.imageModels = platform.imageModels || [];
+          platform.imageModels.push(model);
+          addedImageCount++;
+        }
+      }
+      
+      for (const model of data.textModels || []) {
+        if (!existingTextModels.has(model)) {
+          platform.textModels = platform.textModels || [];
+          platform.textModels.push(model);
+          addedTextCount++;
+        }
+      }
+      
+      if (addedImageCount > 0 || addedTextCount > 0) {
+        this.notifyApiSettingsChange(true);
+        await this.saveApiSettings();
+        button.innerHTML = `${this.icon('settings-pull-models')}已添加 ${addedImageCount + addedTextCount} 个模型`;
+        setTimeout(() => {
+          button.innerHTML = originalText;
+          button.disabled = false;
+        }, 2000);
+      } else {
+        button.innerHTML = `${this.icon('settings-pull-models')}无新增模型`;
+        setTimeout(() => {
+          button.innerHTML = originalText;
+          button.disabled = false;
+        }, 2000);
+      }
+    } catch (error) {
+      console.error('拉取模型失败:', error);
+      button.innerHTML = `${this.icon('settings-pull-models')}拉取失败`;
+      setTimeout(() => {
+        button.innerHTML = originalText;
+        button.disabled = false;
+      }, 2000);
+    }
   }
 
   handleDragStart(event) {
@@ -392,7 +461,7 @@ export class SettingsPanel {
           </section>
           <section class="settings-api-card settings-model-fetch">
             <div><strong>模型列表</strong><small>从上游自动拉取可用模型</small></div>
-            <button class="settings-primary-button" disabled title="真实模型拉取将在上游接口接入阶段开放">${this.icon('settings-pull-models')}拉取模型</button>
+            <button class="settings-primary-button" data-action="fetch-models">${this.icon('settings-pull-models')}拉取模型</button>
           </section>
           ${modelCard('生图模型', 'image', active.imageModels || [])}
           ${modelCard('文本模型', 'text', active.textModels || [])}
