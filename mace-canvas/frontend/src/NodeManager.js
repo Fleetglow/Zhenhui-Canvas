@@ -1209,22 +1209,32 @@ export class NodeManager {
 
   getGenerationInputs(node) {
     const connections = this.state.connectionManager?.connections || [];
+    const seenImages = new Set();
     let textIndex = 0;
     let imageIndex = 0;
     return connections
       .filter((connection) => connection.toNodeId === node.id)
       .map((connection) => this.nodes.get(connection.fromNodeId))
       .filter(Boolean)
-      .map((source) => {
-        const kind = source.type === 'text' || source.type === 'text2img' ? 'text' : 'image';
-        const input = {
-          id: source.id,
-          kind,
-          index: kind === 'text' ? ++textIndex : ++imageIndex,
-          value: kind === 'text' ? source.data.text || source.data.prompt || '' : source.data.image || '',
-        };
-        input.label = `${input.kind === 'text' ? '文本' : '图片'}${input.index}`;
-        return input;
+      .flatMap((source) => {
+        if (source.type === 'text' || source.type === 'text2img') {
+          const index = ++textIndex;
+          return [{
+            id: source.id,
+            kind: 'text',
+            index,
+            value: source.data.text || source.data.prompt || '',
+            label: `文本${index}`,
+          }];
+        }
+        const generated = isGenerationNode(source)
+          ? (source.data.results || []).filter((result) => result?.status === 'success' && result.url).map((result) => result.url)
+          : [];
+        const images = generated.length ? generated : [source.data.image].filter(Boolean);
+        return images.filter((url) => !seenImages.has(url) && seenImages.add(url)).map((url) => {
+          const index = ++imageIndex;
+          return { id: source.id, kind: 'image', index, value: url, label: `图片${index}` };
+        });
       });
   }
 
