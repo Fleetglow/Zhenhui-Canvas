@@ -8,10 +8,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from typing import Any, Dict, Optional, List
 from pathlib import Path
+import asyncio
 import base64
 import binascii
+import httpx
 import json
 import re
+import time
 import uuid
 import uvicorn
 from urllib.parse import urlparse
@@ -29,6 +32,9 @@ IMAGE_MIME_EXTENSIONS = {
     "image/bmp": "bmp",
 }
 MAX_ASSET_BYTES = 50 * 1024 * 1024
+GENERATION_TIMEOUT = 1800
+POLL_INTERVAL = 5
+INITIAL_POLL_DELAY = 10
 
 # 创建 FastAPI 应用
 app = FastAPI(title="Mace Canvas API", version="0.1.0")
@@ -164,22 +170,166 @@ def resolve_image_platform(request: ImageGenerateRequest, settings):
         raise HTTPException(status_code=400, detail="图片生成平台请求配置不完整")
     return platform
 
-# 统一图片生成协议（当前使用本地 Mock 结果，后续由平台适配器替换）
+def convert_size_to_apimart(width: int, height: int):
+    """将像素尺寸转换为 APIMart 比例+分辨率格式"""
+    ratio = width / height
+    common_ratios = [
+        (1, 1, "1:1"), (3, 2, "3:2"), (2, 3, "2:3"), (4, 3, "4:3"), (3, 4, "3:4"),
+        (5, 4, "5:4"), (4, 5, "4:5"), (16, 9, "16:9"), (9, 16, "9:16"),
+        (2, 1, "2:1"), (1, 2, "1:2"), (3, 1, "3:1"), (1, 3, "1:3"),
+        (21, 9, "21:9"), (9, 21, "9:21"),
+    ]
+    best_ratio = min(common_ratios, key=lambda item: abs(ratio - item[0] / item[1]))
+    long_edge = max(width, height)
+    pixels = width * height
+    if long_edge >= 3000 or pixels > 4_500_000:
+        resolution = "4k"
+    elif long_edge >= 1800 or pixels > 1_800_000:
+        resolution = "2k"
+    else:
+        resolution = "1k"
+    return best_ratio[2], resolution
+
+async def submit_apimart_task(platform, model: str, prompt: str, size_ratio: str, resolution: str, reference_images: List[str]):
+    """提交 APIMart 异步生成任务"""
+    base_url = platform["baseURL"].rstrip("/")
+    api_key = platform["apiKey"]
+    
+    # 构造正确的提交URL
+    if base_url.endswith("/v1"):
+        submit_url = f"{base_url}/images/generations"
+    else:
+        submit_url = f"{base_url}/v1/images/generations"
+    
+    body = {
+        "model": model,
+        "prompt": prompt,
+        "n": 1,
+        "size": size_ratio,
+        "resolution": resolution,
+        "official_fallback": False,
+    }
+    
+    if reference_images:
+        body["image_urls"] = reference_images
+    
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    
+    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.post(submit_url, headers=headers, json=body)
+        response.raise_for_status()
+        raw = response.json()
+    
+    # 提取 task_id
+    data = raw.get("data", [])
+    if not data or not isinstance(data, list):
+        raise HTTPException(status_code=502, detail=f"上游未返回任务ID：{str(raw)[:300]}")
+    
+    task_id = data[0].get("task_id")
+    if not task_id:
+        raise HTTPException(status_code=502, detail=f"上游未返回 task_id：{str(raw)[:300]}")
+    
+    return str(task_id)
+
+async def poll_apimart_task(platform, task_id: str):
+    """轮询 APIMart 任务直到完成"""
+    base_url = platform["baseURL"].rstrip("/")
+    api_key = platform["apiKey"]
+    
+    # 构造正确的任务URL
+    if base_url.endswith("/v1"):
+        task_url = f"{base_url}/tasks/{task_id}"
+    else:
+        task_url = f"{base_url}/v1/tasks/{task_id}"
+    
+    headers = {"Authorization": f"Bearer {api_key}"}
+    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
+    
+    deadline = time.monotonic() + GENERATION_TIMEOUT
+    await asyncio.sleep(INITIAL_POLL_DELAY)
+    
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        while time.monotonic() < deadline:
+            response = await client.get(task_url, headers=headers)
+            response.raise_for_status()
+            raw = response.json()
+            
+            data = raw.get("data", {})
+            status = str(data.get("status", "")).upper()
+            
+            if status == "COMPLETED":
+                result = data.get("result", {})
+                images = result.get("images", [])
+                if not images:
+                    raise HTTPException(status_code=502, detail="生成完成但未返回图片")
+                
+                first_image = images[0]
+                url = first_image.get("url")
+                if isinstance(url, list) and url:
+                    return url[0]
+                if isinstance(url, str) and url:
+                    return url
+                raise HTTPException(status_code=502, detail="无法识别图片URL格式")
+            
+            if status in {"FAILED", "CANCELED", "TIMEOUT", "REJECTED", "EXPIRED"}:
+                error_msg = data.get("error", {}).get("message") if isinstance(data.get("error"), dict) else "生成失败"
+                raise HTTPException(status_code=502, detail=f"上游任务失败：{error_msg}")
+            
+            await asyncio.sleep(POLL_INTERVAL)
+    
+    raise HTTPException(status_code=504, detail=f"生成超时（已等待 {GENERATION_TIMEOUT} 秒），task_id={task_id}")
+
+async def download_image_to_output(url: str, width: int, height: int):
+    """下载图片到本地 output 目录"""
+    filename = f"generated_{uuid.uuid4().hex[:10]}.png"
+    output_dir = ASSET_DIR / "output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / filename
+    
+    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.get(url)
+        response.raise_for_status()
+        output_path.write_bytes(response.content)
+    
+    return f"/api/assets/output/{filename}"
+
+# 统一图片生成协议
 @app.post("/api/generate/image")
 async def generate_image(request: ImageGenerateRequest):
-    resolve_image_platform(request, load_settings(SETTINGS_FILE))
-    return {
-        "success": True,
-        "images": [
-            {
-                "index": index,
-                "url": f"/generated-placeholders/{index % 5 + 1}.jpg",
-                "width": request.width,
-                "height": request.height,
-            }
-            for index in range(request.count)
-        ],
-    }
+    platform = resolve_image_platform(request, load_settings(SETTINGS_FILE))
+    
+    size_ratio, resolution = convert_size_to_apimart(request.width, request.height)
+    
+    # TODO: 处理参考图转 data URL
+    reference_images = []
+    
+    results = []
+    for index in range(request.count):
+        task_id = await submit_apimart_task(
+            platform,
+            request.model,
+            request.prompt,
+            size_ratio,
+            resolution,
+            reference_images
+        )
+        
+        remote_url = await poll_apimart_task(platform, task_id)
+        local_url = await download_image_to_output(remote_url, request.width, request.height)
+        
+        results.append({
+            "index": index,
+            "url": local_url,
+            "width": request.width,
+            "height": request.height,
+        })
+    
+    return {"success": True, "images": results}
 
 # 反推提示词（Mock）
 @app.post("/api/image-to-text")
