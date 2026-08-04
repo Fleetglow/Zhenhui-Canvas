@@ -388,6 +388,15 @@ export class NodeManager {
     return '';
   }
 
+  textConfigError(data) {
+    const platform = this.platformById(data.platformId);
+    if (!platform) return '文本生成平台不可用';
+    const models = this.platformModels(platform.id, 'text');
+    if (!models.length) return '当前平台没有可用的文本模型';
+    if (!models.includes(data.model)) return '文本生成模型不可用';
+    return '';
+  }
+
   updateTransform() {
     if (!this.layer) return;
     this.layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${this.state.scale})`;
@@ -656,6 +665,7 @@ export class NodeManager {
               <div class="text-node-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="输入给LLM的提示词，运行后会写入上方提示词">${escapeHtml(node.data.prompt)}</div>
               <button class="text-node-prompt-resize" type="button" aria-label="调整文本域高度"></button>
             </div>
+            ${node.data.textError ? `<div class="text-node-run-error">${escapeHtml(node.data.textError)}</div>` : ''}
             <div class="text-node-params-footer">
               <div class="text-node-param-actions">
                 ${this.renderTextParamGroup(node, 'platform', this.platformLabel(node.data))}
@@ -1624,6 +1634,51 @@ export class NodeManager {
     this.refreshGenerationNode(node);
   }
 
+  async runTextGeneration(id) {
+    const node = this.nodes.get(id);
+    if (!node || !['text', 'text2img'].includes(node.type)) return;
+    const button = node.container?.querySelector('.text-node-run-btn');
+    try {
+      const configError = this.textConfigError(node.data);
+      if (configError) throw new Error(configError);
+      const prompt = this.getGenerationPrompt(node).trim();
+      if (!prompt) throw new Error('请输入文本生成提示词');
+      node.data.textError = '';
+      if (button) {
+        button.disabled = true;
+        button.classList.add('is-loading');
+        button.setAttribute('aria-busy', 'true');
+      }
+      const response = await fetch('/api/generate/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          platformId: node.data.platformId,
+          model: node.data.model,
+          prompt,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `文本生成请求失败（HTTP ${response.status}）`);
+      if (!payload.success || typeof payload.text !== 'string') throw new Error('文本生成响应无效');
+      if (!this.nodes.has(id)) return;
+      this.setNodeText(id, payload.text);
+    } catch (error) {
+      const current = this.nodes.get(id);
+      if (current) {
+        current.data.textError = error?.message || '文本生成失败';
+        this.refreshNode(current);
+      }
+    } finally {
+      const currentButton = this.nodes.get(id)?.container?.querySelector('.text-node-run-btn');
+      if (currentButton) {
+        currentButton.disabled = false;
+        currentButton.classList.remove('is-loading');
+        currentButton.removeAttribute('aria-busy');
+      }
+    }
+  }
+
   async runGeneration(id) {
     const node = this.nodes.get(id);
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
@@ -2468,6 +2523,12 @@ export class NodeManager {
         event.stopPropagation();
         this.setTextOption(id, button.dataset.textKey, button.dataset.textValue);
       });
+    });
+
+    container.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.runTextGeneration(id);
     });
 
     container.querySelectorAll('.generation-run-btn').forEach((button) => {

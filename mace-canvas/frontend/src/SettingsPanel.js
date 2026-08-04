@@ -15,9 +15,9 @@ function defaultApiSettings() {
   return {
     activePlatformId: 'plato-ai',
     platforms: [
-      { id: '63355', name: '63355', baseURL: 'https://', imageModels: [], textModels: [] },
-      { id: 'plato-ai', name: '柏拉图AI', baseURL: 'https://', imageModels: ['gpt-image-2', 'gpt-image-gemini-3-flash'], textModels: ['gpt-5.5', 'deepseek-v3.2'] },
-      { id: 'apikui', name: 'APIkui', baseURL: 'https://', imageModels: [], textModels: [] },
+      { id: '63355', name: '63355', baseURL: 'https://', protocol: 'openai', imageModels: [], textModels: [] },
+      { id: 'plato-ai', name: '柏拉图AI', baseURL: 'https://', protocol: 'openai', imageModels: ['gpt-image-2', 'gpt-image-gemini-3-flash'], textModels: ['gpt-5.5', 'deepseek-v3.2'] },
+      { id: 'apikui', name: 'APIkui', baseURL: 'https://', protocol: 'openai', imageModels: [], textModels: [] },
     ],
   };
 }
@@ -44,10 +44,16 @@ export class SettingsPanel {
     this.apiSettings = defaultApiSettings();
     this.apiLoaded = false;
     this.apiNotice = '';
+    this.apiNoticeType = '';
+    this.apiNoticeTimer = null;
+    this.apiVerifyResult = '';
+    this.apiVerifyType = '';
+    this.apiVerifying = '';
     this.apiSaveVersion = 0;
     this.apiSaveQueue = Promise.resolve();
     this.deleteConfirmation = null;
     this.draggedPlatformId = null;
+    this.draggedModel = null;
     this.root = document.createElement('div');
     this.root.className = 'settings-root';
     document.body.appendChild(this.root);
@@ -60,7 +66,10 @@ export class SettingsPanel {
     this.root.addEventListener('dragend', () => this.clearPlatformDrag());
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !this.root.classList.contains('is-open')) return;
-      if (this.sponsorOpen) {
+      if (this.modelSelector) {
+        this.modelSelector = null;
+        document.querySelector('.model-selector-backdrop')?.remove();
+      } else if (this.sponsorOpen) {
         this.sponsorOpen = false;
         this.render();
       } else if (this.deleteConfirmation) {
@@ -127,12 +136,15 @@ export class SettingsPanel {
   }
 
   saveApiSettings() {
+    clearTimeout(this.apiNoticeTimer);
+    this.apiNoticeTimer = null;
     const version = ++this.apiSaveVersion;
     const payload = {
       activePlatformId: this.apiSettings.activePlatformId,
       platforms: this.apiSettings.platforms.map(({ hasApiKey, apiKeyMask, ...platform }) => platform),
     };
     const save = async () => {
+      let saved = false;
       try {
         const response = await fetch('/api/settings', {
           method: 'PUT',
@@ -145,12 +157,23 @@ export class SettingsPanel {
         settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
         this.apiSettings = settings;
         this.apiNotice = '已保存';
+        this.apiNoticeType = 'success';
+        saved = true;
       } catch (error) {
         if (version !== this.apiSaveVersion) return;
         this.apiNotice = `保存失败：${error.message}`;
+        this.apiNoticeType = 'error';
       }
       this.notifyApiSettingsChange();
-      this.render();
+      this.render({ preserveScroll: true });
+      if (saved) {
+        this.apiNoticeTimer = setTimeout(() => {
+          if (this.apiNoticeType !== 'success') return;
+          this.apiNotice = '';
+          this.apiNoticeType = '';
+          if (this.root.classList.contains('is-open') && this.page === 'api') this.render({ preserveScroll: true });
+        }, 3000);
+      }
     };
     this.apiSaveQueue = this.apiSaveQueue.then(save, save);
     return this.apiSaveQueue;
@@ -166,6 +189,8 @@ export class SettingsPanel {
   close() {
     this.sponsorOpen = false;
     this.deleteConfirmation = null;
+    this.modelSelector = null;
+    document.querySelector('.model-selector-backdrop')?.remove();
     this.root.classList.remove('is-open');
     this.returnFocus?.focus?.();
   }
@@ -206,14 +231,18 @@ export class SettingsPanel {
     if (target.dataset.action === 'select-platform') {
       this.apiSettings.activePlatformId = target.dataset.platformId;
       this.apiNotice = '';
+      this.apiVerifyResult = '';
+      this.apiVerifyType = '';
       this.notifyApiSettingsChange(true);
       this.render();
     }
     if (target.dataset.action === 'add-platform') {
       const id = `platform-${Date.now()}`;
-      this.apiSettings.platforms.push({ id, name: '新API', baseURL: 'https://', apiKey: '', imageModels: [], textModels: [] });
+      this.apiSettings.platforms.push({ id, name: '新API', baseURL: 'https://', apiKey: '', protocol: 'openai', imageModels: [], textModels: [] });
       this.apiSettings.activePlatformId = id;
       this.apiNotice = '';
+      this.apiVerifyResult = '';
+      this.apiVerifyType = '';
       this.notifyApiSettingsChange(true);
       this.render();
       this.root.querySelector('[data-field="name"]')?.select();
@@ -252,6 +281,14 @@ export class SettingsPanel {
       await this.fetchModels(target);
       return;
     }
+    if (target.dataset.action === 'test-connection') {
+      await this.testConnection();
+      return;
+    }
+    if (target.dataset.action === 'detect-protocol') {
+      await this.detectProtocol();
+      return;
+    }
     if (target.dataset.action === 'clear-models') {
       const platform = this.activePlatform();
       const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
@@ -271,6 +308,17 @@ export class SettingsPanel {
   }
 
   handleChange(event) {
+    const field = event.target.dataset.field;
+    const platform = this.activePlatform();
+    if (field && platform) {
+      platform[field] = event.target.value;
+      if (field === 'protocol') {
+        this.apiVerifyResult = '';
+        this.apiVerifyType = '';
+      }
+      this.notifyApiSettingsChange(true);
+      return;
+    }
     const name = event.target.dataset.setting;
     if (!name) return;
     writeSetting(name, event.target.checked);
@@ -282,6 +330,10 @@ export class SettingsPanel {
     const platform = this.activePlatform();
     if (field && platform) {
       platform[field] = event.target.value;
+      if (field === 'baseURL' || field === 'apiKey') {
+        this.apiVerifyResult = '';
+        this.apiVerifyType = '';
+      }
       if (field === 'name') {
         const title = this.root.querySelector('.settings-api-heading h2');
         const active = this.root.querySelector('.settings-platform-item.is-active span');
@@ -322,7 +374,7 @@ export class SettingsPanel {
     this.apiSettings.activePlatformId = this.apiSettings.platforms[0]?.id || '';
     this.deleteConfirmation = null;
     this.notifyApiSettingsChange(true);
-    await this.saveApiSettings();
+    this.render({ preserveScroll: true });
   }
 
   async fetchModels(button) {
@@ -344,11 +396,20 @@ export class SettingsPanel {
       button.innerHTML = originalText;
       button.disabled = false;
       
-      // 获取所有拉取到的模型（不管是否已存在）
-      const allModels = [
-        ...(data.imageModels || []).map(name => ({ name, type: 'image' })),
-        ...(data.textModels || []).map(name => ({ name, type: 'text' }))
-      ];
+      const imageModels = new Set(data.imageModels || []);
+      const videoModels = new Set(data.videoModels || []);
+      const fetchedNames = data.allModels || [...imageModels, ...(data.textModels || []), ...videoModels];
+      const allModels = fetchedNames.map((name) => ({
+        name,
+        type: imageModels.has(name) ? 'image' : videoModels.has(name) ? 'video' : 'text',
+      }));
+
+      for (const name of platform.imageModels || []) {
+        if (!allModels.some((model) => model.name === name)) allModels.push({ name, type: 'image' });
+      }
+      for (const name of platform.textModels || []) {
+        if (!allModels.some((model) => model.name === name)) allModels.push({ name, type: 'text' });
+      }
       
       // 总是显示弹窗
       this.showModelSelector(allModels);
@@ -363,64 +424,118 @@ export class SettingsPanel {
     }
   }
 
+  async testConnection() {
+    this.apiVerifying = 'address';
+    this.apiVerifyResult = '';
+    this.render({ preserveScroll: true });
+    const platform = this.activePlatform();
+    if (!platform) return;
+    try {
+      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/test-connection`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || '地址验证失败');
+      this.apiVerifyResult = `${data.message || '地址验证通过'}，发现 ${data.modelCount || 0} 个模型`;
+      this.apiVerifyType = 'success';
+    } catch (error) {
+      this.apiVerifyResult = `地址验证失败：${error.message}`;
+      this.apiVerifyType = 'error';
+    } finally {
+      this.apiVerifying = '';
+      this.render({ preserveScroll: true });
+    }
+  }
+
+  async detectProtocol() {
+    this.apiVerifying = 'protocol';
+    this.apiVerifyResult = '';
+    this.render({ preserveScroll: true });
+    const platform = this.activePlatform();
+    if (!platform) return;
+    try {
+      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/detect-protocol`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || '协议验证失败');
+      const current = this.activePlatform();
+      if (!current) return;
+      current.protocol = data.protocol;
+      this.notifyApiSettingsChange(true);
+      this.apiVerifyResult = data.message || '协议验证通过';
+      this.apiVerifyType = 'success';
+    } catch (error) {
+      this.apiVerifyResult = `协议验证失败：${error.message}`;
+      this.apiVerifyType = 'error';
+    } finally {
+      this.apiVerifying = '';
+      this.render({ preserveScroll: true });
+    }
+  }
+
   showModelSelector(allModels) {
     const platform = this.activePlatform();
     if (!platform) return;
     
-    // 初始化弹窗状态
-    this.modelSelector = {
-      allModels,
-      searchQuery: '',
-      filterType: 'all', // 'all', 'image', 'text'
-      selectedModels: new Set(),
-    };
-    
-    // 标记已存在的模型
     const existingImageModels = new Set(platform.imageModels || []);
     const existingTextModels = new Set(platform.textModels || []);
-    
-    this.modelSelector.allModels.forEach(model => {
-      const isExisting = model.type === 'image' 
-        ? existingImageModels.has(model.name)
-        : existingTextModels.has(model.name);
-      model.isExisting = isExisting;
-    });
-    
-    // 渲染弹窗
+    const visibleModels = [];
+    const modelCategories = {};
+
+    for (const model of allModels) {
+      const name = String(model.name || '').trim();
+      if (!name || modelCategories[name]) continue;
+      const category = existingImageModels.has(name)
+        ? 'image'
+        : existingTextModels.has(name)
+          ? 'text'
+          : model.type || 'text';
+      if (category === 'video') continue;
+      modelCategories[name] = category;
+      visibleModels.push({ name });
+    }
+
+    this.modelSelector = {
+      allModels: visibleModels,
+      searchQuery: '',
+      filterType: 'all',
+      selectedModels: new Set([...existingImageModels, ...existingTextModels]),
+      modelCategories,
+    };
+
     this.renderModelSelector();
   }
 
   renderModelSelector() {
     if (!this.modelSelector) return;
     
-    const { allModels, searchQuery, filterType, selectedModels } = this.modelSelector;
-    
-    // 过滤模型
-    let filteredModels = allModels;
-    
-    // 按类型筛选
-    if (filterType !== 'all') {
-      filteredModels = filteredModels.filter(m => m.type === filterType);
-    }
-    
-    // 按搜索关键词筛选
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
-      filteredModels = filteredModels.filter(m => m.name.toLowerCase().includes(query));
-    }
-    
-    // 检查是否全选
+    const { allModels, searchQuery, filterType, selectedModels, modelCategories } = this.modelSelector;
+    const filteredModels = this.getFilteredModels();
+    const totals = {
+      all: allModels.length,
+      image: allModels.filter((model) => modelCategories[model.name] === 'image').length,
+      text: allModels.filter((model) => modelCategories[model.name] === 'text').length,
+    };
+    const selected = {
+      all: allModels.filter((model) => selectedModels.has(model.name)).length,
+      image: allModels.filter((model) => modelCategories[model.name] === 'image' && selectedModels.has(model.name)).length,
+      text: allModels.filter((model) => modelCategories[model.name] === 'text' && selectedModels.has(model.name)).length,
+    };
     const allSelected = filteredModels.length > 0 && filteredModels.every(m => selectedModels.has(m.name));
+    const someSelected = filteredModels.some(m => selectedModels.has(m.name));
     
-    // 构建弹窗HTML
     const modelItem = (model) => {
       const isChecked = selectedModels.has(model.name);
-      const label = model.isExisting ? `${model.name} (已添加)` : model.name;
       return `<div class="model-selector-item${isChecked ? ' is-checked' : ''}" data-model-name="${escapeHtml(model.name)}">
         <div class="model-selector-checkbox">
           <svg viewBox="0 0 16 16" fill="none"><path d="M13.5 4.5L6 12L2.5 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </div>
-        <span class="model-selector-label">${escapeHtml(label)}</span>
+        <span class="model-selector-label">${escapeHtml(model.name)}</span>
       </div>`;
     };
     
@@ -429,7 +544,7 @@ export class SettingsPanel {
         <header class="model-selector-header">
           <div class="model-selector-title">
             <h2>从上游拉取的模型</h2>
-            <p>共 ${allModels.length} 个模型</p>
+            <p>共${allModels.length}个模型</p>
           </div>
           <button class="model-selector-close" data-action="close-model-selector" aria-label="关闭">
             <svg viewBox="0 0 24 24" fill="none"><path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -438,29 +553,28 @@ export class SettingsPanel {
         <div class="model-selector-toolbar">
           <div class="model-selector-search">
             <svg viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5"/><path d="M10 10l3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-            <input type="text" placeholder="搜索模型..." data-action="search-models" value="${escapeHtml(searchQuery)}">
+            <input type="text" placeholder="按名称搜索模型" data-action="search-models" value="${escapeHtml(searchQuery)}">
           </div>
           <div class="model-selector-filters">
-            <button class="model-selector-filter${filterType === 'all' ? ' is-active' : ''}" data-action="filter-models" data-filter="all">全部</button>
-            <button class="model-selector-filter${filterType === 'image' ? ' is-active' : ''}" data-action="filter-models" data-filter="image">图像</button>
-            <button class="model-selector-filter${filterType === 'text' ? ' is-active' : ''}" data-action="filter-models" data-filter="text">文本</button>
+            <button class="model-selector-filter${filterType === 'all' ? ' is-active' : ''}" data-action="filter-models" data-filter="all">全部 <span>${selected.all}/${totals.all}</span></button>
+            <button class="model-selector-filter${filterType === 'image' ? ' is-active' : ''}" data-action="filter-models" data-filter="image">图像 <span>${selected.image}/${totals.image}</span></button>
+            <button class="model-selector-filter${filterType === 'text' ? ' is-active' : ''}" data-action="filter-models" data-filter="text">文本 <span>${selected.text}/${totals.text}</span></button>
           </div>
         </div>
         <div class="model-selector-body">
-          <div class="model-selector-list">
-            ${filteredModels.length > 0 ? `
-              <div class="model-selector-item is-select-all${allSelected ? ' is-checked' : ''}" data-action="toggle-all-models">
-                <div class="model-selector-checkbox">
-                  <svg viewBox="0 0 16 16" fill="none"><path d="M13.5 4.5L6 12L2.5 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </div>
-                <span class="model-selector-label">全选</span>
+          ${filteredModels.length > 0 ? `
+            <div class="model-selector-item is-select-all${allSelected ? ' is-checked' : someSelected ? ' is-indeterminate' : ''}" data-action="toggle-all-models">
+              <div class="model-selector-checkbox">
+                <svg viewBox="0 0 16 16" fill="none"><path d="M13.5 4.5L6 12L2.5 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <i></i>
               </div>
-              ${filteredModels.map(modelItem).join('')}
-            ` : '<div class="model-selector-empty">未找到匹配的模型</div>'}
-          </div>
+              <span class="model-selector-label">全选</span>
+            </div>
+            <div class="model-selector-list">${filteredModels.map(modelItem).join('')}</div>
+          ` : '<div class="model-selector-empty">未找到匹配的模型</div>'}
         </div>
         <footer class="model-selector-footer">
-          <span class="model-selector-status">已选择 ${selectedModels.size} 个模型</span>
+          <span class="model-selector-status">已选择 ${selected.all} 个模型</span>
           <div class="model-selector-actions">
             <button class="model-selector-cancel" data-action="close-model-selector">取消</button>
             <button class="model-selector-apply" data-action="apply-models" ${selectedModels.size === 0 ? 'disabled' : ''}>应用到模型列表</button>
@@ -469,34 +583,24 @@ export class SettingsPanel {
       </div>
     </div>`;
     
-    // 移除旧弹窗
     const oldDialog = document.querySelector('.model-selector-backdrop');
     if (oldDialog) oldDialog.remove();
-    
-    // 插入新弹窗
     document.body.insertAdjacentHTML('beforeend', html);
-    
-    // 绑定事件
     const backdrop = document.querySelector('.model-selector-backdrop');
     if (!backdrop) return;
     
     backdrop.addEventListener('click', (e) => {
-      const target = e.target.closest('[data-action]');
-      if (!target) {
-        // 点击模型项
-        const item = e.target.closest('.model-selector-item:not(.is-select-all)');
-        if (item) {
-          const modelName = item.dataset.modelName;
-          if (selectedModels.has(modelName)) {
-            selectedModels.delete(modelName);
-          } else {
-            selectedModels.add(modelName);
-          }
-          this.renderModelSelector();
-        }
+      const item = e.target.closest('[data-model-name]');
+      if (item) {
+        const modelName = item.dataset.modelName;
+        if (selectedModels.has(modelName)) selectedModels.delete(modelName);
+        else selectedModels.add(modelName);
+        this.renderModelSelector();
         return;
       }
-      
+
+      const target = e.target.closest('[data-action]');
+      if (!target) return;
       const action = target.dataset.action;
       
       if (action === 'close-model-selector' || (action === 'close-model-selector-backdrop' && e.target === target)) {
@@ -522,15 +626,20 @@ export class SettingsPanel {
     backdrop.querySelector('[data-action="search-models"]')?.addEventListener('input', (e) => {
       this.modelSelector.searchQuery = e.target.value;
       this.renderModelSelector();
+      requestAnimationFrame(() => {
+        const input = document.querySelector('[data-action="search-models"]');
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+      });
     });
   }
 
   getFilteredModels() {
-    const { allModels, searchQuery, filterType } = this.modelSelector;
+    const { allModels, searchQuery, filterType, modelCategories } = this.modelSelector;
     let filtered = allModels;
     
     if (filterType !== 'all') {
-      filtered = filtered.filter(m => m.type === filterType);
+      filtered = filtered.filter(m => modelCategories[m.name] === filterType);
     }
     
     if (searchQuery) {
@@ -545,29 +654,46 @@ export class SettingsPanel {
     const platform = this.activePlatform();
     if (!platform || !this.modelSelector) return;
     
-    const { allModels, selectedModels } = this.modelSelector;
+    const { allModels, selectedModels, modelCategories } = this.modelSelector;
     
-    // 将选中的模型添加到平台配置
+    // 将选中的模型按类别添加到平台配置
     const modelsToAdd = allModels.filter(m => selectedModels.has(m.name));
     
+    // 清空现有模型列表，重新添加选中的模型
+    platform.imageModels = [];
+    platform.textModels = [];
+
     for (const model of modelsToAdd) {
-      const key = model.type === 'image' ? 'imageModels' : 'textModels';
-      platform[key] = platform[key] || [];
-      if (!platform[key].includes(model.name)) {
-        platform[key].push(model.name);
+      const category = modelCategories[model.name];
+      if (category === 'image') {
+        platform.imageModels.push(model.name);
+      } else if (category === 'text') {
+        platform.textModels.push(model.name);
       }
+      // 视频模型已被过滤，不会进入这里
     }
     
     // 关闭弹窗
     this.modelSelector = null;
     document.querySelector('.model-selector-backdrop')?.remove();
     
-    // 保存并刷新
+    // 更新当前草稿，等待用户手动保存
     this.notifyApiSettingsChange(true);
-    await this.saveApiSettings();
+    this.render({ preserveScroll: true });
   }
 
   handleDragStart(event) {
+    const modelHandle = event.target.closest('.settings-model-drag');
+    if (modelHandle) {
+      this.draggedModel = {
+        type: modelHandle.dataset.modelType,
+        index: Number(modelHandle.dataset.modelIndex),
+      };
+      event.dataTransfer?.setData('text/plain', `model:${this.draggedModel.type}:${this.draggedModel.index}`);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+      modelHandle.closest('.settings-model-item')?.classList.add('is-dragging');
+      return;
+    }
     const handle = event.target.closest('.settings-platform-drag');
     if (!handle) return;
     this.draggedPlatformId = handle.dataset.platformId;
@@ -577,6 +703,14 @@ export class SettingsPanel {
   }
 
   handleDragOver(event) {
+    if (this.draggedModel) {
+      const row = event.target.closest('.settings-model-item');
+      if (!row || row.dataset.modelType !== this.draggedModel.type || Number(row.dataset.modelIndex) === this.draggedModel.index) return;
+      event.preventDefault();
+      this.root.querySelectorAll('.settings-model-item.is-drop-target').forEach((item) => item.classList.remove('is-drop-target'));
+      row.classList.add('is-drop-target');
+      return;
+    }
     const row = event.target.closest('.settings-platform-item');
     if (!row || !this.draggedPlatformId || row.dataset.platformId === this.draggedPlatformId) return;
     event.preventDefault();
@@ -585,6 +719,21 @@ export class SettingsPanel {
   }
 
   async handleDrop(event) {
+    if (this.draggedModel) {
+      const row = event.target.closest('.settings-model-item');
+      if (!row || row.dataset.modelType !== this.draggedModel.type) return this.clearPlatformDrag();
+      event.preventDefault();
+      const key = this.draggedModel.type === 'image' ? 'imageModels' : 'textModels';
+      const models = this.activePlatform()?.[key];
+      const targetIndex = Number(row.dataset.modelIndex);
+      if (!models || !Number.isInteger(targetIndex) || targetIndex === this.draggedModel.index) return this.clearPlatformDrag();
+      const [model] = models.splice(this.draggedModel.index, 1);
+      models.splice(targetIndex, 0, model);
+      this.clearPlatformDrag();
+      this.notifyApiSettingsChange(true);
+      this.render({ preserveScroll: true });
+      return;
+    }
     const row = event.target.closest('.settings-platform-item');
     if (!row || !this.draggedPlatformId || row.dataset.platformId === this.draggedPlatformId) return this.clearPlatformDrag();
     event.preventDefault();
@@ -601,7 +750,10 @@ export class SettingsPanel {
 
   clearPlatformDrag() {
     this.draggedPlatformId = null;
+    this.draggedModel = null;
     this.root.querySelectorAll('.settings-platform-item.is-dragging, .settings-platform-item.is-drop-target')
+      .forEach((item) => item.classList.remove('is-dragging', 'is-drop-target'));
+    this.root.querySelectorAll('.settings-model-item.is-dragging, .settings-model-item.is-drop-target')
       .forEach((item) => item.classList.remove('is-dragging', 'is-drop-target'));
   }
 
@@ -624,10 +776,10 @@ export class SettingsPanel {
     const active = this.activePlatform();
     if (!active) return '<div class="settings-api-page"></div>';
     const platform = (item) => `<button class="settings-platform-item${item.id === active.id ? ' is-active' : ''}" data-action="select-platform" data-platform-id="${escapeHtml(item.id)}"><i class="settings-platform-drag" draggable="true" data-platform-id="${escapeHtml(item.id)}" title="拖拽排序" aria-hidden="true"></i><span>${escapeHtml(item.name)}</span></button>`;
-    const model = (name, type, index) => `<div class="settings-model-item"><input data-model-input data-model-type="${type}" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button data-action="delete-model" data-model-type="${type}" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
+    const model = (name, type, index) => `<div class="settings-model-item" data-model-type="${type}" data-model-index="${index}"><i class="settings-model-drag" draggable="true" data-model-type="${type}" data-model-index="${index}" title="拖拽排序" aria-hidden="true"></i><input data-model-input data-model-type="${type}" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button data-action="delete-model" data-model-type="${type}" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
     const modelCard = (title, type, models) => {
       const hasModels = models && models.length > 0;
-      return `<section class="settings-api-card settings-model-card"><header><span>${title}</span><div class="settings-model-actions">${hasModels ? `<button class="settings-outline-button" data-action="clear-models" data-model-type="${type}">清空</button>` : ''}<button class="settings-outline-button" data-action="add-model" data-model-type="${type}"><b>＋</b>手动添加</button></div></header><div>${models.map((name, index) => model(name, type, index)).join('')}</div></section>`;
+      return `<section class="settings-api-card settings-model-card"><header><span>${title}</span><div class="settings-model-actions">${hasModels ? `<button class="settings-outline-button" data-action="clear-models" data-model-type="${type}">${this.icon('template-delete')}清空</button>` : ''}<button class="settings-outline-button" data-action="add-model" data-model-type="${type}"><b>＋</b>手动添加</button></div></header><div>${models.map((name, index) => model(name, type, index)).join('')}</div></section>`;
     };
     const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '请输入 API Key');
     return `<div class="settings-api-page">
@@ -639,13 +791,15 @@ export class SettingsPanel {
         </aside>
         <div class="settings-api-content">
           <section class="settings-api-card settings-api-heading">
-            <div><h2>${escapeHtml(active.name)}</h2><p>配置基础信息、APIkey和可用模型${this.apiNotice ? ` · ${escapeHtml(this.apiNotice)}` : ''}</p></div>
-            <div><button class="settings-outline-button" data-action="delete-platform" ${this.apiSettings.platforms.length <= 1 ? 'disabled' : ''}>${this.icon('template-delete')}删除</button><button class="settings-primary-button" data-action="save-platform">${this.icon('settings-data')}保存</button></div>
+            <div><h2>${escapeHtml(active.name)}</h2><p>配置基础信息、APIkey和可用模型</p></div>
+            <div>${this.apiNotice ? `<span class="settings-api-notice is-${this.apiNoticeType || 'default'}">${escapeHtml(this.apiNotice)}</span>` : ''}<button class="settings-outline-button" data-action="delete-platform" ${this.apiSettings.platforms.length <= 1 ? 'disabled' : ''}>${this.icon('template-delete')}删除</button><button class="settings-primary-button" data-action="save-platform">${this.icon('settings-data')}保存</button></div>
           </section>
           <section class="settings-api-card settings-api-fields">
             <label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}"></label>
             <label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL)}"></label>
             <label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(apiKeyPlaceholder)}" autocomplete="new-password"></label>
+            <div class="settings-verify-action-row"><button class="settings-outline-button" data-action="test-connection" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'address' ? '验证中...' : '验证地址'}</button><button class="settings-outline-button" data-action="detect-protocol" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'protocol' ? '验证中...' : '验证协议'}</button><div class="settings-protocol-selector"><select data-field="protocol" ${this.apiVerifying ? 'disabled' : ''}><option value="openai" ${(active.protocol || 'openai') === 'openai' ? 'selected' : ''}>OpenAI 直连</option><option value="apimart" ${active.protocol === 'apimart' ? 'selected' : ''}>APIMart 异步</option></select></div></div>
+            ${this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType || 'default'}">${escapeHtml(this.apiVerifyResult)}</div>` : ''}
           </section>
           <section class="settings-api-card settings-model-fetch">
             <div><strong>模型列表</strong><small>从上游自动拉取可用模型</small></div>
@@ -688,11 +842,15 @@ export class SettingsPanel {
     </section>`;
   }
 
-  render() {
+  render({ preserveScroll = false } = {}) {
+    const scrollTop = preserveScroll
+      ? this.root.querySelector('.settings-main > main')?.scrollTop ?? 0
+      : 0;
     const pages = { general: `<div class="settings-general-page">${this.renderGeneral()}</div>`, api: this.renderApi(), data: `<div class="settings-data-page">${this.renderData()}</div>`, about: this.renderAbout() };
     const nav = [['general', 'settings', '通用'], ['api', 'settings-api', 'API配置'], ['data', 'settings-data', '数据保存'], ['about', 'settings-about', '关于']]
       .map(([page, icon, label]) => `<button data-action="page" data-page="${page}" class="${this.page === page ? 'is-active' : ''}">${this.icon(icon)}<span>${label}</span></button>`).join('');
     const sponsor = this.sponsorOpen ? `<div class="settings-sponsor-backdrop" data-action="close-sponsor-backdrop"><div class="settings-sponsor-dialog" role="dialog" aria-modal="true" aria-label="赞助作者"><header><h2>赞助作者</h2><button class="settings-close" data-action="close-sponsor" aria-label="关闭">${this.icon('template-close')}</button></header><main><figure><img src="/settings-assets/支付宝.png" alt="支付宝二维码"><figcaption>支付宝</figcaption></figure><figure><img src="/settings-assets/微信.png" alt="微信二维码"><figcaption>微信</figcaption></figure></main><footer>感谢支持</footer></div></div>` : '';
     this.root.innerHTML = `<div class="settings-backdrop" data-action="backdrop"></div><div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav>${nav}</nav><main>${pages[this.page]}</main></div></div>${this.renderDeleteConfirmation()}${sponsor}`;
+    if (preserveScroll) this.root.querySelector('.settings-main > main').scrollTop = scrollTop;
   }
 }

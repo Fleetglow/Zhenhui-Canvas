@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
 const runGeneration = source.match(/  async runGeneration\(id\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const runTextGeneration = source.match(/  async runTextGeneration\(id\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const resolveAutomaticRatio = source.match(/  async resolveAutomaticGenerationRatio\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const restoreNodes = source.match(/  restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 
@@ -23,6 +24,12 @@ assert.match(runGeneration, /controller = new AbortController\(\)[\s\S]*?generat
 assert.match(runGeneration, /const automaticRatio = await this\.resolveAutomaticGenerationRatio\(node\)[\s\S]*?generationTimers\.get\(id\)\?\.controller !== controller[\s\S]*?if \(automaticRatio\)[\s\S]*?automaticRatioWidth = automaticRatio\.width[\s\S]*?calculateGenerationSize\(node\)/);
 assert.match(runGeneration, /controller\?\.signal\.aborted[\s\S]*?generationTimers\.get\(id\)\?\.controller !== controller[\s\S]*?!this\.nodes\.has\(id\)/);
 assert.doesNotMatch(runGeneration, /apiKey|baseURL|apiConfig/);
+assert.match(runTextGeneration, /fetch\('\/api\/generate\/text'/);
+assert.match(runTextGeneration, /platformId:\s*node\.data\.platformId/);
+assert.match(runTextGeneration, /model:\s*node\.data\.model/);
+assert.match(runTextGeneration, /prompt/);
+assert.doesNotMatch(runTextGeneration, /apiKey|baseURL|apiConfig/);
+assert.match(source, /this\.runTextGeneration\(id\)/);
 assert.match(resolveAutomaticRatio, /return resolveAutomaticRatio\(this\.getGenerationPrompt\(node\), images\)/);
 assert.doesNotMatch(resolveAutomaticRatio, /automaticRatioWidth|automaticRatioHeight|calculateGenerationSize/);
 assert.match(restoreNodes, /Array\.from\(this\.generationTimers\.keys\(\)\)\.forEach\(\(id\) => this\.clearGenerationTimer\(id\)\)/);

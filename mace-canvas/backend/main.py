@@ -66,6 +66,14 @@ class ImageGenerateRequest(BaseModel):
     class Config:
         extra = "forbid"
 
+class TextGenerateRequest(BaseModel):
+    platformId: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
+
+    class Config:
+        extra = "forbid"
+
 class ImageToTextRequest(BaseModel):
     imageUrl: str
     apiConfig: Optional[dict] = None
@@ -73,6 +81,13 @@ class ImageToTextRequest(BaseModel):
 class ApiSettingsModel(BaseModel):
     activePlatformId: str = ""
     platforms: List[Dict[str, Any]] = Field(default_factory=list)
+
+class PlatformValidationDraft(BaseModel):
+    baseURL: Optional[str] = None
+    apiKey: Optional[str] = None
+
+    class Config:
+        extra = "forbid"
 
 class ProjectModel(BaseModel):
     version: int = 1
@@ -93,9 +108,9 @@ def project_dict(project: ProjectModel):
 
 def default_settings():
     platforms = [
-        {"id": "63355", "name": "63355", "baseURL": "https://", "apiKey": "", "imageModels": [], "textModels": []},
-        {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
-        {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "imageModels": [], "textModels": []},
+        {"id": "63355", "name": "63355", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
+        {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
+        {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
     ]
     return {"activePlatformId": "plato-ai", "platforms": platforms}
 
@@ -103,11 +118,15 @@ def normalize_settings(payload):
     platforms = []
     for item in payload.get("platforms", []):
         platform_id = str(item.get("id") or uuid.uuid4().hex[:12])
+        protocol = str(item.get("protocol") or "openai").strip().lower()
+        if protocol not in {"apimart", "openai"}:
+            protocol = "openai"
         platforms.append({
             "id": platform_id,
             "name": str(item.get("name") or "新API"),
             "baseURL": str(item.get("baseURL") or "https://"),
             "apiKey": str(item.get("apiKey") or ""),
+            "protocol": protocol,
             "imageModels": [str(model) for model in item.get("imageModels", []) if str(model).strip()],
             "textModels": [str(model) for model in item.get("textModels", []) if str(model).strip()],
         })
@@ -169,6 +188,45 @@ def resolve_image_platform(request: ImageGenerateRequest, settings):
     if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
         raise HTTPException(status_code=400, detail="图片生成平台请求配置不完整")
     return platform
+
+def resolve_text_platform(request: TextGenerateRequest, settings):
+    platform = next((item for item in settings.get("platforms", []) if item.get("id") == request.platformId), None)
+    if not platform:
+        raise HTTPException(status_code=400, detail="文本生成平台不可用")
+    if request.model not in platform.get("textModels", []):
+        raise HTTPException(status_code=400, detail="文本生成模型不可用")
+    parsed_url = urlparse(str(platform.get("baseURL") or "").strip())
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
+        raise HTTPException(status_code=400, detail="文本生成平台请求配置不完整")
+    return platform
+
+async def request_openai_text(platform, model: str, prompt: str):
+    base_url = platform["baseURL"].rstrip("/")
+    url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
+                json={"model": model, "messages": [{"role": "user", "content": prompt}]},
+            )
+        if response.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"文本生成上游返回 HTTP {response.status_code}")
+        raw = response.json()
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="文本生成超时")
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="无法连接到文本生成服务")
+    choices = raw.get("choices") if isinstance(raw, dict) else None
+    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        content = "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
+    if not isinstance(content, str) or not content.strip():
+        raise HTTPException(status_code=502, detail="文本生成接口没有返回有效内容")
+    return content
 
 def convert_size_to_apimart(width: int, height: int):
     """将像素尺寸转换为 APIMart 比例+分辨率格式"""
@@ -283,6 +341,78 @@ async def poll_apimart_task(platform, task_id: str):
     
     raise HTTPException(status_code=504, detail=f"生成超时（已等待 {GENERATION_TIMEOUT} 秒），task_id={task_id}")
 
+async def request_openai_image(platform, model: str, prompt: str, width: int, height: int, quality: str, reference_images: List[str]):
+    base_url = platform["baseURL"].rstrip("/")
+    generation_url = f"{base_url}/images/generations" if base_url.endswith("/v1") else f"{base_url}/v1/images/generations"
+    edit_url = f"{base_url}/images/edits" if base_url.endswith("/v1") else f"{base_url}/v1/images/edits"
+    body = {
+        "model": model,
+        "prompt": prompt,
+        "n": 1,
+        "size": f"{width}x{height}",
+    }
+    if "gpt-image-2" not in model.lower():
+        body["response_format"] = "url"
+    quality_value = {"低": "low", "中": "medium", "高": "high"}.get(quality)
+    if quality_value:
+        body["quality"] = quality_value
+    headers = {"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}
+    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        if reference_images:
+            files = []
+            for index, reference in enumerate(reference_images):
+                if reference.startswith("data:"):
+                    match = re.fullmatch(r"data:([^;,]+);base64,(.+)", reference, re.DOTALL)
+                    if not match:
+                        continue
+                    try:
+                        content = base64.b64decode(match.group(2), validate=True)
+                    except (ValueError, binascii.Error):
+                        continue
+                    mime = match.group(1).lower()
+                else:
+                    downloaded = await client.get(reference)
+                    downloaded.raise_for_status()
+                    content = downloaded.content
+                    mime = downloaded.headers.get("Content-Type", "image/png").split(";", 1)[0].lower()
+                if not content or len(content) > MAX_ASSET_BYTES:
+                    continue
+                extension = IMAGE_MIME_EXTENSIONS.get(mime, "png")
+                files.append(("image", (f"reference-{index}.{extension}", content, mime)))
+            if not files:
+                raise HTTPException(status_code=400, detail="没有可用于 OpenAI 编辑接口的参考图")
+            data = {"model": model, "prompt": prompt, "n": "1", "size": f"{width}x{height}"}
+            if quality_value:
+                data["quality"] = quality_value
+            response = await client.post(edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
+        else:
+            response = await client.post(generation_url, headers=headers, json=body)
+        response.raise_for_status()
+        raw = response.json()
+    images = raw.get("data") if isinstance(raw, dict) else None
+    if not isinstance(images, list) or not images or not isinstance(images[0], dict):
+        raise HTTPException(status_code=502, detail="OpenAI 生图接口没有返回图片数据")
+    if images[0].get("url"):
+        return {"type": "url", "value": images[0]["url"]}
+    if images[0].get("b64_json"):
+        return {"type": "b64", "value": images[0]["b64_json"]}
+    raise HTTPException(status_code=502, detail="无法识别 OpenAI 生图返回格式")
+
+def save_base64_image_to_output(value: str):
+    try:
+        content = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise HTTPException(status_code=502, detail="OpenAI 返回的图片数据无效") from error
+    if not content or len(content) > MAX_ASSET_BYTES:
+        raise HTTPException(status_code=502, detail="OpenAI 返回的图片为空或超过 50MB")
+    extension = "jpg" if content.startswith(b"\xff\xd8\xff") else "webp" if content.startswith(b"RIFF") and content[8:12] == b"WEBP" else "png"
+    filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"
+    output_dir = ASSET_DIR / "output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / filename).write_bytes(content)
+    return f"/api/assets/output/{filename}"
+
 async def download_image_to_output(url: str, width: int, height: int):
     """下载图片到本地 output 目录"""
     filename = f"generated_{uuid.uuid4().hex[:10]}.png"
@@ -347,6 +477,17 @@ async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536):
     except Exception:
         return ""
 
+def classify_upstream_model(model_id: str) -> str:
+    value = str(model_id or "").lower()
+    video_keys = ["veo", "sora", "wan2", "wanx", "doubao-seedance", "doubao-1", "kling", "hailuo", "video", "t2v-", "i2v-", "s2v"]
+    if any(key in value for key in video_keys):
+        return "video"
+    image_keys = ["banana", "image", "dalle", "dall-e", "imagen", "flux", "stable", "sdxl", "midjourney", "nano-banana", "ideogram", "fal-ai", "z-image", "qwen-image", "klein", "seedream", "doubao-seedream", "text-to-image", "image-to-image"]
+    if any(key in value for key in image_keys):
+        return "image"
+    return "text"
+
+
 @app.get("/api/settings/platforms/{platform_id}/fetch-models")
 async def fetch_platform_models(platform_id: str):
     """从上游 OpenAI 兼容接口拉取 /v1/models 列表"""
@@ -393,34 +534,40 @@ async def fetch_platform_models(platform_id: str):
             data = response.json()
             
             # 解析模型列表
+            items = data.get("data") if isinstance(data, dict) else None
+            if not items and isinstance(data, dict):
+                items = data.get("models") or data.get("list") or []
+            if not isinstance(items, list):
+                items = []
+
             models = []
-            if isinstance(data.get("data"), list):
-                models = [item.get("id", "") for item in data["data"] if isinstance(item, dict) and item.get("id")]
-            elif isinstance(data.get("models"), list):
-                models = data["models"]
-            
-            # 按名称智能分类
-            image_models = []
-            text_models = []
-            
-            image_keywords = ["image", "img", "dalle", "midjourney", "stable-diffusion", "sd", "flux", "kolors", "gpt-image"]
-            text_keywords = ["gpt", "claude", "gemini", "qwen", "deepseek", "llama", "mistral", "chat", "text"]
-            
+            for item in items:
+                if isinstance(item, str):
+                    model_id = item
+                elif isinstance(item, dict):
+                    model_id = item.get("id") or item.get("name") or item.get("model")
+                else:
+                    model_id = None
+                if model_id:
+                    models.append(str(model_id))
+
+            models = sorted(set(models))
+            grouped = {"image": [], "text": [], "video": []}
             for model_id in models:
-                model_lower = model_id.lower()
-                if any(kw in model_lower for kw in image_keywords):
-                    image_models.append(model_id)
-                elif any(kw in model_lower for kw in text_keywords):
-                    text_models.append(model_id)
+                grouped[classify_upstream_model(model_id)].append(model_id)
             
             return {
                 "ok": True,
-                "imageModels": image_models,
-                "textModels": text_models,
+                "allModels": models,
+                "imageModels": grouped["image"],
+                "textModels": grouped["text"],
+                "videoModels": grouped["video"],
                 "total": len(models),
                 "message": f"成功拉取 {len(models)} 个模型"
             }
             
+    except HTTPException:
+        raise
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="连接超时，请检查网络或请求地址")
     except httpx.ConnectError:
@@ -429,12 +576,90 @@ async def fetch_platform_models(platform_id: str):
         raise HTTPException(status_code=500, detail=f"拉取失败：{str(e)[:200]}")
 
 
+@app.post("/api/settings/platforms/{platform_id}/detect-protocol")
+async def detect_platform_protocol(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
+    settings = load_settings(SETTINGS_FILE)
+    platform = next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), None)
+    if not platform:
+        raise HTTPException(status_code=404, detail="平台不存在")
+    base_url = str(draft.baseURL if draft and draft.baseURL is not None else platform.get("baseURL") or "").strip().rstrip("/")
+    api_key = str(draft.apiKey if draft and draft.apiKey else platform.get("apiKey") or "").strip()
+    if not base_url.startswith(("http://", "https://")) or not api_key:
+        raise HTTPException(status_code=400, detail="请输入有效的请求地址和 API Key")
+
+    api_root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            task_response = await client.get(f"{api_root}/tasks/healthcheck_probe_do_not_submit", headers=headers)
+            try:
+                task_body = task_response.json()
+            except Exception:
+                task_body = {}
+            error = task_body.get("error") if isinstance(task_body, dict) else None
+            error_message = str(error.get("message") if isinstance(error, dict) else error or "").lower()
+            if task_response.status_code == 400 and "invalid task id" in error_message:
+                return {"ok": True, "protocol": "apimart", "message": "已识别为 APIMart 异步协议"}
+            if task_response.status_code in {401, 403}:
+                raise HTTPException(status_code=task_response.status_code, detail="API Key 无效或无权访问任务接口")
+
+            models_response = await client.get(f"{api_root}/models", headers=headers)
+            if models_response.status_code in {401, 403}:
+                raise HTTPException(status_code=models_response.status_code, detail="API Key 无效或无权访问模型接口")
+            if models_response.status_code < 400:
+                return {"ok": True, "protocol": "openai", "message": "已识别为 OpenAI 直连协议"}
+            raise HTTPException(status_code=400, detail="未识别到可用的 APIMart 或 OpenAI 协议")
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="协议验证超时")
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="无法连接到上游服务")
+
+
+@app.post("/api/settings/platforms/{platform_id}/test-connection")
+async def test_platform_connection(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
+    settings = load_settings(SETTINGS_FILE)
+    platform = next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), None)
+    if not platform:
+        raise HTTPException(status_code=404, detail="平台不存在")
+    base_url = str(draft.baseURL if draft and draft.baseURL is not None else platform.get("baseURL") or "").strip().rstrip("/")
+    api_key = str(draft.apiKey if draft and draft.apiKey else platform.get("apiKey") or "").strip()
+    if not base_url.startswith(("http://", "https://")) or not api_key:
+        raise HTTPException(status_code=400, detail="请输入有效的请求地址和 API Key")
+    models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(models_url, headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
+        if response.status_code in {401, 403}:
+            raise HTTPException(status_code=response.status_code, detail="API Key 无效或无权访问模型接口")
+        if response.status_code >= 400:
+            raise HTTPException(status_code=400, detail=f"模型接口不可用（HTTP {response.status_code}）")
+        data = response.json()
+        items = data.get("data") if isinstance(data, dict) else []
+        if not isinstance(items, list) and isinstance(data, dict):
+            items = data.get("models") or data.get("list") or []
+        return {"ok": True, "modelCount": len(items) if isinstance(items, list) else 0, "message": "地址和 API Key 验证通过"}
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="地址验证超时")
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="无法连接到上游服务")
+
+
+# 统一文本生成协议
+@app.post("/api/generate/text")
+async def generate_text(request: TextGenerateRequest):
+    platform = resolve_text_platform(request, load_settings(SETTINGS_FILE))
+    return {"success": True, "text": await request_openai_text(platform, request.model, request.prompt)}
+
+
 # 统一图片生成协议
 @app.post("/api/generate/image")
 async def generate_image(request: ImageGenerateRequest):
     platform = resolve_image_platform(request, load_settings(SETTINGS_FILE))
-    
-    size_ratio, resolution = convert_size_to_apimart(request.width, request.height)
+    protocol = platform.get("protocol", "openai")
     
     # 转换参考图为 data URL
     reference_images = []
@@ -445,17 +670,23 @@ async def generate_image(request: ImageGenerateRequest):
     
     results = []
     for index in range(request.count):
-        task_id = await submit_apimart_task(
-            platform,
-            request.model,
-            request.prompt,
-            size_ratio,
-            resolution,
-            reference_images
-        )
-        
-        remote_url = await poll_apimart_task(platform, task_id)
-        local_url = await download_image_to_output(remote_url, request.width, request.height)
+        if protocol == "openai":
+            openai_image = await request_openai_image(
+                platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images
+            )
+            local_url = save_base64_image_to_output(openai_image["value"]) if openai_image["type"] == "b64" else await download_image_to_output(openai_image["value"], request.width, request.height)
+        else:
+            size_ratio, resolution = convert_size_to_apimart(request.width, request.height)
+            task_id = await submit_apimart_task(
+                platform,
+                request.model,
+                request.prompt,
+                size_ratio,
+                resolution,
+                reference_images
+            )
+            remote_url = await poll_apimart_task(platform, task_id)
+            local_url = await download_image_to_output(remote_url, request.width, request.height)
         
         results.append({
             "index": index,

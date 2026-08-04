@@ -22,8 +22,10 @@ tokens/
 
 修改或重新导出 Figma 变量后运行：
 
+在 `mace-canvas/frontend` 目录运行：
+
 ```bash
-rtk powershell -NoProfile -Command "cd 'D:\AI\ZhenHui Canvas\mace-canvas\frontend'; npm run tokens"
+npm run tokens
 ```
 
 生成物：

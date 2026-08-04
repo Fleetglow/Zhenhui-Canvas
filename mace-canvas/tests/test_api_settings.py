@@ -11,6 +11,30 @@ spec.loader.exec_module(backend)
 
 
 class ApiSettingsTest(unittest.TestCase):
+    def test_protocol_is_persisted_and_legacy_platforms_default_to_openai(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings_file = Path(directory) / "settings.json"
+            payload = {
+                "activePlatformId": "openai",
+                "platforms": [
+                    {"id": "openai", "name": "OpenAI", "baseURL": "https://example.com", "protocol": "openai"},
+                    {"id": "legacy", "name": "旧平台", "baseURL": "https://legacy.example.com"},
+                ],
+            }
+
+            backend.save_settings(payload, settings_file)
+            stored = backend.load_settings(settings_file)["platforms"]
+
+            self.assertEqual(stored[0]["protocol"], "openai")
+            self.assertEqual(stored[1]["protocol"], "openai")
+
+    def test_upstream_models_are_classified_like_infinite_canvas(self):
+        self.assertEqual(backend.classify_upstream_model("gpt-image-2"), "image")
+        self.assertEqual(backend.classify_upstream_model("gemini-3-pro-image"), "image")
+        self.assertEqual(backend.classify_upstream_model("sora-2"), "video")
+        self.assertEqual(backend.classify_upstream_model("kling-v3-image-to-video"), "video")
+        self.assertEqual(backend.classify_upstream_model("gpt-5.5"), "text")
+
     def test_api_key_is_persisted_but_only_mask_is_public(self):
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"

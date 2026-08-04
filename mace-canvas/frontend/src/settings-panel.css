@@ -57,6 +57,9 @@
 .settings-api-heading > div:first-child { min-width: 0; }
 .settings-api-heading h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .settings-api-heading p { margin: 4px 0 0; overflow: hidden; color: var(--Text-Second); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.settings-api-notice { display: inline-flex; align-items: center; height: 36px; font-size: 12px; line-height: 16px; white-space: nowrap; }
+.settings-api-notice.is-success { color: var(--Colors-Semantic-Success-11); }
+.settings-api-notice.is-error { color: var(--Colors-Semantic-Error-11); }
 .settings-api-heading > div:last-child { height: 36px; margin-top: 4px; margin-left: 12px; flex: 0 0 auto; display: flex; gap: 8px; }
 .settings-api-page button { font-family: var(--font); }
 .settings-outline-button, .settings-primary-button { height: 36px; padding: 0 12px; border-radius: var(--Radius-8); display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; line-height: 20px; opacity: 1; white-space: nowrap; cursor: pointer; }
@@ -67,10 +70,19 @@
 .settings-primary-button:disabled { opacity: .5; cursor: not-allowed; }
 .settings-outline-button .settings-icon, .settings-primary-button .settings-icon, .settings-outline-button .settings-icon svg, .settings-primary-button .settings-icon svg { width: 16px; height: 16px; }
 .settings-outline-button b { font-size: 18px; line-height: 1; font-weight: 400; }
-.settings-api-fields { height: 256px; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+.settings-api-fields { min-height: 316px; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
 .settings-api-fields label { height: 64px; display: flex; flex-direction: column; gap: 8px; color: var(--Text-Second); font-size: 12px; line-height: 16px; }
-.settings-api-fields input, .settings-sections input { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); color: var(--Text-Main); font: inherit; font-size: 14px; opacity: 1; }
-.settings-api-fields input:focus { outline: 0; border-color: var(--Colors-Accent-Accent-8); box-shadow: 0 0 0 2px var(--Colors-Accent-Accent-Alpha-3); }
+.settings-api-fields input, .settings-api-fields select, .settings-sections input { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); color: var(--Text-Main); font: inherit; font-size: 14px; opacity: 1; }
+.settings-api-fields input:focus, .settings-api-fields select:focus { outline: 0; border-color: var(--Colors-Accent-Accent-8); box-shadow: 0 0 0 2px var(--Colors-Accent-Accent-Alpha-3); }
+.settings-verify-action-row { min-height: 36px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.settings-verify-action-row .settings-outline-button:disabled { cursor: wait; opacity: .6; }
+.settings-protocol-selector { height: 36px; padding: 0 4px; flex: 0 0 auto; display: flex; align-items: center; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-solid); }
+.settings-protocol-selector select { width: auto; min-width: 116px; height: 30px; padding: 0 26px 0 10px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); font: 600 12px/16px var(--font); outline: none; cursor: pointer; }
+.settings-protocol-selector select:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.settings-protocol-selector select:disabled { cursor: not-allowed; opacity: .72; }
+.settings-verify-result { padding: 2px 0; font-size: 12px; line-height: 18px; }
+.settings-verify-result.is-success { color: var(--Colors-Semantic-Success-11); }
+.settings-verify-result.is-error { color: var(--Colors-Semantic-Error-11); }
 .settings-model-fetch { height: 72px; padding: 16px; display: flex; align-items: center; justify-content: space-between; }
 .settings-model-fetch > div { display: flex; flex-direction: column; gap: 4px; }
 .settings-model-fetch strong { font-size: 14px; line-height: 20px; font-weight: 500; }
@@ -79,9 +91,14 @@
 .settings-model-card { min-height: 164px; padding: 16px; }
 .settings-model-card > header { height: 36px; display: flex; align-items: center; justify-content: space-between; color: var(--Text-Second); font-size: 12px; line-height: 16px; }
 .settings-model-card > header .settings-model-actions { display: flex; gap: 8px; }
-.settings-model-card > header .settings-outline-button { width: 100px; }
+.settings-model-card > header .settings-outline-button { width: auto; }
+.settings-model-card > header [data-action="add-model"] { width: 100px; }
 .settings-model-card > div { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .settings-model-item { height: 40px; padding: 0 8px 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); display: flex; align-items: center; justify-content: space-between; font-size: 14px; }
+.settings-model-drag { width: 6px; height: 10px; margin-right: 10px; flex: 0 0 6px; opacity: .65; background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 3px 3px; cursor: grab; }
+.settings-model-drag:active { cursor: grabbing; }
+.settings-model-item.is-dragging { opacity: .45; }
+.settings-model-item.is-drop-target { box-shadow: inset 0 2px 0 var(--Colors-Accent-Accent-9); }
 .settings-model-item > input { flex: 1; height: 100%; padding: 0; border: 0; background: transparent; color: var(--Text-Main); font: inherit; font-size: 14px; outline: none; }
 .settings-model-item > button { width: 32px; height: 32px; padding: 8px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Second); opacity: 1; cursor: pointer; }
 .settings-model-item > button:hover { background: var(--Colors-Semantic-Error-Alpha-3); color: var(--Colors-Semantic-Error-11); }

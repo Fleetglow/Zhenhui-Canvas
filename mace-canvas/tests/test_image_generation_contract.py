@@ -1,8 +1,12 @@
 import asyncio
+import base64
 import importlib.util
+import json
 import tempfile
+import threading
 import unittest
 import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from pydantic import ValidationError
 
@@ -15,13 +19,303 @@ spec = importlib.util.spec_from_file_location("mace_canvas_generation_backend", 
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
 
+PNG_BYTES = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+
+class FakeImageUpstream(BaseHTTPRequestHandler):
+    requests = []
+    task_probe_protocol = "openai"
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length)
+        self.__class__.requests.append({"method": "POST", "path": self.path, "headers": dict(self.headers), "body": body})
+        if self.path == "/v1/images/generations":
+            request = json.loads(body)
+            if request["model"] == "apimart-image":
+                response = {"data": [{"task_id": "task-1"}]}
+            elif request["model"] in {"openai-b64", "gpt-image-2-direct"}:
+                response = {"data": [{"b64_json": base64.b64encode(PNG_BYTES).decode()}]}
+            else:
+                response = {"data": [{"url": f"http://127.0.0.1:{self.server.server_port}/image.png"}]}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+            return
+        if self.path == "/v1/images/edits":
+            response = {"data": [{"b64_json": base64.b64encode(PNG_BYTES).decode()}]}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+            return
+        if self.path == "/v1/chat/completions":
+            response = {"choices": [{"message": {"role": "assistant", "content": "Generated text"}}]}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+            return
+        self.send_error(404)
+
+    def do_GET(self):
+        self.__class__.requests.append({"method": "GET", "path": self.path, "headers": dict(self.headers), "body": b""})
+        if self.path == "/v1/tasks/healthcheck_probe_do_not_submit":
+            if self.__class__.task_probe_protocol == "apimart":
+                response = {"error": {"message": "Invalid task ID"}}
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(response).encode())
+            else:
+                self.send_error(404)
+            return
+        if self.path == "/v1/models":
+            response = {"data": [{"id": "openai-image"}]}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+            return
+        if self.path == "/v1/tasks/task-1":
+            response = {"data": {"status": "COMPLETED", "result": {"images": [{"url": f"http://127.0.0.1:{self.server.server_port}/image.png"}]}}}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+            return
+        if self.path == "/image.png":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.end_headers()
+            self.wfile.write(PNG_BYTES)
+            return
+        self.send_error(404)
+
+    def log_message(self, _format, *_args):
+        pass
+
 
 class ImageGenerationContractTest(unittest.TestCase):
-    def test_valid_platform_returns_uniform_image_results(self):
-        """测试统一协议返回格式（当前使用真实 APIMart 适配器，需要 Mock 上游）"""
-        # TODO: 使用 respx 或 httpx_mock 拦截真实 HTTP 请求
-        # 当前跳过此测试，等待 Mock 基础设施完成
-        self.skipTest("需要 Mock APIMart 上游服务器")
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        self.original_settings_file = backend.SETTINGS_FILE
+        self.original_asset_dir = backend.ASSET_DIR
+        self.original_initial_poll_delay = backend.INITIAL_POLL_DELAY
+        self.original_poll_interval = backend.POLL_INTERVAL
+        backend.SETTINGS_FILE = root / "settings.json"
+        backend.ASSET_DIR = root / "assets"
+        backend.INITIAL_POLL_DELAY = 0
+        backend.POLL_INTERVAL = 0
+        FakeImageUpstream.requests = []
+        FakeImageUpstream.task_probe_protocol = "openai"
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeImageUpstream)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        backend.SETTINGS_FILE = self.original_settings_file
+        backend.ASSET_DIR = self.original_asset_dir
+        backend.INITIAL_POLL_DELAY = self.original_initial_poll_delay
+        backend.POLL_INTERVAL = self.original_poll_interval
+        self.directory.cleanup()
+
+    def save_platform(self, protocol, models):
+        backend.save_settings({
+            "activePlatformId": "demo",
+            "platforms": [{
+                "id": "demo",
+                "name": "测试平台",
+                "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+                "apiKey": "test-secret",
+                "protocol": protocol,
+                "imageModels": models,
+                "textModels": [],
+            }],
+        }, backend.SETTINGS_FILE)
+
+    def test_openai_url_result_is_downloaded_to_uniform_local_result(self):
+        self.save_platform("openai", ["openai-image"])
+        client = TestClient(backend.app)
+
+        response = client.post("/api/generate/image", json={
+            "platformId": "demo",
+            "model": "openai-image",
+            "prompt": "a green square",
+            "count": 1,
+            "width": 1024,
+            "height": 768,
+            "quality": "自动",
+            "referenceImages": [],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        image = response.json()["images"][0]
+        self.assertTrue(image["url"].startswith("/api/assets/output/"))
+        output = backend.ASSET_DIR / "output" / image["url"].split("/")[-1]
+        self.assertEqual(output.read_bytes(), PNG_BYTES)
+        request = next(item for item in FakeImageUpstream.requests if item["method"] == "POST")
+        body = json.loads(request["body"])
+        self.assertEqual(body["size"], "1024x768")
+        self.assertNotIn("resolution", body)
+        self.assertNotIn("official_fallback", body)
+
+    def test_protocol_detection_prefers_apimart_task_endpoint(self):
+        FakeImageUpstream.task_probe_protocol = "apimart"
+        self.save_platform("openai", ["openai-image"])
+        response = TestClient(backend.app).post("/api/settings/platforms/demo/detect-protocol")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["protocol"], "apimart")
+
+    def test_protocol_detection_falls_back_to_openai_models_endpoint(self):
+        self.save_platform("apimart", ["openai-image"])
+        response = TestClient(backend.app).post("/api/settings/platforms/demo/detect-protocol")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["protocol"], "openai")
+
+    def test_address_validation_checks_models_without_changing_protocol(self):
+        self.save_platform("apimart", ["openai-image"])
+        response = TestClient(backend.app).post("/api/settings/platforms/demo/test-connection")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["ok"])
+        self.assertEqual(response.json()["modelCount"], 1)
+        self.assertEqual(backend.load_settings(backend.SETTINGS_FILE)["platforms"][0]["protocol"], "apimart")
+
+    def test_address_validation_uses_unsaved_draft_without_persisting_it(self):
+        self.save_platform("openai", ["openai-image"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["baseURL"] = "https://saved.invalid"
+        settings["platforms"][0]["apiKey"] = "saved-secret"
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+
+        response = TestClient(backend.app).post("/api/settings/platforms/demo/test-connection", json={
+            "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+            "apiKey": "draft-secret",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = backend.load_settings(backend.SETTINGS_FILE)["platforms"][0]
+        self.assertEqual(stored["baseURL"], "https://saved.invalid")
+        self.assertEqual(stored["apiKey"], "saved-secret")
+
+    def test_openai_text_generation_uses_saved_credentials_and_text_model(self):
+        self.save_platform("openai", ["image-model"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["textModels"] = ["text-model"]
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+
+        response = TestClient(backend.app).post("/api/generate/text", json={
+            "platformId": "demo",
+            "model": "text-model",
+            "prompt": "Write a short sentence",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["text"], "Generated text")
+        request = next(item for item in FakeImageUpstream.requests if item["path"] == "/v1/chat/completions")
+        body = json.loads(request["body"])
+        self.assertEqual(body["model"], "text-model")
+        self.assertEqual(body["messages"], [{"role": "user", "content": "Write a short sentence"}])
+        self.assertNotIn("apiKey", body)
+
+    def test_apimart_async_result_still_uses_task_polling(self):
+        self.save_platform("apimart", ["apimart-image"])
+        client = TestClient(backend.app)
+
+        response = client.post("/api/generate/image", json={
+            "platformId": "demo",
+            "model": "apimart-image",
+            "prompt": "a yellow square",
+            "count": 1,
+            "width": 1024,
+            "height": 768,
+            "quality": "自动",
+            "referenceImages": [],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        request = next(item for item in FakeImageUpstream.requests if item["method"] == "POST")
+        body = json.loads(request["body"])
+        self.assertEqual(body["size"], "4:3")
+        self.assertEqual(body["resolution"], "1k")
+        self.assertFalse(body["official_fallback"])
+        self.assertTrue(any(item["path"] == "/v1/tasks/task-1" for item in FakeImageUpstream.requests))
+
+    def test_openai_base64_result_is_saved_without_remote_download(self):
+        self.save_platform("openai", ["openai-b64"])
+        client = TestClient(backend.app)
+
+        response = client.post("/api/generate/image", json={
+            "platformId": "demo",
+            "model": "openai-b64",
+            "prompt": "a blue square",
+            "count": 1,
+            "width": 512,
+            "height": 512,
+            "quality": "高",
+            "referenceImages": [],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        image = response.json()["images"][0]
+        output = backend.ASSET_DIR / "output" / image["url"].split("/")[-1]
+        self.assertEqual(output.read_bytes(), PNG_BYTES)
+        self.assertFalse(any(item["path"] == "/image.png" for item in FakeImageUpstream.requests))
+        body = json.loads(next(item for item in FakeImageUpstream.requests if item["method"] == "POST")["body"])
+        self.assertEqual(body["quality"], "high")
+
+    def test_gpt_image_2_direct_does_not_force_response_format(self):
+        self.save_platform("openai", ["gpt-image-2-direct"])
+        client = TestClient(backend.app)
+
+        response = client.post("/api/generate/image", json={
+            "platformId": "demo",
+            "model": "gpt-image-2-direct",
+            "prompt": "a white square",
+            "count": 1,
+            "width": 1024,
+            "height": 1024,
+            "quality": "自动",
+            "referenceImages": [],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = json.loads(next(item for item in FakeImageUpstream.requests if item["method"] == "POST")["body"])
+        self.assertNotIn("response_format", body)
+
+    def test_openai_reference_image_uses_multipart_edits_endpoint(self):
+        self.save_platform("openai", ["openai-edit"])
+        input_dir = backend.ASSET_DIR / "input"
+        input_dir.mkdir(parents=True, exist_ok=True)
+        (input_dir / "reference.png").write_bytes(PNG_BYTES)
+        client = TestClient(backend.app)
+
+        response = client.post("/api/generate/image", json={
+            "platformId": "demo",
+            "model": "openai-edit",
+            "prompt": "make it red",
+            "count": 1,
+            "width": 512,
+            "height": 512,
+            "quality": "自动",
+            "referenceImages": ["/api/assets/input/reference.png"],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        request = next(item for item in FakeImageUpstream.requests if item["method"] == "POST")
+        self.assertEqual(request["path"], "/v1/images/edits")
+        self.assertIn("multipart/form-data", request["headers"]["Content-Type"])
+        self.assertIn(b'name="image"', request["body"])
+        self.assertIn(b"Content-Type: image/jpeg", request["body"])
+        self.assertIn(b"\xff\xd8\xff", request["body"])
 
     def test_platform_without_credentials_is_rejected(self):
         request = backend.ImageGenerateRequest(
