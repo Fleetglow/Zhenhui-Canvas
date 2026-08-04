@@ -31,10 +31,10 @@ MAX_ASSET_BYTES = 50 * 1024 * 1024
 # 创建 FastAPI 应用
 app = FastAPI(title="Mace Canvas API", version="0.1.0")
 
-# 配置 CORS
+# 仅允许本机开发前端访问
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 生产环境应该限制域名
+    allow_origins=["http://127.0.0.1:3004", "http://localhost:3004"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -237,4 +237,4 @@ async def delete_asset(kind: str, filename: str):
 
 # 启动服务
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)
