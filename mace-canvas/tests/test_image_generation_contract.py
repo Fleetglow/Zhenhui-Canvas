@@ -206,6 +206,54 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(stored["baseURL"], "https://saved.invalid")
         self.assertEqual(stored["apiKey"], "saved-secret")
 
+    def test_unsaved_platform_draft_can_validate_address_without_being_persisted(self):
+        self.save_platform("openai", ["openai-image"])
+
+        response = TestClient(backend.app).post("/api/settings/platforms/unsaved/test-connection", json={
+            "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+            "apiKey": "draft-secret",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["ok"])
+        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.load_settings(backend.SETTINGS_FILE)["platforms"]))
+
+    def test_unsaved_platform_draft_can_detect_protocol_without_being_persisted(self):
+        self.save_platform("openai", ["openai-image"])
+        FakeImageUpstream.task_probe_protocol = "apimart"
+
+        response = TestClient(backend.app).post("/api/settings/platforms/unsaved/detect-protocol", json={
+            "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+            "apiKey": "draft-secret",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["protocol"], "apimart")
+        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.load_settings(backend.SETTINGS_FILE)["platforms"]))
+
+    def test_unsaved_platform_draft_can_fetch_models_without_being_persisted(self):
+        self.save_platform("openai", ["openai-image"])
+
+        response = TestClient(backend.app).post("/api/settings/platforms/unsaved/fetch-models", json={
+            "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+            "apiKey": "draft-secret",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["allModels"], ["openai-image"])
+        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.load_settings(backend.SETTINGS_FILE)["platforms"]))
+
+    def test_saved_platform_draft_fetch_models_reuses_stored_api_key(self):
+        self.save_platform("openai", ["openai-image"])
+
+        response = TestClient(backend.app).post("/api/settings/platforms/demo/fetch-models", json={
+            "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+            "apiKey": "",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["allModels"], ["openai-image"])
+
     def test_openai_text_generation_uses_saved_credentials_and_text_model(self):
         self.save_platform("openai", ["image-model"])
         settings = backend.load_settings(backend.SETTINGS_FILE)

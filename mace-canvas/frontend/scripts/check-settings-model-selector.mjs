@@ -27,6 +27,10 @@ requireText(panel, 'class="settings-verify-action-row"', 'Infinite-Canvas style 
 requireText(panel, 'data-action="test-connection"', 'address verification button is missing');
 requireText(panel, '/test-connection', 'address verification endpoint is not connected');
 requireText(panel, 'class="settings-verify-result', 'independent verification result is missing');
+requireText(panel, 'this.persistedPlatformIds = new Set()', 'persisted platform tracking is missing');
+requireText(panel, '.filter((platform) => this.persistedPlatformIds.has(platform.id))', 'unsaved platforms must be excluded from node settings');
+requireText(panel, 'this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id))', 'saved platforms must become visible to nodes');
+requireText(panel, "platform[key][index] = event.target.value;\n        this.notifyApiSettingsChange(true);", 'edited model drafts must update existing platform node menus');
 const saveCalls = panel.match(/saveApiSettings\(\)/g) || [];
 if (saveCalls.length !== 3) throw new Error('only the save button and platform drag may persist API settings');
 for (const method of ['testConnection', 'detectProtocol', 'applyModelSelection', 'confirmDeletePlatform']) {

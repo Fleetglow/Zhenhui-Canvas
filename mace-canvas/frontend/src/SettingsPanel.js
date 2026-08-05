@@ -42,6 +42,7 @@ export class SettingsPanel {
     this.sponsorOpen = false;
     this.apiTab = 'generate';
     this.apiSettings = defaultApiSettings();
+    this.persistedPlatformIds = new Set();
     this.apiLoaded = false;
     this.apiNotice = '';
     this.apiNoticeType = '';
@@ -99,14 +100,19 @@ export class SettingsPanel {
   }
 
   apiSettingsSnapshot() {
-    return {
-      activePlatformId: this.apiSettings.activePlatformId,
-      platforms: this.apiSettings.platforms.map(({ id, name, imageModels, textModels }) => ({
+    const platforms = this.apiSettings.platforms
+      .filter((platform) => this.persistedPlatformIds.has(platform.id))
+      .map(({ id, name, imageModels, textModels }) => ({
         id,
         name,
         imageModels: [...(imageModels || [])],
         textModels: [...(textModels || [])],
-      })),
+      }));
+    return {
+      activePlatformId: platforms.some((platform) => platform.id === this.apiSettings.activePlatformId)
+        ? this.apiSettings.activePlatformId
+        : platforms[0]?.id || '',
+      platforms,
     };
   }
 
@@ -124,6 +130,7 @@ export class SettingsPanel {
       if (version !== this.apiSaveVersion) return;
       settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
       this.apiSettings = settings.platforms.length ? settings : defaultApiSettings();
+      this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
       this.apiLoaded = true;
       this.apiNotice = '';
       this.notifyApiSettingsChange();
@@ -156,6 +163,7 @@ export class SettingsPanel {
         if (version !== this.apiSaveVersion) return;
         settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
         this.apiSettings = settings;
+        this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
         this.apiNotice = '已保存';
         this.apiNoticeType = 'success';
         saved = true;
@@ -352,7 +360,7 @@ export class SettingsPanel {
       const key = type === 'image' ? 'imageModels' : 'textModels';
       if (platform[key] && platform[key][index] !== undefined) {
         platform[key][index] = event.target.value;
-        this.apiSaveVersion += 1;
+        this.notifyApiSettingsChange(true);
       }
     }
   }
@@ -386,7 +394,11 @@ export class SettingsPanel {
     button.innerHTML = `${this.icon('settings-pull-models')}拉取中...`;
     
     try {
-      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/fetch-models`);
+      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/fetch-models`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+      });
       const data = await response.json();
       
       if (!response.ok) {

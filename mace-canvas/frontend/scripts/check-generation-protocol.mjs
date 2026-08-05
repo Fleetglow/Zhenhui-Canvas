@@ -30,6 +30,8 @@ assert.match(runTextGeneration, /model:\s*node\.data\.model/);
 assert.match(runTextGeneration, /prompt/);
 assert.doesNotMatch(runTextGeneration, /apiKey|baseURL|apiConfig/);
 assert.match(source, /this\.runTextGeneration\(id\)/);
+assert.match(source, /const platformOptions = this\.platformsForKind\('text'\)/);
+assert.match(source, /const platforms = this\.platformsForKind\('image'\)/);
 assert.match(resolveAutomaticRatio, /return resolveAutomaticRatio\(this\.getGenerationPrompt\(node\), images\)/);
 assert.doesNotMatch(resolveAutomaticRatio, /automaticRatioWidth|automaticRatioHeight|calculateGenerationSize/);
 assert.match(restoreNodes, /Array\.from\(this\.generationTimers\.keys\(\)\)\.forEach\(\(id\) => this\.clearGenerationTimer\(id\)\)/);

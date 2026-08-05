@@ -489,22 +489,10 @@ def classify_upstream_model(model_id: str) -> str:
 
 
 @app.get("/api/settings/platforms/{platform_id}/fetch-models")
-async def fetch_platform_models(platform_id: str):
+@app.post("/api/settings/platforms/{platform_id}/fetch-models")
+async def fetch_platform_models(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
     """从上游 OpenAI 兼容接口拉取 /v1/models 列表"""
-    settings = load_settings(SETTINGS_FILE)
-    platform = next((p for p in settings.get("platforms", []) if p["id"] == platform_id), None)
-    
-    if not platform:
-        raise HTTPException(status_code=404, detail="平台不存在")
-    
-    base_url = platform.get("baseURL", "").strip().rstrip("/")
-    api_key = platform.get("apiKey", "").strip()
-    
-    if not base_url or not base_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="平台未配置有效的请求地址")
-    
-    if not api_key:
-        raise HTTPException(status_code=400, detail="平台未配置 API Key")
+    base_url, api_key = resolve_platform_validation_draft(platform_id, draft)
     
     # 构建 /v1/models 端点
     models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
@@ -576,16 +564,19 @@ async def fetch_platform_models(platform_id: str):
         raise HTTPException(status_code=500, detail=f"拉取失败：{str(e)[:200]}")
 
 
-@app.post("/api/settings/platforms/{platform_id}/detect-protocol")
-async def detect_platform_protocol(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
+def resolve_platform_validation_draft(platform_id: str, draft: Optional[PlatformValidationDraft]):
     settings = load_settings(SETTINGS_FILE)
     platform = next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), None)
-    if not platform:
-        raise HTTPException(status_code=404, detail="平台不存在")
-    base_url = str(draft.baseURL if draft and draft.baseURL is not None else platform.get("baseURL") or "").strip().rstrip("/")
-    api_key = str(draft.apiKey if draft and draft.apiKey else platform.get("apiKey") or "").strip()
+    base_url = str(draft.baseURL if draft and draft.baseURL is not None else (platform or {}).get("baseURL") or "").strip().rstrip("/")
+    api_key = str(draft.apiKey if draft and draft.apiKey else (platform or {}).get("apiKey") or "").strip()
     if not base_url.startswith(("http://", "https://")) or not api_key:
         raise HTTPException(status_code=400, detail="请输入有效的请求地址和 API Key")
+    return base_url, api_key
+
+
+@app.post("/api/settings/platforms/{platform_id}/detect-protocol")
+async def detect_platform_protocol(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
+    base_url, api_key = resolve_platform_validation_draft(platform_id, draft)
 
     api_root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
@@ -619,14 +610,7 @@ async def detect_platform_protocol(platform_id: str, draft: Optional[PlatformVal
 
 @app.post("/api/settings/platforms/{platform_id}/test-connection")
 async def test_platform_connection(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
-    settings = load_settings(SETTINGS_FILE)
-    platform = next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), None)
-    if not platform:
-        raise HTTPException(status_code=404, detail="平台不存在")
-    base_url = str(draft.baseURL if draft and draft.baseURL is not None else platform.get("baseURL") or "").strip().rstrip("/")
-    api_key = str(draft.apiKey if draft and draft.apiKey else platform.get("apiKey") or "").strip()
-    if not base_url.startswith(("http://", "https://")) or not api_key:
-        raise HTTPException(status_code=400, detail="请输入有效的请求地址和 API Key")
+    base_url, api_key = resolve_platform_validation_draft(platform_id, draft)
     models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:

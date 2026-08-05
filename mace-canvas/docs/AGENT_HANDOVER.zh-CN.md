@@ -1,6 +1,6 @@
 # ZhenHui Canvas 智能体交接文档
 
-更新日期：2026-08-04
+更新日期：2026-08-05
 项目根目录：`D:\AI\ZhenHui Canvas\mace-canvas`
 当前开发分支：`feature/settings-and-canvas-interactions`
 
@@ -121,6 +121,7 @@ tests/test_image_generation_contract.py
 - 图片模型和文本模型拖动排序。
 
 关闭页面前未点击保存的草稿不会写入设置文件。平台拖动排序是唯一自动保存例外。
+新建但未保存的平台可以验证地址和协议，但不会进入画布节点的平台菜单；手动保存成功后才对节点可见。
 
 ### 4.3 验证 UI
 
@@ -143,6 +144,7 @@ tests/test_image_generation_contract.py
 - 已添加模型重新拉取时默认选中，可取消后应用为最终集合。
 - 模型弹窗对齐 Figma `645:9660`：`700×522px`，列表 `668×310px`。
 - 图片模型和文本模型各自支持独立拖动排序，不跨类型。
+- 文本节点的平台菜单只显示至少有一个文本模型的平台；生成节点只显示至少有一个生图模型的平台。
 - “清空”只在列表非空时显示，使用 `template-delete`，宽度由内容和 padding 自适应。
 - 模型排序重渲染会保持设置页面 `scrollTop`。
 
@@ -212,7 +214,7 @@ POST /api/generate/text
 - 图片节点使用 `imageModels`，文本节点使用 `textModels`。
 - 平台或模型失效时自动回退到其他具有对应模型的可用配置。
 - 没有任何对应模型时才显示“暂无可用模型”。
-- 设置草稿变化会同步当前运行时节点菜单；是否持久化仍遵守手动保存策略。
+- 已保存平台的模型草稿变化会同步当前运行时节点菜单；新建未保存平台保持隐藏。是否持久化仍遵守手动保存策略。
 - 生成节点收集上游全部成功图片，并在没有结果时保留 idle 上传图片；URL 去重。
 
 ## 7. 图片结果、日志与持久化
@@ -235,11 +237,11 @@ POST /api/generate/text
 
 2026-08-04：
 
-- Python 全量测试：20 项全部通过。
+- Python 全量测试：22 项全部通过。
 - `check-settings-model-selector.mjs` 通过。
 - `check-generation-protocol.mjs` 通过。
 - JavaScript/Python 语法检查和 `git diff --check` 通过。
-- 生产构建通过：`✓ built in 10.63s`。
+- 生产构建通过：`✓ built in 14.35s`。
 - 已知非阻塞警告：主 JS chunk 约 `552.61 kB`，超过 Vite 500 kB 提示线。
 - 浏览器控制台无 JavaScript 错误。
 - 浏览器网络验收：验证地址 0 次设置 PUT、验证协议 0 次、模型排序 0 次、手动保存 1 次、平台排序移动并恢复共 2 次。

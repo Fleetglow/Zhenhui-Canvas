@@ -1282,7 +1282,7 @@ export class NodeManager {
 
   renderTextParamGroup(node, menu, label) {
     const isOpen = this.openTextMenu === `${node.id}:${menu}`;
-    const platformOptions = this.apiSettings.platforms.map((platform) => ({ value: platform.id, label: platform.name }));
+    const platformOptions = this.platformsForKind('text').map((platform) => ({ value: platform.id, label: platform.name }));
     const modelOptions = this.platformModels(node.data.platformId, 'text').map((model) => ({ value: model, label: model }));
     const options = menu === 'platform' ? platformOptions : modelOptions;
     const key = menu === 'platform' ? 'platformId' : 'model';
@@ -1365,7 +1365,7 @@ export class NodeManager {
     };
 
     if (menu === 'platform') {
-      const platforms = this.apiSettings.platforms;
+      const platforms = this.platformsForKind('image');
       return platforms.length
       ? platforms.map((platform) => option('platformId', platform.id, platform.name)).join('')
       : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无 API 平台</span></button>';
