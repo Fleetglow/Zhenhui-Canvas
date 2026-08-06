@@ -116,6 +116,8 @@ const GENERATION_SINGLE_HORIZONTAL_SPACE = 24;
 const GENERATION_MULTI_COLUMNS = 2;
 const GENERATION_MULTI_TILE_MIN_LONG_SIDE = 180;
 const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 32;
+const TEXT_INPUT_PREVIEW_LIMIT = 5;
+const GENERATION_INPUT_PREVIEW_LIMIT = 10;
 const PREVIEW_COLUMNS = 4;
 const PREVIEW_MIN_COLUMNS = 2;
 const PREVIEW_TILE_SIZE = 180;
@@ -216,6 +218,7 @@ const PARAM_ICONS = {
   play: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.29334 4.22471C10.382 4.84317 11.2375 5.32917 11.8469 5.77436C12.4605 6.22261 12.9144 6.69113 13.0769 7.3088C13.1961 7.7618 13.1961 8.23827 13.0769 8.69127C12.9144 9.30893 12.4605 9.77747 11.8469 10.2257C11.2375 10.6709 10.382 11.1569 9.29341 11.7753C8.24181 12.3728 7.35501 12.8766 6.68181 13.1629C6.00321 13.4516 5.38453 13.5979 4.78325 13.4275C4.34135 13.3023 3.93928 13.0646 3.61538 12.7378C3.1758 12.2943 2.99935 11.6813 2.91587 10.9436C2.83299 10.2113 2.833 9.25267 2.83301 8.03347V7.96667C2.833 6.7474 2.83299 5.78877 2.91587 5.05647C2.99935 4.31877 3.1758 3.70578 3.61538 3.26227C3.93928 2.93549 4.34135 2.69781 4.78325 2.5726C5.38453 2.40221 6.00321 2.5485 6.68181 2.83714C7.35501 3.12348 8.24181 3.62727 9.29334 4.22471Z" fill="currentColor"/></svg>`,
 
   stop: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg>`,
+  more: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="3" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="13" cy="8" r="1.25" fill="currentColor"/></svg>`,
 
   textInput: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 3H14M2 8H10M2 13H12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
   resolution: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13.333 1.5C14.3454 1.5 15.1658 2.32064 15.166 3.33301V10C15.166 11.0125 14.3455 11.833 13.333 11.833H8.5V13.5H10.666C10.9422 13.5 11.166 13.7239 11.166 14C11.166 14.2761 10.9422 14.5 10.666 14.5H5.33301C5.05701 14.4998 4.83301 14.276 4.83301 14C4.83301 13.724 5.05701 13.5002 5.33301 13.5H7.5V11.833H2.66602C1.65378 11.8327 0.833008 11.0123 0.833008 10V3.33301C0.833184 2.32085 1.65389 1.50034 2.66602 1.5H13.333ZM2.66602 2.5C2.20618 2.50034 1.83318 2.87313 1.83301 3.33301V10C1.83301 10.46 2.20607 10.8327 2.66602 10.833H13.333C13.7932 10.833 14.166 10.4602 14.166 10V3.33301C14.1658 2.87292 13.7931 2.5 13.333 2.5H2.66602Z" fill="#1C2024"/></svg>`,
@@ -721,6 +724,7 @@ export class NodeManager {
     if (node.type === 'text' || node.type === 'text2img') {
       const textEmptyClass = node.data.text?.trim() ? '' : ' is-empty';
       const promptEmptyClass = node.data.prompt?.trim() ? '' : ' is-empty';
+      const imageInputCount = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value).length;
       return `
         <div class="canvas-node-content canvas-text-node-content">
           <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，单击使用LLM生成">${escapeHtml(node.data.text)}</div>
@@ -735,6 +739,7 @@ export class NodeManager {
           </div>
           <div class="text-node-params-panel">
             <div class="generation-input-list text-node-input-list">${this.renderGenerationInputs(node)}</div>
+            <div class="text-node-run-error text-node-image-limit-error" ${imageInputCount > 32 ? '' : 'hidden'}>图片描述最多支持 32 张图片</div>
             <div class="text-node-prompt-box" style="height:${node.data.promptHeight || 116}px">
               <div class="text-node-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="输入给LLM的提示词，运行后会写入上方提示词">${escapeHtml(node.data.prompt)}</div>
               <button class="text-node-prompt-resize" type="button" aria-label="调整文本域高度"></button>
@@ -1301,7 +1306,6 @@ export class NodeManager {
 
   getGenerationInputs(node) {
     const connections = this.state.connectionManager?.connections || [];
-    const seenImages = new Set();
     let textIndex = 0;
     let imageIndex = 0;
     return connections
@@ -1323,7 +1327,7 @@ export class NodeManager {
           ? (source.data.results || []).filter((result) => result?.status === 'success' && result.url).map((result) => result.url)
           : [];
         const images = generated.length ? generated : [source.data.image].filter(Boolean);
-        return images.filter((url) => !seenImages.has(url) && seenImages.add(url)).map((url) => {
+        return images.map((url) => {
           const index = ++imageIndex;
           return { id: source.id, kind: 'image', index, value: url, label: `图片${index}` };
         });
@@ -1408,7 +1412,9 @@ export class NodeManager {
   renderGenerationInputs(node) {
     const inputs = this.getGenerationInputs(node);
     if (!inputs.length) return '<span class="generation-input-empty">连接文本或图片节点作为输入来源</span>';
-    return inputs.map((input) => `
+    const limit = isGenerationNode(node) ? GENERATION_INPUT_PREVIEW_LIMIT : TEXT_INPUT_PREVIEW_LIMIT;
+    const visibleInputs = inputs.slice(0, limit);
+    const items = visibleInputs.map((input) => `
       <div class="generation-input-item" data-source-id="${input.id}" title="${escapeHtml(input.label)}">
         <div class="generation-input-preview generation-input-${input.kind}">
           ${input.kind === 'text'
@@ -1424,6 +1430,8 @@ export class NodeManager {
         <span class="generation-input-label">${escapeHtml(input.label)}</span>
       </div>
     `).join('');
+    const remaining = inputs.length - visibleInputs.length;
+    return `${items}${remaining > 0 ? `<span class="generation-input-more" title="还有 ${remaining} 个输入" aria-label="还有 ${remaining} 个输入">${this.inlineIcon('more')}</span>` : ''}`;
   }
 
   renderGenerationMenu(node, menu) {
@@ -1748,7 +1756,7 @@ export class NodeManager {
         currentButton.classList.add('is-stop');
         currentButton.innerHTML = `<span>${this.inlineIcon('stop')}</span>`;
         currentButton.setAttribute('aria-label', '停止');
-      }, 5000));
+      }, 15000));
 
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -2060,6 +2068,10 @@ export class NodeManager {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           list.innerHTML = this.renderGenerationInputs(node);
         });
+      }
+      if (isTextNode) {
+        const limitError = node.container?.querySelector('.text-node-image-limit-error');
+        if (limitError) limitError.hidden = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value).length <= 32;
       }
     }
   }

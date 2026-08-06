@@ -9,6 +9,8 @@ const runGeneration = source.match(/  async runGeneration\(id\) \{[\s\S]*?\n  \}
 const runTextGeneration = source.match(/  async runTextGeneration\(id\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const resolveAutomaticRatio = source.match(/  async resolveAutomaticGenerationRatio\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const restoreNodes = source.match(/  restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const getGenerationInputs = source.match(/  getGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const renderGenerationInputs = source.match(/  renderGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 
 assert.match(runGeneration, /fetch\('\/api\/generate\/image'/);
 assert.match(runGeneration, /platformId:\s*data\.platformId/);
@@ -30,7 +32,7 @@ assert.match(runTextGeneration, /const endpoint = useImageToText \? '\/api\/imag
 assert.match(runTextGeneration, /imageUrls: imageInputs\.map\(\(input\) => input\.value\)/);
 assert.match(runTextGeneration, /if \(useImageToText && imageInputs\.length > 32\) throw new Error\('图片描述最多支持 32 张图片'\)/);
 assert.match(runTextGeneration, /prompt/);
-assert.match(runTextGeneration, /this\.textGenerationTimers\.set\(id, setTimeout\([\s\S]*?5000\)/);
+assert.match(runTextGeneration, /this\.textGenerationTimers\.set\(id, setTimeout\([\s\S]*?15000\)/);
 assert.match(runTextGeneration, /currentButton\.classList\.add\('is-stop'\)/);
 assert.match(source, /stop:\s*`<svg/);
 assert.match(runTextGeneration, /const controller = new AbortController\(\)/);
@@ -38,6 +40,13 @@ assert.match(runTextGeneration, /signal: controller\.signal/);
 assert.match(runTextGeneration, /error\?\.name === 'AbortError'/);
 assert.match(source, /textGenerationControllers\.has\(id\)\) this\.clearTextGeneration\(id\)/);
 assert.doesNotMatch(runTextGeneration, /apiKey|baseURL|apiConfig/);
+assert.doesNotMatch(getGenerationInputs, /seenImages/);
+assert.match(renderGenerationInputs, /TEXT_INPUT_PREVIEW_LIMIT/);
+assert.match(renderGenerationInputs, /GENERATION_INPUT_PREVIEW_LIMIT/);
+assert.match(renderGenerationInputs, /inputs\.slice\(0, limit\)/);
+assert.match(renderGenerationInputs, /generation-input-more/);
+assert.match(source, /text-node-image-limit-error/);
+assert.match(source, /limitError\.hidden = this\.getGenerationInputs\(node\)\.filter/);
 assert.match(source, /this\.runTextGeneration\(id\)/);
 assert.match(source, /const platformOptions = this\.platformsForKind\('text'\)/);
 assert.match(source, /const platforms = this\.platformsForKind\('image'\)/);
