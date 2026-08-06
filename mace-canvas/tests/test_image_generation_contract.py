@@ -51,6 +51,13 @@ class FakeImageUpstream(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(response).encode())
             return
         if self.path == "/v1/chat/completions":
+            request = json.loads(body)
+            if request.get("model") == "text-only-model" and any(item.get("type") == "image_url" for item in request["messages"][0]["content"]):
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": {"message": "model does not support image input"}}).encode())
+                return
             response = {"choices": [{"message": {"role": "assistant", "content": "Generated text"}}]}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -297,6 +304,70 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(body["model"], "text-model")
         self.assertEqual(body["messages"], [{"role": "user", "content": "Write a short sentence"}])
         self.assertNotIn("apiKey", body)
+
+    def test_image_to_text_combines_multiple_images_with_text_model(self):
+        self.save_platform("openai", ["image-model"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["textModels"] = ["vision-model"]
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+        image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
+
+        response = TestClient(backend.app).post("/api/image-to-text", json={
+            "platformId": "demo",
+            "model": "vision-model",
+            "imageUrls": [image_data, image_data],
+            "prompt": "综合描述这两张图片",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"success": True, "text": "Generated text"})
+        request = next(item for item in FakeImageUpstream.requests if item["path"] == "/v1/chat/completions")
+        body = json.loads(request["body"])
+        self.assertEqual(body["model"], "vision-model")
+        content = body["messages"][0]["content"]
+        self.assertTrue(content[0]["text"].startswith("综合描述这两张图片"))
+        self.assertIn("每张图片单独输出一段", content[0]["text"])
+        self.assertIn("如果用户提示词明确要求其他输出格式，优先遵循用户提示词", content[0]["text"])
+        self.assertEqual(len(content), 3)
+        self.assertTrue(all(item["type"] == "image_url" for item in content[1:]))
+        self.assertNotIn("apiKey", body)
+        self.assertNotIn("baseURL", body)
+
+
+    def test_image_to_text_reports_text_only_model(self):
+        self.save_platform("openai", ["image-model"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["textModels"] = ["text-only-model"]
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+        image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
+
+        response = TestClient(backend.app).post("/api/image-to-text", json={
+            "platformId": "demo",
+            "model": "text-only-model",
+            "imageUrls": [image_data],
+        })
+
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json(), {"detail": "当前文本模型不支持图片输入，请选择视觉模型"})
+
+
+    def test_image_to_text_reports_invalid_image_index(self):
+        self.save_platform("openai", ["image-model"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["textModels"] = ["vision-model"]
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+        image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
+
+        response = TestClient(backend.app).post("/api/image-to-text", json={
+            "platformId": "demo",
+            "model": "vision-model",
+            "imageUrls": [image_data, "not-an-image"],
+        })
+
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json(), {"detail": "第 2 张图片地址无效或图片超过 50MB"})
+        self.assertFalse(any(item["path"] == "/v1/chat/completions" for item in FakeImageUpstream.requests))
+
 
     def test_apimart_async_result_still_uses_task_polling(self):
         self.save_platform("apimart", ["apimart-image"])

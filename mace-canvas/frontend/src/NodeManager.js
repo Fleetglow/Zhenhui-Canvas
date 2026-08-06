@@ -215,6 +215,8 @@ const PARAM_ICONS = {
   model: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 0.832031C8.27216 0.832096 8.53672 0.927675 8.74609 1.10156C8.95508 1.27541 9.09749 1.51695 9.14746 1.78418L9.84766 5.48828C9.87886 5.65264 9.95885 5.80553 10.0771 5.92383C10.1956 6.04205 10.3473 6.12226 10.5117 6.15332L14.2168 6.85352C14.4843 6.90356 14.7255 7.04552 14.8994 7.25488C15.0731 7.4642 15.1689 7.72797 15.1689 8C15.1689 8.27216 15.0733 8.53672 14.8994 8.74609C14.7255 8.95534 14.4833 9.09746 14.2158 9.14746L14.2148 9.14648L10.5117 9.84766C10.3471 9.87877 10.1956 9.95868 10.0771 10.0771C9.95868 10.1956 9.87877 10.3471 9.84766 10.5117L9.14648 14.2148L9.14746 14.2158C9.09746 14.4833 8.95534 14.7255 8.74609 14.8994C8.53672 15.0733 8.27216 15.1689 8 15.1689C7.72797 15.1689 7.4642 15.0731 7.25488 14.8994C7.0457 14.7257 6.90367 14.484 6.85352 14.2168L6.15332 10.5117C6.12226 10.3473 6.04205 10.1956 5.92383 10.0771C5.80553 9.95885 5.65361 9.87886 5.48926 9.84766L1.78418 9.14648C1.51702 9.09648 1.27537 8.95503 1.10156 8.74609C0.927675 8.53672 0.832096 8.27216 0.832031 8C0.8321 7.72786 0.927694 7.46425 1.10156 7.25488C1.27522 7.04587 1.51616 6.9037 1.7832 6.85352L5.48828 6.15332C5.6527 6.12214 5.80549 6.04217 5.92383 5.92383C6.04217 5.80549 6.12214 5.65368 6.15332 5.48926L6.85352 1.7832C6.9037 1.51616 7.04587 1.27522 7.25488 1.10156C7.46425 0.927694 7.72786 0.8321 8 0.832031ZM8 1.83203C7.96124 1.8321 7.92339 1.84536 7.89355 1.87012C7.86374 1.89488 7.84412 1.9297 7.83691 1.96777L7.83594 1.96875L7.13574 5.6748C7.06724 6.03681 6.89139 6.37033 6.63086 6.63086C6.37033 6.89139 6.03681 7.06724 5.6748 7.13574L1.96875 7.83594L1.96777 7.83691C1.9297 7.84412 1.89488 7.86374 1.87012 7.89355C1.84536 7.92339 1.8321 7.96124 1.83203 8C1.83209 8.03863 1.84552 8.07666 1.87012 8.10645C1.89488 8.13612 1.9298 8.15689 1.96777 8.16406L5.6748 8.86523C6.03675 8.93376 6.37037 9.10963 6.63086 9.37012C6.89126 9.6307 7.06736 9.96417 7.13574 10.3262L7.83594 14.0312L7.83691 14.0322C7.84408 14.0702 7.86386 14.1051 7.89355 14.1299C7.92335 14.1545 7.96134 14.1689 8 14.1689C8.03876 14.1689 8.07661 14.1546 8.10645 14.1299C8.1363 14.1051 8.15689 14.0704 8.16406 14.0322L8.86523 10.3262C8.93366 9.96396 9.10947 9.63077 9.37012 9.37012C9.63077 9.10947 9.96396 8.93366 10.3262 8.86523L14.0312 8.16406C14.0694 8.15689 14.1051 8.1363 14.1299 8.10645C14.1546 8.07661 14.1689 8.03876 14.1689 8C14.1689 7.96134 14.1545 7.92335 14.1299 7.89355C14.1051 7.86386 14.0702 7.84408 14.0322 7.83691L14.0312 7.83594L10.3262 7.13574C9.96417 7.06736 9.6307 6.89126 9.37012 6.63086C9.10963 6.37037 8.93376 6.03675 8.86523 5.6748L8.16406 1.96875C8.15689 1.93077 8.13612 1.89488 8.10645 1.87012C8.07666 1.84552 8.03863 1.83209 8 1.83203Z" fill="#1C2024"/><path fill-rule="evenodd" clip-rule="evenodd" d="M2.66602 11.5C3.67843 11.5 4.49982 12.3206 4.5 13.333C4.5 14.3455 3.67854 15.167 2.66602 15.167C1.6538 15.1666 0.833008 14.3453 0.833008 13.333C0.833184 12.3209 1.65391 11.5004 2.66602 11.5ZM2.66602 12.5C2.20619 12.5004 1.83318 12.8731 1.83301 13.333C1.83301 13.793 2.20608 14.1666 2.66602 14.167C3.12625 14.167 3.5 13.7932 3.5 13.333C3.49982 12.8729 3.12614 12.5 2.66602 12.5Z" fill="#1C2024"/><path d="M13.333 0.833008C13.609 0.833008 13.8328 1.05702 13.833 1.33301V2.16699H14.667C14.943 2.16717 15.167 2.39096 15.167 2.66699C15.1668 2.94287 14.9429 3.16682 14.667 3.16699H13.833V4C13.8328 4.27599 13.609 4.5 13.333 4.5C13.0571 4.49982 12.8332 4.27588 12.833 4V3.16699H12C11.724 3.16699 11.5002 2.94298 11.5 2.66699C11.5 2.39085 11.7239 2.16699 12 2.16699H12.833V1.33301C12.8332 1.05713 13.0571 0.833189 13.333 0.833008Z" fill="#1C2024"/></svg>`,
   play: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.29334 4.22471C10.382 4.84317 11.2375 5.32917 11.8469 5.77436C12.4605 6.22261 12.9144 6.69113 13.0769 7.3088C13.1961 7.7618 13.1961 8.23827 13.0769 8.69127C12.9144 9.30893 12.4605 9.77747 11.8469 10.2257C11.2375 10.6709 10.382 11.1569 9.29341 11.7753C8.24181 12.3728 7.35501 12.8766 6.68181 13.1629C6.00321 13.4516 5.38453 13.5979 4.78325 13.4275C4.34135 13.3023 3.93928 13.0646 3.61538 12.7378C3.1758 12.2943 2.99935 11.6813 2.91587 10.9436C2.83299 10.2113 2.833 9.25267 2.83301 8.03347V7.96667C2.833 6.7474 2.83299 5.78877 2.91587 5.05647C2.99935 4.31877 3.1758 3.70578 3.61538 3.26227C3.93928 2.93549 4.34135 2.69781 4.78325 2.5726C5.38453 2.40221 6.00321 2.5485 6.68181 2.83714C7.35501 3.12348 8.24181 3.62727 9.29334 4.22471Z" fill="currentColor"/></svg>`,
 
+  stop: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg>`,
+
   textInput: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 3H14M2 8H10M2 13H12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
   resolution: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13.333 1.5C14.3454 1.5 15.1658 2.32064 15.166 3.33301V10C15.166 11.0125 14.3455 11.833 13.333 11.833H8.5V13.5H10.666C10.9422 13.5 11.166 13.7239 11.166 14C11.166 14.2761 10.9422 14.5 10.666 14.5H5.33301C5.05701 14.4998 4.83301 14.276 4.83301 14C4.83301 13.724 5.05701 13.5002 5.33301 13.5H7.5V11.833H2.66602C1.65378 11.8327 0.833008 11.0123 0.833008 10V3.33301C0.833184 2.32085 1.65389 1.50034 2.66602 1.5H13.333ZM2.66602 2.5C2.20618 2.50034 1.83318 2.87313 1.83301 3.33301V10C1.83301 10.46 2.20607 10.8327 2.66602 10.833H13.333C13.7932 10.833 14.166 10.4602 14.166 10V3.33301C14.1658 2.87292 13.7931 2.5 13.333 2.5H2.66602Z" fill="#1C2024"/></svg>`,
   count: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M13.333 4.83301C14.3453 4.83301 15.1657 5.6538 15.166 6.66602V13.333C15.166 14.3455 14.3455 15.166 13.333 15.166H6.66602C5.6538 15.1657 4.83301 14.3453 4.83301 13.333V6.66602C4.83336 5.65402 5.65402 4.83336 6.66602 4.83301H13.333ZM6.66602 5.83301C6.2063 5.83336 5.83336 6.2063 5.83301 6.66602V13.333C5.83301 13.793 6.20608 14.1657 6.66602 14.166H13.333C13.7932 14.166 14.166 13.7932 14.166 13.333V6.66602C14.1657 6.20608 13.793 5.83301 13.333 5.83301H6.66602Z" fill="#1C2024"/><path d="M9.33301 0.833008C10.3423 0.833008 11.1657 1.65684 11.166 2.66602C11.166 2.94216 10.9422 3.16602 10.666 3.16602C10.3902 3.16566 10.166 2.94194 10.166 2.66602C10.1657 2.20912 9.78998 1.83301 9.33301 1.83301H2.66602C2.20934 1.83337 1.83337 2.20934 1.83301 2.66602V9.33301C1.83301 9.78998 2.20912 10.1657 2.66602 10.166C2.94194 10.166 3.16566 10.3902 3.16602 10.666C3.16602 10.9422 2.94216 11.166 2.66602 11.166C1.65684 11.1657 0.833008 10.3423 0.833008 9.33301V2.66602C0.833367 1.65706 1.65706 0.833367 2.66602 0.833008H9.33301Z" fill="#1C2024"/></svg>`,
@@ -248,6 +250,8 @@ export class NodeManager {
     this.promptResizing = null;
     this.editingTextNodeId = null;
     this.generationTimers = new Map();
+    this.textGenerationControllers = new Map();
+    this.textGenerationTimers = new Map();
     this.openGenerationMenu = null;
     this.openTextMenu = null;
     this.apiSettings = { activePlatformId: '', platforms: [] };
@@ -491,6 +495,10 @@ export class NodeManager {
   }
 
   restoreNodes(savedNodes = []) {
+    Array.from(this.textGenerationTimers.values()).forEach((timer) => clearTimeout(timer));
+    this.textGenerationTimers.clear();
+    Array.from(this.textGenerationControllers.values()).forEach((controller) => controller.abort());
+    this.textGenerationControllers.clear();
     Array.from(this.generationTimers.keys()).forEach((id) => this.clearGenerationTimer(id));
     this.deselectAll(false);
     this.layer?.replaceChildren();
@@ -1700,47 +1708,88 @@ export class NodeManager {
     this.refreshGenerationNode(node);
   }
 
+  clearTextGeneration(id) {
+    const state = this.textGenerationControllers.get(id);
+    if (!state) return false;
+    clearTimeout(this.textGenerationTimers.get(id));
+    this.textGenerationTimers.delete(id);
+    state.abort();
+    return true;
+  }
+
   async runTextGeneration(id) {
     const node = this.nodes.get(id);
     if (!node || !['text', 'text2img'].includes(node.type)) return;
     const button = node.container?.querySelector('.text-node-run-btn');
+    const imageInputs = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value);
+    const hasImageInput = imageInputs.length > 0;
+    const userPrompt = String(node.data.prompt || '').trim();
+    const prompt = this.getGenerationPrompt(node).trim();
+    const useImageToText = hasImageInput && !userPrompt;
+    const endpoint = useImageToText ? '/api/image-to-text' : '/api/generate/text';
+    const controller = new AbortController();
+    this.textGenerationControllers.set(id, controller);
     try {
       const configError = this.textConfigError(node.data);
       if (configError) throw new Error(configError);
-      const prompt = this.getGenerationPrompt(node).trim();
-      if (!prompt) throw new Error('请输入文本生成提示词');
+      if (useImageToText && imageInputs.length > 32) throw new Error('图片描述最多支持 32 张图片');
+      if (!hasImageInput && !prompt) throw new Error('请输入文本生成提示词');
       node.data.textError = '';
       if (button) {
-        button.disabled = true;
         button.classList.add('is-loading');
+        button.innerHTML = '<span class="text-node-loading-icon" aria-hidden="true"></span>';
         button.setAttribute('aria-busy', 'true');
+        button.setAttribute('aria-label', '取消');
       }
-      const response = await fetch('/api/generate/text', {
+      this.textGenerationTimers.set(id, setTimeout(() => {
+        if (this.textGenerationControllers.get(id) !== controller) return;
+        const currentButton = this.nodes.get(id)?.container?.querySelector('.text-node-run-btn');
+        if (!currentButton) return;
+        currentButton.classList.add('is-stop');
+        currentButton.innerHTML = `<span>${this.inlineIcon('stop')}</span>`;
+        currentButton.setAttribute('aria-label', '停止');
+      }, 5000));
+
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          platformId: node.data.platformId,
-          model: node.data.model,
-          prompt,
-        }),
+        signal: controller.signal,
+        body: JSON.stringify(useImageToText
+          ? {
+              platformId: node.data.platformId,
+              model: node.data.model,
+              imageUrls: imageInputs.map((input) => input.value),
+            }
+          : {
+              platformId: node.data.platformId,
+              model: node.data.model,
+              prompt,
+            }),
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `文本生成请求失败（HTTP ${response.status}）`);
-      if (!payload.success || typeof payload.text !== 'string') throw new Error('文本生成响应无效');
+      const actionLabel = useImageToText ? '反推提示词' : '文本生成';
+      if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `${actionLabel}请求失败（HTTP ${response.status}）`);
+      if (!payload.success || typeof payload.text !== 'string') throw new Error(`${actionLabel}响应无效`);
       if (!this.nodes.has(id)) return;
       this.setNodeText(id, payload.text);
     } catch (error) {
+      if (error?.name === 'AbortError') return;
       const current = this.nodes.get(id);
       if (current) {
         current.data.textError = error?.message || '文本生成失败';
         this.refreshNode(current);
       }
     } finally {
+      if (this.textGenerationControllers.get(id) === controller) this.textGenerationControllers.delete(id);
+      clearTimeout(this.textGenerationTimers.get(id));
+      this.textGenerationTimers.delete(id);
       const currentButton = this.nodes.get(id)?.container?.querySelector('.text-node-run-btn');
       if (currentButton) {
+        currentButton.classList.remove('is-loading', 'is-stop');
+        currentButton.innerHTML = `<span>${this.inlineIcon('play')}</span>`;
         currentButton.disabled = false;
-        currentButton.classList.remove('is-loading');
         currentButton.removeAttribute('aria-busy');
+        currentButton.setAttribute('aria-label', '运行');
       }
     }
   }
@@ -2601,7 +2650,8 @@ export class NodeManager {
     container.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      this.runTextGeneration(id);
+      if (this.textGenerationControllers.has(id)) this.clearTextGeneration(id);
+      else this.runTextGeneration(id);
     });
 
     container.querySelectorAll('.generation-run-btn').forEach((button) => {

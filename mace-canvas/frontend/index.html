@@ -870,6 +870,27 @@
       cursor: wait;
       opacity: .6;
     }
+    .text-node-run-btn.is-loading {
+      cursor: pointer;
+      opacity: .8;
+    }
+    .text-node-run-btn > span.text-node-loading-icon {
+      position: absolute;
+      inset: 8px;
+      width: 16px;
+      height: 16px;
+      box-sizing: border-box;
+      border: 2px solid color-mix(in srgb, var(--Colors-Default-white) 35%, transparent);
+      border-top-color: var(--Colors-Default-white);
+      border-radius: var(--Radius-9999);
+      animation: text-node-loading-spin .8s linear infinite;
+    }
+    .text-node-run-btn > span.text-node-loading-icon::before {
+      display: none;
+    }
+    @keyframes text-node-loading-spin {
+      to { transform: rotate(360deg); }
+    }
     .text-node-run-error {
       color: var(--Colors-Semantic-Error-11);
       font-size: 12px;

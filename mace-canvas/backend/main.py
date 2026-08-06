@@ -32,6 +32,7 @@ IMAGE_MIME_EXTENSIONS = {
     "image/bmp": "bmp",
 }
 MAX_ASSET_BYTES = 50 * 1024 * 1024
+MULTI_IMAGE_OUTPUT_INSTRUCTION = "多图默认输出格式（仅在用户没有指定冲突格式时生效）：按图片顺序分别描述，每张图片单独输出一段，段落之间空一行；不要合并成一段，不要输出共同总结，不加标题、编号或解释。如果用户提示词明确要求其他输出格式，优先遵循用户提示词。"
 GENERATION_TIMEOUT = 1800
 POLL_INTERVAL = 5
 INITIAL_POLL_DELAY = 10
@@ -82,8 +83,13 @@ class TranslateOptimizeRequest(BaseModel):
         extra = "forbid"
 
 class ImageToTextRequest(BaseModel):
-    imageUrl: str
-    apiConfig: Optional[dict] = None
+    platformId: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    imageUrls: List[str] = Field(min_length=1, max_length=32)
+    prompt: str = "请按图片顺序分别描述每张图片。每张图片单独输出一段，段落之间空一行；不要把多张图片合并成一段，不要输出共同总结。只输出这些段落，不加标题、编号或解释。"
+
+    class Config:
+        extra = "forbid"
 
 class ApiSettingsModel(BaseModel):
     activePlatformId: str = ""
@@ -239,6 +245,17 @@ def resolve_translation_platform(settings):
         raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
     return platform, model
 
+def extract_chat_content(raw):
+    choices = raw.get("choices") if isinstance(raw, dict) else None
+    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        content = "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
+    if not isinstance(content, str) or not content.strip():
+        raise HTTPException(status_code=502, detail="文本生成接口没有返回有效内容")
+    return content.strip()
+
+
 async def request_openai_text(platform, model: str, prompt: str, system_prompt: str = ""):
     base_url = platform["baseURL"].rstrip("/")
     url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
@@ -259,14 +276,42 @@ async def request_openai_text(platform, model: str, prompt: str, system_prompt: 
         raise HTTPException(status_code=504, detail="文本生成超时")
     except httpx.ConnectError:
         raise HTTPException(status_code=503, detail="无法连接到文本生成服务")
-    choices = raw.get("choices") if isinstance(raw, dict) else None
-    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, list):
-        content = "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
-    if not isinstance(content, str) or not content.strip():
-        raise HTTPException(status_code=502, detail="文本生成接口没有返回有效内容")
-    return content
+    return extract_chat_content(raw)
+
+
+async def request_openai_vision(platform, model: str, image_urls: List[str], prompt: str):
+    base_url = platform["baseURL"].rstrip("/")
+    url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
+    content = [{"type": "text", "text": f"{prompt.strip()}\n\n{MULTI_IMAGE_OUTPUT_INSTRUCTION}" if len(image_urls) > 1 else prompt}]
+    content.extend({"type": "image_url", "image_url": {"url": image_url}} for image_url in image_urls)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
+                json={"model": model, "messages": [{"role": "user", "content": content}]},
+            )
+        if response.status_code >= 400:
+            try:
+                error_body = response.json()
+            except ValueError:
+                error_body = {}
+            error_text = json.dumps(error_body, ensure_ascii=False).lower()
+            if response.status_code in {400, 404} and any(
+                keyword in error_text for keyword in ("image", "vision", "multimodal", "modality", "图片", "视觉")
+            ):
+                raise HTTPException(status_code=400, detail="当前文本模型不支持图片输入，请选择视觉模型")
+            raise HTTPException(status_code=502, detail=f"图像理解上游返回 HTTP {response.status_code}")
+        raw = response.json()
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="图像理解超时")
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="无法连接到图像理解服务")
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(status_code=502, detail="图像理解服务响应无效")
+    return extract_chat_content(raw)
 
 def convert_size_to_apimart(width: int, height: int):
     """将像素尺寸转换为 APIMart 比例+分辨率格式"""
@@ -733,15 +778,32 @@ async def generate_image(request: ImageGenerateRequest):
     
     return {"success": True, "images": results}
 
-# 反推提示词（Mock）
+# 图片理解：使用配置平台的 OpenAI 兼容视觉模型
 @app.post("/api/image-to-text")
 async def image_to_text(request: ImageToTextRequest):
-    # TODO: 调用 OpenAI Vision API
-    # 当前返回 mock 数据
-    return {
-        "success": True,
-        "text": "a cat sitting on a desk"
-    }
+    platform = resolve_text_platform(request, load_settings(SETTINGS_FILE))
+    image_urls = []
+    for index, image_url in enumerate(request.imageUrls, start=1):
+        original_url = image_url.strip()
+        image_url = original_url
+        if image_url.startswith("/api/assets/"):
+            image_url = await convert_reference_to_data_url(image_url)
+        elif image_url.startswith("data:"):
+            match = re.fullmatch(r"data:(image/[^;,]+);base64,(.+)", image_url, re.DOTALL | re.IGNORECASE)
+            if not match:
+                image_url = ""
+            else:
+                try:
+                    if len(base64.b64decode(match.group(2), validate=True)) > MAX_ASSET_BYTES:
+                        image_url = ""
+                except (ValueError, binascii.Error):
+                    image_url = ""
+        elif not image_url.startswith(("http://", "https://")):
+            image_url = ""
+        if not image_url:
+            raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 50MB")
+        image_urls.append(image_url)
+    return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
 
 @app.get("/api/settings")
 async def get_settings():
