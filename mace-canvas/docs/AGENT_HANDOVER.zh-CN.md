@@ -2,7 +2,7 @@
 
 更新日期：2026-08-05
 项目根目录：`D:\AI\ZhenHui Canvas\mace-canvas`
-当前开发分支：`feature/settings-and-canvas-interactions`
+当前开发分支：`master`
 
 本文只记录当前现役事实。历史过程与正式提交追溯见 `docs/DEVLOG.zh-CN.md`。
 
@@ -261,9 +261,8 @@ POST /api/generate/text
 
 ## 11. Git 与工作区
 
-- 当前分支：`feature/settings-and-canvas-interactions`。
+- 当前分支：`master`。
 - 不自动 push。
-- `.learnings/`、`.hermes/` 是长期未跟踪本地目录，不加入业务提交，未获授权不删除。
 - `frontend/dist/` 是构建产物，不提交。
 - 用户已删除或整合的旧计划、旧交接文档不要恢复。
 
