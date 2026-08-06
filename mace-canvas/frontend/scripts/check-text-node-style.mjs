@@ -89,6 +89,24 @@ assert.match(
 
 assert.match(
   source,
+  /text-node-params-panel[\s\S]*?renderGenerationInputs\(node\)/,
+  'text node parameter panel should render connected input previews'
+);
+
+assert.match(
+  source,
+  /paramsPanel\?\.addEventListener\('click'[\s\S]*?generation-input-remove[\s\S]*?removeConnection\(/,
+  'text node input previews should allow removing their source connections'
+);
+
+assert.match(
+  indexSource,
+  /\.text-node-params-panel \.text-node-input-list[\s\S]*?min-height:\s*48px[\s\S]*?flex:\s*0 0 48px/,
+  'text node input previews should use the compact 48px preview row'
+);
+
+assert.match(
+  source,
   /inlineIcon\('template'\)[\s\S]*?inlineIcon\('translate'\)[\s\S]*?inlineIcon\('optimize'\)/,
   'text node toolbar should use template, translate, and optimize icons'
 );
@@ -180,6 +198,12 @@ assert.match(
   source,
   /neutralAlpha10:\s*colorToken\(cssVar\('--Colors-Neutral-Neutral-Alpha-10'/,
   'node background should use the Theme hover and selected border token matching the Figma text node'
+);
+
+assert.match(
+  source,
+  /updateParamPanels\(\)[\s\S]*?const isTextNode = node\.type === 'text' \|\| node\.type === 'text2img'[\s\S]*?if \(isGenerationNode \|\| isTextNode\)[\s\S]*?renderGenerationInputs\(node\)/,
+  'text node input previews should refresh when connections change'
 );
 
 console.log('text node style matches Figma source rules');

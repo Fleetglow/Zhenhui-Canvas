@@ -11,7 +11,8 @@
 
 .model-selector-dialog {
   width: 700px;
-  height: 522px;
+  height: auto;
+  max-height: 520px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -164,8 +165,9 @@
 
 .model-selector-body {
   width: calc(100% - 32px);
-  height: 310px;
-  flex: 0 0 310px;
+  height: auto;
+  max-height: 308px;
+  flex: 0 1 auto;
   margin: 0 16px 12px;
   padding: 16px;
   overflow-y: auto;

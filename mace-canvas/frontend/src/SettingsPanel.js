@@ -552,8 +552,11 @@ export class SettingsPanel {
     this.renderModelSelector();
   }
 
-  renderModelSelector() {
+  renderModelSelector({ preserveScroll = false } = {}) {
     if (!this.modelSelector) return;
+    const scrollTop = preserveScroll
+      ? document.querySelector('.model-selector-body')?.scrollTop ?? 0
+      : 0;
     
     const { allModels, searchQuery, filterType, selectedModels, modelCategories } = this.modelSelector;
     const filteredModels = this.getFilteredModels();
@@ -629,6 +632,7 @@ export class SettingsPanel {
     document.body.insertAdjacentHTML('beforeend', html);
     const backdrop = document.querySelector('.model-selector-backdrop');
     if (!backdrop) return;
+    if (preserveScroll) backdrop.querySelector('.model-selector-body').scrollTop = scrollTop;
     
     backdrop.addEventListener('click', (e) => {
       const item = e.target.closest('[data-model-name]');
@@ -636,7 +640,7 @@ export class SettingsPanel {
         const modelName = item.dataset.modelName;
         if (selectedModels.has(modelName)) selectedModels.delete(modelName);
         else selectedModels.add(modelName);
-        this.renderModelSelector();
+        this.renderModelSelector({ preserveScroll: true });
         return;
       }
 
@@ -655,7 +659,7 @@ export class SettingsPanel {
         } else {
           filteredModels.forEach(m => selectedModels.add(m.name));
         }
-        this.renderModelSelector();
+        this.renderModelSelector({ preserveScroll: true });
       } else if (action === 'filter-models') {
         this.modelSelector.filterType = target.dataset.filter;
         this.renderModelSelector();

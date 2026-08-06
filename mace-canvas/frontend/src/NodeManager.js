@@ -726,6 +726,7 @@ export class NodeManager {
             </div>
           </div>
           <div class="text-node-params-panel">
+            <div class="generation-input-list text-node-input-list">${this.renderGenerationInputs(node)}</div>
             <div class="text-node-prompt-box" style="height:${node.data.promptHeight || 116}px">
               <div class="text-node-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="输入给LLM的提示词，运行后会写入上方提示词">${escapeHtml(node.data.prompt)}</div>
               <button class="text-node-prompt-resize" type="button" aria-label="调整文本域高度"></button>
@@ -2006,7 +2007,7 @@ export class NodeManager {
       const isGenerationNode = node.type === 'generation' || node.type === 'img2img';
       const isEditing = this.editingTextNodeId === node.id;
       node.container?.classList.toggle('params-open', Boolean(node.id === activeId && ((isTextNode && !isEditing) || isGenerationNode)));
-      if (isGenerationNode) {
+      if (isGenerationNode || isTextNode) {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           list.innerHTML = this.renderGenerationInputs(node);
         });
@@ -2521,6 +2522,13 @@ export class NodeManager {
     });
 
     paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    paramsPanel?.addEventListener('click', (event) => {
+      const button = event.target.closest('.generation-input-remove');
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+    });
     generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
     generationPanel?.addEventListener('click', (event) => {
       const button = event.target.closest('.generation-input-remove');

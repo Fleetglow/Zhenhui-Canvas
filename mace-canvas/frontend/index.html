@@ -636,7 +636,7 @@
       outline: none;
       user-select: none;
       cursor: grab;
-      overflow: auto;
+      overflow: hidden;
     }
     .canvas-text-editor:not(.is-empty) {
       color: var(--Text-Main);
@@ -655,6 +655,7 @@
     .canvas-node.text-editing .canvas-text-editor {
       cursor: text;
       user-select: text;
+      overflow: auto;
     }
     .text-node-params-panel {
       position: absolute;
@@ -679,6 +680,47 @@
     
     .canvas-node.params-open .text-node-params-panel {
       display: flex;
+    }
+    .text-node-params-panel .text-node-input-list {
+      min-height: 48px;
+      flex: 0 0 48px;
+      align-items: center;
+      overflow: visible;
+    }
+    .text-node-params-panel .text-node-input-list:has(.generation-input-empty) {
+      display: none;
+    }
+    .text-node-params-panel .generation-input-item {
+      width: 48px;
+      height: 48px;
+      flex: 0 0 48px;
+    }
+    .text-node-params-panel .generation-input-preview {
+      width: 48px;
+      height: 48px;
+      padding: 0;
+      border: 0;
+      background: var(--Colors-Neutral-Neutral-Alpha-4);
+    }
+    .text-node-params-panel .generation-input-label {
+      display: none;
+    }
+    .text-node-params-panel .generation-input-badge {
+      top: -3px;
+      right: -3px;
+      width: 14px;
+      min-width: 14px;
+      height: 14px;
+      padding: 0;
+      border: 0;
+      background: var(--Text-Second);
+      line-height: 14px;
+    }
+    .text-node-params-panel .generation-input-item:hover .generation-input-index {
+      display: none;
+    }
+    .text-node-params-panel .generation-input-item:hover .generation-input-remove {
+      display: inline-flex;
     }
     .text-node-prompt-box {
       position: relative;

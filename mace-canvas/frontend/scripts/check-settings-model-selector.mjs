@@ -47,11 +47,11 @@ requireText(settingsCss, '.settings-model-card > header .settings-outline-button
 requireText(settingsCss, '.settings-model-card > header [data-action="add-model"] { width: 100px; }', 'manual add button keeps its design width');
 
 for (const contract of [
-  '.model-selector-dialog {\n  width: 700px;\n  height: 522px;',
+  '.model-selector-dialog {\n  width: 700px;\n  height: auto;\n  max-height: 520px;',
   '.model-selector-header {\n  width: 100%;\n  height: 76px;',
   '.model-selector-toolbar {\n  width: 100%;\n  height: 64px;',
   '.model-selector-search {\n  position: relative;\n  width: 395px;\n  height: 40px;',
-  '.model-selector-body {\n  width: calc(100% - 32px);\n  height: 310px;',
+  '.model-selector-body {\n  width: calc(100% - 32px);\n  height: auto;\n  max-height: 308px;\n  flex: 0 1 auto;',
   '.model-selector-footer {\n  width: 100%;\n  height: 60px;',
 ]) requireText(css, contract, `Figma contract missing: ${contract.split('{')[0].trim()}`);
 
