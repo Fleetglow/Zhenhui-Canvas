@@ -19,6 +19,7 @@ function defaultApiSettings() {
       { id: 'plato-ai', name: '柏拉图AI', baseURL: 'https://', protocol: 'openai', imageModels: ['gpt-image-2', 'gpt-image-gemini-3-flash'], textModels: ['gpt-5.5', 'deepseek-v3.2'] },
       { id: 'apikui', name: 'APIkui', baseURL: 'https://', protocol: 'openai', imageModels: [], textModels: [] },
     ],
+    translationPlatform: null,
   };
 }
 
@@ -94,6 +95,7 @@ export class SettingsPanel {
   }
 
   activePlatform() {
+    if (this.apiTab === 'translate') return this.apiSettings.translationPlatform || null;
     return this.apiSettings.platforms.find((platform) => platform.id === this.apiSettings.activePlatformId)
       || this.apiSettings.platforms[0]
       || null;
@@ -108,11 +110,13 @@ export class SettingsPanel {
         imageModels: [...(imageModels || [])],
         textModels: [...(textModels || [])],
       }));
+    const translation = this.apiSettings.translationPlatform;
     return {
       activePlatformId: platforms.some((platform) => platform.id === this.apiSettings.activePlatformId)
         ? this.apiSettings.activePlatformId
-        : platforms[0]?.id || '',
+        : platforms[0]?.id || "",
       platforms,
+      translationConfigured: Boolean(translation?.hasApiKey && /^https?:\/\//.test(translation.baseURL || "") && String(translation.textModels?.[0] || "").trim()),
     };
   }
 
@@ -128,7 +132,8 @@ export class SettingsPanel {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const settings = await response.json();
       if (version !== this.apiSaveVersion) return;
-      settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
+      settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: "" }));
+      settings.translationPlatform = settings.translationPlatform ? { ...settings.translationPlatform, apiKey: "" } : null;
       this.apiSettings = settings.platforms.length ? settings : defaultApiSettings();
       this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
       this.apiLoaded = true;
@@ -149,6 +154,7 @@ export class SettingsPanel {
     const payload = {
       activePlatformId: this.apiSettings.activePlatformId,
       platforms: this.apiSettings.platforms.map(({ hasApiKey, apiKeyMask, ...platform }) => platform),
+      translationPlatform: this.apiSettings.translationPlatform && (({ hasApiKey, apiKeyMask, ...platform }) => platform)(this.apiSettings.translationPlatform),
     };
     const save = async () => {
       let saved = false;
@@ -160,8 +166,10 @@ export class SettingsPanel {
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const settings = await response.json();
+        if (payload.translationPlatform && !settings.translationPlatform) throw new Error('本地后端尚未重启，请重启服务后重新保存翻译优化配置');
         if (version !== this.apiSaveVersion) return;
-        settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: '' }));
+        settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: "" }));
+      settings.translationPlatform = settings.translationPlatform ? { ...settings.translationPlatform, apiKey: "" } : null;
         this.apiSettings = settings;
         this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
         this.apiNotice = '已保存';
@@ -234,6 +242,8 @@ export class SettingsPanel {
     }
     if (target.dataset.action === 'api-tab') {
       this.apiTab = target.dataset.tab;
+      this.apiVerifyResult = "";
+      this.apiVerifyType = "";
       this.render();
     }
     if (target.dataset.action === 'select-platform') {
@@ -243,6 +253,13 @@ export class SettingsPanel {
       this.apiVerifyType = '';
       this.notifyApiSettingsChange(true);
       this.render();
+    }
+    if (target.dataset.action === 'add-platform' && this.apiTab === 'translate') {
+      this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
+      this.notifyApiSettingsChange(true);
+      this.render({ preserveScroll: true });
+      this.root.querySelector('[data-field="name"]')?.select();
+      return;
     }
     if (target.dataset.action === 'add-platform') {
       const id = `platform-${Date.now()}`;
@@ -304,6 +321,15 @@ export class SettingsPanel {
       platform[key] = [];
       this.notifyApiSettingsChange(true);
       this.render();
+    }
+    if (target.dataset.action === 'set-default-model') {
+      const platform = this.activePlatform();
+      const index = Number(target.dataset.modelIndex);
+      if (!platform || !Number.isInteger(index) || index <= 0) return;
+      platform.textModels.unshift(platform.textModels.splice(index, 1)[0]);
+      this.notifyApiSettingsChange(true);
+      this.render({ preserveScroll: true });
+      return;
     }
     if (target.dataset.action === 'delete-model') {
       const platform = this.activePlatform();
@@ -394,7 +420,8 @@ export class SettingsPanel {
     button.innerHTML = `${this.icon('settings-pull-models')}拉取中...`;
     
     try {
-      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/fetch-models`, {
+      const platformId = this.apiTab === 'translate' ? 'translation' : platform.id;
+      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/fetch-models`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
@@ -443,7 +470,8 @@ export class SettingsPanel {
     const platform = this.activePlatform();
     if (!platform) return;
     try {
-      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/test-connection`, {
+      const platformId = this.apiTab === 'translate' ? 'translation' : platform.id;
+      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/test-connection`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
@@ -468,7 +496,8 @@ export class SettingsPanel {
     const platform = this.activePlatform();
     if (!platform) return;
     try {
-      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platform.id)}/detect-protocol`, {
+      const platformId = this.apiTab === 'translate' ? 'translation' : platform.id;
+      const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/detect-protocol`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
@@ -493,33 +522,33 @@ export class SettingsPanel {
   showModelSelector(allModels) {
     const platform = this.activePlatform();
     if (!platform) return;
-    
-    const existingImageModels = new Set(platform.imageModels || []);
+    const textOnly = this.apiTab === 'translate';
+    const existingImageModels = new Set(textOnly ? [] : platform.imageModels || []);
     const existingTextModels = new Set(platform.textModels || []);
     const visibleModels = [];
     const modelCategories = {};
 
     for (const model of allModels) {
-      const name = String(model.name || '').trim();
+      const name = String(model.name || "").trim();
       if (!name || modelCategories[name]) continue;
       const category = existingImageModels.has(name)
         ? 'image'
         : existingTextModels.has(name)
           ? 'text'
           : model.type || 'text';
-      if (category === 'video') continue;
+      if (category === 'video' || (textOnly && category !== 'text')) continue;
       modelCategories[name] = category;
       visibleModels.push({ name });
     }
 
     this.modelSelector = {
       allModels: visibleModels,
-      searchQuery: '',
+      searchQuery: "",
       filterType: 'all',
       selectedModels: new Set([...existingImageModels, ...existingTextModels]),
       modelCategories,
+      textOnly,
     };
-
     this.renderModelSelector();
   }
 
@@ -665,31 +694,17 @@ export class SettingsPanel {
   async applySelectedModels() {
     const platform = this.activePlatform();
     if (!platform || !this.modelSelector) return;
-    
-    const { allModels, selectedModels, modelCategories } = this.modelSelector;
-    
-    // 将选中的模型按类别添加到平台配置
-    const modelsToAdd = allModels.filter(m => selectedModels.has(m.name));
-    
-    // 清空现有模型列表，重新添加选中的模型
-    platform.imageModels = [];
+    const { allModels, selectedModels, modelCategories, textOnly } = this.modelSelector;
+    const modelsToAdd = allModels.filter((model) => selectedModels.has(model.name));
+    if (!textOnly) platform.imageModels = [];
     platform.textModels = [];
-
     for (const model of modelsToAdd) {
       const category = modelCategories[model.name];
-      if (category === 'image') {
-        platform.imageModels.push(model.name);
-      } else if (category === 'text') {
-        platform.textModels.push(model.name);
-      }
-      // 视频模型已被过滤，不会进入这里
+      if (!textOnly && category === 'image') platform.imageModels.push(model.name);
+      else if (category === 'text') platform.textModels.push(model.name);
     }
-    
-    // 关闭弹窗
     this.modelSelector = null;
     document.querySelector('.model-selector-backdrop')?.remove();
-    
-    // 更新当前草稿，等待用户手动保存
     this.notifyApiSettingsChange(true);
     this.render({ preserveScroll: true });
   }
@@ -785,6 +800,31 @@ export class SettingsPanel {
   }
 
   renderApi() {
+    return this.apiTab === 'translate' ? this.renderTranslationApi() : this.renderGenerateApi();
+  }
+
+  renderApiTabs() {
+    return `<div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">翻译优化</button></div>`;
+  }
+
+  renderTranslationApi() {
+    const active = this.activePlatform();
+    if (!active) return `<div class="settings-api-page">${this.renderApiTabs()}<section class="settings-translation-empty settings-api-card"><strong>尚未配置翻译优化 API</strong><small>添加一个专用平台，用于翻译和优化。</small><button class="settings-primary-button" data-action="add-platform">添加平台</button></section></div>`;
+    const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '请输入 API Key');
+    const defaultError = !active.textModels?.[0]?.trim();
+    const model = (name, index) => `<div class="settings-model-item" data-model-type="text" data-model-index="${index}"><i class="settings-model-drag" draggable="true" data-model-type="text" data-model-index="${index}" title="拖拽排序" aria-hidden="true"></i><input data-model-input data-model-type="text" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button class="settings-model-default${index === 0 ? ' is-default' : ''}" data-action="set-default-model" data-model-index="${index}" ${index === 0 ? 'disabled' : ''}>${index === 0 ? '默认' : '设为默认'}</button><button data-action="delete-model" data-model-type="text" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
+    return `<div class="settings-api-page">
+      ${this.renderApiTabs()}
+      <div class="settings-translation-content">
+        <section class="settings-api-card settings-api-heading"><div><h2>${escapeHtml(active.name)}</h2><p>仅用于翻译和优化，不影响画布文本节点。</p></div><div>${this.apiNotice ? `<span class="settings-api-notice is-${this.apiNoticeType || 'default'}">${escapeHtml(this.apiNotice)}</span>` : ''}<button class="settings-primary-button" data-action="save-platform">${this.icon('settings-data')}保存</button></div></section>
+        <section class="settings-api-card settings-api-fields"><label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}"></label><label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL)}"></label><label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(apiKeyPlaceholder)}" autocomplete="new-password"></label><div class="settings-verify-action-row"><button class="settings-outline-button" data-action="test-connection" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'address' ? '验证中...' : '验证地址'}</button><button class="settings-outline-button" data-action="detect-protocol" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'protocol' ? '验证中...' : '验证协议'}</button><div class="settings-protocol-selector"><select data-field="protocol" ${this.apiVerifying ? 'disabled' : ''}><option value="openai" ${(active.protocol || 'openai') === 'openai' ? 'selected' : ''}>OpenAI 直连</option><option value="apimart" ${active.protocol === 'apimart' ? 'selected' : ''}>APIMart 异步</option></select></div></div>${this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType || 'default'}">${escapeHtml(this.apiVerifyResult)}</div>` : ''}</section>
+        <section class="settings-api-card settings-model-fetch"><div><strong>文本模型</strong><small>从上游拉取后，只显示可配置的文本模型。</small></div><button class="settings-primary-button" data-action="fetch-models">${this.icon('settings-pull-models')}拉取模型</button></section>
+        <section class="settings-api-card settings-model-card"><header><span>文本模型（首项为默认）</span><div class="settings-model-actions"><button class="settings-outline-button" data-action="add-model" data-model-type="text"><b>＋</b>手动添加</button></div></header><div>${(active.textModels || []).map(model).join('')}</div>${defaultError ? `<p class="settings-translation-error">默认模型不可用，请检查翻译优化配置。</p>` : ''}</section>
+      </div>
+    </div>`;
+  }
+
+  renderGenerateApi() {
     const active = this.activePlatform();
     if (!active) return '<div class="settings-api-page"></div>';
     const platform = (item) => `<button class="settings-platform-item${item.id === active.id ? ' is-active' : ''}" data-action="select-platform" data-platform-id="${escapeHtml(item.id)}"><i class="settings-platform-drag" draggable="true" data-platform-id="${escapeHtml(item.id)}" title="拖拽排序" aria-hidden="true"></i><span>${escapeHtml(item.name)}</span></button>`;

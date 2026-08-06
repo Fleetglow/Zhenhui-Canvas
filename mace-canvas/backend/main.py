@@ -74,6 +74,13 @@ class TextGenerateRequest(BaseModel):
     class Config:
         extra = "forbid"
 
+class TranslateOptimizeRequest(BaseModel):
+    action: str = Field(pattern="^(translate|optimize)$")
+    text: str = Field(min_length=1)
+
+    class Config:
+        extra = "forbid"
+
 class ImageToTextRequest(BaseModel):
     imageUrl: str
     apiConfig: Optional[dict] = None
@@ -81,6 +88,7 @@ class ImageToTextRequest(BaseModel):
 class ApiSettingsModel(BaseModel):
     activePlatformId: str = ""
     platforms: List[Dict[str, Any]] = Field(default_factory=list)
+    translationPlatform: Optional[Dict[str, Any]] = None
 
 class PlatformValidationDraft(BaseModel):
     baseURL: Optional[str] = None
@@ -112,7 +120,7 @@ def default_settings():
         {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
         {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
     ]
-    return {"activePlatformId": "plato-ai", "platforms": platforms}
+    return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None}
 
 def normalize_settings(payload):
     platforms = []
@@ -133,7 +141,19 @@ def normalize_settings(payload):
     active = str(payload.get("activePlatformId") or "")
     if platforms and active not in {platform["id"] for platform in platforms}:
         active = platforms[0]["id"]
-    return {"activePlatformId": active, "platforms": platforms}
+    translation = payload.get("translationPlatform")
+    if isinstance(translation, dict):
+        protocol = str(translation.get("protocol") or "openai").strip().lower()
+        translation = {
+            "name": str(translation.get("name") or "翻译优化"),
+            "baseURL": str(translation.get("baseURL") or "https://"),
+            "apiKey": str(translation.get("apiKey") or ""),
+            "protocol": protocol if protocol in {"apimart", "openai"} else "openai",
+            "textModels": [str(model) for model in translation.get("textModels", []) if str(model).strip()],
+        }
+    else:
+        translation = None
+    return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation}
 
 def load_settings(path=SETTINGS_FILE):
     if not path.exists():
@@ -151,6 +171,8 @@ def save_settings(payload, path=SETTINGS_FILE):
     for platform in normalized["platforms"]:
         if not platform["apiKey"]:
             platform["apiKey"] = existing_keys.get(platform["id"], "")
+    if normalized["translationPlatform"] and not normalized["translationPlatform"]["apiKey"]:
+        normalized["translationPlatform"]["apiKey"] = (existing.get("translationPlatform") or {}).get("apiKey", "")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -158,13 +180,20 @@ def save_settings(payload, path=SETTINGS_FILE):
     return normalized
 
 def public_settings(settings):
-    result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": []}
+    result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "translationPlatform": None}
     for item in settings.get("platforms", []):
         platform = {key: value for key, value in item.items() if key != "apiKey"}
         api_key = item.get("apiKey", "")
         platform["hasApiKey"] = bool(api_key)
         platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if api_key else ""
         result["platforms"].append(platform)
+    translation = settings.get("translationPlatform")
+    if translation:
+        platform = {key: value for key, value in translation.items() if key != "apiKey"}
+        api_key = translation.get("apiKey", "")
+        platform["hasApiKey"] = bool(api_key)
+        platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if api_key else ""
+        result["translationPlatform"] = platform
     return result
 
 def asset_path(kind: str, filename: str):
@@ -200,15 +229,26 @@ def resolve_text_platform(request: TextGenerateRequest, settings):
         raise HTTPException(status_code=400, detail="文本生成平台请求配置不完整")
     return platform
 
-async def request_openai_text(platform, model: str, prompt: str):
+def resolve_translation_platform(settings):
+    platform = settings.get("translationPlatform")
+    if not platform:
+        raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
+    model = next((str(item).strip() for item in platform.get("textModels", []) if str(item).strip()), "")
+    parsed_url = urlparse(str(platform.get("baseURL") or "").strip())
+    if not model or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
+        raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
+    return platform, model
+
+async def request_openai_text(platform, model: str, prompt: str, system_prompt: str = ""):
     base_url = platform["baseURL"].rstrip("/")
     url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
+    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
             response = await client.post(
                 url,
                 headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
-                json={"model": model, "messages": [{"role": "user", "content": prompt}]},
+                json={"model": model, "messages": messages},
             )
         if response.status_code >= 400:
             raise HTTPException(status_code=502, detail=f"文本生成上游返回 HTTP {response.status_code}")
@@ -567,6 +607,8 @@ async def fetch_platform_models(platform_id: str, draft: Optional[PlatformValida
 def resolve_platform_validation_draft(platform_id: str, draft: Optional[PlatformValidationDraft]):
     settings = load_settings(SETTINGS_FILE)
     platform = next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), None)
+    if platform_id == "translation":
+        platform = settings.get("translationPlatform")
     base_url = str(draft.baseURL if draft and draft.baseURL is not None else (platform or {}).get("baseURL") or "").strip().rstrip("/")
     api_key = str(draft.apiKey if draft and draft.apiKey else (platform or {}).get("apiKey") or "").strip()
     if not base_url.startswith(("http://", "https://")) or not api_key:
@@ -637,6 +679,16 @@ async def test_platform_connection(platform_id: str, draft: Optional[PlatformVal
 async def generate_text(request: TextGenerateRequest):
     platform = resolve_text_platform(request, load_settings(SETTINGS_FILE))
     return {"success": True, "text": await request_openai_text(platform, request.model, request.prompt)}
+
+
+@app.post("/api/translate-optimize")
+async def translate_optimize(request: TranslateOptimizeRequest):
+    platform, model = resolve_translation_platform(load_settings(SETTINGS_FILE))
+    if request.action == "translate":
+        system_prompt = """你是翻译助手。根据输入内容的主要语言和语义判断合适的目标语言：中文通常译为英文，英文和其他语言通常译为中文；中英文混合内容由你自行判断最自然、最有用的目标语言。保留原意、格式、专有名词和必要的换行。只输出翻译结果，不要解释。"""
+    else:
+        system_prompt = """你是文本与 AI 生图提示词专家。根据输入内容判断最佳优化方式：普通文本应润色得更清晰、自然、精炼并保留原意；涉及画面、风格、主体、构图或创作意图的内容应扩写为具体、连贯、可直接用于 AI 生图的提示词。只输出优化结果，不要解释。"""
+    return {"success": True, "text": await request_openai_text(platform, model, request.text, system_prompt)}
 
 
 # 统一图片生成协议

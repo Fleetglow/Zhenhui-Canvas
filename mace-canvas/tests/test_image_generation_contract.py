@@ -254,6 +254,30 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["allModels"], ["openai-image"])
 
+    def test_translation_uses_the_separate_platform_first_text_model(self):
+        self.save_platform("openai", ["openai-image"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["translationPlatform"] = {
+            "name": "翻译优化",
+            "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+            "apiKey": "translation-secret",
+            "protocol": "openai",
+            "textModels": ["translation-model", "fallback-model"],
+        }
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+
+        response = TestClient(backend.app).post("/api/translate-optimize", json={
+            "action": "translate",
+            "text": "你好，世界",
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["text"], "Generated text")
+        request = next(item for item in FakeImageUpstream.requests if item["path"] == "/v1/chat/completions")
+        body = json.loads(request["body"])
+        self.assertEqual(body["model"], "translation-model")
+        self.assertEqual(body["messages"][-1], {"role": "user", "content": "你好，世界"})
+
     def test_openai_text_generation_uses_saved_credentials_and_text_model(self):
         self.save_platform("openai", ["image-model"])
         settings = backend.load_settings(backend.SETTINGS_FILE)

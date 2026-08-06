@@ -229,6 +229,13 @@ export class NodeManager {
     this.theme = readThemeColors();
     this.textNodeStyle = readTextNodeStyle(this.theme);
     this.layer = document.getElementById('node-layer');
+    this.layer?.addEventListener('pointerdown', (event) => {
+      const button = event.target.closest('[data-translation-action], .canvas-text-tools .canvas-icon-action');
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.runTranslationOptimization(button);
+    }, true);
     this.nodes = new Map();
     this.nextId = 1;
     this.selectedId = null;
@@ -244,6 +251,9 @@ export class NodeManager {
     this.openGenerationMenu = null;
     this.openTextMenu = null;
     this.apiSettings = { activePlatformId: '', platforms: [] };
+    this.translationConfigured = false;
+    this.translationNotice = null;
+    this.translationNoticeTimer = null;
     this.lastTextSettings = { ...TEXT_DEFAULTS };
     this.lastGenerationSettings = this.getGenerationSettings(GENERATION_DEFAULTS);
     this.lastTextPointerDown = { id: null, time: 0 };
@@ -296,6 +306,7 @@ export class NodeManager {
         textModels: [...new Set((platform.textModels || []).map(String).filter(Boolean))],
       })).filter((platform) => platform.id),
     };
+    this.translationConfigured = Boolean(settings.translationConfigured);
     for (const node of this.nodes.values()) this.reconcileNodePlatform(node);
     this.lastTextSettings = this.recentPlatformSettings(this.lastTextSettings, 'text');
     this.lastGenerationSettings = {
@@ -303,6 +314,60 @@ export class NodeManager {
       ...this.recentPlatformSettings(this.lastGenerationSettings, 'image'),
     };
     this.refreshAllNodeVisuals();
+  }
+
+  translationConfigError() {
+    return this.translationConfigured ? '' : '请先在 API 配置的“翻译优化”中配置可用的默认模型';
+  }
+
+  showTranslationConfigNotice(trigger, message = this.translationConfigError()) {
+    if (!message) return;
+    this.translationNotice?.remove();
+    clearTimeout(this.translationNoticeTimer);
+    const notice = document.createElement("div");
+    notice.className = "translation-config-notice";
+    notice.textContent = message;
+    document.body.appendChild(notice);
+    const rect = trigger.getBoundingClientRect();
+    notice.style.left = `${Math.min(window.innerWidth - notice.offsetWidth - 8, Math.max(8, rect.left + rect.width / 2 - notice.offsetWidth / 2))}px`;
+    notice.style.top = `${rect.bottom + 8}px`;
+    this.translationNotice = notice;
+    this.translationNoticeTimer = setTimeout(() => {
+      notice.remove();
+      if (this.translationNotice === notice) this.translationNotice = null;
+    }, 3000);
+  }
+
+  async runTranslationOptimization(button) {
+    const id = Number(button.closest('.canvas-node')?.dataset.nodeId);
+    const node = this.nodes.get(id);
+    const action = button.dataset.translationAction;
+    const configError = this.translationConfigError();
+    if (!node || !['translate', 'optimize'].includes(action)) return;
+    if (configError) return this.showTranslationConfigNotice(button, configError);
+    const text = node.type === 'text' || node.type === 'text2img'
+      ? String(node.data.text || '').trim()
+      : String(this.ensureGenerationData(node).prompt || '').trim();
+    if (!text) return this.showTranslationConfigNotice(button, node.type === 'text' || node.type === 'text2img' ? '请输入要翻译或优化的文本' : '请输入要翻译或优化的提示词');
+    const actionButtons = [...button.closest(".canvas-text-tools, .generation-param-utilities").querySelectorAll("[data-translation-action]")];
+    actionButtons.forEach((item) => { item.disabled = true; });
+    button.classList.add("is-loading");
+    try {
+      const response = await fetch('/api/translate-optimize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, text }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || typeof payload.text !== 'string') throw new Error(payload.detail || '翻译优化请求失败');
+      if (node.type === 'text' || node.type === 'text2img') this.setNodeText(id, payload.text);
+      else this.setNodePrompt(id, payload.text);
+    } catch (error) {
+      this.showTranslationConfigNotice(button, error?.message || '翻译优化请求失败');
+    } finally {
+      actionButtons.forEach((item) => { item.disabled = false; });
+      button.classList.remove("is-loading");
+    }
   }
 
   platformById(id) {
@@ -656,8 +721,8 @@ export class NodeManager {
               <span class="canvas-node-icon">${this.inlineIcon('template')}</span>
             </button>
             <div class="canvas-text-tools">
-              <button class="canvas-icon-action" type="button" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
-              <button class="canvas-icon-action" type="button" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
+              <button class="canvas-icon-action" type="button" data-translation-action="translate" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
+              <button class="canvas-icon-action" type="button" data-translation-action="optimize" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
             </div>
           </div>
           <div class="text-node-params-panel">
@@ -1503,8 +1568,8 @@ export class NodeManager {
               ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
             </div>
             <div class="generation-param-utilities">
-              <button class="generation-param-icon-button" type="button" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
-              <button class="generation-param-icon-button" type="button" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
+              <button class="generation-param-icon-button" type="button" data-translation-action="translate" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
+              <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
               <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"><span>${this.inlineIcon('play')}</span></button>
             </div>
           </div>
