@@ -77,7 +77,7 @@ assert.match(
 
 assert.match(
   source,
-  /renderNodeBody\(node\)[\s\S]*?canvas-text-editor\$\{textEmptyClass\}[\s\S]*?data-placeholder="双击输入文本，单击使用LLM生成"/,
+  /renderNodeBody\(node\)[\s\S]*?canvas-text-editor\$\{textEmptyClass\}[\s\S]*?data-placeholder="双击输入文本，可使用LLM生成"/,
   'text node placeholder should be top-left aligned at 16px, not centered'
 );
 
@@ -107,8 +107,38 @@ assert.match(
 
 assert.match(
   source,
-  /inlineIcon\('template'\)[\s\S]*?inlineIcon\('translate'\)[\s\S]*?inlineIcon\('optimize'\)/,
-  'text node toolbar should use template, translate, and optimize icons'
+  /inlineIcon\('template'\)[\s\S]*?inlineIcon\('translate'\)[\s\S]*?inlineIcon\('optimize'\)[\s\S]*?canvas-text-toolbar-divider[\s\S]*?canvas-text-llm-toggle[\s\S]*?inlineIcon\('model'\)[\s\S]*?LLM/,
+  'text node toolbar should add a divided LLM text button after template, translate, and optimize actions'
+);
+
+assert.match(
+  source,
+  /openTextParamsNodeId = null[\s\S]*?toggleTextParams\(id\)[\s\S]*?openTextParamsNodeId === id \? null : id/,
+  'text node parameters should use explicit LLM button state instead of opening by selection'
+);
+
+assert.match(
+  source,
+  /updateParamPanels\(\)[\s\S]*?textParamsOpen = isTextNode && !isEditing && node\.id === this\.openTextParamsNodeId[\s\S]*?classList\.toggle\('text-params-open', textParamsOpen\)/,
+  'text parameter panel should only open for the selected LLM toggle and close while editing'
+);
+
+assert.match(
+  indexSource,
+  /\.text-node-params-panel\s*\{[\s\S]*?width:\s*480px;[\s\S]*?display:\s*none;[\s\S]*?\.canvas-node\.text-params-open \.text-node-params-panel\s*\{[\s\S]*?display:\s*flex;/,
+  'text parameter panel should be hidden by default and shown only by its explicit state class'
+);
+
+assert.match(
+  indexSource,
+  /\.canvas-text-toolbar-divider\s*\{[\s\S]*?width:\s*1px;[\s\S]*?height:\s*16px;[\s\S]*?align-self:\s*center;/,
+  'text toolbar divider should be vertically centered'
+);
+
+assert.match(
+  indexSource,
+  /\.canvas-text-llm-toggle\s*\{[\s\S]*?height:\s*32px;[\s\S]*?\.canvas-text-llm-toggle \.canvas-node-icon\s*\{[\s\S]*?align-self:\s*center;/,
+  'text toolbar should center the model icon inside the LLM button'
 );
 
 assert.match(

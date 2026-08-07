@@ -257,6 +257,7 @@ export class NodeManager {
     this.textGenerationTimers = new Map();
     this.openGenerationMenu = null;
     this.openTextMenu = null;
+    this.openTextParamsNodeId = null;
     this.apiSettings = { activePlatformId: '', platforms: [] };
     this.translationConfigured = false;
     this.translationNotice = null;
@@ -730,7 +731,7 @@ export class NodeManager {
       const imageInputCount = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value).length;
       return `
         <div class="canvas-node-content canvas-text-node-content">
-          <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，单击使用LLM生成">${escapeHtml(node.data.text)}</div>
+          <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${escapeHtml(node.data.text)}</div>
           <div class="canvas-text-toolbar">
             <button class="canvas-text-action canvas-text-template" type="button" aria-label="模板库" title="模板库">
               <span class="canvas-node-icon">${this.inlineIcon('template')}</span>
@@ -739,6 +740,8 @@ export class NodeManager {
               <button class="canvas-icon-action" type="button" data-translation-action="translate" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
               <button class="canvas-icon-action" type="button" data-translation-action="optimize" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
             </div>
+            <span class="canvas-text-toolbar-divider" aria-hidden="true"></span>
+            <button class="canvas-text-llm-toggle" type="button" aria-expanded="false" aria-label="LLM 参数设置"><span class="canvas-node-icon">${this.inlineIcon('model')}</span>LLM</button>
           </div>
           <div class="text-node-params-panel">
             <div class="generation-input-list text-node-input-list">${this.renderGenerationInputs(node)}</div>
@@ -1452,6 +1455,15 @@ export class NodeManager {
     if (node) this.refreshNode(node);
   }
 
+  toggleTextParams(id) {
+    const node = this.nodes.get(id);
+    if (!node || !['text', 'text2img'].includes(node.type)) return;
+    if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
+    this.openTextParamsNodeId = this.openTextParamsNodeId === id ? null : id;
+    this.closeTextMenu();
+    this.updateParamPanels();
+  }
+
   setTextOption(id, key, value) {
     const node = this.nodes.get(id);
     if (!node) return;
@@ -2130,11 +2142,18 @@ export class NodeManager {
   updateParamPanels() {
     const activeId = this.selectedIds.size === 1 ? Array.from(this.selectedIds)[0] : null;
     if (this.openGenerationMenu && Number(this.openGenerationMenu.split(':')[0]) !== activeId) this.closeGenerationMenu();
+    if (this.openTextParamsNodeId !== activeId) {
+      this.openTextParamsNodeId = null;
+      this.closeTextMenu();
+    }
     for (const [, node] of this.nodes) {
       const isTextNode = node.type === 'text' || node.type === 'text2img';
       const isGenerationNode = node.type === 'generation' || node.type === 'img2img';
       const isEditing = this.editingTextNodeId === node.id;
-      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && ((isTextNode && !isEditing) || isGenerationNode)));
+      const textParamsOpen = isTextNode && !isEditing && node.id === this.openTextParamsNodeId;
+      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || isGenerationNode)));
+      node.container?.classList.toggle('text-params-open', textParamsOpen);
+      node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(textParamsOpen));
       if (isGenerationNode || isTextNode) {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           list.innerHTML = this.renderGenerationInputs(node);
@@ -2372,6 +2391,7 @@ export class NodeManager {
     if (!node || (node.type !== 'text' && node.type !== 'text2img')) return;
     if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
     if (this.editingTextNodeId && this.editingTextNodeId !== id) this.finishTextEditing();
+    this.openTextParamsNodeId = null;
     this.editingTextNodeId = id;
     node.container.classList.add('text-editing');
     this.updateParamPanels();
@@ -2750,6 +2770,12 @@ export class NodeManager {
       generationPromptResize.addEventListener('pointercancel', done);
     });
 
+    container.querySelector('.canvas-text-llm-toggle')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.toggleTextParams(id);
+    });
+
     container.querySelectorAll('.text-node-param-btn').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -2854,7 +2880,7 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
-      if (e.target.closest('.canvas-text-template, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
+      if (e.target.closest('.canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
         e.stopPropagation();
         return;
       }
