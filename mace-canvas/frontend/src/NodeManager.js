@@ -1165,6 +1165,18 @@ export class NodeManager {
     });
   }
 
+  async setGenerationNodeImageFromFile(id, file) {
+    const dataUrl = await this.readImageFile(file);
+    if (!dataUrl) return false;
+    const imageUrl = await this.state.persistAsset?.(dataUrl, 'input', file.name) || dataUrl;
+    const node = this.nodes.get(id);
+    if (!node || !isGenerationNode(node)) return false;
+    this.ensureGenerationData(node).image = imageUrl;
+    await this.applyIdleImageRatio(node, imageUrl);
+    this.refreshGenerationNode(node);
+    return true;
+  }
+
   ensureGenerationData(node) {
     node.data ||= {};
     Object.assign(node.data, { ...GENERATION_DEFAULTS, ...node.data });
@@ -2387,15 +2399,7 @@ export class NodeManager {
     idleFileInput?.addEventListener('change', async (e) => {
       const [file] = e.target.files || [];
       e.target.value = '';
-      if (!file) return;
-      const dataUrl = await this.readImageFile(file);
-      if (!dataUrl) return;
-      const imageUrl = await this.state.persistAsset?.(dataUrl, 'input', file.name) || dataUrl;
-      const node = this.nodes.get(id);
-      if (!node) return;
-      this.ensureGenerationData(node).image = imageUrl;
-      await this.applyIdleImageRatio(node, imageUrl);
-      this.refreshGenerationNode(node);
+      if (file) await this.setGenerationNodeImageFromFile(id, file);
     });
 
     container.querySelector('.generation-idle-image-remove')?.addEventListener('click', (e) => {

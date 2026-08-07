@@ -13,6 +13,78 @@ assert.doesNotMatch(mainSource, /NODE_GLOW|nodeGlow|ActiveGlow|activeGlow|glow-o
 
 assert.match(
   mainSource,
+  /const INTERACTION_MODE_STORAGE_KEY = 'mace-canvas-interaction-mode'/,
+  'interaction mode should use a stable local preference key'
+);
+
+assert.match(
+  mainSource,
+  /function readInteractionMode\(\)[\s\S]*?localStorage\.getItem\(INTERACTION_MODE_STORAGE_KEY\) === 'select' \? 'select' : 'pan'/,
+  'canvas should restore the last interaction mode and default to pan'
+);
+
+assert.match(
+  mainSource,
+  /interactionMode:\s*readInteractionMode\(\)/,
+  'initial canvas state should use the persisted interaction mode'
+);
+
+assert.match(
+  mainSource,
+  /function toggleInteractionMode\(\)[\s\S]*?localStorage\.setItem\(INTERACTION_MODE_STORAGE_KEY, state\.interactionMode\)[\s\S]*?updateInteractionMode\(\)/,
+  'mode changes should persist and refresh the toolbar state'
+);
+
+assert.match(
+  mainSource,
+  /\/\/ 初始变换[\s\S]*?updateInteractionMode\(\);[\s\S]*?updateTransform\(\);/,
+  'restored interaction mode should be reflected by the initial button and cursor'
+);
+
+assert.match(
+  mainSource,
+  /function imageFilesFromTransfer\(transfer\)[\s\S]*?SUPPORTED_IMAGE_MIME[\s\S]*?SUPPORTED_IMAGE_FILE/,
+  'clipboard and drop imports should accept supported image files only'
+);
+
+assert.match(
+  mainSource,
+  /function importImageFiles\(files, canvasX, canvasY\)[\s\S]*?createSingleNodeAt\('generation'[\s\S]*?setGenerationNodeImageFromFile/,
+  'each imported image should create and populate a generation node'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('copy',[\s\S]*?copySelectedNodes\(\)[\s\S]*?setData\(NODE_CLIPBOARD_TYPE, '1'\)[\s\S]*?NODE_CLIPBOARD_TEXT/,
+  'copied nodes should replace stale system clipboard images with an internal marker'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('paste',[\s\S]*?containsNodes[\s\S]*?imageFilesFromTransfer\(transfer\)[\s\S]*?importImageFiles\(files, point\.x, point\.y\)[\s\S]*?containsNodes && state\.nodeManager\?\.pasteCopiedNodes/,
+  'external images and internal node copies should use distinct paste paths'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('dragover',[\s\S]*?dataTransfer\?\.types[\s\S]*?dropEffect = 'copy'/,
+  'external file drags over the canvas should advertise copy behavior'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('drop',[\s\S]*?getCanvasPointFromEvent\(event\)[\s\S]*?importImageFiles\(files, point\.wx, point\.wy\)/,
+  'dropped image files should create nodes at the canvas drop point'
+);
+
+assert.match(
+  nodeManagerSource,
+  /async setGenerationNodeImageFromFile\(id, file\)[\s\S]*?persistAsset\?\.\(dataUrl, 'input', file\.name\)[\s\S]*?applyIdleImageRatio[\s\S]*?refreshGenerationNode/,
+  'generation node image imports should reuse persisted assets and idle image sizing'
+);
+
+assert.match(
+  mainSource,
   /isSpacePanning:\s*false/,
   'main state should track Space-held panning mode'
 );

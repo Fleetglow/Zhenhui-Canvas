@@ -17,6 +17,20 @@ const GRID_DOT_RADIUS = 1;
 const COMPOUND_CREATE_TYPES = new Set(['text2img', 'img2img']);
 const COMPOUND_NODE_GAP = 80;
 const DEFAULT_NODE_WIDTH = 300;
+const IMPORTED_NODE_GAP = 32;
+const SUPPORTED_IMAGE_FILE = /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i;
+const SUPPORTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp']);
+const NODE_CLIPBOARD_TYPE = 'application/x-mace-canvas-nodes';
+const NODE_CLIPBOARD_TEXT = 'mace-canvas:nodes';
+const INTERACTION_MODE_STORAGE_KEY = 'mace-canvas-interaction-mode';
+
+function readInteractionMode() {
+  try {
+    return localStorage.getItem(INTERACTION_MODE_STORAGE_KEY) === 'select' ? 'select' : 'pan';
+  } catch {
+    return 'pan';
+  }
+}
 
 // ===== 全局状态 =====
 const state = {
@@ -51,7 +65,7 @@ const state = {
   snapEnabled: false,
   gridSize: 12,
   // 交互模式：'pan'（默认，空白处拖动=平移）| 'select'（空白处拖动=框选）
-  interactionMode: 'pan',
+  interactionMode: readInteractionMode(),
   // 画布背景色自定义（亮/暗模式独立）
   canvasBgLight: null,
   canvasBgDark: null,
@@ -185,6 +199,24 @@ async function persistImageUrl(url, kind = 'output') {
     console.warn('生成图片落盘失败：', error);
     return url;
   }
+}
+
+function imageFilesFromTransfer(transfer) {
+  const directFiles = [...(transfer?.files || [])];
+  const files = directFiles.length
+    ? directFiles
+    : [...(transfer?.items || [])].filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter(Boolean);
+  return files.filter((file) => SUPPORTED_IMAGE_MIME.has(String(file.type).toLowerCase()) || SUPPORTED_IMAGE_FILE.test(file.name));
+}
+
+async function importImageFiles(files, canvasX, canvasY) {
+  const nodes = files.map((file, index) => ({
+    file,
+    id: createSingleNodeAt('generation', canvasX + index * (DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP), canvasY),
+  }));
+  await Promise.all(nodes.map(({ id, file }) => state.nodeManager.setGenerationNodeImageFromFile(id, file)));
+  scheduleMinimapRender();
+  return nodes.length > 0;
 }
 
 let pendingConnectionCreate = null;
@@ -384,6 +416,7 @@ async function init() {
   bindEvents();
 
   // 初始变换
+  updateInteractionMode();
   updateTransform();
 }
 
@@ -683,8 +716,7 @@ function updateMapButtons() {
   setBtn('toggle-snap', state.snapEnabled);
 }
 
-function toggleInteractionMode() {
-  state.interactionMode = state.interactionMode === 'pan' ? 'select' : 'pan';
+function updateInteractionMode() {
   const isPan = state.interactionMode === 'pan';
 
   // 更新按钮图标和状态
@@ -705,6 +737,14 @@ function toggleInteractionMode() {
   if (state.app?.canvas && !state.isSpacePanning) {
     state.app.canvas.style.cursor = isPan ? 'grab' : 'default';
   }
+}
+
+function toggleInteractionMode() {
+  state.interactionMode = state.interactionMode === 'pan' ? 'select' : 'pan';
+  try {
+    localStorage.setItem(INTERACTION_MODE_STORAGE_KEY, state.interactionMode);
+  } catch {}
+  updateInteractionMode();
 }
 
 function toggleMinimap() {
@@ -1206,6 +1246,50 @@ function bindEvents() {
   document.addEventListener('pointerup', handleDocumentPointerUp, { capture: true });
   document.addEventListener('pointercancel', handleDocumentPointerUp, { capture: true });
 
+  document.addEventListener('copy', (event) => {
+    if (isTextEditingTarget(event.target) || isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
+    if (!state.nodeManager?.copySelectedNodes()) return;
+    event.preventDefault();
+    event.clipboardData?.setData(NODE_CLIPBOARD_TYPE, '1');
+    event.clipboardData?.setData('text/plain', NODE_CLIPBOARD_TEXT);
+  });
+
+  document.addEventListener('paste', async (event) => {
+    if (isTextEditingTarget(event.target) || isTextEditingTarget(document.activeElement)) return;
+    const transfer = event.clipboardData;
+    const hasFiles = [...(transfer?.files || [])].length > 0 || [...(transfer?.items || [])].some((item) => item.kind === 'file');
+    const containsNodes = transfer?.getData(NODE_CLIPBOARD_TYPE) === '1' || transfer?.getData('text/plain') === NODE_CLIPBOARD_TEXT;
+    const files = imageFilesFromTransfer(transfer);
+    const rect = canvas.getBoundingClientRect();
+    const point = state.lastPointerWorld || {
+      x: (rect.width / 2 - state.position.x) / state.scale,
+      y: (rect.height / 2 - state.position.y) / state.scale,
+    };
+    if (files.length) {
+      event.preventDefault();
+      await importImageFiles(files, point.x, point.y);
+    } else if (!hasFiles && containsNodes && state.nodeManager?.pasteCopiedNodes(point.x, point.y)) {
+      event.preventDefault();
+      scheduleMinimapRender();
+    }
+  });
+
+  document.addEventListener('dragover', (event) => {
+    if (!isCanvasPointerTarget(event.target) || ![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  });
+
+  document.addEventListener('drop', async (event) => {
+    if (!isCanvasPointerTarget(event.target)) return;
+    const files = imageFilesFromTransfer(event.dataTransfer);
+    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    event.preventDefault();
+    if (!files.length) return;
+    const point = getCanvasPointFromEvent(event);
+    await importImageFiles(files, point.wx, point.wy);
+  });
+
   // 中键/右键平移（用 pointerdown 判断按键）
   canvas.addEventListener('pointerdown', (e) => {
     if (state.isPanning) return;
@@ -1323,23 +1407,6 @@ function bindEvents() {
   // 菜单项点击
   document.addEventListener('keydown', (e) => {
     if (isTextEditingTarget(e.target) || isTextEditingTarget(document.activeElement)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-      if (window.getSelection?.().toString()) return;
-      if (state.nodeManager?.copySelectedNodes()) e.preventDefault();
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
-      const rect = canvas.getBoundingClientRect();
-      const point = state.lastPointerWorld || {
-        x: (rect.width / 2 - state.position.x) / state.scale,
-        y: (rect.height / 2 - state.position.y) / state.scale,
-      };
-      if (state.nodeManager?.pasteCopiedNodes(point.x, point.y)) {
-        e.preventDefault();
-        scheduleMinimapRender();
-      }
-      return;
-    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       if (state.nodeManager?.selectAllNodes()) {
         e.preventDefault();
