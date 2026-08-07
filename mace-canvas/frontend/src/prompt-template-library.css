@@ -216,8 +216,13 @@
 .prompt-add-group-form .prompt-primary-button { width: 120px; background: var(--Panel-default); border-color: var(--Colors-Neutral-Neutral-Alpha-4); color: var(--Text-Main); }
 .prompt-add-group-form .prompt-primary-button:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); opacity: 1; }
 .prompt-group-list { flex: 1; min-height: 0; overflow-y: auto; }
-.prompt-group-row { height: 36px; margin-bottom: 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: 16px; line-height: 24px; }
+.prompt-group-row { position: relative; height: 36px; margin-bottom: 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: 16px; line-height: 24px; transition: opacity 120ms ease; }
 .prompt-group-row:last-child { margin-bottom: 0; }
+.prompt-group-row.is-dragging { opacity: .4; }
+.prompt-group-row.is-drop-before::before,
+.prompt-group-row.is-drop-after::after { content: ''; position: absolute; left: 0; right: 0; z-index: 1; height: 2px; border-radius: 1px; background: var(--Colors-Accent-Accent-9); pointer-events: none; }
+.prompt-group-row.is-drop-before::before { top: -5px; }
+.prompt-group-row.is-drop-after::after { bottom: -5px; }
 .prompt-group-label { min-width: 0; display: flex; align-items: center; gap: 8px; }
 .prompt-group-actions { display: flex; align-items: center; gap: 4px; }
 .prompt-group-drag { cursor: grab; color: var(--Text-Second); }
@@ -259,7 +264,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .prompt-template-detail-image span,
-  .prompt-template-tooltip-layer { transition: none; }
+  .prompt-template-tooltip-layer,
+  .prompt-group-row { transition: none; }
 }
 
 @media (max-width: 720px) {

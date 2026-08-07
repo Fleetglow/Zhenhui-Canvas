@@ -77,8 +77,9 @@ export class PromptTemplateLibrary {
     this.root.addEventListener('dragstart', (event) => this.handleDragStart(event));
     this.root.addEventListener('dragenter', (event) => this.handleImageDragEnter(event));
     this.root.addEventListener('dragover', (event) => this.handleDragOver(event));
-    this.root.addEventListener('dragleave', (event) => this.handleImageDragLeave(event));
+    this.root.addEventListener('dragleave', (event) => this.handleDragLeave(event));
     this.root.addEventListener('drop', (event) => this.handleDrop(event));
+    this.root.addEventListener('dragend', () => this.handleDragEnd());
     this.root.addEventListener('scroll', (event) => this.handleCategoryScroll(event), true);
     this.root.addEventListener('wheel', (event) => this.handleCategoryWheel(event), { passive: false });
     document.addEventListener('keydown', (event) => this.handleKeydown(event));
@@ -1022,7 +1023,21 @@ export class PromptTemplateLibrary {
     const group = this.state.groups.find((item) => item.id === row.dataset.groupId);
     if (group?.isDefault) return event.preventDefault();
     this.draggedGroupId = row.dataset.groupId;
+    row.classList.add('is-dragging');
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer?.setData('text/plain', this.draggedGroupId);
+  }
+
+  clearGroupDropIndicator() {
+    (this.root.querySelectorAll?.('.prompt-group-row.is-drop-before, .prompt-group-row.is-drop-after') || [])
+      .forEach((row) => row.classList.remove('is-drop-before', 'is-drop-after'));
+  }
+
+  handleDragEnd() {
+    this.draggedGroupId = null;
+    this.clearGroupDropIndicator();
+    (this.root.querySelectorAll?.('.prompt-group-row.is-dragging') || [])
+      .forEach((row) => row.classList.remove('is-dragging'));
   }
 
   imageDropZone(event) {
@@ -1049,6 +1064,11 @@ export class PromptTemplateLibrary {
     if (!row || !this.draggedGroupId || row.dataset.groupId === DEFAULT_GROUP_ID) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    this.clearGroupDropIndicator();
+    if (row.dataset.groupId === this.draggedGroupId) return;
+    const ordered = [...this.state.groups].sort((a, b) => a.order - b.order).map((group) => group.id);
+    const position = ordered.indexOf(this.draggedGroupId) < ordered.indexOf(row.dataset.groupId) ? 'after' : 'before';
+    row.classList.add(`is-drop-${position}`);
   }
 
   handleImageDragLeave(event) {
@@ -1056,6 +1076,12 @@ export class PromptTemplateLibrary {
     if (!zone || zone.contains?.(event.relatedTarget)) return;
     this.ui.imageDragging = false;
     this.render();
+  }
+
+  handleDragLeave(event) {
+    this.handleImageDragLeave(event);
+    const list = this.root.querySelector?.('.prompt-group-list');
+    if (this.draggedGroupId && list && !list.contains(event.relatedTarget)) this.clearGroupDropIndicator();
   }
 
   handleImageDrop(event) {
@@ -1080,7 +1106,7 @@ export class PromptTemplateLibrary {
     ordered.splice(sourceIndex, 1);
     ordered.splice(targetIndex, 0, this.draggedGroupId);
     reorderGroups(this.state, ordered);
-    this.draggedGroupId = null;
+    this.handleDragEnd();
     this.render();
   }
 

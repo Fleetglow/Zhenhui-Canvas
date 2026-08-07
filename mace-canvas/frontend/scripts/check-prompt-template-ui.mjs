@@ -457,16 +457,33 @@ assert.equal(droppedFile, explorerImageFile);
 assert.equal(dropLibrary.ui.imageDragging, false);
 
 const draggedGroup = addGroup(dropLibrary.state, '拖拽分组');
-dropLibrary.draggedGroupId = draggedGroup.id;
-const groupDragTransfer = { types: ['text/plain'], dropEffect: 'none' };
+const sourceClasses = new Set();
+const sourceRow = {
+  dataset: { groupId: draggedGroup.id },
+  classList: { add: (...names) => names.forEach((name) => sourceClasses.add(name)), remove: (...names) => names.forEach((name) => sourceClasses.delete(name)) },
+};
+const groupDragTransfer = { types: ['text/plain'], dropEffect: 'none', effectAllowed: 'none', setData: () => {} };
+dropLibrary.handleDragStart({ target: { closest: () => sourceRow }, dataTransfer: groupDragTransfer });
+assert.equal(sourceClasses.has('is-dragging'), true);
+assert.equal(groupDragTransfer.effectAllowed, 'move');
+const targetClasses = new Set();
+const targetRow = {
+  dataset: { groupId: dropLibrary.state.groups[1].id },
+  classList: { add: (...names) => names.forEach((name) => targetClasses.add(name)), remove: (...names) => names.forEach((name) => targetClasses.delete(name)) },
+};
+dropLibrary.root.querySelectorAll = (selector) => selector.includes('is-dragging') ? [sourceRow] : [targetRow];
 let groupDragPrevented = false;
 dropLibrary.handleDragOver({
-  target: { closest: () => ({ dataset: { groupId: draggedGroup.id } }) },
+  target: { closest: () => targetRow },
   dataTransfer: groupDragTransfer,
   preventDefault: () => { groupDragPrevented = true; },
 });
 assert.equal(groupDragPrevented, true);
 assert.equal(groupDragTransfer.dropEffect, 'move');
+assert.equal(targetClasses.has('is-drop-before'), true);
+dropLibrary.handleDragEnd();
+assert.equal(sourceClasses.has('is-dragging'), false);
+assert.equal(targetClasses.has('is-drop-before'), false);
 
 const draggingForm = draftLibrary.renderTemplateForm();
 assert.match(draggingForm, /data-role="template-image-dropzone"/);
@@ -474,6 +491,10 @@ draftLibrary.ui.imageDragging = true;
 assert.match(draftLibrary.renderTemplateForm(), /prompt-template-image-field is-dragging/);
 assert.match(draftLibrary.renderTemplateForm(), /松开上传图片/);
 assert.match(css, /\.prompt-template-image-field\.is-dragging/);
+assert.match(css, /\.prompt-group-row\.is-dragging\s*\{[^}]*opacity:\s*\.4/s);
+assert.match(css, /\.prompt-group-row\.is-drop-before::before,[\s\S]*background:\s*var\(--Colors-Accent-Accent-9\)/s);
+assert.match(css, /\.prompt-group-row\.is-drop-before::before\s*\{[^}]*top:\s*-5px/s);
+assert.match(css, /\.prompt-group-row\.is-drop-after::after\s*\{[^}]*bottom:\s*-5px/s);
 
 const viewerLibrary = createLibraryHarness();
 const viewerImage = 'data:image/png;base64,dmlld2Vy';
