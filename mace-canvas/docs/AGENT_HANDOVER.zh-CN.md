@@ -1,6 +1,6 @@
 # ZhenHui Canvas 智能体交接文档
 
-更新日期：2026-08-06
+更新日期：2026-08-07
 项目根目录：`D:\AI\ZhenHui Canvas\mace-canvas`
 当前开发分支：`master`
 
@@ -12,7 +12,7 @@
 - Git 作者固定为 `Fleetglow <47961924@qq.com>`。
 - Git 提交信息使用中文，不添加额外前缀或后缀；不自动 push。
 - 不回滚用户或其他工具留下的改动。
-- 不提交 `.mace/`、`frontend/dist/`、`.hermes/`、`.learnings/` 或凭据。
+- 不提交 `.mace/`、`frontend/dist/`、`.hermes/`、`.learnings/`、`.pi-subagents/` 或凭据。
 - UI 调整优先核对 Figma、Design Token 和用户指定的参考项目；当前 API 设置参考项目为 `D:\AI\Infinite-Canvas`。
 - 用户删除或整合的旧计划、旧交接文档不要恢复。
 
@@ -54,10 +54,13 @@ backend/main.py
   设置、项目、资源、模型拉取、协议验证、图片生成、文本生成
 
 frontend/src/NodeManager.js
-  节点状态、平台/模型回退、文本生成、图片生成和画布节点交互
+  节点状态、平台/模型回退、文本与图片生成、生成结果布局和画布节点交互
+
+frontend/src/ConnectionManager.js
+  节点连线、选中节点的流动效果和连线删除
 
 frontend/src/SettingsPanel.js
-  设置中心、平台/模型草稿、验证地址、验证协议和保存策略
+  设置中心、通用交互开关、平台/模型草稿、验证地址、验证协议和保存策略
 
 frontend/src/PromptTemplateLibrary.js
 frontend/src/promptTemplateState.js
@@ -67,9 +70,15 @@ frontend/src/settings-panel.css
 frontend/src/model-selector.css
   设置中心和模型选择弹窗样式
 
+frontend/scripts/check-canvas-history.mjs
+frontend/scripts/check-canvas-interactions.mjs
+  画布撤销/反撤销、图片导入和交互契约检查
+
+frontend/scripts/check-generation-node.mjs
 frontend/scripts/check-generation-protocol.mjs
 frontend/scripts/check-settings-model-selector.mjs
-  生成协议与设置交互契约检查
+frontend/scripts/check-text-node-style.mjs
+  生成节点、生成协议、设置交互和文本节点样式契约检查
 
 tests/test_api_settings.py
 tests/test_image_generation_contract.py
@@ -245,8 +254,15 @@ POST /api/image-to-text
 - 已保存平台的模型草稿变化会同步当前运行时节点菜单；新建未保存平台保持隐藏。是否持久化仍遵守手动保存策略。
 - 生成节点收集上游全部成功图片，并在没有结果时保留 idle 上传图片；URL 去重。
 
-## 7. 图片结果、日志与持久化
+## 7. 画布、节点交互与结果持久化
 
+- `Ctrl+Z` 撤销、`Ctrl+Y` / `Ctrl+Shift+Z` 反撤销保存节点与连线快照，最多 30 步；视口不进入历史。文本编辑保留浏览器原生文字撤销。
+- 支持粘贴截图、网页图片、资源管理器图片，以及拖入一个或多个图片文件；图片保存到 `.mace/assets/input/` 后创建生成节点。抓手/选择模式使用 `mace-canvas-interaction-mode` 记忆。
+- 生成节点新建默认 `300×200`；未设置比例时可自由缩放，最长边至少 200px、最短边至少 160px。设置比例或已有图片/结果后缩放锁定比例；成功结果优先使用实际宽高。
+- 生成运行时先按本次数量创建 `generating` 占位结果。多图生成和失败均显示对应数量的网格格子；成功后替换为实际响应图片。参数“生成数量”只影响下一次请求，不改变已有结果的 resize 布局。
+- 临时生成状态菜单、Mock 成功占位图及其专用检查已退役；不要恢复。
+- 文本节点参数浮层默认隐藏，仅由工具栏的“模型图标 + LLM”按钮开关；浮层宽度为 480px，切换节点、多选或进入文本编辑会关闭。
+- 通用设置分为“基础设置”和“交互与显示”；节点悬停放大默认关闭，开启时同时启用上浮与缩放；连线流动特效默认开启。
 - 统一图片生成成功响应使用稳定 `/api/assets/output/<filename>` URL。
 - 生成日志每图一条、无数量上限，保存 `batchId/resultIndex/resultCount`；失败也记录。
 - 日志弹窗 `1200×800px`，默认 5 列；全记录支持方向键和 `W/A/S/D` 翻页。
@@ -264,6 +280,11 @@ POST /api/image-to-text
 - 凭据不得进入项目 JSON、节点数据、生成日志、控制台、错误总结或 Git。
 
 ## 9. 最近验证状态
+
+2026-08-07：
+
+- 用户已手动验证画布撤销/反撤销；后续浏览器自动化覆盖创建、移动、删除、连线、文本原生撤销、redo 分支、双图导入立即撤销和撤销自动保存，期间修复了异步导入时撤销被忽略的问题。
+- 本轮新增的生成节点多图占位、失败格数量、文本 LLM 浮层入口与通用设置调整，按当前协作约定尚未运行测试、构建或浏览器刷新验证。
 
 2026-08-06：
 

@@ -186,13 +186,6 @@ const GENERATION_DEFAULTS = {
 
 const GENERATION_SETTING_KEYS = ['platformId', 'platform', 'model', 'count', 'quality', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'automaticRatioWidth', 'automaticRatioHeight', 'customWidth', 'customHeight', 'alignTo16'];
 
-const GENERATION_PLACEHOLDER_IMAGES = [
-  '/generated-placeholders/1.jpg',
-  '/generated-placeholders/2.jpg',
-  '/generated-placeholders/3.jpg',
-  '/generated-placeholders/4.jpg',
-  '/generated-placeholders/5.jpg',
-];
 const GENERATION_RATIOS = ['自动', '1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', '3:1', '1:3'];
 const GENERATION_SIZE_MAP = {
   '1:1': { '1K': '1024x1024', '2K': '2048x2048', '4K': '4096x4096' },
@@ -1536,14 +1529,6 @@ export class NodeManager {
         : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无生图模型</span></button>';
     }
     if (menu === 'count') return [1, 2, 4].map((value) => option('count', value, `${value}张`)).join('');
-    if (menu === 'preview') return [
-      ['idle', '空闲'],
-      ['generating', '生成中'],
-      ['success-single', '单图成功'],
-      ['success-multi', '多图成功'],
-      ['error-single', '单图失败'],
-      ['mixed', '多图混合'],
-    ].map(([value, label]) => option('previewState', value, label)).join('');
     if (menu !== 'resolution') return '';
 
     const ratioOption = (value) => {
@@ -1655,7 +1640,6 @@ export class NodeManager {
           </div>
           <div class="generation-params-footer">
             <div class="generation-param-actions">
-              ${import.meta.env.DEV ? this.renderGenerationParamGroup(node, 'preview', 'generate', '状态') : ''}
               ${this.renderGenerationParamGroup(node, 'platform', 'platform', this.platformLabel(data))}
               ${this.renderGenerationParamGroup(node, 'model', 'model', this.modelLabel(data, 'image'))}
               ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${data.ratio}`)}
@@ -1702,7 +1686,6 @@ export class NodeManager {
     if (!Number.isInteger(index) || index < 0 || index >= data.results.length) return;
     if (data.results.length <= 1) {
       this.clearGenerationTimer(id);
-      data.previewState = 'idle';
       data.status = 'idle';
       data.elapsed = 0;
       data.results = [];
@@ -1727,66 +1710,26 @@ export class NodeManager {
     this.generationTimers.delete(id);
   }
 
-  setGenerationPreview(id, value) {
-    const node = this.nodes.get(id);
-    if (!node) return;
-    const previews = {
-      idle: ['idle', []],
-      generating: ['generating', ['generating']],
-      'success-single': ['success', ['success']],
-      'success-multi': ['success', ['success', 'success', 'success', 'success']],
-      'error-single': ['error', ['error']],
-      mixed: ['success', ['success', 'generating', 'error', 'success']],
-    };
-    const preview = previews[value];
-    if (!preview) return;
-    this.clearGenerationTimer(id);
-    const data = this.ensureGenerationData(node);
-    data.previewState = value;
-    data.status = preview[0];
-    data.elapsed = 8;
-    const createdAt = Date.now();
-    const snapshot = preview[1].includes('success') ? this.getGenerationSnapshot(node, data, createdAt) : null;
-    data.results = preview[1].map((status, index) => ({
-      id: `preview-${index}`,
-      status,
-      elapsed: 8,
-      url: status === 'success' ? GENERATION_PLACEHOLDER_IMAGES[index % GENERATION_PLACEHOLDER_IMAGES.length] : undefined,
-      width: status === 'success' ? Math.max(1, Number(data.customWidth) || 1) : undefined,
-      height: status === 'success' ? Math.max(1, Number(data.customHeight) || 1) : undefined,
-      receivedAt: status === 'success' ? createdAt : undefined,
-      meta: status === 'success' ? snapshot : undefined,
-    }));
-    this.openGenerationMenu = null;
-    if (data.status === 'idle') {
-      node.w = NODE_W;
-      node.h = NODE_H;
-    } else {
-      this.applyGenerationRatio(node);
-    }
-    this.refreshGenerationNode(node);
-    this.scheduleHistory();
-  }
-
   recordGenerationFailure(node, data, batchId, startedAt, error) {
     const message = error?.message || String(error || '上游生图接口错误，请重试');
     const createdAt = Date.now();
     data.elapsed = (performance.now() - startedAt) / 1000;
     data.status = 'error';
     data.error = message;
-    data.results = [{
-      id: `${batchId}-error`,
-      index: 0,
+    const resultCount = data.results.length || Math.max(1, Number(data.count) || 1);
+    data.results = Array.from({ length: resultCount }, (_, index) => ({
+      id: `${batchId}-error-${index}`,
+      index,
       status: 'error',
       elapsed: data.elapsed,
       error: message,
-    }];
+    }));
     const snapshot = this.getGenerationSnapshot(node, data, createdAt);
     this.state.generationLog?.add({
       ...snapshot,
       batchId,
       resultIndex: null,
-      resultCount: Math.max(1, Number(data.count) || 1),
+      resultCount,
       status: 'failed',
       error: message,
       outputs: [],
@@ -1905,7 +1848,12 @@ export class NodeManager {
       previewIds = this.prepareGenerationPreviewTargets(node);
       data.status = 'generating';
       data.elapsed = 0;
-      data.results = [];
+      data.results = Array.from({ length: Math.max(1, Number(data.count) || 1) }, (_, index) => ({
+        id: `${batchId}-generating-${index}`,
+        index,
+        status: 'generating',
+        elapsed: 0,
+      }));
       data.error = '';
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
@@ -2005,10 +1953,6 @@ export class NodeManager {
   setGenerationOption(id, key, value) {
     const node = this.nodes.get(id);
     if (!node) return;
-    if (key === 'previewState') {
-      this.setGenerationPreview(id, value);
-      return;
-    }
     const data = this.ensureGenerationData(node);
     if (key === 'platformId') {
       const platform = this.platformById(value);

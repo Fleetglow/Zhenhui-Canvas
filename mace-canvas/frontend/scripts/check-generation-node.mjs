@@ -165,13 +165,16 @@ assert.match(source, /generation-idle-shell[\s\S]*?双击可上传素材，可�
 assert.match(source, /generation-single-state/);
 assert.match(source, /generation-time-badge/);
 assert.match(source, /generation-multi-grid/);
+assert.match(source, /else if \(data\.results\.length > 1\)[\s\S]*?generation-multi-grid[\s\S]*?renderGenerationTile\(result, data\.status, data\.elapsed, index\)/);
 assert.match(source, /generation-tile-generating[\s\S]*?generation-tile-success[\s\S]*?generation-tile-error/);
 assert.match(source, /openGenerationResult\(nodeId, resultIndex, trigger\)[\s\S]*?compare:\s*false/);
 assert.match(source, /lastGenerationResultPointerDown[\s\S]*?generation-result-tile\.generation-tile-success\[data-result-index\][\s\S]*?isDoubleClick[\s\S]*?openGenerationResult/);
 const generationBodyMarkup = source.match(/  renderGenerationBody\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 assert.doesNotMatch(generationBodyMarkup.slice(0, generationBodyMarkup.indexOf('generation-node-params-panel')), /generation-input-list|canvas-generate-button/);
-assert.match(source, /data\.status = 'generating';[\s\S]*?data\.results = \[\];[\s\S]*?this\.applyGenerationRatio\(node\);/);
-assert.match(source, /data\.results = Array\.from\([\s\S]*?this\.applyGenerationRatio\(node\);[\s\S]*?this\.refreshGenerationNode\(node\);/);
+assert.match(source, /data\.status = 'generating';[\s\S]*?data\.results = Array\.from\(\{ length: Math\.max\(1, Number\(data\.count\) \|\| 1\) \}, \(_, index\) => \(\{[\s\S]*?status: 'generating'[\s\S]*?this\.applyGenerationRatio\(node\);[\s\S]*?this\.refreshGenerationNode\(node\);/);
+assert.match(source, /data\.results = payload\.images\.map\([\s\S]*?status: 'success'[\s\S]*?this\.applyGenerationRatio\(node\);[\s\S]*?this\.refreshGenerationNode\(node\);/);
+assert.match(source, /recordGenerationFailure\(node, data, batchId, startedAt, error\)[\s\S]*?const resultCount = data\.results\.length \|\| Math\.max\(1, Number\(data\.count\) \|\| 1\)[\s\S]*?data\.results = Array\.from\(\{ length: resultCount \}, \(_, index\) => \(\{[\s\S]*?status: 'error'[\s\S]*?resultCount,/);
+assert.doesNotMatch(source, /previewState|setGenerationPreview|GENERATION_PLACEHOLDER_IMAGES|generated-placeholders/);
 assert.match(source, /const GENERATION_MIN_LONG_SIDE = 200;/);
 assert.match(source, /const GENERATION_MIN_SHORT_SIDE = 160;/);
 assert.match(source, /getGenerationImageMinWidth\(ratio\)[\s\S]*?GENERATION_MIN_LONG_SIDE \* Math\.min\(1, ratio\)[\s\S]*?GENERATION_MIN_SHORT_SIDE \* Math\.max\(1, ratio\)/);
