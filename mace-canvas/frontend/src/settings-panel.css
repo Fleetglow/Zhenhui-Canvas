@@ -14,6 +14,9 @@
 .settings-main > main { min-width: 0; overflow-x: hidden; overflow-y: auto; padding: 0; background: var(--Colors-Neutral-Neutral-Alpha-2); }
 .settings-general-page { min-height: 740px; padding: 24px; }
 .settings-data-page { width: 100%; height: 740px; padding: 16px; }
+.settings-general-groups { display: flex; flex-direction: column; gap: 32px; }
+.settings-general-group { display: flex; flex-direction: column; gap: 12px; }
+.settings-general-group h2 { margin: 0; color: var(--Text-Main); font-size: 16px; line-height: 24px; font-weight: 600; }
 .settings-general-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 448px)); gap: 16px; }
 .settings-option { height: 80px; padding: 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); background: var(--Panel-solid); display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
 .settings-option > span { min-width: 0; display: flex; flex-direction: column; gap: 8px; }

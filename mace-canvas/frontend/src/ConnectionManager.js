@@ -174,9 +174,14 @@ export class ConnectionManager {
     this.redraw();
   }
 
+  setAnimationEnabled(enabled) {
+    this.state.connectionFlowEnabled = enabled;
+    this.syncAnimationTicker();
+  }
+
   syncAnimationTicker() {
     const ticker = this.state.app?.ticker;
-    const shouldRun = Boolean(ticker && !this.reducedMotion);
+    const shouldRun = Boolean(ticker && !this.reducedMotion && this.state.connectionFlowEnabled !== false);
     if (shouldRun && !this.animationTickerAttached) {
       ticker.add(this.animationTick);
       this.animationTickerAttached = true;

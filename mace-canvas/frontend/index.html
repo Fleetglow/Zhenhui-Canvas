@@ -554,7 +554,9 @@
       box-shadow: var(--panel-shadow);
       transform: translateY(-2px) scale(1.02);
     }
-    
+    .node-hover-motion-disabled .canvas-node.hover:not(.selected) .canvas-node-card {
+      transform: none;
+    }
 
     .canvas-node.selected .canvas-node-card {
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-10);

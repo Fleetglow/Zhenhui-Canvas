@@ -433,9 +433,14 @@ function inlineSvgIcons() {
   });
 }
 
+function updateNodeHoverMotion(enabled = readSetting('nodeHoverMotion')) {
+  document.documentElement.classList.toggle('node-hover-motion-disabled', !enabled);
+}
+
 // ===== 初始化 PixiJS =====
 async function init() {
   applyStoredTheme();
+  updateNodeHoverMotion();
   loadCanvasBgState();
   inlineSvgIcons();
   const container = document.getElementById('canvas-container');
@@ -482,6 +487,7 @@ async function init() {
   state.scheduleHistoryCapture = scheduleCanvasHistory;
   state.beginHistoryBatch = beginCanvasHistoryBatch;
   state.endHistoryBatch = endCanvasHistoryBatch;
+  state.connectionFlowEnabled = readSetting('connectionFlow');
   state.nodeManager = new NodeManager(state);
   state.connectionManager = new ConnectionManager(state);
   state.imageLightbox = new ImageLightbox({
@@ -512,8 +518,10 @@ async function init() {
   state.settingsPanel = new SettingsPanel({
     icons: svgIcons,
     onApiSettingsChange: (settings) => state.nodeManager?.updateApiSettings(settings),
-    onChange: (name) => {
+    onChange: (name, enabled) => {
       if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
+      if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);
+      if (name === 'connectionFlow') state.connectionManager?.setAnimationEnabled(enabled);
     },
   });
 

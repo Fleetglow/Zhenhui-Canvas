@@ -136,6 +136,18 @@ assert.match(
 
 assert.match(
   connectionManagerSource,
+  /setAnimationEnabled\(enabled\)[\s\S]*?connectionFlowEnabled = enabled[\s\S]*?syncAnimationTicker\(\)[\s\S]*?connectionFlowEnabled !== false/,
+  'connection flow setting should detach the ticker and clear its graphics when disabled'
+);
+
+assert.match(
+  mainSource,
+  /connectionFlowEnabled = readSetting\('connectionFlow'\)[\s\S]*?connectionManager\?\.setAnimationEnabled\(enabled\)/,
+  'connection flow setting should be applied at startup and update immediately'
+);
+
+assert.match(
+  connectionManagerSource,
   /readAnimationStroke\(\)[\s\S]*?Colors-Neutral-Neutral-Alpha-12/,
   'short pulse overlay should use Neutral Alpha 12'
 );

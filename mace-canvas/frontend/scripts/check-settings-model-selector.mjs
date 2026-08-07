@@ -1,12 +1,30 @@
 import fs from 'node:fs';
 
 const panel = fs.readFileSync(new URL('../src/SettingsPanel.js', import.meta.url), 'utf8');
+const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+const index = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../src/model-selector.css', import.meta.url), 'utf8');
 const settingsCss = fs.readFileSync(new URL('../src/settings-panel.css', import.meta.url), 'utf8');
 
 const requireText = (source, text, message) => {
   if (!source.includes(text)) throw new Error(message);
 };
+
+requireText(panel, "nodeHoverMotion: ['mace-node-hover-motion', false]", 'node hover motion setting must default to disabled');
+requireText(panel, "this.switchRow('nodeHoverMotion', '节点悬停放大'", 'general settings must expose the node hover scale switch');
+requireText(panel, "connectionFlow: ['mace-connection-flow', true]", 'connection flow setting must default to enabled');
+requireText(panel, "this.switchRow('connectionFlow', '连线流动特效'", 'general settings must expose the connection flow switch');
+requireText(panel, '<section class="settings-general-group"><h2>基础设置</h2>', 'general settings must include the basic settings group');
+requireText(panel, '<section class="settings-general-group"><h2>交互与显示</h2>', 'general settings must include the interaction and display group');
+if (!/基础设置[\s\S]*?loadRecent[\s\S]*?preserveConnections[\s\S]*?xDelete[\s\S]*?outputToPreview[\s\S]*?交互与显示[\s\S]*?showGenerationTime[\s\S]*?wheelZoom[\s\S]*?nodeHoverMotion[\s\S]*?connectionFlow/.test(panel)) {
+  throw new Error('general settings options are not assigned to the expected groups');
+}
+requireText(main, "updateNodeHoverMotion(enabled = readSetting('nodeHoverMotion'))", 'node hover motion setting must be applied at startup');
+requireText(main, "if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);", 'node hover motion setting must update immediately');
+requireText(main, "state.connectionFlowEnabled = readSetting('connectionFlow');", 'connection flow setting must be read before manager creation');
+requireText(main, "if (name === 'connectionFlow') state.connectionManager?.setAnimationEnabled(enabled);", 'connection flow setting must update immediately');
+requireText(index, '.node-hover-motion-disabled .canvas-node.hover:not(.selected) .canvas-node-card', 'disabled node hover motion selector is missing');
+requireText(index, 'transform: none;', 'disabled node hover motion must remove lift and scale together');
 
 requireText(panel, "data-action=\"clear-models\"", 'missing clear-models action');
 requireText(panel, "this.icon('template-delete')}清空", 'clear button must reuse the trash icon');
@@ -48,6 +66,8 @@ requireText(panel, 'class="settings-model-drag" draggable="true"', 'model drag h
 requireText(panel, 'if (this.draggedModel) {', 'model drop handling is missing');
 requireText(panel, 'render({ preserveScroll = false } = {})', 'render must support preserving settings scroll');
 requireText(panel, 'this.notifyApiSettingsChange(true);\n      this.render({ preserveScroll: true });\n      return;', 'model reorder must update the draft and preserve scroll without saving');
+requireText(settingsCss, '.settings-general-groups { display: flex; flex-direction: column; gap: 32px; }', 'general setting groups need clear vertical separation');
+requireText(settingsCss, '.settings-general-group h2 { margin: 0;', 'general setting groups need visible headings');
 requireText(settingsCss, '.settings-api-notice.is-success { color: var(--Colors-Semantic-Success-11); }', 'save success notice must use the success token');
 requireText(settingsCss, '.settings-model-card > header .settings-outline-button { width: auto; }', 'clear button width must follow its content');
 requireText(settingsCss, '.settings-model-card > header [data-action="add-model"] { width: 100px; }', 'manual add button keeps its design width');
