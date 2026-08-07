@@ -439,6 +439,15 @@ dropLibrary.handleImageDragEnter({
 });
 assert.equal(dragPrevented, true);
 assert.equal(dropLibrary.ui.imageDragging, true);
+dragPrevented = false;
+const imageDragTransfer = { types: ['Files'], dropEffect: 'none' };
+dropLibrary.handleDragOver({
+  target: dropZone,
+  dataTransfer: imageDragTransfer,
+  preventDefault: () => { dragPrevented = true; },
+});
+assert.equal(dragPrevented, true);
+assert.equal(imageDragTransfer.dropEffect, 'copy');
 dropLibrary.handleImageDrop({
   target: dropZone,
   dataTransfer: { files: [explorerImageFile] },
@@ -446,6 +455,18 @@ dropLibrary.handleImageDrop({
 });
 assert.equal(droppedFile, explorerImageFile);
 assert.equal(dropLibrary.ui.imageDragging, false);
+
+const draggedGroup = addGroup(dropLibrary.state, '拖拽分组');
+dropLibrary.draggedGroupId = draggedGroup.id;
+const groupDragTransfer = { types: ['text/plain'], dropEffect: 'none' };
+let groupDragPrevented = false;
+dropLibrary.handleDragOver({
+  target: { closest: () => ({ dataset: { groupId: draggedGroup.id } }) },
+  dataTransfer: groupDragTransfer,
+  preventDefault: () => { groupDragPrevented = true; },
+});
+assert.equal(groupDragPrevented, true);
+assert.equal(groupDragTransfer.dropEffect, 'move');
 
 const draggingForm = draftLibrary.renderTemplateForm();
 assert.match(draggingForm, /data-role="template-image-dropzone"/);

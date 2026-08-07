@@ -76,7 +76,7 @@ export class PromptTemplateLibrary {
     this.root.addEventListener('focusout', (event) => this.handleTooltipLeave(event));
     this.root.addEventListener('dragstart', (event) => this.handleDragStart(event));
     this.root.addEventListener('dragenter', (event) => this.handleImageDragEnter(event));
-    this.root.addEventListener('dragover', (event) => this.handleImageDragOver(event));
+    this.root.addEventListener('dragover', (event) => this.handleDragOver(event));
     this.root.addEventListener('dragleave', (event) => this.handleImageDragLeave(event));
     this.root.addEventListener('drop', (event) => this.handleDrop(event));
     this.root.addEventListener('scroll', (event) => this.handleCategoryScroll(event), true);
@@ -1039,10 +1039,16 @@ export class PromptTemplateLibrary {
     }
   }
 
-  handleImageDragOver(event) {
-    if (!this.imageDropZone(event) || ![...(event.dataTransfer?.types || [])].includes('Files')) return;
+  handleDragOver(event) {
+    if (this.imageDropZone(event) && [...(event.dataTransfer?.types || [])].includes('Files')) {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      return;
+    }
+    const row = event.target.closest?.('[data-group-id]');
+    if (!row || !this.draggedGroupId || row.dataset.groupId === DEFAULT_GROUP_ID) return;
     event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   }
 
   handleImageDragLeave(event) {
@@ -1066,6 +1072,7 @@ export class PromptTemplateLibrary {
     if (this.handleImageDrop(event)) return;
     const target = event.target.closest('[data-group-id]');
     if (!target || !this.draggedGroupId || target.dataset.groupId === DEFAULT_GROUP_ID) return;
+    event.preventDefault();
     const ordered = [...this.state.groups].sort((a, b) => a.order - b.order).map((group) => group.id);
     const sourceIndex = ordered.indexOf(this.draggedGroupId);
     const targetIndex = ordered.indexOf(target.dataset.groupId);
