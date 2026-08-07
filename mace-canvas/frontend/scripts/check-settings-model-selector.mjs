@@ -17,6 +17,12 @@ requireText(panel, '全部 <span>${selected.all}/${totals.all}</span>', 'all fil
 requireText(panel, '图像 <span>${selected.image}/${totals.image}</span>', 'image filter count is missing');
 requireText(panel, '文本 <span>${selected.text}/${totals.text}</span>', 'text filter count is missing');
 requireText(panel, 'const item = e.target.closest(\'[data-model-name]\')', 'model row clicks must be handled before backdrop actions');
+requireText(panel, "addEventListener('compositionstart'", 'model search must preserve Chinese IME composition');
+requireText(panel, "addEventListener('compositionend'", 'model search must apply Chinese IME text after composition');
+requireText(panel, ".normalize('NFKC').trim().toLocaleLowerCase('zh-CN')", 'model search must normalize Chinese and full-width text');
+requireText(panel, "addEventListener('pointerup'", 'model selector must record where the pointer is released');
+requireText(panel, 'pointerStartedOnBackdrop && pointerEndedOnBackdrop && e.target === backdrop', 'backdrop close must start and end on the backdrop');
+requireText(panel, "addEventListener('pointercancel'", 'cancelled backdrop gestures must not close the modal');
 requireText(panel, "this.apiNoticeType = 'success'", 'save success notice state is missing');
 requireText(panel, 'data-field="protocol"', 'generation protocol selector is missing');
 requireText(panel, '<option value="apimart"', 'APIMart protocol option is missing');

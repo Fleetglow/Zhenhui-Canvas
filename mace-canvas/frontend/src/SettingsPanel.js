@@ -633,8 +633,24 @@ export class SettingsPanel {
     const backdrop = document.querySelector('.model-selector-backdrop');
     if (!backdrop) return;
     if (preserveScroll) backdrop.querySelector('.model-selector-body').scrollTop = scrollTop;
-    
+
+    let pointerStartedOnBackdrop = false;
+    let pointerEndedOnBackdrop = false;
+    backdrop.addEventListener('pointerdown', (e) => {
+      pointerStartedOnBackdrop = e.target === backdrop;
+      pointerEndedOnBackdrop = false;
+    });
+    backdrop.addEventListener('pointerup', (e) => {
+      pointerEndedOnBackdrop = e.target === backdrop;
+    });
+    backdrop.addEventListener('pointercancel', () => {
+      pointerStartedOnBackdrop = false;
+      pointerEndedOnBackdrop = false;
+    });
     backdrop.addEventListener('click', (e) => {
+      const backdropClick = pointerStartedOnBackdrop && pointerEndedOnBackdrop && e.target === backdrop;
+      pointerStartedOnBackdrop = false;
+      pointerEndedOnBackdrop = false;
       const item = e.target.closest('[data-model-name]');
       if (item) {
         const modelName = item.dataset.modelName;
@@ -648,7 +664,7 @@ export class SettingsPanel {
       if (!target) return;
       const action = target.dataset.action;
       
-      if (action === 'close-model-selector' || (action === 'close-model-selector-backdrop' && e.target === target)) {
+      if (action === 'close-model-selector' || (action === 'close-model-selector-backdrop' && backdropClick)) {
         this.modelSelector = null;
         backdrop.remove();
       } else if (action === 'toggle-all-models') {
@@ -668,14 +684,26 @@ export class SettingsPanel {
       }
     });
     
-    backdrop.querySelector('[data-action="search-models"]')?.addEventListener('input', (e) => {
-      this.modelSelector.searchQuery = e.target.value;
+    const searchInput = backdrop.querySelector('[data-action="search-models"]');
+    let isComposing = false;
+    const applySearch = (input) => {
+      if (!this.modelSelector || this.modelSelector.searchQuery === input.value) return;
+      this.modelSelector.searchQuery = input.value;
       this.renderModelSelector();
       requestAnimationFrame(() => {
-        const input = document.querySelector('[data-action="search-models"]');
-        input?.focus();
-        input?.setSelectionRange(input.value.length, input.value.length);
+        const nextInput = document.querySelector('[data-action="search-models"]');
+        nextInput?.focus();
+        nextInput?.setSelectionRange(nextInput.value.length, nextInput.value.length);
       });
+    };
+    searchInput?.addEventListener('compositionstart', () => { isComposing = true; });
+    searchInput?.addEventListener('compositionend', (e) => {
+      isComposing = false;
+      applySearch(e.target);
+    });
+    searchInput?.addEventListener('input', (e) => {
+      if (isComposing || e.isComposing) return;
+      applySearch(e.target);
     });
   }
 
@@ -688,8 +716,9 @@ export class SettingsPanel {
     }
     
     if (searchQuery) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(m => m.name.toLowerCase().includes(query));
+      const normalizeSearch = (value) => String(value).normalize('NFKC').trim().toLocaleLowerCase('zh-CN');
+      const query = normalizeSearch(searchQuery);
+      filtered = filtered.filter((model) => normalizeSearch(model.name).includes(query));
     }
     
     return filtered;
