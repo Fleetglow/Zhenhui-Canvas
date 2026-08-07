@@ -30,6 +30,7 @@ function createInitialTemplates() {
 
 export function createPromptTemplateState() {
   return {
+    version: 1,
     groups: [
       { id: DEFAULT_GROUP_ID, name: '默认', isDefault: true, order: 0 },
       { id: 'group-view', name: '视角', isDefault: false, order: 1 },
@@ -42,6 +43,45 @@ export function createPromptTemplateState() {
     templates: createInitialTemplates(),
     nextTemplateId: 100,
     nextGroupId: 100,
+  };
+}
+
+export function restorePromptTemplateState(payload) {
+  if (!payload || !Array.isArray(payload.groups) || !Array.isArray(payload.templates)) {
+    return createPromptTemplateState();
+  }
+
+  const groups = payload.groups
+    .filter((group) => group && String(group.id || '').trim() && String(group.name || '').trim())
+    .map((group, order) => ({
+      id: String(group.id),
+      name: String(group.name).trim(),
+      isDefault: String(group.id) === DEFAULT_GROUP_ID,
+      order,
+    }));
+  if (!groups.some((group) => group.id === DEFAULT_GROUP_ID)) {
+    groups.unshift({ id: DEFAULT_GROUP_ID, name: '默认', isDefault: true, order: 0 });
+  }
+  const uniqueGroups = [...new Map(groups.map((group) => [group.id, group])).values()]
+    .sort((a, b) => (a.id === DEFAULT_GROUP_ID ? -1 : b.id === DEFAULT_GROUP_ID ? 1 : Number(a.order) - Number(b.order)))
+    .map((group, order) => ({ ...group, order }));
+  const groupIds = new Set(uniqueGroups.map((group) => group.id));
+  const templates = payload.templates
+    .filter((template) => template && String(template.id || '').trim() && String(template.name || '').trim() && String(template.content || '').trim())
+    .map((template) => ({
+      id: String(template.id),
+      name: String(template.name).trim(),
+      groupId: groupIds.has(String(template.groupId)) ? String(template.groupId) : DEFAULT_GROUP_ID,
+      content: String(template.content).trim(),
+      image: String(template.image || ''),
+    }));
+  const nextId = (items, prefix) => Math.max(99, ...items.map((item) => Number(String(item.id).match(new RegExp(`^${prefix}-(\\d+)$`))?.[1]) || 0)) + 1;
+  return {
+    version: 1,
+    groups: uniqueGroups,
+    templates,
+    nextTemplateId: Math.max(Number(payload.nextTemplateId) || 0, nextId(templates, 'template')),
+    nextGroupId: Math.max(Number(payload.nextGroupId) || 0, nextId(uniqueGroups, 'group')),
   };
 }
 

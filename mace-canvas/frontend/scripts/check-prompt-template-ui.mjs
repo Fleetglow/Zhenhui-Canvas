@@ -66,9 +66,8 @@ const detailActions = detailPane.slice(
   detailPane.indexOf('<div class="prompt-template-content-actions">'),
 );
 assert.doesNotMatch(detailHeader, /data-action="apply-template"/);
-for (const action of ['copy-template', 'apply-template']) {
-  assert.ok(detailActions.includes(`data-action="${action}"`), `missing bottom action ${action}`);
-}
+assert.ok(detailActions.includes('data-action="apply-template"'), 'missing bottom action apply-template');
+assert.doesNotMatch(detailActions, /data-action="copy-template"/, 'detail bottom copy action was intentionally removed');
 assert.match(detailPane, /prompt-template-detail-content\$\{template\.image \? ' has-image' : ''\}/);
 assert.match(detailPane, /prompt-template-image-column[\s\S]*prompt-template-label">图片/);
 assert.match(detailPane, /prompt-template-prompt-column[\s\S]*prompt-template-label">提示词/);
@@ -184,6 +183,12 @@ assert.ok(component.includes('ui.confirmation'));
 assert.ok(component.includes('renderDeleteConfirmation()'));
 assert.doesNotMatch(component, /prompt-confirm-backdrop/);
 assert.match(component, /delete-template'[\s\S]{0,180}requestDeleteTemplate/);
+assert.match(component, /serializeState\(\)[\s\S]*?JSON\.parse\(JSON\.stringify\(this\.state\)\)/);
+assert.match(component, /restoreState\(payload\)[\s\S]*?restorePromptTemplateState\(payload\)/);
+assert.match(component, /onPersistImage[\s\S]*?await this\.onPersistImage\(source, 'input'/);
+assert.match(main, /promptTemplates:\s*state\.promptTemplateLibrary\?\.serializeState\(\)/);
+assert.match(main, /state\.promptTemplateLibrary\?\.restoreState\(project\?\.promptTemplates\)/);
+assert.match(main, /onPersistImage:\s*persistAsset/);
 assert.match(component, /delete-group'[\s\S]{0,180}requestDeleteGroup/);
 assert.ok(css.includes('.prompt-delete-popover'));
 assert.match(main, /deleteSelectedNode\(\)/);

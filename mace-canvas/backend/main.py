@@ -111,6 +111,7 @@ class ProjectModel(BaseModel):
     theme: str = "light"
     canvasBackground: Dict[str, Any] = Field(default_factory=lambda: {"light": None, "dark": None})
     generationLogs: List[Dict[str, Any]] = Field(default_factory=list)
+    promptTemplates: Optional[Dict[str, Any]] = None
 
 class AssetSaveRequest(BaseModel):
     dataUrl: str

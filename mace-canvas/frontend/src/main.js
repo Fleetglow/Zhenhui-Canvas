@@ -77,6 +77,7 @@ function projectSnapshot() {
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
     generationLogs: state.generationLogs,
+    promptTemplates: state.promptTemplateLibrary?.serializeState() || null,
   };
 }
 
@@ -94,6 +95,7 @@ function applyProject(project) {
   state.position.y = Number(project?.viewport?.y) || 0;
   state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
   state.generationLogs.splice(0, state.generationLogs.length, ...JSON.parse(JSON.stringify(project?.generationLogs || [])));
+  state.promptTemplateLibrary?.restoreState(project?.promptTemplates);
   state.nodeManager.refreshTheme();
   state.nodeManager.restoreNodes(project?.nodes || []);
   state.connectionManager.restoreConnections(project?.connections || []);
@@ -357,6 +359,7 @@ async function init() {
   });
   state.promptTemplateLibrary = new PromptTemplateLibrary({
     icons: svgIcons,
+    onPersistImage: persistAsset,
     onApplyPrompt: ({ nodeId, content, mode }) => {
       const current = state.nodeManager.getNodeText(nodeId);
       return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode));

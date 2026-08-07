@@ -14,6 +14,7 @@ import {
   renameGroup,
   reorderGroups,
   resolveSelectedTemplateId,
+  restorePromptTemplateState,
   saveTemplate,
   validateTemplateInput,
 } from '../src/promptTemplateState.js';
@@ -116,5 +117,25 @@ assert.equal(mergePrompt('', '模板', 'append'), '模板');
 assert.equal(mergePrompt('原内容', '模板', 'append'), '原内容\n模板');
 assert.equal(mergePrompt('原内容\n', '模板', 'append'), '原内容\n模板');
 assert.equal(mergePrompt('原内容', '模板', 'replace'), '模板');
+
+const restored = restorePromptTemplateState({
+  version: 1,
+  groups: [
+    { id: 'group-custom', name: '持久化分组', order: 0 },
+    { id: DEFAULT_GROUP_ID, name: '默认', order: 1 },
+  ],
+  templates: [
+    { id: 'template-250', name: '持久化模板', groupId: 'group-custom', content: '持久化内容', image: '/api/assets/input/template.png' },
+    { id: 'template-251', name: '失效分组模板', groupId: 'missing', content: '迁移到默认' },
+  ],
+  nextTemplateId: 200,
+  nextGroupId: 120,
+});
+assert.equal(restored.groups[0].id, DEFAULT_GROUP_ID);
+assert.equal(restored.templates[0].image, '/api/assets/input/template.png');
+assert.equal(restored.templates[1].groupId, DEFAULT_GROUP_ID);
+assert.equal(restored.nextTemplateId, 252);
+assert.equal(restored.nextGroupId, 120);
+assert.equal(restorePromptTemplateState(null).templates.length, 16);
 
 console.log('prompt template state checks passed');

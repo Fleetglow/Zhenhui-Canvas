@@ -11,6 +11,7 @@ import {
   renameGroup,
   reorderGroups,
   resolveSelectedTemplateId,
+  restorePromptTemplateState,
   saveTemplate,
   validateTemplateInput,
 } from './promptTemplateState.js';
@@ -26,9 +27,10 @@ function escapeHtml(value) {
 }
 
 export class PromptTemplateLibrary {
-  constructor({ icons, onApplyPrompt }) {
+  constructor({ icons, onApplyPrompt, onPersistImage = null }) {
     this.icons = icons;
     this.onApplyPrompt = onApplyPrompt;
+    this.onPersistImage = onPersistImage;
     try {
       this.storage = window.localStorage;
     } catch {
@@ -81,6 +83,18 @@ export class PromptTemplateLibrary {
     this.root.addEventListener('wheel', (event) => this.handleCategoryWheel(event), { passive: false });
     document.addEventListener('keydown', (event) => this.handleKeydown(event));
     window.addEventListener('resize', () => this.updateCategoryScrollControls());
+  }
+
+  serializeState() {
+    return JSON.parse(JSON.stringify(this.state));
+  }
+
+  restoreState(payload) {
+    this.state = restorePromptTemplateState(payload);
+    this.ui.selectedTemplateId = null;
+    this.ui.groupId = 'all';
+    this.syncSelection();
+    if (this.root.classList.contains('is-open')) this.render();
   }
 
   readViewMode() {
@@ -291,7 +305,12 @@ export class PromptTemplateLibrary {
         this.ui.imageError = '无法识别该图片';
         return;
       }
-      this.ui.templateDraft.image = source;
+      const persisted = this.onPersistImage ? await this.onPersistImage(source, 'input', file.name || 'template-image') : source;
+      if (!persisted) {
+        this.ui.imageError = '图片保存失败，请重试';
+        return;
+      }
+      this.ui.templateDraft.image = persisted;
     } catch {
       this.ui.imageError = '图片读取失败，请重试';
     } finally {

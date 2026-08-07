@@ -59,6 +59,10 @@ frontend/src/NodeManager.js
 frontend/src/SettingsPanel.js
   设置中心、平台/模型草稿、验证地址、验证协议和保存策略
 
+frontend/src/PromptTemplateLibrary.js
+frontend/src/promptTemplateState.js
+  提示词模板库交互、状态恢复和项目序列化
+
 frontend/src/settings-panel.css
 frontend/src/model-selector.css
   设置中心和模型选择弹窗样式
@@ -75,7 +79,7 @@ tests/test_image_generation_contract.py
   本地平台地址、协议、模型和完整 API Key；已被 Git 忽略
 
 .mace/project.json
-  单项目画布状态
+  单项目画布、生成日志和提示词模板库状态
 
 .mace/assets/input/
 .mace/assets/output/
@@ -247,6 +251,8 @@ POST /api/image-to-text
 - 生成日志每图一条、无数量上限，保存 `batchId/resultIndex/resultCount`；失败也记录。
 - 日志弹窗 `1200×800px`，默认 5 列；全记录支持方向键和 `W/A/S/D` 翻页。
 - 项目每秒比较快照，仅变化时写 `.mace/project.json`。
+- 提示词模板、分组、排序和图片 URL 位于项目快照的 `promptTemplates`；旧项目缺少该字段时恢复内置模板。
+- 模板图片先保存到 `.mace/assets/input/`，项目文件只保存 `/api/assets/input/...` URL；取消未保存模板可能留下孤儿图片，当前不自动清理。
 - 生成中节点持久化时恢复为 idle，避免刷新后卡死。
 - 删除节点或日志不会自动删除磁盘图片；孤儿资源分析仍未实现。
 
@@ -258,6 +264,10 @@ POST /api/image-to-text
 - 凭据不得进入项目 JSON、节点数据、生成日志、控制台、错误总结或 Git。
 
 ## 9. 最近验证状态
+
+2026-08-06：
+
+- 提示词模板库持久化已实现；按当前协作约定，尚未运行新增契约检查、构建或浏览器刷新验证。
 
 2026-08-05：
 

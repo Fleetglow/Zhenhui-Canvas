@@ -35,6 +35,17 @@ class ApiSettingsTest(unittest.TestCase):
         self.assertEqual(backend.classify_upstream_model("kling-v3-image-to-video"), "video")
         self.assertEqual(backend.classify_upstream_model("gpt-5.5"), "text")
 
+    def test_project_model_persists_prompt_templates_and_accepts_legacy_projects(self):
+        templates = {
+            "version": 1,
+            "groups": [{"id": "group-default", "name": "默认", "isDefault": True, "order": 0}],
+            "templates": [{"id": "template-100", "name": "测试", "groupId": "group-default", "content": "内容", "image": "/api/assets/input/template.png"}],
+            "nextTemplateId": 101,
+            "nextGroupId": 100,
+        }
+        self.assertEqual(backend.project_dict(backend.ProjectModel(promptTemplates=templates))["promptTemplates"], templates)
+        self.assertIsNone(backend.project_dict(backend.ProjectModel())["promptTemplates"])
+
     def test_api_key_is_persisted_but_only_mask_is_public(self):
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
