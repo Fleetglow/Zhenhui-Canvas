@@ -25,7 +25,8 @@ assert.match(source, /status === 'generating'/);
 assert.match(source, /status === 'success'/);
 assert.match(source, /generation-tile-error/);
 assert.match(source, /Array\.from\(\{ length: data\.results\.length \}/);
-assert.match(source, /getGenerationInputs\(node\)[\s\S]*?seenImages[\s\S]*?textIndex[\s\S]*?imageIndex[\s\S]*?\.flatMap\(\(source\)[\s\S]*?source\.data\.results[\s\S]*?result\?\.status === 'success'[\s\S]*?generated\.length \? generated : \[source\.data\.image\][\s\S]*?!seenImages\.has\(url\)/);
+assert.match(source, /getGenerationInputs\(node\)[\s\S]*?textIndex[\s\S]*?imageIndex[\s\S]*?\.flatMap\(\(source\)[\s\S]*?source\.data\.results[\s\S]*?result\?\.status === 'success'[\s\S]*?generated\.length \? generated : \[source\.data\.image\][\s\S]*?images\.map\(\(url\)/);
+assert.doesNotMatch(source.slice(source.indexOf('  getGenerationInputs(node) {'), source.indexOf('  getGenerationPrompt(node) {')), /seenImages|new Set/);
 assert.match(source, /label:\s*`文本\$\{index\}`[\s\S]*?label:\s*`图片\$\{index\}`/);
 assert.match(source, /generation-node-params-panel/);
 assert.match(source, /generation-param-trigger/);
@@ -37,7 +38,7 @@ assert.match(source, /getGenerationLayout\(node\)/);
 assert.match(source, /getGenerationHeight\(node, width, ratio, layout\)/);
 const updateParamPanelsSource = source.match(/  updateParamPanels\(\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 assert.doesNotMatch(updateParamPanelsSource, /this\.applyGenerationRatio\(node\)/);
-assert.match(source, /minW:\s*isGeneration \? 300 : cfg\.w[\s\S]*?minH:\s*isGeneration \? 200 : cfg\.h/);
+assert.match(source, /minW:\s*isGeneration \? 300 : type === 'preview' \? 300 : cfg\.w[\s\S]*?minH:\s*isGeneration \? 200 : cfg\.h/);
 const createNodeSource = source.match(/  createNode\(type, x, y\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 assert.doesNotMatch(createNodeSource, /applyGenerationRatio/);
 const fitImageSource = source.match(/  fitGenerationRatioToFirstImage\(id\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
@@ -45,8 +46,8 @@ assert.doesNotMatch(fitImageSource, /applyGenerationRatio/);
 const setOptionSource = source.match(/  setGenerationOption\(id, key, value\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 assert.doesNotMatch(setOptionSource, /applyGenerationRatio/);
 assert.match(source, /document\.addEventListener\('pointerdown', \(event\) => \{[\s\S]*?!event\.target\.closest\('\.generation-param-menu, \.generation-param-trigger'\)[\s\S]*?closeGenerationMenu\(\)/);
-assert.match(source, /const isGeneration = \(node\.type === "generation" \|\| node\.type === "img2img"\) && \['generating', 'success'\]\.includes\(node\.data\.status\)/);
-assert.match(source, /if \(this\.resizing\.ratio\) \{[\s\S]*?newH = this\.getGenerationHeight\(node, newW, ratio, this\.resizing\)/);
+assert.match(source, /const isGeneration = isGenerationNode\(node\) && \['generating', 'success'\]\.includes\(node\.data\.status\)/);
+assert.match(source, /if \(this\.resizing\.ratio\) \{[\s\S]*?node\.data\.status === 'idle'[\s\S]*?newW \/ ratio[\s\S]*?this\.getGenerationHeight\(node, newW, ratio, this\.resizing\)/);
 assert.doesNotMatch(source, /newH = newW \/ ratio/);
 assert.match(source, /step="\$\{data\.alignTo16 \? 16 : 1\}"[^>]*data-key="customWidth"/);
 assert.match(source, /step="\$\{data\.alignTo16 \? 16 : 1\}"[^>]*data-key="customHeight"/);
@@ -75,7 +76,7 @@ assert.match(source, /generation-idle-icon">\$\{this\.inlineIcon\('aiEdit'\)\}/)
 assert.doesNotMatch(source, /generation-idle-icon">\$\{this\.inlineIcon\('optimize'\)\}/);
 assert.match(source, /generation-idle-shell/);
 assert.match(source, /customWidth[\s\S]*?customHeight[\s\S]*?alignTo16/);
-assert.match(connectionSource, /createConnection\(fromNodeId, toNodeId\)[\s\S]*?nodeManager\?\.updateParamPanels\(\)/);
+assert.match(connectionSource, /createConnection\(fromNodeId, toNodeId(?:, captureHistory = true)?\)[\s\S]*?nodeManager\?\.updateParamPanels\(\)/);
 assert.match(connectionSource, /removeConnectionsForNode\(nodeId\)[\s\S]*?nodeManager\?\.updateParamPanels\(\)/);
 
 assert.match(htmlSource, /\.generation-node-params-panel\s*\{[\s\S]*?width:\s*640px[\s\S]*?background:\s*var\(--Panel-default\)[\s\S]*?border-radius:\s*var\(--Radius-12\)/);
@@ -107,7 +108,7 @@ assert.match(source, /generation-param-icon-button[\s\S]*?this\.inlineIcon\('opt
 assert.doesNotMatch(source, /generation-inputs-panel/);
 assert.doesNotMatch(source, /generation-panel-label/);
 assert.match(source, /generationPanel\?\.addEventListener\('click',[\s\S]*?closest\('\.generation-input-remove'\)[\s\S]*?removeConnection\([\s\S]*?Number\(button\.dataset\.sourceId\)[\s\S]*?id/);
-assert.match(connectionSource, /removeConnection\(fromNodeId, toNodeId\)\s*\{[\s\S]*?findIndex[\s\S]*?graphics\?\.destroy\(\)[\s\S]*?splice[\s\S]*?updateParamPanels\(\)[\s\S]*?return true/);
+assert.match(connectionSource, /removeConnection\(fromNodeId, toNodeId\)\s*\{[\s\S]*?findIndex[\s\S]*?splice[\s\S]*?graphics\?\.destroy\(\)[\s\S]*?updateParamPanels\(\)[\s\S]*?return true/);
 assert.match(htmlSource, /\.generation-node-params-panel > \.generation-input-list\s*\{[\s\S]*?48px/);
 assert.match(htmlSource, /\.generation-node-params-panel \.generation-input-item\s*\{[\s\S]*?width:\s*48px[\s\S]*?height:\s*48px/);
 assert.match(htmlSource, /\.generation-node-params-panel \.generation-input-item:hover \.generation-input-index[\s\S]*?display:\s*none/);
@@ -117,7 +118,7 @@ assert.match(htmlSource, /\.generation-node-params-panel > \.generation-input-li
 assert.match(htmlSource, /\.generation-node-params-panel\s*\{[\s\S]*?height:\s*auto/);
 assert.match(htmlSource, /\.generation-prompt-box\s*\{[\s\S]*?flex:\s*0 0 auto/);
 assert.match(htmlSource, /\.canvas-node:has\(\.generation-param-menu\) \.canvas-gen-node-content\s*\{[\s\S]*?z-index:\s*4/);
-assert.match(htmlSource, /\.text-node-params-panel::before,\s*\.generation-node-params-panel::before/);
+assert.match(htmlSource, /\.text-node-params-panel\s*\{[\s\S]*?\.generation-node-params-panel\s*\{/);
 assert.match(mainSource, /closest\('\.text-node-params-panel, \.generation-node-params-panel'\)/);
 assert.match(mainSource, /querySelector\('\.text-node-params-panel, \.generation-node-params-panel'\)/);
 

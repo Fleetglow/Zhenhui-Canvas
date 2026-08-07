@@ -6,10 +6,11 @@ import assert from 'node:assert/strict';
 const here = dirname(fileURLToPath(import.meta.url));
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
+const connectionManagerSource = readFileSync(join(here, '..', 'src', 'ConnectionManager.js'), 'utf8');
 const htmlSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
 
-assert.doesNotMatch(htmlSource, /node-glow|glow-opacity|glow-x|glow-y|settings-panel|node-glow-toggle/);
-assert.doesNotMatch(mainSource, /NODE_GLOW|nodeGlow|ActiveGlow|activeGlow|glow-opacity|glow-x|glow-y|SettingsPanel/);
+assert.doesNotMatch(htmlSource, /node-glow|glow-opacity|glow-x|glow-y|node-glow-toggle/);
+assert.doesNotMatch(mainSource, /NODE_GLOW|nodeGlow|ActiveGlow|activeGlow|glow-opacity|glow-x|glow-y/);
 
 assert.match(
   mainSource,
@@ -81,6 +82,102 @@ assert.match(
   nodeManagerSource,
   /async setGenerationNodeImageFromFile\(id, file\)[\s\S]*?persistAsset\?\.\(dataUrl, 'input', file\.name\)[\s\S]*?applyIdleImageRatio[\s\S]*?refreshGenerationNode/,
   'generation node image imports should reuse persisted assets and idle image sizing'
+);
+
+assert.match(
+  mainSource,
+  /const CANVAS_HISTORY_LIMIT = 30/,
+  'canvas history should keep the same bounded 30-step policy as the reference implementation'
+);
+
+assert.match(
+  mainSource,
+  /function captureCanvasHistory\(\)[\s\S]*?canvasUndoStack\.push\(canvasHistoryCurrent\)[\s\S]*?canvasRedoStack\.length = 0[\s\S]*?canvasHistoryCurrent = next/,
+  'capturing a new canvas state should save the previous state and clear the redo branch'
+);
+
+assert.match(
+  mainSource,
+  /function restoreCanvasHistory\(serialized\)[\s\S]*?restoreNodes\(snapshot\.nodes \|\| \[\]\)[\s\S]*?restoreConnections\(snapshot\.connections \|\| \[\]\)[\s\S]*?restoreSelection\(selectedIds\)/,
+  'history restore should rebuild nodes and connections while retaining existing selection'
+);
+
+assert.match(
+  mainSource,
+  /function undoCanvas\(\)[\s\S]*?canvasRedoStack\.push\(canvasHistoryCurrent\)[\s\S]*?restoreCanvasHistory\(target\)/,
+  'undo should move the current state to the redo stack'
+);
+
+assert.match(
+  mainSource,
+  /function redoCanvas\(\)[\s\S]*?canvasUndoStack\.push\(canvasHistoryCurrent\)[\s\S]*?restoreCanvasHistory\(target\)/,
+  'redo should move the current state back to the undo stack'
+);
+
+assert.match(
+  mainSource,
+  /async function importImageFiles[\s\S]*?beginCanvasHistoryBatch\(\)[\s\S]*?finally[\s\S]*?endCanvasHistoryBatch\(\)/,
+  'asynchronous image imports should create one history entry'
+);
+
+assert.match(
+  mainSource,
+  /function undoCanvas\(\)[\s\S]*?canvasHistoryBatchDepth[\s\S]*?canvasHistoryPendingActions\.push\('undo'\)/,
+  'undo requested during an async history batch should be queued'
+);
+
+assert.match(
+  mainSource,
+  /function endCanvasHistoryBatch\(\)[\s\S]*?canvasHistoryPendingActions\.splice\(0\)[\s\S]*?undoCanvas\(\)/,
+  'queued history actions should replay when the async batch ends'
+);
+
+assert.match(
+  mainSource,
+  /document\.addEventListener\('keydown'[\s\S]*?isTextEditingTarget\(e\.target\)[\s\S]*?e\.key\.toLowerCase\(\) === 'z'[\s\S]*?e\.shiftKey \? redoCanvas\(\) : undoCanvas\(\)[\s\S]*?e\.key\.toLowerCase\(\) === 'y'[\s\S]*?redoCanvas\(\)/,
+  'Ctrl+Z/Y should operate canvas history only outside native text editing'
+);
+
+assert.match(
+  nodeManagerSource,
+  /restoreSelection\(ids = \[\]\)[\s\S]*?this\.nodes\.has\(id\)[\s\S]*?this\.selectedIds\.add\(id\)/,
+  'history restore should retain selected nodes that still exist'
+);
+
+assert.match(
+  nodeManagerSource,
+  /endDrag\(\)[\s\S]*?this\.scheduleHistory\(\)[\s\S]*?endResize\(\)[\s\S]*?this\.scheduleHistory\(\)/,
+  'dragging and resizing should each produce one history entry at interaction end'
+);
+
+assert.match(
+  nodeManagerSource,
+  /addEventListener\('input'[\s\S]*?this\.scheduleHistory\(400\)/,
+  'continuous text input should be grouped into a debounced history entry'
+);
+
+assert.match(
+  nodeManagerSource,
+  /duplicateSnapshots\(snapshots, connections, dx, dy, captureHistory = true\)[\s\S]*?if \(captureHistory\) this\.scheduleHistory\(\)[\s\S]*?duplicateSelectedNodes\(\)[\s\S]*?duplicateSnapshots\(snapshots, connections, 0, 0, false\)/,
+  'Alt-drag duplication should be grouped with the final move'
+);
+
+assert.match(
+  nodeManagerSource,
+  /async createPreviewDerivedNode[\s\S]*?beginHistoryBatch\?\.\(\)[\s\S]*?finally[\s\S]*?endHistoryBatch\?\.\(\)/,
+  'asynchronous preview-derived nodes should create one history entry'
+);
+
+assert.match(
+  connectionManagerSource,
+  /createConnection\(fromNodeId, toNodeId, captureHistory = true\)[\s\S]*?if \(captureHistory\) this\.state\.scheduleHistoryCapture\?\.\(\)[\s\S]*?removeConnection\(fromNodeId, toNodeId\)[\s\S]*?this\.state\.scheduleHistoryCapture\?\.\(\)/,
+  'connection creation and removal should participate in canvas history'
+);
+
+assert.match(
+  htmlSource,
+  /shortcut-name">撤销<\/span>[\s\S]*?<kbd>Ctrl<\/kbd><kbd>Z<\/kbd>[\s\S]*?shortcut-name">反撤销<\/span>[\s\S]*?<kbd>Ctrl<\/kbd><kbd>Y<\/kbd>/,
+  'shortcut help should list canvas undo and redo'
 );
 
 assert.match(

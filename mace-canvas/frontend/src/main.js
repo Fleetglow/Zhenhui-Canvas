@@ -76,11 +76,114 @@ const state = {
 };
 
 const PROJECT_SAVE_INTERVAL = 1000;
+const CANVAS_HISTORY_LIMIT = 30;
 let projectReady = false;
 let projectSaveBusy = false;
 let projectRetryAt = 0;
 let lastSavedProject = '';
 let projectSaveTimer = null;
+let canvasHistoryCurrent = '';
+let canvasHistoryTimer = null;
+let canvasHistoryRestoring = false;
+let canvasHistoryBatchDepth = 0;
+const canvasHistoryPendingActions = [];
+const canvasUndoStack = [];
+const canvasRedoStack = [];
+
+function canvasHistorySnapshot() {
+  return JSON.stringify({
+    nodes: state.nodeManager?.serializeNodes() || [],
+    connections: state.connectionManager?.serializeConnections() || [],
+  });
+}
+
+function resetCanvasHistory() {
+  clearTimeout(canvasHistoryTimer);
+  canvasHistoryTimer = null;
+  canvasHistoryPendingActions.length = 0;
+  canvasUndoStack.length = 0;
+  canvasRedoStack.length = 0;
+  canvasHistoryCurrent = canvasHistorySnapshot();
+}
+
+function captureCanvasHistory() {
+  canvasHistoryTimer = null;
+  if (canvasHistoryRestoring || canvasHistoryBatchDepth || !state.nodeManager || !state.connectionManager) return;
+  const next = canvasHistorySnapshot();
+  if (!canvasHistoryCurrent) {
+    canvasHistoryCurrent = next;
+    return;
+  }
+  if (next === canvasHistoryCurrent) return;
+  canvasUndoStack.push(canvasHistoryCurrent);
+  if (canvasUndoStack.length > CANVAS_HISTORY_LIMIT) canvasUndoStack.shift();
+  canvasRedoStack.length = 0;
+  canvasHistoryCurrent = next;
+}
+
+function scheduleCanvasHistory(delay = 0) {
+  if (canvasHistoryRestoring || canvasHistoryBatchDepth) return;
+  clearTimeout(canvasHistoryTimer);
+  canvasHistoryTimer = setTimeout(captureCanvasHistory, delay);
+}
+
+function beginCanvasHistoryBatch() {
+  canvasHistoryBatchDepth += 1;
+  clearTimeout(canvasHistoryTimer);
+  canvasHistoryTimer = null;
+}
+
+function endCanvasHistoryBatch() {
+  canvasHistoryBatchDepth = Math.max(0, canvasHistoryBatchDepth - 1);
+  if (canvasHistoryBatchDepth) return;
+  captureCanvasHistory();
+  const pending = canvasHistoryPendingActions.splice(0);
+  pending.forEach((action) => action === 'undo' ? undoCanvas() : redoCanvas());
+}
+
+function restoreCanvasHistory(serialized) {
+  const snapshot = JSON.parse(serialized);
+  const selectedIds = [...(state.nodeManager?.selectedIds || [])];
+  canvasHistoryRestoring = true;
+  try {
+    state.nodeManager?.finishTextEditing();
+    state.nodeManager?.restoreNodes(snapshot.nodes || []);
+    state.connectionManager?.restoreConnections(snapshot.connections || []);
+    state.nodeManager?.restoreSelection(selectedIds);
+    canvasHistoryCurrent = serialized;
+    scheduleMinimapRender();
+  } finally {
+    canvasHistoryRestoring = false;
+  }
+}
+
+function undoCanvas() {
+  if (canvasHistoryBatchDepth) {
+    canvasHistoryPendingActions.push('undo');
+    return true;
+  }
+  clearTimeout(canvasHistoryTimer);
+  captureCanvasHistory();
+  if (!canvasUndoStack.length) return false;
+  const target = canvasUndoStack.pop();
+  canvasRedoStack.push(canvasHistoryCurrent);
+  restoreCanvasHistory(target);
+  return true;
+}
+
+function redoCanvas() {
+  if (canvasHistoryBatchDepth) {
+    canvasHistoryPendingActions.push('redo');
+    return true;
+  }
+  clearTimeout(canvasHistoryTimer);
+  captureCanvasHistory();
+  if (!canvasRedoStack.length) return false;
+  const target = canvasRedoStack.pop();
+  canvasUndoStack.push(canvasHistoryCurrent);
+  restoreCanvasHistory(target);
+  return true;
+}
 
 function projectSnapshot() {
   return {
@@ -210,13 +313,18 @@ function imageFilesFromTransfer(transfer) {
 }
 
 async function importImageFiles(files, canvasX, canvasY) {
-  const nodes = files.map((file, index) => ({
-    file,
-    id: createSingleNodeAt('generation', canvasX + index * (DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP), canvasY),
-  }));
-  await Promise.all(nodes.map(({ id, file }) => state.nodeManager.setGenerationNodeImageFromFile(id, file)));
-  scheduleMinimapRender();
-  return nodes.length > 0;
+  beginCanvasHistoryBatch();
+  try {
+    const nodes = files.map((file, index) => ({
+      file,
+      id: createSingleNodeAt('generation', canvasX + index * (DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP), canvasY),
+    }));
+    await Promise.all(nodes.map(({ id, file }) => state.nodeManager.setGenerationNodeImageFromFile(id, file)));
+    scheduleMinimapRender();
+    return nodes.length > 0;
+  } finally {
+    endCanvasHistoryBatch();
+  }
 }
 
 let pendingConnectionCreate = null;
@@ -371,6 +479,9 @@ async function init() {
   state.focusSelection = focusSelection;
   state.persistAsset = persistAsset;
   state.persistImageUrl = persistImageUrl;
+  state.scheduleHistoryCapture = scheduleCanvasHistory;
+  state.beginHistoryBatch = beginCanvasHistoryBatch;
+  state.endHistoryBatch = endCanvasHistoryBatch;
   state.nodeManager = new NodeManager(state);
   state.connectionManager = new ConnectionManager(state);
   state.imageLightbox = new ImageLightbox({
@@ -407,6 +518,7 @@ async function init() {
   });
 
   if (readSetting('loadRecent')) await loadProject();
+  resetCanvasHistory();
   startProjectAutosave();
 
   // 绘制网格
@@ -1407,7 +1519,17 @@ function bindEvents() {
   // 菜单项点击
   document.addEventListener('keydown', (e) => {
     if (isTextEditingTarget(e.target) || isTextEditingTarget(document.activeElement)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    const modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
+    if (modifier && e.key.toLowerCase() === 'z') {
+      const changed = e.shiftKey ? redoCanvas() : undoCanvas();
+      if (changed) e.preventDefault();
+      return;
+    }
+    if (modifier && e.key.toLowerCase() === 'y') {
+      if (redoCanvas()) e.preventDefault();
+      return;
+    }
+    if (modifier && e.key.toLowerCase() === 'a') {
       if (state.nodeManager?.selectAllNodes()) {
         e.preventDefault();
         scheduleMinimapRender();

@@ -585,6 +585,7 @@ export class NodeManager {
     this.layer?.appendChild(node.container);
     this.selectNode(id);
     this.requestMinimapRender();
+    this.scheduleHistory();
     return id;
   }
 
@@ -643,7 +644,7 @@ export class NodeManager {
     return true;
   }
 
-  duplicateSnapshots(snapshots, connections, dx, dy) {
+  duplicateSnapshots(snapshots, connections, dx, dy, captureHistory = true) {
     if (!snapshots.length) return new Map();
     const idMap = new Map();
     const copies = snapshots.map((snapshot) => {
@@ -655,6 +656,7 @@ export class NodeManager {
       this.state.connectionManager?.createConnection(
         idMap.get(connection.fromNodeId) || connection.fromNodeId,
         idMap.get(connection.toNodeId) || connection.toNodeId,
+        false,
       );
     });
     this.deselectAll(false);
@@ -668,6 +670,7 @@ export class NodeManager {
     this.updateParamPanels();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
+    if (captureHistory) this.scheduleHistory();
     return idMap;
   }
 
@@ -690,7 +693,7 @@ export class NodeManager {
       ? this.state.connectionManager.serializeConnections()
         .filter((connection) => selected.has(connection.fromNodeId) || selected.has(connection.toNodeId))
       : [];
-    return this.duplicateSnapshots(snapshots, connections, 0, 0);
+    return this.duplicateSnapshots(snapshots, connections, 0, 0, false);
   }
 
   createNodeElement(node) {
@@ -850,6 +853,7 @@ export class NodeManager {
     node.container.style.height = `${node.h}px`;
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
+    this.scheduleHistory();
   }
 
   setPreviewColumns(id, value) {
@@ -859,6 +863,7 @@ export class NodeManager {
     node.w = this.getPreviewWidth(node.data.columns);
     this.updatePreviewSize(node);
     this.refreshNode(node);
+    this.scheduleHistory();
   }
 
   createGenerationNodeFromPreview(image, clientX, clientY) {
@@ -886,6 +891,7 @@ export class NodeManager {
     generationNode.w = width;
     generationNode.h = height;
     this.refreshGenerationNode(generationNode);
+    this.scheduleHistory();
     return true;
   }
 
@@ -898,7 +904,10 @@ export class NodeManager {
     if (orderedIds.length !== images.length || orderedIds.some((imageId) => !imageById.has(imageId))) return false;
     const nextImages = orderedIds.map((imageId) => imageById.get(imageId));
     const changed = nextImages.some((image, index) => image !== images[index]);
-    if (changed) node.data.images = nextImages;
+    if (changed) {
+      node.data.images = nextImages;
+      this.scheduleHistory();
+    }
     return changed;
   }
 
@@ -909,6 +918,7 @@ export class NodeManager {
     if (!node.data.images.length) node.w = 512;
     this.updatePreviewSize(node);
     this.refreshNode(node);
+    this.scheduleHistory();
   }
 
   openPreviewImage(nodeId, imageId, compare, trigger) {
@@ -1077,36 +1087,41 @@ export class NodeManager {
   }
 
   async createPreviewDerivedNode(image, type, { naturalWidth = 0, naturalHeight = 0, rerun = false } = {}) {
-    const meta = image.meta || {};
-    const width = NODE_W;
-    const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
-    const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
-    const height = Math.max(NODE_H, width / (imageWidth / imageHeight));
-    const position = this.findFreeNodePosition(width, height);
-    const nodeId = this.createNode(type, position.x, position.y);
-    const node = this.nodes.get(nodeId);
-    if (!node) return false;
-    const data = this.ensureGenerationData(node);
-    if (rerun) {
-      Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
-      this.reconcilePlatformData(data, 'image');
-      data.prompt = meta.prompt || '';
-      data.image = meta.refs?.[0]?.url || null;
-    } else {
-      data.image = image.url;
-      data.idleImageWidth = imageWidth;
-      data.idleImageHeight = imageHeight;
-      data.idleImageRatio = imageWidth / imageHeight;
+    this.state.beginHistoryBatch?.();
+    try {
+      const meta = image.meta || {};
+      const width = NODE_W;
+      const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
+      const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
+      const height = Math.max(NODE_H, width / (imageWidth / imageHeight));
+      const position = this.findFreeNodePosition(width, height);
+      const nodeId = this.createNode(type, position.x, position.y);
+      const node = this.nodes.get(nodeId);
+      if (!node) return false;
+      const data = this.ensureGenerationData(node);
+      if (rerun) {
+        Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
+        this.reconcilePlatformData(data, 'image');
+        data.prompt = meta.prompt || '';
+        data.image = meta.refs?.[0]?.url || null;
+      } else {
+        data.image = image.url;
+        data.idleImageWidth = imageWidth;
+        data.idleImageHeight = imageHeight;
+        data.idleImageRatio = imageWidth / imageHeight;
+      }
+      data.status = 'idle';
+      data.results = [];
+      node.w = width;
+      node.h = height;
+      if (rerun && data.image) await this.applyIdleImageRatio(node, data.image);
+      this.refreshGenerationNode(node);
+      this.selectNode(nodeId);
+      this.state.focusSelection?.();
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
     }
-    data.status = 'idle';
-    data.results = [];
-    node.w = width;
-    node.h = height;
-    if (rerun && data.image) await this.applyIdleImageRatio(node, data.image);
-    this.refreshGenerationNode(node);
-    this.selectNode(nodeId);
-    this.state.focusSelection?.();
-    return true;
   }
 
   async handlePreviewImageAction(action, { nodeId, image, naturalWidth, naturalHeight }) {
@@ -1174,6 +1189,7 @@ export class NodeManager {
     this.ensureGenerationData(node).image = imageUrl;
     await this.applyIdleImageRatio(node, imageUrl);
     this.refreshGenerationNode(node);
+    this.scheduleHistory();
     return true;
   }
 
@@ -1253,6 +1269,7 @@ export class NodeManager {
         this.calculateGenerationSize(node);
         this.lastGenerationSettings = this.getGenerationSettings(data);
         this.refreshGenerationNode(node);
+        this.scheduleHistory();
         resolve(true);
       };
       image.onerror = () => resolve(false);
@@ -1415,6 +1432,7 @@ export class NodeManager {
     this.lastTextSettings = this.recentPlatformSettings(node.data, 'text');
     this.openTextMenu = null;
     this.refreshNode(node);
+    this.scheduleHistory();
   }
 
   getGenerationSettings(data) {
@@ -1650,6 +1668,7 @@ export class NodeManager {
       this.applyGenerationRatio(node);
     }
     this.refreshGenerationNode(node);
+    this.scheduleHistory();
   }
 
   clearGenerationTimer(id) {
@@ -1699,6 +1718,7 @@ export class NodeManager {
       this.applyGenerationRatio(node);
     }
     this.refreshGenerationNode(node);
+    this.scheduleHistory();
   }
 
   recordGenerationFailure(node, data, batchId, startedAt, error) {
@@ -1902,6 +1922,7 @@ export class NodeManager {
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
       this.appendGenerationResultsToPreviews(node, batchId, previewIds);
+      this.scheduleHistory();
     } catch (error) {
       if (controller?.signal.aborted
         || (controller && this.generationTimers.get(id)?.controller !== controller)
@@ -1912,6 +1933,7 @@ export class NodeManager {
         this.generationTimers.delete(id);
       }
       this.recordGenerationFailure(node, data, batchId, startedAt, error);
+      this.scheduleHistory();
     }
   }
 
@@ -1978,6 +2000,7 @@ export class NodeManager {
     const keepOpen = this.openGenerationMenu === `${id}:resolution`;
     if (!keepOpen) this.openGenerationMenu = null;
     this.refreshGenerationNode(node);
+    this.scheduleHistory();
   }
 
   refreshAllNodeVisuals() {
@@ -2100,6 +2123,20 @@ export class NodeManager {
     if (refresh) this.requestMinimapRender();
   }
 
+  restoreSelection(ids = []) {
+    this.deselectAll(false);
+    ids.forEach((id) => {
+      if (!this.nodes.has(id)) return;
+      this.selectedIds.add(id);
+      this.selectedId = id;
+      this.setSelected(id, true);
+    });
+    this.state.selectedNodeId = this.selectedId;
+    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.updateParamPanels();
+    this.requestMinimapRender();
+  }
+
   deleteSelectedNode() {
     const ids = this.selectedIds.size ? Array.from(this.selectedIds) : (this.selectedId ? [this.selectedId] : []);
     if (!ids.length) return false;
@@ -2134,6 +2171,7 @@ export class NodeManager {
     this.updateParamPanels();
 
     if (refresh) this.requestMinimapRender();
+    this.scheduleHistory();
     return true;
   }
 
@@ -2174,6 +2212,7 @@ export class NodeManager {
   endDrag() {
     this.requestMinimapRender();
     this.dragging = null;
+    this.scheduleHistory();
   }
 
   startResize(id, nodeW, nodeH, pointerX, pointerY) {
@@ -2228,6 +2267,7 @@ export class NodeManager {
   endResize() {
     this.requestMinimapRender();
     this.resizing = null;
+    this.scheduleHistory();
   }
 
   startPromptResize(id, promptBox, pointerY) {
@@ -2253,6 +2293,11 @@ export class NodeManager {
 
   endPromptResize() {
     this.promptResizing = null;
+    this.scheduleHistory();
+  }
+
+  scheduleHistory(delay = 0) {
+    this.state.scheduleHistoryCapture?.(delay);
   }
 
   requestMinimapRender() {
@@ -2305,6 +2350,7 @@ export class NodeManager {
     }
     this.editingTextNodeId = null;
     this.updateParamPanels();
+    this.scheduleHistory();
   }
 
   getNodeText(id) {
@@ -2321,6 +2367,7 @@ export class NodeManager {
       editor.textContent = text;
       editor.classList.toggle('is-empty', !text.trim());
     }
+    this.scheduleHistory();
     return true;
   }
 
@@ -2338,6 +2385,7 @@ export class NodeManager {
       editor.textContent = prompt;
       editor.classList.toggle('is-empty', !prompt.trim());
     }
+    this.scheduleHistory();
     return true;
   }
 
@@ -2415,6 +2463,7 @@ export class NodeManager {
       node.w = NODE_W;
       node.h = NODE_H;
       this.refreshGenerationNode(node);
+      this.scheduleHistory();
     });
 
     container.querySelectorAll('.generation-result-delete').forEach((button) => {
@@ -2572,18 +2621,21 @@ export class NodeManager {
       const node = this.nodes.get(id);
       if (node) node.data.text = textEditor.textContent;
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
+      this.scheduleHistory(400);
     });
 
     promptEditor?.addEventListener('input', () => {
       const node = this.nodes.get(id);
       if (node) node.data.prompt = promptEditor.textContent;
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
+      this.scheduleHistory(400);
     });
 
     generationPromptEditor?.addEventListener('input', () => {
       const node = this.nodes.get(id);
       if (node) node.data.prompt = generationPromptEditor.textContent;
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
+      this.scheduleHistory(400);
     });
 
     paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());

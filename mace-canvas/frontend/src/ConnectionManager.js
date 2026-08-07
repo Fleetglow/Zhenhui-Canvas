@@ -92,8 +92,9 @@ export class ConnectionManager {
   }
 
   createDisconnectButton() {
+    if (typeof document === 'undefined') return null;
     const layer = document.getElementById('connection-control-layer');
-    if (!layer || typeof document === 'undefined') return null;
+    if (!layer) return null;
     const button = document.createElement('button');
     button.className = 'connection-disconnect-btn';
     button.type = 'button';
@@ -251,7 +252,7 @@ export class ConnectionManager {
     return this.canConnectTypes(fromNode.type, toNode.type);
   }
 
-  createConnection(fromNodeId, toNodeId) {
+  createConnection(fromNodeId, toNodeId, captureHistory = true) {
     if (!this.canConnect(fromNodeId, toNodeId)) return false;
     if (this.connections.some((connection) =>
       connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
@@ -260,6 +261,7 @@ export class ConnectionManager {
     this.connections.push(conn);
     this.redrawConnection(conn);
     this.state.nodeManager?.updateParamPanels();
+    if (captureHistory) this.state.scheduleHistoryCapture?.();
     return true;
   }
 
@@ -369,6 +371,7 @@ export class ConnectionManager {
     connection.graphics?.destroy();
     connection.animationGraphics?.destroy();
     this.state.nodeManager?.updateParamPanels();
+    this.state.scheduleHistoryCapture?.();
     return true;
   }
 

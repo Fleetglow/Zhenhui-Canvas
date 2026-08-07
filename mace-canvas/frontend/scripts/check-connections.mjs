@@ -54,13 +54,13 @@ assert.match(
 
 assert.match(
   connectionManagerSource,
-  /createConnection\(fromNodeId, toNodeId\)[\s\S]*?this\.canConnect\(fromNodeId, toNodeId\)/,
+  /createConnection\(fromNodeId, toNodeId(?:, captureHistory = true)?\)[\s\S]*?this\.canConnect\(fromNodeId, toNodeId\)/,
   'connection creation should use the shared compatibility rule'
 );
 
 assert.match(
   connectionManagerSource,
-  /findConnectionAt\(x, y\)[\s\S]*?isConnectionNear[\s\S]*?selectConnectionAt\(x, y\)[\s\S]*?findConnectionAt\(x, y\)[\s\S]*?removeConnectionAt\(x, y\)[\s\S]*?findConnectionAt\(x, y\)/,
+  /findConnectionAt\(x, y,[\s\S]*?isConnectionNear[\s\S]*?selectConnectionAt\(x, y\)[\s\S]*?findConnectionAt\(x, y\)[\s\S]*?removeConnectionAt\(x, y\)[\s\S]*?findConnectionAt\(x, y\)/,
   'selection and double-click removal should share one connection hit test'
 );
 
@@ -163,7 +163,7 @@ assert.doesNotMatch(htmlSource, /connection-animation/);
 
 assert.match(
   mainSource,
-  /function handleDocumentPointerMove\(e\)[\s\S]*?drawingConnection[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?updateDrawingConnection\(point\.wx, point\.wy\)/,
+  /function handleDocumentPointerMove\(e\)[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?drawingConnection[\s\S]*?updateDrawingConnection\(point\.wx, point\.wy\)/,
   'document pointermove should update the temporary connection in world coordinates'
 );
 
