@@ -1324,8 +1324,12 @@ export class NodeManager {
     return Math.max(GENERATION_MIN_SHORT_SIDE, shortHeightWidth, Math.min(GENERATION_MIN_LONG_SIDE, longHeightWidth));
   }
 
+  getGenerationLayoutCount(node) {
+    return node.data.results?.length || Math.max(1, Number(node.data.count) || 1);
+  }
+
   getGenerationMultiMinWidth(node, ratio) {
-    const resultCount = Math.max(node.data.results.length, Number(node.data.count) || 1);
+    const resultCount = this.getGenerationLayoutCount(node);
     const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
     const verticalSpace = 24 + (rows - 1) * 8;
     const widthForHeight = (height) => GENERATION_MULTI_GRID_HORIZONTAL_SPACE
@@ -1338,7 +1342,7 @@ export class NodeManager {
   }
 
   getGenerationHeight(node, width, ratio, layout) {
-    const resultCount = Math.max(node.data.results.length, Number(node.data.count) || 1);
+    const resultCount = this.getGenerationLayoutCount(node);
     if (resultCount > 1) {
       const tileWidth = (width - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
       const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
@@ -1351,7 +1355,7 @@ export class NodeManager {
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
     const data = this.ensureGenerationData(node);
     const ratio = this.getGenerationDisplayRatio(node);
-    const targetWidth = Math.max(data.results.length, Number(data.count) || 1) > 1
+    const targetWidth = this.getGenerationLayoutCount(node) > 1
       ? this.getGenerationMultiMinWidth(node, ratio)
       : this.getGenerationSingleMinWidth(ratio);
     node.w = targetWidth;
@@ -2275,7 +2279,7 @@ export class NodeManager {
       ? (node.data.images?.length ? this.getPreviewWidth(PREVIEW_MIN_COLUMNS) : 512)
       : isGeneration && ratio
         ? this.resizing.hasOutputLayout
-          ? Math.max(node.data.results?.length || 0, Number(node.data.count) || 1) > 1
+          ? this.getGenerationLayoutCount(node) > 1
             ? this.getGenerationMultiMinWidth(node, ratio)
             : this.getGenerationSingleMinWidth(ratio)
           : this.getGenerationImageMinWidth(ratio)
