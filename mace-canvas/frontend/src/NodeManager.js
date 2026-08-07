@@ -111,10 +111,10 @@ function readThemeColors() {
 
 const NODE_W = 300;
 const NODE_H = 200;
-const GENERATION_SINGLE_TILE_MIN_LONG_SIDE = 240;
+const GENERATION_MIN_LONG_SIDE = 200;
+const GENERATION_MIN_SHORT_SIDE = 160;
 const GENERATION_SINGLE_HORIZONTAL_SPACE = 24;
 const GENERATION_MULTI_COLUMNS = 2;
-const GENERATION_MULTI_TILE_MIN_LONG_SIDE = 180;
 const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 32;
 const TEXT_INPUT_PREVIEW_LIMIT = 5;
 const GENERATION_INPUT_PREVIEW_LIMIT = 10;
@@ -537,8 +537,8 @@ export class NodeManager {
         y: Number(saved.y) || 0,
         w: Number(saved.w) || cfg.w,
         h: Number(saved.h) || cfg.h,
-        minW: Number(saved.minW) || (isGeneration ? 300 : type === 'preview' ? 300 : cfg.w),
-        minH: Number(saved.minH) || (isGeneration ? 200 : cfg.h),
+        minW: isGeneration ? NODE_W : Number(saved.minW) || (type === 'preview' ? 300 : cfg.w),
+        minH: isGeneration ? NODE_H : Number(saved.minH) || cfg.h,
         data,
         container: null,
       };
@@ -609,8 +609,8 @@ export class NodeManager {
       id: this.nextId++, type, x, y,
       w: Number(saved.w) || cfg.w,
       h: Number(saved.h) || cfg.h,
-      minW: Number(saved.minW) || (isGeneration ? 300 : type === 'preview' ? 300 : cfg.w),
-      minH: Number(saved.minH) || (isGeneration ? 200 : cfg.h),
+      minW: isGeneration ? NODE_W : Number(saved.minW) || (type === 'preview' ? 300 : cfg.w),
+      minH: isGeneration ? NODE_H : Number(saved.minH) || cfg.h,
       data,
       container: null,
     };
@@ -877,7 +877,7 @@ export class NodeManager {
     const worldY = (clientY - canvasRect.top - this.state.position.y) / scale;
     const ratio = Math.max(1, Number(image.width) || 1) / Math.max(1, Number(image.height) || 1);
     const width = NODE_W;
-    const height = Math.max(NODE_H, width / ratio);
+    const height = width / ratio;
     const generationNodeId = this.createNode('generation', worldX - width / 2, worldY - height / 2);
     const generationNode = this.nodes.get(generationNodeId);
     if (!generationNode) return false;
@@ -1093,7 +1093,7 @@ export class NodeManager {
       const width = NODE_W;
       const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
       const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
-      const height = Math.max(NODE_H, width / (imageWidth / imageHeight));
+      const height = width / (imageWidth / imageHeight);
       const position = this.findFreeNodePosition(width, height);
       const nodeId = this.createNode(type, position.x, position.y);
       const node = this.nodes.get(nodeId);
@@ -1160,9 +1160,9 @@ export class NodeManager {
           node.data.idleImageRatio = ratio;
           node.data.idleImageWidth = image.naturalWidth;
           node.data.idleImageHeight = image.naturalHeight;
-          const width = Math.max(node.minW || NODE_W, node.w || NODE_W);
+          const width = Math.max(this.getGenerationImageMinWidth(ratio), node.w || NODE_W);
           node.w = width;
-          node.h = Math.max(node.minH || NODE_H, width / ratio);
+          node.h = width / ratio;
         }
         resolve();
       };
@@ -1211,6 +1211,20 @@ export class NodeManager {
     }
     const [width, height] = String(data.ratio).split(':').map(Number);
     return width > 0 && height > 0 ? width / height : 1;
+  }
+
+  getGenerationDisplayRatio(node) {
+    const result = node.data.results?.find((item) => item?.url && Number(item.width) > 0 && Number(item.height) > 0);
+    return result ? Number(result.width) / Number(result.height) : this.getGenerationRatio(node);
+  }
+
+  applyEmptyGenerationRatio(node) {
+    const data = this.ensureGenerationData(node);
+    if (data.image || data.status === 'generating' || data.results.some((result) => result?.url)) return;
+    const ratio = this.getGenerationRatio(node);
+    data.emptyRatioLocked = true;
+    node.w = this.getGenerationImageMinWidth(ratio);
+    node.h = node.w / ratio;
   }
 
   ratioPartsFromDimensions(width, height) {
@@ -1296,14 +1310,31 @@ export class NodeManager {
     };
   }
 
-  getGenerationSingleMinWidth(ratio) {
-    const tileWidth = GENERATION_SINGLE_TILE_MIN_LONG_SIDE * Math.min(1, ratio);
-    return tileWidth + GENERATION_SINGLE_HORIZONTAL_SPACE;
+  getGenerationImageMinWidth(ratio) {
+    const longSideWidth = GENERATION_MIN_LONG_SIDE * Math.min(1, ratio);
+    const shortSideWidth = GENERATION_MIN_SHORT_SIDE * Math.max(1, ratio);
+    return Math.max(longSideWidth, shortSideWidth);
   }
 
-  getGenerationMultiMinWidth(ratio) {
-    const tileWidth = GENERATION_MULTI_TILE_MIN_LONG_SIDE * Math.min(1, ratio);
-    return GENERATION_MULTI_COLUMNS * tileWidth + GENERATION_MULTI_GRID_HORIZONTAL_SPACE;
+  getGenerationSingleMinWidth(ratio) {
+    const shortHeightWidth = GENERATION_SINGLE_HORIZONTAL_SPACE
+      + (GENERATION_MIN_SHORT_SIDE - GENERATION_SINGLE_HORIZONTAL_SPACE) * ratio;
+    const longHeightWidth = GENERATION_SINGLE_HORIZONTAL_SPACE
+      + (GENERATION_MIN_LONG_SIDE - GENERATION_SINGLE_HORIZONTAL_SPACE) * ratio;
+    return Math.max(GENERATION_MIN_SHORT_SIDE, shortHeightWidth, Math.min(GENERATION_MIN_LONG_SIDE, longHeightWidth));
+  }
+
+  getGenerationMultiMinWidth(node, ratio) {
+    const resultCount = Math.max(node.data.results.length, Number(node.data.count) || 1);
+    const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
+    const verticalSpace = 24 + (rows - 1) * 8;
+    const widthForHeight = (height) => GENERATION_MULTI_GRID_HORIZONTAL_SPACE
+      + (height - verticalSpace) * GENERATION_MULTI_COLUMNS * ratio / rows;
+    return Math.max(
+      GENERATION_MIN_SHORT_SIDE,
+      widthForHeight(GENERATION_MIN_SHORT_SIDE),
+      Math.min(GENERATION_MIN_LONG_SIDE, widthForHeight(GENERATION_MIN_LONG_SIDE)),
+    );
   }
 
   getGenerationHeight(node, width, ratio, layout) {
@@ -1319,9 +1350,9 @@ export class NodeManager {
   applyGenerationRatio(node) {
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
     const data = this.ensureGenerationData(node);
-    const ratio = this.getGenerationRatio(node);
+    const ratio = this.getGenerationDisplayRatio(node);
     const targetWidth = Math.max(data.results.length, Number(data.count) || 1) > 1
-      ? this.getGenerationMultiMinWidth(ratio)
+      ? this.getGenerationMultiMinWidth(node, ratio)
       : this.getGenerationSingleMinWidth(ratio);
     node.w = targetWidth;
     node.h = this.getGenerationHeight(node, targetWidth, ratio);
@@ -1661,7 +1692,7 @@ export class NodeManager {
       data.results = [];
       data.error = '';
       node.w = NODE_W;
-      node.h = data.idleImageRatio ? Math.max(NODE_H, NODE_W / data.idleImageRatio) : NODE_H;
+      node.h = data.idleImageRatio ? NODE_W / data.idleImageRatio : NODE_H;
     } else {
       data.results.splice(index, 1);
       data.status = data.results.some((result) => result.status === 'success') ? 'success' : (data.results[0]?.status || 'idle');
@@ -1996,6 +2027,7 @@ export class NodeManager {
     if (['ratio', 'resolution', 'customRatioWidth', 'customRatioHeight'].includes(key)) {
       this.calculateGenerationSize(node);
     }
+    if (['ratio', 'customRatioWidth', 'customRatioHeight'].includes(key)) this.applyEmptyGenerationRatio(node);
     this.lastGenerationSettings = this.getGenerationSettings(data);
     const keepOpen = this.openGenerationMenu === `${id}:resolution`;
     if (!keepOpen) this.openGenerationMenu = null;
@@ -2218,11 +2250,18 @@ export class NodeManager {
   startResize(id, nodeW, nodeH, pointerX, pointerY) {
     const node = this.nodes.get(id);
     if (!node) return;
-    const isGeneration = isGenerationNode(node) && ['generating', 'success'].includes(node.data.status);
-    const isIdleImage = isGenerationNode(node) && node.data.status === 'idle' && node.data.image;
-    const ratio = isGeneration ? this.getGenerationRatio(node) : isIdleImage ? node.data.idleImageRatio : null;
-    const layout = isGeneration ? this.getGenerationLayout(node) : null;
-    this.resizing = { id, nodeW, nodeH, pointerX, pointerY, ratio, ...(layout || {}) };
+    const isGeneration = isGenerationNode(node);
+    const hasResults = isGeneration && node.data.results?.some((result) => result?.url && result.status !== 'error');
+    const isGenerating = isGeneration && node.data.status === 'generating';
+    const hasOutputLayout = isGenerating || hasResults;
+    const hasIdleImage = isGeneration && !hasOutputLayout && Boolean(node.data.image);
+    const hasEmptyRatio = isGeneration && !hasOutputLayout && !hasIdleImage && Boolean(node.data.emptyRatioLocked);
+    const idleRatio = Number(node.data.idleImageRatio) || nodeW / nodeH;
+    const ratio = hasOutputLayout
+      ? this.getGenerationDisplayRatio(node)
+      : hasIdleImage ? idleRatio : hasEmptyRatio ? this.getGenerationRatio(node) : null;
+    const layout = hasOutputLayout ? this.getGenerationLayout(node) : null;
+    this.resizing = { id, nodeW, nodeH, pointerX, pointerY, ratio, hasOutputLayout, ...(layout || {}) };
   }
 
   updateResize(pointerX, pointerY) {
@@ -2230,24 +2269,32 @@ export class NodeManager {
     const { id, nodeW, nodeH, pointerX: px, pointerY: py } = this.resizing;
     const node = this.nodes.get(id);
     if (!node) return;
+    const isGeneration = isGenerationNode(node);
+    const ratio = this.resizing.ratio;
     const minW = isPreviewNode(node)
       ? (node.data.images?.length ? this.getPreviewWidth(PREVIEW_MIN_COLUMNS) : 512)
-      : isGenerationNode(node) && ['generating', 'success'].includes(node.data.status)
-        ? Math.max(node.data.results?.length || 0, Number(node.data.count) || 1) > 1
-          ? this.getGenerationMultiMinWidth(this.getGenerationRatio(node))
-          : this.getGenerationSingleMinWidth(this.getGenerationRatio(node))
-        : (node.minW || NODE_W);
+      : isGeneration && ratio
+        ? this.resizing.hasOutputLayout
+          ? Math.max(node.data.results?.length || 0, Number(node.data.count) || 1) > 1
+            ? this.getGenerationMultiMinWidth(node, ratio)
+            : this.getGenerationSingleMinWidth(ratio)
+          : this.getGenerationImageMinWidth(ratio)
+        : isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minW || NODE_W);
     let newW;
     let newH;
-    if (this.resizing.ratio) {
-      const ratio = this.resizing.ratio;
+    if (ratio) {
       newW = Math.max(minW, nodeW + (pointerX - px));
-      newH = node.data.status === 'idle'
-        ? Math.max(node.minH || NODE_H, newW / ratio)
-        : this.getGenerationHeight(node, newW, ratio, this.resizing);
+      newH = this.resizing.hasOutputLayout
+        ? this.getGenerationHeight(node, newW, ratio, this.resizing)
+        : newW / ratio;
     } else {
       newW = Math.max(minW, nodeW + (pointerX - px));
-      newH = Math.max(node.minH || NODE_H, nodeH + (pointerY - py));
+      newH = Math.max(isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minH || NODE_H), nodeH + (pointerY - py));
+      if (isGeneration && Math.max(newW, newH) < GENERATION_MIN_LONG_SIDE) {
+        const scale = GENERATION_MIN_LONG_SIDE / Math.max(newW, newH);
+        newW *= scale;
+        newH *= scale;
+      }
     }
     node.w = newW;
     node.h = newH;
