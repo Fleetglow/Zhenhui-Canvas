@@ -112,6 +112,7 @@ let projectSaveBusy = false;
 let projectRetryAt = 0;
 let lastSavedProject = '';
 let projectSaveTimer = null;
+let projectSyncSource = null;
 let canvasHistoryCurrent = '';
 let canvasHistoryTimer = null;
 let canvasHistoryRestoring = false;
@@ -216,6 +217,9 @@ function redoCanvas() {
   return true;
 }
 
+// 跨浏览器实时同步：本客户端唯一标识，用于后端广播时排除自身回声
+const CLIENT_ID = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
+
 function projectSnapshot() {
   return {
     version: 1,
@@ -229,19 +233,23 @@ function projectSnapshot() {
   };
 }
 
-function applyProject(project) {
-  if (project?.theme === 'dark') {
-    document.documentElement.dataset.theme = 'dark';
-    localStorage.setItem('mace-canvas-theme', 'dark');
-  } else {
-    delete document.documentElement.dataset.theme;
-    localStorage.setItem('mace-canvas-theme', 'light');
+function applyProject(project, remote = false) {
+  if (!remote) {
+    if (project?.theme === 'dark') {
+      document.documentElement.dataset.theme = 'dark';
+      localStorage.setItem('mace-canvas-theme', 'dark');
+    } else {
+      delete document.documentElement.dataset.theme;
+      localStorage.setItem('mace-canvas-theme', 'light');
+    }
   }
   state.canvasBgLight = project?.canvasBackground?.light || null;
   state.canvasBgDark = project?.canvasBackground?.dark || null;
-  state.position.x = Number(project?.viewport?.x) || 0;
-  state.position.y = Number(project?.viewport?.y) || 0;
-  state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
+  if (!remote) {
+    state.position.x = Number(project?.viewport?.x) || 0;
+    state.position.y = Number(project?.viewport?.y) || 0;
+    state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
+  }
   state.generationLogs.splice(0, state.generationLogs.length, ...JSON.parse(JSON.stringify(project?.generationLogs || [])));
   state.promptTemplateLibrary?.restoreState(project?.promptTemplates);
   state.nodeManager.refreshTheme();
@@ -279,7 +287,7 @@ async function saveProject(force = false) {
   try {
     const response = await fetch('/api/project', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID },
       body: serialized,
       keepalive: force,
     });
@@ -292,6 +300,24 @@ async function saveProject(force = false) {
   } finally {
     projectSaveBusy = false;
   }
+}
+
+function connectProjectSync() {
+  if (projectSyncSource) return;
+  const url = `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}`;
+  projectSyncSource = new EventSource(url);
+  projectSyncSource.onmessage = (event) => {
+    try {
+      const project = JSON.parse(event.data);
+      applyProject(project, true);
+      lastSavedProject = JSON.stringify(projectSnapshot());
+    } catch (error) {
+      console.warn('项目实时同步应用失败：', error);
+    }
+  };
+  projectSyncSource.onerror = () => {
+    // EventSource 内置自动重连，无需手动处理
+  };
 }
 
 function startProjectAutosave() {
@@ -636,6 +662,7 @@ async function init() {
   if (readSetting('loadRecent')) await loadProject();
   resetCanvasHistory();
   startProjectAutosave();
+  connectProjectSync();
 
   // 绘制网格
   drawGrid();

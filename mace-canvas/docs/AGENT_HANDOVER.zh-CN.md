@@ -283,6 +283,8 @@ POST /api/image-to-text
 - `Ctrl+Z` 撤销、`Ctrl+Y` / `Ctrl+Shift+Z` 反撤销保存节点与连线快照，最多 30 步；视口不进入历史。文本编辑保留浏览器原生文字撤销。
 - 支持粘贴截图、网页图片、资源管理器图片，以及拖入一个或多个图片文件；图片保存到 `.mace/assets/input/` 后创建生成节点。抓手/选择模式使用 `mace-canvas-interaction-mode` 记忆；小地图开关（`mace-canvas-minimap-visible`）、网格开关（`mace-canvas-grid-visible`）与吸附开关（`mace-canvas-snap-enabled`）均使用 localStorage 记忆，启动时恢复上一次开关状态。
 - 生成节点新建默认 `300×200`；未设置比例时可自由缩放，最长边至少 200px、最短边至少 160px。设置比例或已有图片/结果后缩放锁定比例；成功结果优先使用实际宽高。
+- 生成节点空闲态双击：已上传图片则打开图片预览（imageLightbox 单图查看），未上传则打开文件选择框上传素材。该双击检测复用文本节点的 `lastTextPointerDown` 计时。
+- 跨浏览器实时同步：后端新增 `GET /api/project/stream`（SSE，纯 HTTP 无新增依赖），保存项目（`PUT /api/project`，带 `X-Client-Id` 头）后向所有已连接客户端广播快照并排除发送方；前端 `connectProjectSync` 用 `EventSource` 接收并 `applyProject(project, true)`，远端同步跳过 viewport 与 theme 以保留各自本地偏好，并写回 `lastSavedProject` 防回环。节点拖动结束（`endDrag`）强制保存以近实时传播移动。
 - 生成运行时先按本次数量创建 `generating` 占位结果。若已连接预览节点，占位会立即同步到预览；成功后按同一 `batchId` 替换，失败后移除。`outputToPreview` 只控制无连接时是否自动创建预览节点。
 - 多图生成和失败均显示对应数量的网格格子；成功后替换为实际响应图片。参数“生成数量”只影响下一次请求，不改变已有结果的 resize 布局。
 - 创建菜单面板使用半透明背景和 `backdrop-filter` 背景模糊，提高复杂画布背景上的文字可读性。
@@ -306,6 +308,12 @@ POST /api/image-to-text
 - CORS 只允许 `127.0.0.1:3004` 和 `localhost:3004`。
 - Pydantic 生成请求使用 `extra="forbid"`；验证错误固定返回 `请求参数无效`，不回显凭据。
 - 凭据不得进入项目 JSON、节点数据、生成日志、控制台、错误总结或 Git。
+
+### 8.1 运维操作红线（验证与重启）
+
+- **禁止向真实持久化端点灌测试数据**：验证 `PUT /api/project`、广播、SSE 等写接口时，绝不能用脚本向真实端点发送测试数据。这类请求会立刻写盘覆盖 `.mace/project.json`，并经由 SSE 广播推送到用户已打开的浏览器窗口，造成画布数据丢失且难以回滚（`.mace/` 被 gitignore，无历史可恢复）。只做**只读验证**（如健康检查、只读读取快照）；必要时临时加一个不落盘的验证端点。
+- **重启后端须用正确的 Python 解释器**：Bash 默认 `python`（managed 3.13.12）未安装 fastapi。正确解释器为 hermes venv：`C:/Users/Administrator/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe`（fastapi + uvicorn 齐全）。`run.py` 以 `sys.executable` 启动后端，必须用该解释器运行 `run.py`，否则后端 `ModuleNotFoundError: No module named 'fastapi'` 启动失败。`run.py` 启动前会先 `taskkill` 占用 3004(node)/8000(python) 的旧进程，重跑即干净重启。
+- **诊断脚本须在同一 Bash 调用内写完即运行**：Write 工具与无沙箱 Bash 的文件系统视图可能不一致，诊断脚本应在同一 Bash 调用里用 heredoc 写入并立即执行；`python -c` 多行在本环境会解析失败；SSE 流式读取须用 `read(1)` 逐字节，不可用 `read(1024)`（不足 1024 字节会阻塞到断连）。
 
 ## 9. 最近验证状态
 

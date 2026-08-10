@@ -2373,6 +2373,7 @@ export class NodeManager {
     this.requestMinimapRender();
     this.dragging = null;
     this.scheduleHistory();
+    this.state.saveProject?.(true);
   }
 
   startResize(id, nodeW, nodeH, pointerX, pointerY) {
@@ -3048,7 +3049,25 @@ export class NodeManager {
         if (isDoubleClick) {
           e.preventDefault();
           e.stopPropagation();
-          setTimeout(() => idleFileInput?.click(), 0);
+          const idleNode = this.nodes.get(id);
+          const idleData = idleNode ? this.ensureGenerationData(idleNode) : null;
+          if (idleData?.image) {
+            this.state.imageLightbox?.open({
+              nodeId: id,
+              imageId: 'idle',
+              images: [{
+                id: 'idle',
+                url: idleData.image,
+                width: Number(idleData.idleImageWidth) || 1,
+                height: Number(idleData.idleImageHeight) || 1,
+                elapsed: 0,
+              }],
+              compare: false,
+              trigger: e.currentTarget,
+            });
+          } else {
+            setTimeout(() => idleFileInput?.click(), 0);
+          }
           return;
         }
       }

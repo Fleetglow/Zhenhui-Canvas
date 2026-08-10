@@ -4,7 +4,7 @@
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Any, Dict, Optional, List
 from pathlib import Path
@@ -23,6 +23,22 @@ PROJECT_FILE = Path(__file__).resolve().parents[1] / ".mace" / "project.json"
 SETTINGS_FILE = PROJECT_FILE.parent / "settings.json"
 ASSET_DIR = PROJECT_FILE.parent / "assets"
 ASSET_TYPES = {"input", "output"}
+
+# 跨浏览器实时同步：保存项目时向所有已连接客户端推送快照
+PROJECT_SUBSCRIBERS: set = set()
+
+
+async def broadcast_project(serialized: str, exclude: str | None = None):
+    dead = []
+    for queue in list(PROJECT_SUBSCRIBERS):
+        if getattr(queue, "client_id", None) == exclude:
+            continue
+        try:
+            await queue.put(serialized)
+        except Exception:
+            dead.append(queue)
+    for queue in dead:
+        PROJECT_SUBSCRIBERS.discard(queue)
 IMAGE_MIME_EXTENSIONS = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -909,18 +925,49 @@ async def load_project():
         raise HTTPException(status_code=500, detail=f"项目读取失败：{error}") from error
 
 @app.put("/api/project")
-async def save_project(project: ProjectModel):
+async def save_project(project: ProjectModel, request: Request):
     try:
         PROJECT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        payload = project_dict(project)
+        disk = json.dumps(payload, ensure_ascii=False, indent=2)
+        # SSE 的 data: 字段仅占单行，后续行会被协议丢弃；广播必须用单行紧凑 JSON
+        wire = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
         temporary = PROJECT_FILE.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(project_dict(project), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        temporary.write_text(disk, encoding="utf-8")
         temporary.replace(PROJECT_FILE)
+        sender = request.headers.get("X-Client-Id")
+        await broadcast_project(wire, exclude=sender)
         return {"success": True}
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"项目保存失败：{error}") from error
+
+@app.get("/api/project/stream")
+async def project_stream(request: Request, clientId: str = ""):
+    queue: asyncio.Queue = asyncio.Queue()
+    queue.client_id = clientId
+    PROJECT_SUBSCRIBERS.add(queue)
+
+    async def event_generator():
+        try:
+            if PROJECT_FILE.exists():
+                payload = json.loads(PROJECT_FILE.read_text(encoding='utf-8'))
+                # 同样压缩为单行，避免 SSE 多行 data 被协议截断导致 JSON.parse 失败
+                wire = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+                yield f"data: {wire}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                serialized = await queue.get()
+                yield f"data: {serialized}\n\n"
+        finally:
+            PROJECT_SUBSCRIBERS.discard(queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
 
 @app.post("/api/assets")
 async def save_asset(request: AssetSaveRequest):
