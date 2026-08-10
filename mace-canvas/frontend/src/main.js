@@ -2056,7 +2056,7 @@ function createNodeAt(type, canvasX, canvasY) {
 
 
 // ===== 切割模式 =====
-const DEBUG_KNIFE = false;
+const DEBUG_KNIFE = true;
 const KNIFE_TRAIL_LIMIT = 120;
 const KNIFE_BEZIER_SEGMENTS = 28;
 const KNIFE_HIT_THRESHOLD = 12;
@@ -2116,14 +2116,14 @@ function cubicPoint(from, to, t) {
 
 // 切割线是否命中连线
 function knifeHitsConnection(a, b, connection) {
-  const fromNode = state.nodeManager.getNodeById(connection.fromNodeId);
-  const toNode = state.nodeManager.getNodeById(connection.toNodeId);
+  const fromNode = state.nodeManager.nodes.get(connection.fromNodeId);
+  const toNode = state.nodeManager.nodes.get(connection.toNodeId);
   if (!fromNode || !toNode) return false;
 
-  const fromRect = state.nodeManager.getNodeRect(fromNode);
-  const toRect = state.nodeManager.getNodeRect(toNode);
-  const from = { x: fromRect.x + fromRect.width, y: fromRect.y + fromRect.height / 2 };
-  const to = { x: toRect.x, y: toRect.y + toRect.height / 2 };
+  const fromRect = getNodeRect(fromNode);
+  const toRect = getNodeRect(toNode);
+  const from = { x: fromRect.x + fromRect.w, y: fromRect.y + fromRect.h / 2 };
+  const to = { x: toRect.x, y: toRect.y + toRect.h / 2 };
 
   const threshold = Math.max(8, KNIFE_HIT_THRESHOLD / state.scale);
   let prev = cubicPoint(from, to, 0);
@@ -2146,7 +2146,7 @@ function applyKnifeCut(from, to) {
   const nodeHits = new Set();
   const nodes = state.nodeManager.serializeNodes();
   nodes.forEach((node) => {
-    const rect = state.nodeManager.getNodeRect(node);
+    const rect = getNodeRect(node);
     if (segmentIntersectsRect(from, to, rect)) {
       nodeHits.add(node.id);
     }
@@ -2246,6 +2246,7 @@ function startKnifeCut(e) {
   state.knifeChanged = false;
   document.body.classList.add('canvas-knife');
   renderKnifeTrail();
+  if (DEBUG_KNIFE) console.log('🔪 开始切割', point);
   return true;
 }
 
@@ -2253,6 +2254,7 @@ function startKnifeCut(e) {
 function continueKnifeCut(e) {
   if (!state.isKnifeCutting) return;
   if (!e.ctrlKey) {
+    if (DEBUG_KNIFE) console.log('🔪 Ctrl 松开，取消切割');
     cleanupKnifeMode();
     return;
   }
@@ -2270,11 +2272,15 @@ function continueKnifeCut(e) {
     state.knifeTrail = state.knifeTrail.slice(-KNIFE_TRAIL_LIMIT);
   }
   renderKnifeTrail();
+  if (DEBUG_KNIFE && state.knifeTrail.length % 10 === 0) {
+    console.log('🔪 轨迹点数:', state.knifeTrail.length);
+  }
 }
 
 // 结束切割
 function endKnifeCut(e) {
   if (!state.isKnifeCutting) return false;
+  if (DEBUG_KNIFE) console.log('🔪 结束切割，改动:', state.knifeChanged);
   cleanupKnifeMode();
   if (state.knifeChanged) {
     scheduleSave();
