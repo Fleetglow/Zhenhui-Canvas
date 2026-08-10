@@ -1,6 +1,6 @@
 # ZhenHui Canvas 智能体交接文档
 
-更新日期：2026-08-07
+更新日期：2026-08-10
 项目根目录：`D:\AI\ZhenHui Canvas\mace-canvas`
 当前开发分支：`master`
 
@@ -51,7 +51,7 @@ npm run build
 
 ```text
 backend/main.py
-  设置、项目、资源、模型拉取、协议验证、图片生成、文本生成
+  设置、项目、资源、模型拉取、协议验证、图片生成后台任务、文本生成
 
 frontend/src/NodeManager.js
   节点状态、平台/模型回退、文本与图片生成、生成结果布局和画布节点交互
@@ -61,6 +61,13 @@ frontend/src/ConnectionManager.js
 
 frontend/src/SettingsPanel.js
   设置中心、通用交互开关、平台/模型草稿、验证地址、验证协议和保存策略
+
+frontend/src/GenerationLog.js
+frontend/src/generation-log.css
+  生成日志弹窗、图片预览入口、彻底删除确认、失败原因复制和日志卡片视觉层
+
+frontend/src/ImageLightbox.js
+  图片预览、下载、缩放、彻底删除确认和图片操作分发
 
 frontend/src/PromptTemplateLibrary.js
 frontend/src/promptTemplateState.js
@@ -76,6 +83,7 @@ frontend/scripts/check-canvas-interactions.mjs
 
 frontend/scripts/check-generation-node.mjs
 frontend/scripts/check-generation-protocol.mjs
+frontend/scripts/check-generation-result-actions.mjs
 frontend/scripts/check-settings-model-selector.mjs
 frontend/scripts/check-text-node-style.mjs
   生成节点、生成协议、设置交互和文本节点样式契约检查
@@ -208,7 +216,23 @@ Content-Type: multipart/form-data
 - 远程 URL 和 Base64 最终统一落盘到 `.mace/assets/output/`。
 - `gpt-image-2` 不强制发送 `response_format`。
 
-### 5.4 OpenAI 文本生成
+### 5.4 图片生成任务与刷新恢复
+
+前端不再把图片生成生命周期绑定到单次浏览器请求：
+
+```text
+POST /api/generate/image/jobs/{job_id}
+GET  /api/generate/image/jobs/{job_id}
+```
+
+- 点击生成后，前端先创建生成节点和已连接预览节点的 `generating` 占位，再把 `generationJobId`、`generationStartedAt`、`generationBatchId`、`generationPreviewIds`、`generationRequest`、`generationSnapshot` 与占位结果强制写入项目快照。
+- 后端使用 `asyncio.create_task` 运行独立后台任务；页面刷新或轮询请求断开不会取消任务。状态为 `generating`、`success` 或 `error`，完成结果在当前后端进程内保留 24 小时。
+- 页面恢复顺序为节点、连线、`resumeGenerations()`；生成节点和预览节点按原 `batchId` 恢复占位，并继续轮询同一个任务。
+- 计时基于持久化的 Unix 毫秒时间 `generationStartedAt`，刷新后从原耗时继续，不回到 `0s`。
+- 恢复轮询遇到 `404` 时，前端会使用已保存的请求和同一个任务 ID 重新创建任务；这可处理任务尚未成功创建或后端进程重启后的记录丢失，但会重新发起生成，不是恢复原进程中的上游请求。
+- 原 `POST /api/generate/image` 保留，用于兼容旧调用。
+
+### 5.5 OpenAI 文本生成
 
 文本节点运行按钮已真实接入：
 
@@ -225,7 +249,7 @@ POST /api/generate/text
 - 翻译由模型判断目标语言；优化由模型判断文本润色或生图提示词扩写。
 - 请求期间被点击图标显示 loading，同组两个按钮禁用；配置缺失、平台不可用或请求失败时，按钮下方显示 3 秒后消失的错误气泡。
 
-### 5.5 图像转文本
+### 5.6 图像转文本
 
 图像理解使用配置平台的文本模型，通过 OpenAI 兼容多模态 Chat Completions 接口：
 
@@ -257,20 +281,24 @@ POST /api/image-to-text
 ## 7. 画布、节点交互与结果持久化
 
 - `Ctrl+Z` 撤销、`Ctrl+Y` / `Ctrl+Shift+Z` 反撤销保存节点与连线快照，最多 30 步；视口不进入历史。文本编辑保留浏览器原生文字撤销。
-- 支持粘贴截图、网页图片、资源管理器图片，以及拖入一个或多个图片文件；图片保存到 `.mace/assets/input/` 后创建生成节点。抓手/选择模式使用 `mace-canvas-interaction-mode` 记忆。
+- 支持粘贴截图、网页图片、资源管理器图片，以及拖入一个或多个图片文件；图片保存到 `.mace/assets/input/` 后创建生成节点。抓手/选择模式使用 `mace-canvas-interaction-mode` 记忆；小地图开关（`mace-canvas-minimap-visible`）、网格开关（`mace-canvas-grid-visible`）与吸附开关（`mace-canvas-snap-enabled`）均使用 localStorage 记忆，启动时恢复上一次开关状态。
 - 生成节点新建默认 `300×200`；未设置比例时可自由缩放，最长边至少 200px、最短边至少 160px。设置比例或已有图片/结果后缩放锁定比例；成功结果优先使用实际宽高。
-- 生成运行时先按本次数量创建 `generating` 占位结果。多图生成和失败均显示对应数量的网格格子；成功后替换为实际响应图片。参数“生成数量”只影响下一次请求，不改变已有结果的 resize 布局。
+- 生成运行时先按本次数量创建 `generating` 占位结果。若已连接预览节点，占位会立即同步到预览；成功后按同一 `batchId` 替换，失败后移除。`outputToPreview` 只控制无连接时是否自动创建预览节点。
+- 多图生成和失败均显示对应数量的网格格子；成功后替换为实际响应图片。参数“生成数量”只影响下一次请求，不改变已有结果的 resize 布局。
+- 创建菜单面板使用半透明背景和 `backdrop-filter` 背景模糊，提高复杂画布背景上的文字可读性。
 - 临时生成状态菜单、Mock 成功占位图及其专用检查已退役；不要恢复。
 - 文本节点参数浮层默认隐藏，仅由工具栏的“模型图标 + LLM”按钮开关；浮层宽度为 480px，切换节点、多选或进入文本编辑会关闭。
 - 通用设置分为“基础设置”和“交互与显示”；节点悬停放大默认关闭，开启时同时启用上浮与缩放；连线流动特效默认开启。
 - 统一图片生成成功响应使用稳定 `/api/assets/output/<filename>` URL。
-- 生成日志每图一条、无数量上限，保存 `batchId/resultIndex/resultCount`；失败也记录。
-- 日志弹窗 `1200×800px`，默认 5 列；全记录支持方向键和 `W/A/S/D` 翻页。
+- 上游图片生成错误由后端提取 `detail/error/message/msg` 等字段并转为具体原因；前端按同样字段解析，常见英文原因本地化后保留原始信息。生成节点失败格可直接选中错误文字，也可用复制按钮复制。
+- 生成日志每图一条、无数量上限，保存 `batchId/resultIndex/resultCount`；失败也记录。日志弹窗最大 `1240×820px`，默认 5 列并随视口降为 4/3/2 列；图片缩略图带内边距，提示词固定单行省略。
+- 失败日志使用浅红虚线错误面板；点击失败原因可复制完整错误，成功后原位显示“已复制”。
+- 图片预览和日志卡片的“彻底删除”均使用提示词模板库同款页面内确认气泡。确认后同步删除日志记录、预览/生成节点图片引用及匹配的 `.mace/assets/output/` 本地文件；取消不修改数据。关联优先使用 `logId/logOutputId/sourceResultId`，旧数据兼容 URL 匹配。
 - 项目每秒比较快照，仅变化时写 `.mace/project.json`。
 - 提示词模板、分组、排序和图片 URL 位于项目快照的 `promptTemplates`；旧项目缺少该字段时恢复内置模板。
 - 模板图片先保存到 `.mace/assets/input/`，项目文件只保存 `/api/assets/input/...` URL；取消未保存模板可能留下孤儿图片，当前不自动清理。
-- 生成中节点持久化时恢复为 idle，避免刷新后卡死。
-- 删除节点或日志不会自动删除磁盘图片；孤儿资源分析仍未实现。
+- 生成中的任务和占位会原样持久化；刷新后恢复节点与连线并继续轮询后台任务，不再归一为 idle。
+- 从图片预览或生成日志彻底删除时会删除关联输出文件；单独删除画布节点仍不会自动进行孤儿资源扫描，资产孤儿分析仍未实现。
 
 ## 8. 安全与本地边界
 
@@ -280,6 +308,13 @@ POST /api/image-to-text
 - 凭据不得进入项目 JSON、节点数据、生成日志、控制台、错误总结或 Git。
 
 ## 9. 最近验证状态
+
+2026-08-10：
+
+- 创建菜单背景模糊、预览节点生成中占位和刷新后继续生成已实现；刷新续跑改动执行 `git diff --check` 通过，按协作约定未运行测试、构建或浏览器自动化验证。
+- 验收刷新续跑前必须重启后端以加载新任务接口；生成期间刷新页面，预期生成节点和预览节点占位保留、耗时连续，完成后自动显示结果。
+- 后端图片生成契约测试 25 项通过；`check-generation-protocol.mjs`、Python/JavaScript 语法检查和 `git diff --check` 通过。
+- 生成日志已按 Cat Canvas 参考项目完成卡片、失败态与图片内边距重做；最后的失败原因点击复制反馈按协作约定未额外运行测试、构建或浏览器自动化验证。
 
 2026-08-07：
 

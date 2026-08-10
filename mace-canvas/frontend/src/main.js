@@ -23,12 +23,42 @@ const SUPPORTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', '
 const NODE_CLIPBOARD_TYPE = 'application/x-mace-canvas-nodes';
 const NODE_CLIPBOARD_TEXT = 'mace-canvas:nodes';
 const INTERACTION_MODE_STORAGE_KEY = 'mace-canvas-interaction-mode';
+const MINIMAP_VISIBLE_KEY = 'mace-canvas-minimap-visible';
+const GRID_VISIBLE_KEY = 'mace-canvas-grid-visible';
+const SNAP_ENABLED_KEY = 'mace-canvas-snap-enabled';
 
 function readInteractionMode() {
   try {
     return localStorage.getItem(INTERACTION_MODE_STORAGE_KEY) === 'select' ? 'select' : 'pan';
   } catch {
     return 'pan';
+  }
+}
+
+function readMinimapVisible() {
+  try {
+    const v = localStorage.getItem(MINIMAP_VISIBLE_KEY);
+    return v === null ? true : v === '1';
+  } catch {
+    return true;
+  }
+}
+
+function readGridVisible() {
+  try {
+    const v = localStorage.getItem(GRID_VISIBLE_KEY);
+    return v === null ? true : v === '1';
+  } catch {
+    return true;
+  }
+}
+
+function readSnapEnabled() {
+  try {
+    const v = localStorage.getItem(SNAP_ENABLED_KEY);
+    return v === null ? false : v === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -60,9 +90,9 @@ const state = {
   selectedNodeId: null,
   selectedNodeIds: new Set(),
   // 地图控件状态
-  showMinimap: true,
-  showGrid: true,
-  snapEnabled: false,
+  showMinimap: readMinimapVisible(),
+  showGrid: readGridVisible(),
+  snapEnabled: readSnapEnabled(),
   gridSize: 12,
   // 交互模式：'pan'（默认，空白处拖动=平移）| 'select'（空白处拖动=框选）
   interactionMode: readInteractionMode(),
@@ -950,17 +980,26 @@ function toggleMinimap() {
   const minimap = document.getElementById('minimap');
   if (minimap) minimap.style.display = state.showMinimap ? '' : 'none';
   if (state.showMinimap) scheduleMinimapRender();
+  try {
+    localStorage.setItem(MINIMAP_VISIBLE_KEY, state.showMinimap ? '1' : '0');
+  } catch {}
   updateMapButtons();
 }
 
 function toggleGrid() {
   state.showGrid = !state.showGrid;
   drawGrid();
+  try {
+    localStorage.setItem(GRID_VISIBLE_KEY, state.showGrid ? '1' : '0');
+  } catch {}
   updateMapButtons();
 }
 
 function toggleSnap() {
   state.snapEnabled = !state.snapEnabled;
+  try {
+    localStorage.setItem(SNAP_ENABLED_KEY, state.snapEnabled ? '1' : '0');
+  } catch {}
   updateMapButtons();
 }
 
@@ -1969,6 +2008,10 @@ function createNodeAt(type, canvasX, canvasY) {
 
 // ===== 启动 =====
 init().then(() => {
+  // 应用持久化的小地图开关状态
+  const minimap = document.getElementById('minimap');
+  if (minimap) minimap.style.display = state.showMinimap ? '' : 'none';
+  updateMapButtons();
   // 初始化小地图
-  setTimeout(() => scheduleMinimapRender(), 100);
+  if (state.showMinimap) setTimeout(() => scheduleMinimapRender(), 100);
 }).catch(console.error);
