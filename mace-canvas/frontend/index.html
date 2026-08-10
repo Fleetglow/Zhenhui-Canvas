@@ -626,12 +626,20 @@
       justify-content: space-between;
       padding: 0;
     }
-    .canvas-text-editor {
+    .canvas-text-wrapper {
       position: relative;
       flex: 1 1 auto;
       min-height: 0;
-      padding: calc(var(--Spacing-16) * 1px);
-      color: var(--Text-Disable);
+      overflow: hidden;
+      height: 100%;
+      padding: calc(var(--Spacing-16) * 1px) 8px 0 calc(var(--Spacing-16) * 1px);
+      box-sizing: border-box;
+    }
+    .canvas-text-editor {
+      position: relative;
+      width: calc(100% - 8px);
+      height: 100%;
+      color: var(--Text-Second);
       font-size: calc(var(--Typography-Font-size-14) * 1px);
       line-height: calc(var(--Typography-Line-height-20) * 1px);
       font-weight: 400;
@@ -642,25 +650,43 @@
       user-select: none;
       cursor: grab;
       overflow: hidden;
+      box-sizing: border-box;
     }
-    .canvas-text-editor:not(.is-empty) {
-      color: var(--Text-Main);
+    .canvas-text-editor.is-empty {
+      color: var(--Text-Disable);
     }
     .canvas-text-editor.is-empty::before {
       content: attr(data-placeholder);
       position: absolute;
-      left: calc(var(--Spacing-16) * 1px);
-      top: calc(var(--Spacing-16) * 1px);
+      left: 0;
+      top: 0;
       color: var(--Text-Disable);
       pointer-events: none;
     }
     .canvas-node.text-editing {
       cursor: text;
     }
+    .canvas-node.text-editing .canvas-text-wrapper {
+      overflow: hidden;
+    }
     .canvas-node.text-editing .canvas-text-editor {
       cursor: text;
       user-select: text;
-      overflow: auto;
+      overflow-y: auto;
+      width: 100%;
+    }
+    .canvas-node.text-editing .canvas-text-editor::-webkit-scrollbar {
+      width: 8px;
+    }
+    .canvas-node.text-editing .canvas-text-editor::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .canvas-node.text-editing .canvas-text-editor::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 4px;
+    }
+    .canvas-node.text-editing .canvas-text-editor::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.3);
     }
     .text-node-params-panel {
       position: absolute;

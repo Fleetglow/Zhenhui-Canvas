@@ -758,7 +758,9 @@ export class NodeManager {
       const imageInputCount = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value).length;
       return `
         <div class="canvas-node-content canvas-text-node-content">
-          <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${escapeHtml(node.data.text)}</div>
+          <div class="canvas-text-wrapper">
+            <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${escapeHtml(node.data.text)}</div>
+          </div>
           <div class="canvas-text-toolbar">
             <button class="canvas-text-action canvas-text-template" type="button" aria-label="模板库" title="模板库">
               <span class="canvas-node-icon">${this.inlineIcon('template')}</span>
@@ -2492,7 +2494,7 @@ export class NodeManager {
     };
   }
 
-  startTextEditing(id) {
+  startTextEditing(id, mouseEvent = null) {
     const node = this.nodes.get(id);
     if (!node || (node.type !== 'text' && node.type !== 'text2img')) return;
     if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
@@ -2505,11 +2507,23 @@ export class NodeManager {
     if (!editor) return;
     editor.contentEditable = 'true';
     editor.focus();
+    
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    
+    if (mouseEvent && typeof document.caretRangeFromPoint === 'function') {
+      // 使用鼠标点击位置设置光标
+      const range = document.caretRangeFromPoint(mouseEvent.clientX, mouseEvent.clientY);
+      if (range && editor.contains(range.startContainer)) {
+        selection.addRange(range);
+        return;
+      }
+    }
+    
+    // 降级方案：光标设置到末尾
     const range = document.createRange();
     range.selectNodeContents(editor);
     range.collapse(false);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
     selection.addRange(range);
   }
 
@@ -2633,7 +2647,7 @@ export class NodeManager {
     textEditor?.addEventListener('dblclick', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.startTextEditing(id);
+      this.startTextEditing(id, e);
     });
 
     idleFileInput?.addEventListener('click', (e) => e.stopPropagation());
@@ -3037,7 +3051,7 @@ export class NodeManager {
         if (isDoubleClick) {
           e.preventDefault();
           e.stopPropagation();
-          this.startTextEditing(id);
+          this.startTextEditing(id, e);
           return;
         }
       }
