@@ -831,6 +831,9 @@ export class NodeManager {
     const images = Array.isArray(node.data.images) ? node.data.images : [];
     const columns = Math.max(PREVIEW_MIN_COLUMNS, Number(node.data.columns) || PREVIEW_COLUMNS);
     const tiles = images.map((image, index) => {
+      if (image.status === 'generating') {
+        return `<div class="preview-image-tile is-generating" draggable="false" data-image-id="${escapeHtml(image.id)}">${this.renderGenerationTile(image, 'generating', image.elapsed, index)}</div>`;
+      }
       const ratio = image.width > 0 && image.height > 0 ? image.width / image.height : 1;
       const mediaWidth = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio);
       const mediaHeight = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio);
@@ -1044,12 +1047,13 @@ export class NodeManager {
   }
 
   prepareGenerationPreviewTargets(node) {
-    if (!isGenerationNode(node) || !readSetting('outputToPreview')) return [];
+    if (!isGenerationNode(node)) return [];
     const connected = (this.state.connectionManager?.connections || [])
       .filter((connection) => connection.fromNodeId === node.id)
       .map((connection) => this.nodes.get(connection.toNodeId))
       .filter(isPreviewNode);
     if (connected.length) return connected.map((preview) => preview.id);
+    if (!readSetting('outputToPreview')) return [];
     const preview = this.createNodeFromSnapshot({
       type: 'preview',
       w: 512,
@@ -1064,26 +1068,28 @@ export class NodeManager {
     return [preview.id];
   }
 
-  appendGenerationResultsToPreviews(node, batchId, previewIds = []) {
+  syncGenerationResultsToPreviews(node, batchId, previewIds = []) {
     if (!isGenerationNode(node)) return;
+    const generationData = this.ensureGenerationData(node);
+    const createdAt = Date.now();
+    const snapshot = this.getGenerationSnapshot(node, generationData, createdAt);
+    const resultWidth = Math.max(1, Number(generationData.customWidth) || 1);
+    const resultHeight = Math.max(1, Number(generationData.customHeight) || 1);
     previewIds
       .map((id) => this.nodes.get(id))
       .filter(isPreviewNode)
       .forEach((preview) => {
-        preview.data.receivedBatches ||= [];
-        if (preview.data.receivedBatches.includes(batchId)) return;
-        const generationData = this.ensureGenerationData(node);
-        const createdAt = Date.now();
-        const snapshot = this.getGenerationSnapshot(node, generationData, createdAt);
-        const resultWidth = Math.max(1, Number(generationData.customWidth) || 1);
-        const resultHeight = Math.max(1, Number(generationData.customHeight) || 1);
+        preview.data.images ||= [];
+        const batchIndex = preview.data.images.findIndex((image) => image.batchId === batchId);
         const results = generationData.results
-          .filter((result) => result?.status === 'success' && result.url)
+          .filter((result) => result?.status === 'generating' || (result?.status === 'success' && result.url))
           .map((result) => ({
-            id: `${batchId}-${result.id}`,
-            url: result.url,
-            width: resultWidth,
-            height: resultHeight,
+            id: `${batchId}-${result.index}`,
+            batchId,
+            status: result.status,
+            url: result.url || '',
+            width: Math.max(1, Number(result.width) || resultWidth),
+            height: Math.max(1, Number(result.height) || resultHeight),
             elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
             sourceNodeId: node.id,
             sourceResultId: result.id,
@@ -1102,10 +1108,12 @@ export class NodeManager {
               },
             },
           }));
-        if (!results.length) return;
-        preview.data.images.push(...results);
-        preview.data.receivedBatches.push(batchId);
-        preview.w = this.getPreviewWidth(preview.data.columns);
+        if (batchIndex < 0 && !results.length) return;
+        preview.data.images = preview.data.images.filter((image) => image.batchId !== batchId);
+        if (results.length) preview.data.images.splice(batchIndex < 0 ? preview.data.images.length : batchIndex, 0, ...results);
+        preview.data.receivedBatches ||= [];
+        if (generationData.status === 'success' && !preview.data.receivedBatches.includes(batchId)) preview.data.receivedBatches.push(batchId);
+        preview.w = preview.data.images.length ? this.getPreviewWidth(preview.data.columns) : 512;
         this.updatePreviewSize(preview);
         this.refreshNode(preview);
       });
@@ -1908,6 +1916,7 @@ export class NodeManager {
       data.error = '';
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
+      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
 
       const interval = setInterval(() => {
         data.elapsed = (performance.now() - startedAt) / 1000;
@@ -1968,7 +1977,7 @@ export class NodeManager {
       });
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
-      this.appendGenerationResultsToPreviews(node, batchId, previewIds);
+      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
       this.scheduleHistory();
     } catch (error) {
       if (controller?.signal.aborted
@@ -1980,6 +1989,7 @@ export class NodeManager {
         this.generationTimers.delete(id);
       }
       this.recordGenerationFailure(node, data, batchId, startedAt, error);
+      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
       this.scheduleHistory();
     }
   }
