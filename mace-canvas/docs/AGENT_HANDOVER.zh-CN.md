@@ -312,7 +312,7 @@ POST /api/image-to-text
 ### 8.1 运维操作红线（验证与重启）
 
 - **禁止向真实持久化端点灌测试数据**：验证 `PUT /api/project`、广播、SSE 等写接口时，绝不能用脚本向真实端点发送测试数据。这类请求会立刻写盘覆盖 `.mace/project.json`，并经由 SSE 广播推送到用户已打开的浏览器窗口，造成画布数据丢失且难以回滚（`.mace/` 被 gitignore，无历史可恢复）。只做**只读验证**（如健康检查、只读读取快照）；必要时临时加一个不落盘的验证端点。
-- **重启后端须用正确的 Python 解释器**：Bash 默认 `python`（managed 3.13.12）未安装 fastapi。正确解释器为 hermes venv：`C:/Users/Administrator/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe`（fastapi + uvicorn 齐全）。`run.py` 以 `sys.executable` 启动后端，必须用该解释器运行 `run.py`，否则后端 `ModuleNotFoundError: No module named 'fastapi'` 启动失败。`run.py` 启动前会先 `taskkill` 占用 3004(node)/8000(python) 的旧进程，重跑即干净重启。
+- **重启后端**：Bash 默认 `python` 已配置为 `C:/Users/Administrator/AppData/Local/Python/bin/python.exe`（3.14.6，已有 fastapi + uvicorn）。`run.py` 启动前会先 `taskkill` 占用 3004(node)/8000(python) 的旧进程，重跑即干净重启。
 - **诊断脚本须在同一 Bash 调用内写完即运行**：Write 工具与无沙箱 Bash 的文件系统视图可能不一致，诊断脚本应在同一 Bash 调用里用 heredoc 写入并立即执行；`python -c` 多行在本环境会解析失败；SSE 流式读取须用 `read(1)` 逐字节，不可用 `read(1024)`（不足 1024 字节会阻塞到断连）。
 
 ## 9. 最近验证状态
