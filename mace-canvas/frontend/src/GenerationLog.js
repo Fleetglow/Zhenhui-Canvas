@@ -22,6 +22,24 @@ function formatDate(value) {
   return new Date(value || Date.now()).toLocaleString('zh-CN', { hour12: false });
 }
 
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand('copy');
+  textarea.remove();
+  return copied;
+}
+
 export class GenerationLog {
   constructor({ logs, icons, imageLightbox, onImageAction, onDeleteImage, onDeleteLog }) {
     this.logs = logs;
@@ -89,7 +107,7 @@ export class GenerationLog {
       <div class="gl-backdrop" data-action="close"></div>
       <section class="gl-dialog" role="dialog" aria-modal="true" aria-labelledby="gl-title">
         <header class="gl-header">
-          <div>
+          <div class="gl-heading">
             <h2 id="gl-title">生成日志</h2>
             <span>${this.logs.length} 条记录</span>
           </div>
@@ -125,24 +143,25 @@ export class GenerationLog {
 
   renderCard(log) {
     const output = log.outputs?.[0];
+    const failed = log.status === 'failed';
     const media = output
       ? `<button class="gl-media" type="button" data-action="open-image" data-log-id="${escapeHtml(log.id)}" data-output-id="${escapeHtml(output.id)}"><img src="${escapeHtml(output.url)}" alt="生成结果">${log.outputs.length > 1 ? `<span class="gl-count">${log.outputs.length} 张</span>` : ''}</button>`
-      : `<div class="gl-media gl-placeholder ${log.status === 'failed' ? 'is-failed' : ''}">${this.icon(log.status === 'failed' ? 'template-cancel' : 'template-image')}<span>${escapeHtml(log.error || '暂无结果')}</span></div>`;
+      : `<div class="gl-media gl-placeholder ${failed ? 'is-failed' : ''}"${failed ? ` data-action="copy-log-error" data-error="${escapeHtml(log.error || '')}" title="点击复制失败原因"` : ''}>${failed ? '' : this.icon('template-image')}<span class="gl-placeholder-text">${escapeHtml(log.error || '暂无结果')}</span>${failed ? '<span class="gl-copy-feedback" aria-live="polite"></span>' : ''}</div>`;
     return `
-      <article class="gl-card ${log.status === 'failed' ? 'is-failed' : ''}">
+      <article class="gl-card ${failed ? 'is-failed' : ''}">
         ${media}
         <div class="gl-card-body">
           <div class="gl-meta">
             <div class="gl-tags">
-              <span class="gl-status ${log.status === 'failed' ? 'is-failed' : 'is-success'}">${log.status === 'failed' ? '失败' : '成功'}</span>
-              ${log.platform ? `<span>${escapeHtml(log.platform)}</span>` : ''}
-              ${log.model ? `<span>${escapeHtml(log.model)}</span>` : ''}
-              ${log.runMs ? `<span>${formatDuration(log.runMs)}</span>` : ''}
+              <span class="gl-chip gl-status ${failed ? 'is-failed' : 'is-success'}">${failed ? '失败' : '成功'}</span>
+              ${log.platform ? `<span class="gl-chip">${escapeHtml(log.platform)}</span>` : ''}
+              ${log.model ? `<span class="gl-chip">${escapeHtml(log.model)}</span>` : ''}
+              ${log.runMs ? `<span class="gl-chip">${formatDuration(log.runMs)}</span>` : ''}
             </div>
             <button class="gl-delete" type="button" data-action="delete-log" data-log-id="${escapeHtml(log.id)}" aria-label="彻底删除" title="彻底删除">${this.icon('template-delete')}</button>
           </div>
-          <time>${formatDate(log.createdAt)}</time>
-          ${log.error ? `<p class="gl-error" title="${escapeHtml(log.error)}">${escapeHtml(log.error)}</p>` : ''}
+          <div class="gl-subline"><time>${formatDate(log.createdAt)}</time><span>输出 ${log.outputs.length}</span></div>
+          <p class="gl-error" title="${escapeHtml(log.error || '')}"${log.error ? '' : ' hidden'}>${escapeHtml(log.error || '')}</p>
           <p class="gl-prompt" title="${escapeHtml(log.prompt || '无提示词')}">${escapeHtml(log.prompt || '无提示词')}</p>
         </div>
       </article>
@@ -160,6 +179,20 @@ export class GenerationLog {
     if (!target) return;
     const action = target.dataset.action;
     if (action === 'close') return this.close();
+    if (action === 'copy-log-error') {
+      const text = target.dataset.error || '';
+      if (!text || !(await copyText(text))) return;
+      const feedback = target.querySelector('.gl-copy-feedback');
+      if (!feedback) return;
+      feedback.textContent = '已复制';
+      target.classList.add('is-copied');
+      clearTimeout(target.copyFeedbackTimer);
+      target.copyFeedbackTimer = setTimeout(() => {
+        feedback.textContent = '';
+        target.classList.remove('is-copied');
+      }, 1200);
+      return;
+    }
     if (action === 'cancel-delete-confirmation') {
       this.confirmation = null;
       this.render();
