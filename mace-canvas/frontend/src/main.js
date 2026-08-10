@@ -103,6 +103,11 @@ const state = {
   recentColorsDark: [],
   // 小地图变换缓存（由 updateMinimap 实时更新）
   _mm: null,
+  // 切割模式状态
+  isKnifeCutting: false,
+  knifeTrail: [],
+  knifeChanged: false,
+  knifeSvg: null,
 };
 
 const PROJECT_SAVE_INTERVAL = 1000;
@@ -1403,6 +1408,10 @@ function isCanvasPointerTarget(target) {
 
 function handleCanvasWheel(e) {
   if (!isCanvasWheelTarget(e.target)) return;
+  if (state.isKnifeCutting) {
+    e.preventDefault();
+    return;
+  }
   e.preventDefault();
   if (!readSetting('wheelZoom')) {
     state.position.x -= e.deltaX;
@@ -1569,6 +1578,9 @@ function bindEvents() {
 
     if (e.button !== 0) return;
 
+    // Ctrl + 左键 = 切割模式（优先级最高）
+    if (e.ctrlKey && startKnifeCut(e)) return;
+
     const point = getCanvasPointFromEvent(e);
     const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
     if (clickedNode) return;
@@ -1588,6 +1600,11 @@ function bindEvents() {
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (state.isKnifeCutting) {
+      continueKnifeCut(e);
+      return;
+    }
+
     if (state.isBoxSelecting) {
       updateBoxSelect(e);
       return;
@@ -1615,6 +1632,8 @@ function bindEvents() {
   });
 
   canvas.addEventListener('pointerup', (e) => {
+    if (endKnifeCut(e)) return;
+
     if (finishBoxSelect(e)) return;
 
     if (state.nodeManager?.dragging) {
@@ -1627,6 +1646,8 @@ function bindEvents() {
   });
 
   canvas.addEventListener('pointerupoutside', (e) => {
+    if (endKnifeCut(e)) return;
+
     if (finishBoxSelect(e)) return;
 
     if (state.nodeManager?.dragging) {
@@ -1670,6 +1691,7 @@ function bindEvents() {
 
   // 菜单项点击
   document.addEventListener('keydown', (e) => {
+    if (state.isKnifeCutting) return;
     if (isTextEditingTarget(e.target) || isTextEditingTarget(document.activeElement)) return;
     const modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
     if (modifier && e.key.toLowerCase() === 'z') {
@@ -2032,6 +2054,239 @@ function createNodeAt(type, canvasX, canvasY) {
   return id;
 }
 
+
+// ===== 切割模式 =====
+const DEBUG_KNIFE = true;
+const KNIFE_TRAIL_LIMIT = 120;
+const KNIFE_BEZIER_SEGMENTS = 28;
+const KNIFE_HIT_THRESHOLD = 12;
+
+// 线段相交判定
+function segmentsIntersect(a1, a2, b1, b2) {
+  const d = (a2.x - a1.x) * (b2.y - b1.y) - (a2.y - a1.y) * (b2.x - b1.x);
+  if (Math.abs(d) < 1e-10) return false;
+  const t = ((b1.x - a1.x) * (b2.y - b1.y) - (b1.y - a1.y) * (b2.x - b1.x)) / d;
+  const u = ((b1.x - a1.x) * (a2.y - a1.y) - (b1.y - a1.y) * (a2.x - a1.x)) / d;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+}
+
+// 点到线段距离
+function pointSegmentDistance(point, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-10) return Math.sqrt((point.x - a.x) ** 2 + (point.y - a.y) ** 2);
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2));
+  const projX = a.x + t * dx;
+  const projY = a.y + t * dy;
+  return Math.sqrt((point.x - projX) ** 2 + (point.y - projY) ** 2);
+}
+
+// 线段与矩形相交
+function segmentIntersectsRect(a, b, rect) {
+  if ((a.x >= rect.x && a.x <= rect.x + rect.width && a.y >= rect.y && a.y <= rect.y + rect.height) ||
+      (b.x >= rect.x && b.x <= rect.x + rect.width && b.y >= rect.y && b.y <= rect.y + rect.height)) {
+    return true;
+  }
+  const corners = [
+    { x: rect.x, y: rect.y },
+    { x: rect.x + rect.width, y: rect.y },
+    { x: rect.x + rect.width, y: rect.y + rect.height },
+    { x: rect.x, y: rect.y + rect.height },
+  ];
+  for (let i = 0; i < 4; i++) {
+    if (segmentsIntersect(a, b, corners[i], corners[(i + 1) % 4])) return true;
+  }
+  return false;
+}
+
+// 贝塞尔曲线采样点
+function cubicPoint(from, to, t) {
+  const dx = to.x - from.x;
+  const cp1x = from.x + dx * 0.5;
+  const cp1y = from.y;
+  const cp2x = to.x - dx * 0.5;
+  const cp2y = to.y;
+  const t1 = 1 - t;
+  return {
+    x: t1 ** 3 * from.x + 3 * t1 ** 2 * t * cp1x + 3 * t1 * t ** 2 * cp2x + t ** 3 * to.x,
+    y: t1 ** 3 * from.y + 3 * t1 ** 2 * t * cp1y + 3 * t1 * t ** 2 * cp2y + t ** 3 * to.y,
+  };
+}
+
+// 切割线是否命中连线
+function knifeHitsConnection(a, b, connection) {
+  const fromNode = state.nodeManager.nodes.get(connection.fromNodeId);
+  const toNode = state.nodeManager.nodes.get(connection.toNodeId);
+  if (!fromNode || !toNode) return false;
+
+  const fromRect = getNodeRect(fromNode);
+  const toRect = getNodeRect(toNode);
+  const from = { x: fromRect.x + fromRect.w, y: fromRect.y + fromRect.h / 2 };
+  const to = { x: toRect.x, y: toRect.y + toRect.h / 2 };
+
+  const threshold = Math.max(8, KNIFE_HIT_THRESHOLD / state.scale);
+  let prev = cubicPoint(from, to, 0);
+  for (let i = 1; i <= KNIFE_BEZIER_SEGMENTS; i++) {
+    const cur = cubicPoint(from, to, i / KNIFE_BEZIER_SEGMENTS);
+    if (segmentsIntersect(a, b, prev, cur) ||
+        pointSegmentDistance(prev, a, b) <= threshold ||
+        pointSegmentDistance(cur, a, b) <= threshold) {
+      return true;
+    }
+    prev = cur;
+  }
+  return false;
+}
+
+// 应用切割（实时删除）
+function applyKnifeCut(from, to) {
+  if (!state.connectionManager || !from || !to) return;
+
+  const nodeHits = new Set();
+  const nodes = state.nodeManager.serializeNodes();
+  nodes.forEach((node) => {
+    const rect = getNodeRect(node);
+    if (segmentIntersectsRect(from, to, rect)) {
+      nodeHits.add(node.id);
+    }
+  });
+
+  const connections = state.connectionManager.serializeConnections();
+  const toRemove = [];
+  connections.forEach((conn) => {
+    if (nodeHits.has(conn.fromNodeId) || nodeHits.has(conn.toNodeId)) return;
+    if (knifeHitsConnection(from, to, conn)) {
+      toRemove.push(conn);
+    }
+  });
+
+  if (toRemove.length === 0) return;
+
+  if (!state.knifeChanged) {
+    captureCanvasHistory();
+    state.knifeChanged = true;
+  }
+
+  toRemove.forEach((conn) => {
+    state.connectionManager.removeConnection(conn.fromNodeId, conn.toNodeId);
+  });
+
+  if (DEBUG_KNIFE) console.log('切割删除连线:', toRemove.length);
+}
+
+// 平滑轨迹（二次贝塞尔）
+function smoothKnifePath(pts) {
+  if (pts.length < 2) return '';
+  if (pts.length === 2) return `M${pts[0].x},${pts[0].y} L${pts[1].x},${pts[1].y}`;
+  let d = `M${pts[0].x},${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const cur = pts[i];
+    const next = pts[i + 1];
+    const cx = (prev.x + next.x) / 2;
+    const cy = (prev.y + next.y) / 2;
+    d += ` Q${cur.x},${cur.y} ${cx},${cy}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L${last.x},${last.y}`;
+  return d;
+}
+
+// 创建/更新切割轨迹 SVG
+function renderKnifeTrail() {
+  if (!state.knifeSvg) {
+    state.knifeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    state.knifeSvg.id = 'knife-trail-svg';
+    state.knifeSvg.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9999;';
+    document.body.appendChild(state.knifeSvg);
+  }
+
+  state.knifeSvg.innerHTML = '';
+  if (state.knifeTrail.length < 2) return;
+
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  const screenPts = state.knifeTrail.map((pt) => ({
+    x: pt.x * state.scale + state.position.x,
+    y: pt.y * state.scale + state.position.y,
+  }));
+  path.setAttribute('d', smoothKnifePath(screenPts));
+  path.setAttribute('stroke', '#ef4444');
+  path.setAttribute('stroke-width', '2.4');
+  path.setAttribute('stroke-dasharray', '7 6');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('opacity', '0.88');
+  path.style.filter = 'drop-shadow(0 0 6px rgba(239,68,68,0.35))';
+  state.knifeSvg.appendChild(path);
+}
+
+// 清理切割状态
+function cleanupKnifeMode() {
+  state.isKnifeCutting = false;
+  state.knifeTrail = [];
+  state.knifeChanged = false;
+  if (state.knifeSvg) {
+    state.knifeSvg.remove();
+    state.knifeSvg = null;
+  }
+  document.body.classList.remove('canvas-knife');
+}
+
+// 开始切割
+function startKnifeCut(e) {
+  if (e.button !== 0 || !e.ctrlKey) return false;
+  const point = getCanvasPointFromEvent(e);
+  const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
+  if (clickedNode) return false;
+
+  e.preventDefault();
+  e.stopPropagation();
+  state.isKnifeCutting = true;
+  state.knifeTrail = [{ x: point.wx, y: point.wy }];
+  state.knifeChanged = false;
+  document.body.classList.add('canvas-knife');
+  renderKnifeTrail();
+  if (DEBUG_KNIFE) console.log('🔪 开始切割', point);
+  return true;
+}
+
+// 继续切割
+function continueKnifeCut(e) {
+  if (!state.isKnifeCutting) return;
+  if (!e.ctrlKey) {
+    if (DEBUG_KNIFE) console.log('🔪 Ctrl 松开，取消切割');
+    cleanupKnifeMode();
+    return;
+  }
+
+  const point = getCanvasPointFromEvent(e);
+  const newPt = { x: point.wx, y: point.wy };
+
+  if (state.knifeTrail.length > 0) {
+    const last = state.knifeTrail[state.knifeTrail.length - 1];
+    applyKnifeCut(last, newPt);
+  }
+
+  state.knifeTrail.push(newPt);
+  if (state.knifeTrail.length > KNIFE_TRAIL_LIMIT) {
+    state.knifeTrail = state.knifeTrail.slice(-KNIFE_TRAIL_LIMIT);
+  }
+  renderKnifeTrail();
+  if (DEBUG_KNIFE && state.knifeTrail.length % 10 === 0) {
+    console.log('🔪 轨迹点数:', state.knifeTrail.length);
+  }
+}
+
+// 结束切割
+function endKnifeCut(e) {
+  if (!state.isKnifeCutting) return false;
+  if (DEBUG_KNIFE) console.log('🔪 结束切割，改动:', state.knifeChanged);
+  cleanupKnifeMode();
+  if (state.knifeChanged) {
+    scheduleSave();
+  }
+  return true;
+}
 
 // ===== 启动 =====
 init().then(() => {

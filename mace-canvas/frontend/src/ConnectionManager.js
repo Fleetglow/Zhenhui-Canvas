@@ -376,7 +376,10 @@ export class ConnectionManager {
     connection.graphics?.destroy();
     connection.animationGraphics?.destroy();
     this.state.nodeManager?.updateParamPanels();
-    this.state.scheduleHistoryCapture?.();
+    // 切割模式下不自动捕获历史（由切割函数统一管理）
+    if (!this.state.isKnifeCutting) {
+      this.state.scheduleHistoryCapture?.();
+    }
     return true;
   }
 
