@@ -34,11 +34,14 @@ IMAGE_MIME_EXTENSIONS = {
 MAX_ASSET_BYTES = 50 * 1024 * 1024
 MULTI_IMAGE_OUTPUT_INSTRUCTION = "多图默认输出格式（仅在用户没有指定冲突格式时生效）：按图片顺序分别描述，每张图片单独输出一段，段落之间空一行；不要合并成一段，不要输出共同总结，不加标题、编号或解释。如果用户提示词明确要求其他输出格式，优先遵循用户提示词。"
 GENERATION_TIMEOUT = 1800
+GENERATION_JOB_TTL = 24 * 60 * 60
 POLL_INTERVAL = 5
 INITIAL_POLL_DELAY = 10
 
 # 创建 FastAPI 应用
 app = FastAPI(title="Mace Canvas API", version="0.1.0")
+generation_jobs: Dict[str, Dict[str, Any]] = {}
+generation_tasks: Dict[str, asyncio.Task] = {}
 
 # 仅允许本机开发前端访问
 app.add_middleware(
@@ -770,18 +773,16 @@ async def translate_optimize(request: TranslateOptimizeRequest):
 
 
 # 统一图片生成协议
-@app.post("/api/generate/image")
-async def generate_image(request: ImageGenerateRequest):
+async def generate_image_result(request: ImageGenerateRequest):
     platform = resolve_image_platform(request, load_settings(SETTINGS_FILE))
     protocol = platform.get("protocol", "openai")
-    
-    # 转换参考图为 data URL
+
     reference_images = []
     for ref_url in request.referenceImages:
         data_url = await convert_reference_to_data_url(ref_url)
         if data_url:
             reference_images.append(data_url)
-    
+
     results = []
     for index in range(request.count):
         if protocol == "openai":
@@ -801,15 +802,67 @@ async def generate_image(request: ImageGenerateRequest):
             )
             remote_url = await poll_apimart_task(platform, task_id)
             local_url = await download_image_to_output(remote_url, request.width, request.height)
-        
+
         results.append({
             "index": index,
             "url": local_url,
             "width": request.width,
             "height": request.height,
         })
-    
+
     return {"success": True, "images": results}
+
+
+def cleanup_generation_jobs():
+    cutoff = time.time() - GENERATION_JOB_TTL
+    expired = [job_id for job_id, job in generation_jobs.items() if job.get("completedAt", float("inf")) < cutoff]
+    for job_id in expired:
+        generation_jobs.pop(job_id, None)
+
+
+async def run_generation_job(job_id: str, request: ImageGenerateRequest):
+    try:
+        generation_jobs[job_id].update(await generate_image_result(request))
+        generation_jobs[job_id]["status"] = "success"
+    except Exception as error:
+        generation_jobs[job_id].update({
+            "success": False,
+            "status": "error",
+            "error": str(error.detail if isinstance(error, HTTPException) else error),
+        })
+    finally:
+        generation_jobs[job_id]["completedAt"] = time.time()
+        generation_tasks.pop(job_id, None)
+
+
+@app.post("/api/generate/image")
+async def generate_image(request: ImageGenerateRequest):
+    return await generate_image_result(request)
+
+
+@app.post("/api/generate/image/jobs/{job_id}")
+async def create_generation_job(job_id: str, request: ImageGenerateRequest):
+    if not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", job_id):
+        raise HTTPException(status_code=400, detail="无效的生成任务 ID")
+    cleanup_generation_jobs()
+    if job_id not in generation_jobs:
+        generation_jobs[job_id] = {
+            "success": True,
+            "jobId": job_id,
+            "status": "generating",
+            "startedAt": time.time(),
+        }
+        generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request))
+    return generation_jobs[job_id]
+
+
+@app.get("/api/generate/image/jobs/{job_id}")
+async def get_generation_job(job_id: str):
+    cleanup_generation_jobs()
+    job = generation_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="生成任务不存在")
+    return job
 
 # 图片理解：使用配置平台的 OpenAI 兼容视觉模型
 @app.post("/api/image-to-text")

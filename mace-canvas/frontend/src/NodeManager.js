@@ -517,12 +517,6 @@ export class NodeManager {
   serializeNodes() {
     return Array.from(this.nodes.values()).map((node) => {
       const data = cloneSerializable(node.data);
-      if (isGenerationNode(node) && data.status === 'generating') {
-        data.status = 'idle';
-        data.elapsed = 0;
-        data.results = [];
-        data.error = '';
-      }
       return {
         id: node.id,
         type: node.type,
@@ -564,12 +558,6 @@ export class NodeManager {
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
         ...cloneSerializable(saved.data || {}),
       };
-      if (isGeneration && data.status === 'generating') {
-        data.status = 'idle';
-        data.elapsed = 0;
-        data.results = [];
-        data.error = '';
-      }
       const node = {
         id,
         type,
@@ -832,7 +820,7 @@ export class NodeManager {
     const columns = Math.max(PREVIEW_MIN_COLUMNS, Number(node.data.columns) || PREVIEW_COLUMNS);
     const tiles = images.map((image, index) => {
       if (image.status === 'generating') {
-        return `<div class="preview-image-tile is-generating" draggable="false" data-image-id="${escapeHtml(image.id)}">${this.renderGenerationTile(image, 'generating', image.elapsed, index)}</div>`;
+        return `<div class="preview-image-tile is-generating" draggable="false" data-image-id="${escapeHtml(image.id)}" data-batch-id="${escapeHtml(image.batchId || '')}">${this.renderGenerationTile(image, 'generating', image.elapsed, index)}</div>`;
       }
       const ratio = image.width > 0 && image.height > 0 ? image.width / image.height : 1;
       const mediaWidth = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio);
@@ -1733,10 +1721,21 @@ export class NodeManager {
     this.refreshNode(node);
   }
 
-  updateGenerationElapsed(node) {
+  updateGenerationElapsed(node, batchId = node.data?.generationBatchId, previewIds = node.data?.generationPreviewIds || [], elapsed = this.generationElapsed(node.data)) {
     node.container?.querySelectorAll('.generation-time-badge.is-generating').forEach((element) => {
-      element.textContent = this.formatGenerationElapsed(node.data.elapsed);
+      element.textContent = this.formatGenerationElapsed(elapsed);
     });
+    previewIds
+      .map((id) => this.nodes.get(id))
+      .filter(isPreviewNode)
+      .forEach((preview) => {
+        preview.container?.querySelectorAll('.preview-image-tile.is-generating').forEach((tile) => {
+          if (tile.dataset.batchId !== batchId) return;
+          tile.querySelectorAll('.generation-time-badge.is-generating').forEach((element) => {
+            element.textContent = this.formatGenerationElapsed(elapsed);
+          });
+        });
+      });
   }
 
   removeGenerationResult(id, index) {
@@ -1773,9 +1772,13 @@ export class NodeManager {
   recordGenerationFailure(node, data, batchId, startedAt, error) {
     const message = localizeGenerationError(error?.message || String(error || '上游生图接口错误，请重试'));
     const createdAt = Date.now();
-    data.elapsed = (performance.now() - startedAt) / 1000;
+    data.elapsed = startedAt ? Math.max(0, (Date.now() - Number(startedAt)) / 1000) : this.generationElapsed(data);
     data.status = 'error';
     data.error = message;
+    data.generationJobId = '';
+    data.generationStartedAt = 0;
+    data.generationRequest = null;
+    data.generationSnapshot = null;
     const resultCount = data.results.length || Math.max(1, Number(data.count) || 1);
     data.results = Array.from({ length: resultCount }, (_, index) => ({
       id: `${batchId}-error-${index}`,
@@ -1883,13 +1886,155 @@ export class NodeManager {
     }
   }
 
+  generationElapsed(data) {
+    const startedAt = Number(data?.generationStartedAt);
+    return startedAt ? Math.max(0, (Date.now() - startedAt) / 1000) : Math.max(0, Number(data?.elapsed) || 0);
+  }
+
+  startGenerationTimer(node, controller, batchId, previewIds) {
+    const update = () => {
+      const current = this.nodes.get(node.id);
+      if (!current || this.generationTimers.get(node.id)?.controller !== controller) return;
+      const data = this.ensureGenerationData(current);
+      this.updateGenerationElapsed(current, batchId, previewIds, this.generationElapsed(data));
+    };
+    update();
+    const interval = setInterval(update, 100);
+    this.generationTimers.set(node.id, { interval, controller, batchId, previewIds });
+  }
+
+  async pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, create = false) {
+    const node = this.nodes.get(id);
+    const data = node && this.ensureGenerationData(node);
+    if (!node || !data?.generationJobId) return;
+    let createJob = create;
+    while (!controller.signal.aborted && this.nodes.has(id)) {
+      const url = `/api/generate/image/jobs/${encodeURIComponent(data.generationJobId)}`;
+      const response = await fetch(url, {
+        method: createJob ? 'POST' : 'GET',
+        headers: createJob ? { 'Content-Type': 'application/json' } : undefined,
+        signal: controller.signal,
+        body: createJob ? JSON.stringify(request) : undefined,
+      });
+      if (!response.ok) {
+        if (!createJob && response.status === 404 && request) {
+          createJob = true;
+          continue;
+        }
+        throw new Error(await responseErrorMessage(response, `Í¼Æ¬Éú³ÉÇëÇóÊ§°Ü£¨HTTP ${response.status}£©`));
+      }
+      const payload = await response.json().catch(() => ({}));
+      if (payload.status === 'generating') {
+        createJob = false;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (payload.status === 'success' && Array.isArray(payload.images)) {
+        await this.finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot);
+        return;
+      }
+      throw new Error(payload.error || 'Í¼Æ¬Éú³ÉÏìÓ¦ÎÞÐ§');
+    }
+  }
+
+  async finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot) {
+    const node = this.nodes.get(id);
+    const data = node && this.ensureGenerationData(node);
+    if (!node || !data || this.generationTimers.get(id)?.controller !== controller) return;
+    const outputUrls = await Promise.all(payload.images.map(async (image) => (
+      this.state.persistImageUrl ? this.state.persistImageUrl(image.url, 'output') : image.url
+    )));
+    if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
+
+    const timers = this.generationTimers.get(id);
+    clearInterval(timers.interval);
+    clearTimeout(timers.timeout);
+    this.generationTimers.delete(id);
+    data.elapsed = this.generationElapsed(data);
+    data.status = 'success';
+    data.error = '';
+    data.generationJobId = '';
+    data.generationStartedAt = 0;
+    data.generationRequest = null;
+    data.generationSnapshot = null;
+    const createdAt = Date.now();
+    data.results = payload.images.map((image, index) => ({
+      id: `${id}-${createdAt}-${index}`,
+      index,
+      status: 'success',
+      elapsed: data.elapsed,
+      url: outputUrls[index],
+      width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
+      height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
+      receivedAt: createdAt,
+      meta: snapshot,
+    }));
+    [...data.results].reverse().forEach((result) => {
+      const log = this.state.generationLog?.add({
+        ...snapshot,
+        batchId,
+        resultIndex: result.index,
+        resultCount: data.results.length,
+        outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
+      });
+      if (log) result.logId = log.id;
+    });
+    this.applyGenerationRatio(node);
+    this.refreshGenerationNode(node);
+    this.syncGenerationResultsToPreviews(node, batchId, previewIds);
+    this.scheduleHistory();
+  }
+
+  resumeGenerations() {
+    this.nodes.forEach((node) => {
+      if (!isGenerationNode(node)) return;
+      const data = this.ensureGenerationData(node);
+      if (data.status !== 'generating' || !data.generationJobId || !data.generationRequest) return;
+      const batchId = data.generationBatchId || `${node.id}-${data.generationStartedAt || Date.now()}`;
+      const previewIds = [...new Set([
+        ...(Array.isArray(data.generationPreviewIds) ? data.generationPreviewIds : []),
+        ...this.prepareGenerationPreviewTargets(node),
+      ])];
+      data.generationBatchId = batchId;
+      data.generationPreviewIds = previewIds;
+      data.elapsed = this.generationElapsed(data);
+      if (!data.results.length) {
+        data.results = Array.from({ length: Math.max(1, Number(data.count) || 1) }, (_, index) => ({
+          id: `${batchId}-generating-${index}`,
+          index,
+          status: 'generating',
+          elapsed: data.elapsed,
+        }));
+      } else {
+        data.results.forEach((result) => {
+          if (result?.status === 'generating') result.elapsed = data.elapsed;
+        });
+      }
+      this.applyGenerationRatio(node);
+      this.refreshGenerationNode(node);
+      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
+      this.clearGenerationTimer(node.id);
+      const controller = new AbortController();
+      this.generationTimers.set(node.id, { controller, interval: null });
+      this.startGenerationTimer(node, controller, batchId, previewIds);
+      this.pollGenerationJob(node.id, controller, data.generationRequest, batchId, previewIds, data.generationSnapshot || this.getGenerationSnapshot(node, data, Date.now()))
+        .catch((error) => {
+          if (error?.name === 'AbortError' || controller.signal.aborted || !this.nodes.has(node.id)) return;
+          if (this.generationTimers.get(node.id)?.controller === controller) this.clearGenerationTimer(node.id);
+          this.recordGenerationFailure(node, data, batchId, data.generationStartedAt, error);
+          this.syncGenerationResultsToPreviews(node, batchId, previewIds);
+          this.scheduleHistory();
+        });
+    });
+  }
+
   async runGeneration(id) {
     const node = this.nodes.get(id);
-    if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
+    if (!node || !isGenerationNode(node)) return;
     this.clearGenerationTimer(id);
     const data = this.ensureGenerationData(node);
-    const startedAt = performance.now();
-    const batchId = `${id}-${Date.now()}`;
+    const startedAt = Date.now();
+    const batchId = `${id}-${startedAt}`;
     let previewIds = [];
     let controller = null;
     try {
@@ -1907,6 +2052,23 @@ export class NodeManager {
       previewIds = this.prepareGenerationPreviewTargets(node);
       data.status = 'generating';
       data.elapsed = 0;
+      const snapshot = this.getGenerationSnapshot(node, data, Date.now());
+      const request = {
+        platformId: data.platformId,
+        model: data.model,
+        prompt: snapshot.prompt,
+        count: Number(data.count),
+        width: Number(data.customWidth),
+        height: Number(data.customHeight),
+        quality: data.quality,
+        referenceImages: snapshot.refs.map((ref) => ref.url),
+      };
+      data.generationJobId = globalThis.crypto?.randomUUID?.() || `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      data.generationStartedAt = startedAt;
+      data.generationBatchId = batchId;
+      data.generationPreviewIds = previewIds;
+      data.generationRequest = request;
+      data.generationSnapshot = snapshot;
       data.results = Array.from({ length: Math.max(1, Number(data.count) || 1) }, (_, index) => ({
         id: `${batchId}-generating-${index}`,
         index,
@@ -1917,77 +2079,14 @@ export class NodeManager {
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
       this.syncGenerationResultsToPreviews(node, batchId, previewIds);
-
-      const interval = setInterval(() => {
-        data.elapsed = (performance.now() - startedAt) / 1000;
-        this.updateGenerationElapsed(node);
-      }, 100);
-      this.generationTimers.set(id, { interval, controller });
-      const snapshot = this.getGenerationSnapshot(node, data, Date.now());
-      const response = await fetch('/api/generate/image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          platformId: data.platformId,
-          model: data.model,
-          prompt: snapshot.prompt,
-          count: Number(data.count),
-          width: Number(data.customWidth),
-          height: Number(data.customHeight),
-          quality: data.quality,
-          referenceImages: snapshot.refs.map((ref) => ref.url),
-        }),
-      });
-      if (!response.ok) throw new Error(await responseErrorMessage(response, `图片生成请求失败（HTTP ${response.status}）`));
-      const payload = await response.json().catch(() => ({}));
-      if (!payload.success || !Array.isArray(payload.images)) throw new Error('图片生成响应无效');
-      if (!this.nodes.has(id) || this.generationTimers.get(id)?.controller !== controller) return;
-
-      const outputUrls = await Promise.all(payload.images.map(async (image) => (
-        this.state.persistImageUrl ? this.state.persistImageUrl(image.url, 'output') : image.url
-      )));
-      if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
-
-      clearInterval(interval);
-      this.generationTimers.delete(id);
-      data.elapsed = (performance.now() - startedAt) / 1000;
-      data.status = 'success';
-      const createdAt = Date.now();
-      data.results = payload.images.map((image, index) => ({
-        id: `${id}-${createdAt}-${index}`,
-        index,
-        status: 'success',
-        elapsed: data.elapsed,
-        url: outputUrls[index],
-        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
-        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
-        receivedAt: createdAt,
-        meta: snapshot,
-      }));
-      [...data.results].reverse().forEach((result) => {
-        const log = this.state.generationLog?.add({
-          ...snapshot,
-          batchId,
-          resultIndex: result.index,
-          resultCount: data.results.length,
-          outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
-        });
-        if (log) result.logId = log.id;
-      });
-      this.applyGenerationRatio(node);
-      this.refreshGenerationNode(node);
-      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
+      this.startGenerationTimer(node, controller, batchId, previewIds);
       this.scheduleHistory();
+      await this.state.saveProject?.(true);
+      await this.pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, true);
     } catch (error) {
-      if (controller?.signal.aborted
-        || (controller && this.generationTimers.get(id)?.controller !== controller)
-        || (controller && !this.nodes.has(id))) return;
+      if (controller?.signal.aborted || (controller && this.generationTimers.get(id)?.controller !== controller) || (controller && !this.nodes.has(id))) return;
       if (error?.name === 'AbortError') return;
-      if (controller && this.generationTimers.get(id)?.controller === controller) {
-        clearInterval(this.generationTimers.get(id).interval);
-        this.generationTimers.delete(id);
-      }
+      if (controller && this.generationTimers.get(id)?.controller === controller) this.clearGenerationTimer(id);
       this.recordGenerationFailure(node, data, batchId, startedAt, error);
       this.syncGenerationResultsToPreviews(node, batchId, previewIds);
       this.scheduleHistory();

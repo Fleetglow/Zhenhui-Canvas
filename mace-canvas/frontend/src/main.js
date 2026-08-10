@@ -149,6 +149,7 @@ function restoreCanvasHistory(serialized) {
     state.nodeManager?.finishTextEditing();
     state.nodeManager?.restoreNodes(snapshot.nodes || []);
     state.connectionManager?.restoreConnections(snapshot.connections || []);
+    state.nodeManager?.resumeGenerations();
     state.nodeManager?.restoreSelection(selectedIds);
     canvasHistoryCurrent = serialized;
     scheduleMinimapRender();
@@ -216,6 +217,7 @@ function applyProject(project) {
   state.nodeManager.refreshTheme();
   state.nodeManager.restoreNodes(project?.nodes || []);
   state.connectionManager.restoreConnections(project?.connections || []);
+  state.nodeManager.resumeGenerations();
   updateThemeButton();
   applyThemeToCanvas();
   updateTransform();
@@ -236,7 +238,11 @@ async function loadProject() {
 }
 
 async function saveProject(force = false) {
-  if (!projectReady || projectSaveBusy || (!force && Date.now() < projectRetryAt)) return;
+  if (!projectReady || (!force && (projectSaveBusy || Date.now() < projectRetryAt))) return;
+  if (projectSaveBusy) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return saveProject(force);
+  }
   const serialized = JSON.stringify(projectSnapshot());
   if (!force && serialized === lastSavedProject) return;
   projectSaveBusy = true;
@@ -551,6 +557,7 @@ async function init() {
   state.focusSelection = focusSelection;
   state.persistAsset = persistAsset;
   state.persistImageUrl = persistImageUrl;
+  state.saveProject = saveProject;
   state.scheduleHistoryCapture = scheduleCanvasHistory;
   state.beginHistoryBatch = beginCanvasHistoryBatch;
   state.endHistoryBatch = endCanvasHistoryBatch;
