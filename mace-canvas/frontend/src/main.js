@@ -304,6 +304,73 @@ async function persistImageUrl(url, kind = 'output') {
   }
 }
 
+function localAssetParts(url) {
+  const match = String(url || '').split(/[?#]/)[0].match(/^\/api\/assets\/(input|output)\/([^/]+)$/);
+  return match ? { kind: match[1], filename: match[2] } : null;
+}
+
+async function deleteImageEverywhere(image) {
+  const url = String(image?.url || '');
+  if (!url) return false;
+  const outputId = image?.logOutputId || image?.sourceResultId || null;
+  const logId = image?.logId;
+  const logs = state.generationLogs;
+  for (let index = logs.length - 1; index >= 0; index -= 1) {
+    const log = logs[index];
+    const matchesLog = logId ? String(log.id) === String(logId) : true;
+    const outputs = Array.isArray(log.outputs) ? log.outputs : [];
+    const nextOutputs = outputs.filter((output) => {
+      const matches = matchesLog && (outputId
+        ? String(output.id) === String(outputId)
+        : String(output.url) === url);
+      return !matches;
+    });
+    if (nextOutputs.length !== outputs.length) log.outputs = nextOutputs;
+    if (!log.outputs.length && (nextOutputs.length !== outputs.length || matchesLog && logId)) logs.splice(index, 1);
+  }
+
+  for (const node of state.nodeManager?.nodes?.values?.() || []) {
+    if (node.type === 'preview') {
+      const indexes = (node.data.images || []).map((item, index) => item?.url === url ? index : -1).filter((index) => index >= 0).reverse();
+      indexes.forEach((index) => state.nodeManager.removePreviewImage(node.id, index));
+    } else if (node.type === 'generation' || node.type === 'img2img') {
+      const data = state.nodeManager.ensureGenerationData(node);
+      const indexes = data.results.map((result, index) => result?.url === url ? index : -1).filter((index) => index >= 0).reverse();
+      indexes.forEach((index) => state.nodeManager.removeGenerationResult(node.id, index));
+    }
+  }
+
+  const asset = localAssetParts(url);
+  if (asset) {
+    try {
+      const response = await fetch(`/api/assets/${asset.kind}/${encodeURIComponent(asset.filename)}`, { method: 'DELETE' });
+      if (!response.ok) console.warn('本地图片删除失败：', response.status);
+    } catch (error) {
+      console.warn('本地图片删除失败：', error);
+    }
+  }
+  state.generationLog?.render?.();
+  await saveProject();
+  return true;
+}
+
+async function deleteLogEverywhere(log) {
+  const outputs = Array.isArray(log?.outputs) ? [...log.outputs] : [];
+  if (!outputs.length) {
+    const index = state.generationLogs.indexOf(log);
+    if (index >= 0) state.generationLogs.splice(index, 1);
+    state.generationLog?.render?.();
+    await saveProject();
+    return true;
+  }
+  for (const output of outputs) await deleteImageEverywhere({ ...output, logId: log.id, logOutputId: output.id });
+  const index = state.generationLogs.indexOf(log);
+  if (index >= 0) state.generationLogs.splice(index, 1);
+  state.generationLog?.render?.();
+  await saveProject();
+  return true;
+}
+
 function imageFilesFromTransfer(transfer) {
   const directFiles = [...(transfer?.files || [])];
   const files = directFiles.length
@@ -488,6 +555,8 @@ async function init() {
   state.beginHistoryBatch = beginCanvasHistoryBatch;
   state.endHistoryBatch = endCanvasHistoryBatch;
   state.connectionFlowEnabled = readSetting('connectionFlow');
+  state.onDeleteImage = deleteImageEverywhere;
+  state.onDeleteLog = deleteLogEverywhere;
   state.nodeManager = new NodeManager(state);
   state.connectionManager = new ConnectionManager(state);
   state.imageLightbox = new ImageLightbox({
@@ -504,6 +573,8 @@ async function init() {
     logs: state.generationLogs,
     icons: svgIcons,
     imageLightbox: state.imageLightbox,
+    onDeleteImage: deleteImageEverywhere,
+    onDeleteLog: deleteLogEverywhere,
     onImageAction: (action, context) => state.nodeManager.handlePreviewImageAction(action, context),
   });
   state.promptTemplateLibrary = new PromptTemplateLibrary({

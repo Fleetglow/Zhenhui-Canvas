@@ -67,6 +67,7 @@ export class ImageLightbox {
     this.returnFocus = null;
     this.renderVersion = 0;
     this.copyNoticeTimer = null;
+    this.deleteConfirmation = false;
   }
 
   icon(name) {
@@ -127,10 +128,18 @@ export class ImageLightbox {
               <button type="button" data-action="rerun">${this.icon('template-replace')}<span>再次运行</span></button>
               <button type="button" data-action="img2img">${this.icon('img2img')}<span>图生图</span></button>
               <button type="button" data-action="send">${this.icon('preview-send')}<span>发送到画布</span></button>
-              <button type="button" data-action="delete">${this.icon('template-delete')}<span>删除记录</span></button>
+              <button type="button" data-action="delete">${this.icon('template-delete')}<span>彻底删除</span></button>
             </div>
           </div>
         </aside>
+        <section class="prompt-delete-popover il-delete-popover" hidden role="alertdialog" aria-labelledby="il-delete-title">
+          <h3 id="il-delete-title">彻底删除生成记录</h3>
+          <p>将同时删除日志、本地图片和画布引用，删除后无法恢复。</p>
+          <div class="prompt-confirm-actions">
+            <button class="prompt-danger-button" type="button" data-action="confirm-delete">彻底删除</button>
+            <button class="prompt-secondary-button" type="button" data-action="cancel-delete-confirmation">取消</button>
+          </div>
+        </section>
       </div>
     `;
     document.body.appendChild(this.root);
@@ -145,6 +154,7 @@ export class ImageLightbox {
     this.expandButton = this.root.querySelector('.il-expand');
     this.copyButton = this.root.querySelector('.il-copy');
     this.copyNotice = this.root.querySelector('.il-copy-notice');
+    this.deletePopover = this.root.querySelector('.il-delete-popover');
     this.bindEvents();
   }
 
@@ -162,7 +172,18 @@ export class ImageLightbox {
     this.root.querySelector('.il-fit').addEventListener('click', () => this.fitToStage());
     this.root.querySelector('.il-actions').addEventListener('click', (event) => {
       const button = event.target.closest('[data-action]');
-      if (button) this.runAction(button.dataset.action, button);
+      if (!button) return;
+      if (button.dataset.action === 'delete') return this.showDeleteConfirmation(button);
+      this.runAction(button.dataset.action, button);
+    });
+    this.deletePopover.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-action]');
+      if (!button) return;
+      if (button.dataset.action === 'cancel-delete-confirmation') return this.hideDeleteConfirmation();
+      if (button.dataset.action === 'confirm-delete') {
+        this.hideDeleteConfirmation();
+        this.runAction('delete', button);
+      }
     });
     this.stage.addEventListener('wheel', (event) => this.handleWheel(event), { passive: false });
     this.stage.addEventListener('pointerdown', (event) => this.startPan(event));
@@ -194,6 +215,7 @@ export class ImageLightbox {
     this.copyNoticeTimer = null;
     this.copyNotice?.classList.remove('is-visible');
     this.copyButton?.classList.remove('is-success');
+    this.hideDeleteConfirmation();
     if (this.copyNotice) this.copyNotice.textContent = '';
     this.result.src = '';
     this.original.src = '';
@@ -519,6 +541,27 @@ export class ImageLightbox {
     link.download = `image-${Date.now()}.${format}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  showDeleteConfirmation(trigger) {
+    const rect = trigger.getBoundingClientRect();
+    const width = 280;
+    const estimatedHeight = 170;
+    const margin = 8;
+    const left = Math.min(window.innerWidth - width - margin, Math.max(margin, rect.right - width));
+    const above = rect.bottom + margin + estimatedHeight > window.innerHeight && rect.top > estimatedHeight;
+    this.deletePopover.hidden = false;
+    this.deletePopover.classList.toggle('is-above', above);
+    this.deletePopover.style.left = `${left}px`;
+    this.deletePopover.style.top = `${above ? rect.top - margin : rect.bottom + margin}px`;
+    this.deleteConfirmation = true;
+  }
+
+  hideDeleteConfirmation() {
+    if (!this.deletePopover) return;
+    this.deletePopover.hidden = true;
+    this.deletePopover.classList.remove('is-above');
+    this.deleteConfirmation = false;
   }
 
   async runAction(action, button) {

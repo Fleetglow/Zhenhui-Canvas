@@ -23,12 +23,15 @@ function formatDate(value) {
 }
 
 export class GenerationLog {
-  constructor({ logs, icons, imageLightbox, onImageAction }) {
+  constructor({ logs, icons, imageLightbox, onImageAction, onDeleteImage, onDeleteLog }) {
     this.logs = logs;
     this.icons = icons;
     this.imageLightbox = imageLightbox;
     this.onImageAction = onImageAction;
+    this.onDeleteImage = onDeleteImage;
+    this.onDeleteLog = onDeleteLog;
     this.returnFocus = null;
+    this.confirmation = null;
     this.sequence = 0;
     this.root = document.createElement('div');
     this.root.className = 'gl-root';
@@ -94,7 +97,30 @@ export class GenerationLog {
         </header>
         <div class="gl-grid">${this.logs.length ? this.logs.map((log) => this.renderCard(log)).join('') : '<div class="gl-empty">暂无生成记录</div>'}</div>
       </section>
+      ${this.renderDeleteConfirmation()}
     `;
+  }
+
+  getConfirmationAnchor(trigger, width = 280, estimatedHeight = 170) {
+    const rect = trigger.getBoundingClientRect();
+    const margin = 8;
+    const left = Math.min(window.innerWidth - width - margin, Math.max(margin, rect.right - width));
+    const placement = rect.bottom + margin + estimatedHeight > window.innerHeight && rect.top > estimatedHeight ? 'above' : 'below';
+    return { left, top: placement === 'above' ? rect.top - margin : rect.bottom + margin, placement };
+  }
+
+  renderDeleteConfirmation() {
+    const confirmation = this.confirmation;
+    if (!confirmation) return '';
+    const placementClass = confirmation.anchor.placement === 'above' ? ' is-above' : '';
+    return `<section class="prompt-delete-popover${placementClass}" style="left:${confirmation.anchor.left}px;top:${confirmation.anchor.top}px" role="alertdialog" aria-labelledby="generation-delete-title">
+      <h3 id="generation-delete-title">彻底删除生成记录</h3>
+      <p>将同时删除日志、本地图片和画布引用，删除后无法恢复。</p>
+      <div class="prompt-confirm-actions">
+        <button class="prompt-danger-button" type="button" data-action="confirm-delete-log">彻底删除</button>
+        <button class="prompt-secondary-button" type="button" data-action="cancel-delete-confirmation">取消</button>
+      </div>
+    </section>`;
   }
 
   renderCard(log) {
@@ -113,7 +139,7 @@ export class GenerationLog {
               ${log.model ? `<span>${escapeHtml(log.model)}</span>` : ''}
               ${log.runMs ? `<span>${formatDuration(log.runMs)}</span>` : ''}
             </div>
-            <button class="gl-delete" type="button" data-action="delete-log" data-log-id="${escapeHtml(log.id)}" aria-label="删除记录" title="删除记录">${this.icon('template-delete')}</button>
+            <button class="gl-delete" type="button" data-action="delete-log" data-log-id="${escapeHtml(log.id)}" aria-label="彻底删除" title="彻底删除">${this.icon('template-delete')}</button>
           </div>
           <time>${formatDate(log.createdAt)}</time>
           ${log.error ? `<p class="gl-error" title="${escapeHtml(log.error)}">${escapeHtml(log.error)}</p>` : ''}
@@ -123,16 +149,36 @@ export class GenerationLog {
     `;
   }
 
-  handleClick(event) {
+  async handleClick(event) {
     const target = event.target.closest('[data-action]');
+    const insideConfirmation = event.target.closest('.prompt-delete-popover');
+    if (this.confirmation && !insideConfirmation && target?.dataset.action !== 'delete-log') {
+      this.confirmation = null;
+      this.render();
+      if (!target) return;
+    }
     if (!target) return;
     const action = target.dataset.action;
     if (action === 'close') return this.close();
+    if (action === 'cancel-delete-confirmation') {
+      this.confirmation = null;
+      this.render();
+      return;
+    }
+    if (action === 'confirm-delete-log') {
+      const confirmedLog = this.confirmation?.log;
+      if (!confirmedLog) return;
+      const completed = await this.onDeleteLog?.(confirmedLog);
+      if (completed === false) return;
+      if (!this.onDeleteLog) this.logs.splice(this.logs.indexOf(confirmedLog), 1);
+      this.confirmation = null;
+      this.render();
+      return;
+    }
     const log = this.logs.find((item) => item.id === target.dataset.logId);
     if (!log) return;
     if (action === 'delete-log') {
-      if (!window.confirm('确定要删除这条生成记录吗？')) return;
-      this.logs.splice(this.logs.indexOf(log), 1);
+      this.confirmation = { log, anchor: this.getConfirmationAnchor(target) };
       this.render();
       return;
     }
@@ -173,8 +219,12 @@ export class GenerationLog {
     const log = this.logs.find((item) => item.id === context.image?.logId);
     if (!log) return false;
     if (action === 'delete') {
-      log.outputs = log.outputs.filter((output) => String(output.id) !== String(context.image.logOutputId));
-      if (!log.outputs.length) this.logs.splice(this.logs.indexOf(log), 1);
+      const completed = await this.onDeleteImage?.(context.image);
+      if (completed === false) return false;
+      if (!this.onDeleteImage) {
+        log.outputs = log.outputs.filter((output) => String(output.id) !== String(context.image.logOutputId));
+        if (!log.outputs.length) this.logs.splice(this.logs.indexOf(log), 1);
+      }
       this.render();
       return true;
     }

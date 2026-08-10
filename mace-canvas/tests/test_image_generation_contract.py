@@ -146,7 +146,40 @@ class ImageGenerationContractTest(unittest.TestCase):
             }],
         }, backend.SETTINGS_FILE)
 
-    def test_openai_url_result_is_downloaded_to_uniform_local_result(self):
+    def test_upstream_image_error_preserves_specific_reason(self):
+        self.save_platform("openai", ["openai-image"])
+        original_do_post = FakeImageUpstream.do_POST
+
+        def failing_post(handler):
+            if handler.path == "/v1/images/generations":
+                length = int(handler.headers.get("Content-Length") or 0)
+                handler.rfile.read(length)
+                handler.send_response(500)
+                handler.send_header("Content-Type", "application/json")
+                handler.end_headers()
+                handler.wfile.write(json.dumps({"error": {"message": "余额不足，请充值后重试"}}).encode())
+                return
+            original_do_post(handler)
+
+        FakeImageUpstream.do_POST = failing_post
+        try:
+            response = TestClient(backend.app).post("/api/generate/image", json={
+                "platformId": "demo",
+                "model": "openai-image",
+                "prompt": "a green square",
+                "count": 1,
+                "width": 1024,
+                "height": 768,
+                "quality": "自动",
+                "referenceImages": [],
+            })
+        finally:
+            FakeImageUpstream.do_POST = original_do_post
+
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertIn("余额不足，请充值后重试", response.json()["detail"])
+
+
         self.save_platform("openai", ["openai-image"])
         client = TestClient(backend.app)
 

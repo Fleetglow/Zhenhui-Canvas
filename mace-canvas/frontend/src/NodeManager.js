@@ -46,6 +46,51 @@ function cloneSerializable(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function apiErrorMessage(payload, fallback = '请求失败') {
+  if (!payload) return fallback;
+  if (typeof payload === 'string') return payload.trim() || fallback;
+  const detail = payload.detail ?? payload.error ?? payload.message ?? payload.msg;
+  if (typeof detail === 'string') return detail.trim() || fallback;
+  if (Array.isArray(detail)) {
+    const messages = detail.map((item) => apiErrorMessage(item, '')).filter(Boolean);
+    return messages.join('；') || fallback;
+  }
+  if (detail && typeof detail === 'object') return apiErrorMessage(detail, fallback);
+  try {
+    return JSON.stringify(payload) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function responseErrorMessage(response, fallback = '请求失败') {
+  try {
+    return apiErrorMessage(await response.clone().json(), fallback);
+  } catch {
+    try {
+      return (await response.text()) || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+}
+
+function localizeGenerationError(message) {
+  const original = String(message || '上游生图接口错误，请重试').trim();
+  const normalized = original.toLowerCase();
+  const mappings = [
+    [/insufficient (?:balance|quota)|quota exceeded|billing hard limit|credit balance/, '余额或额度不足'],
+    [/rate limit|too many requests/, '请求过于频繁，请稍后重试'],
+    [/model[_ ]?not[_ ]?found|model does not exist|no access to model/, '模型不存在或无权访问'],
+    [/unauthorized|invalid api key|incorrect api key|authentication failed/, 'API Key 无效或已过期'],
+    [/content policy|safety policy|moderation|sensitive content/, '内容未通过安全审核'],
+    [/invalid image size|unsupported (?:image )?size|size not supported|invalid dimensions/, '图片尺寸不受支持'],
+    [/timed? out|timeout/, '请求超时，请稍后重试'],
+  ];
+  const localized = mappings.find(([pattern]) => pattern.test(normalized))?.[1];
+  return localized && !original.includes(localized) ? `${localized}\n原始信息：${original}` : original;
+}
+
 function cssVar(name, fallback) {
   if (typeof document === 'undefined') return fallback;
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -359,8 +404,9 @@ export class NodeManager {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, text }),
       });
+      if (!response.ok) throw new Error(await responseErrorMessage(response, '翻译优化请求失败'));
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok || typeof payload.text !== 'string') throw new Error(payload.detail || '翻译优化请求失败');
+      if (typeof payload.text !== 'string') throw new Error('翻译优化响应无效');
       if (node.type === 'text' || node.type === 'text2img') this.setNodeText(id, payload.text);
       else this.setNodePrompt(id, payload.text);
     } catch (error) {
@@ -951,6 +997,8 @@ export class NodeManager {
         receivedAt: result.receivedAt || createdAt,
         sourceNodeId: node.id,
         sourceResultId: result.id,
+        logId: result.logId,
+        logOutputId: result.logId ? result.id : undefined,
         meta: result.meta || fallbackMeta,
       }));
     if (!images.some((image) => String(image.id) === String(selected.id))) return false;
@@ -1039,6 +1087,8 @@ export class NodeManager {
             elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
             sourceNodeId: node.id,
             sourceResultId: result.id,
+            logId: result.logId,
+            logOutputId: result.logId ? result.id : undefined,
             receivedAt: createdAt,
             compareUrl: snapshot.refs[0]?.url || '',
             meta: {
@@ -1122,6 +1172,7 @@ export class NodeManager {
 
   async handlePreviewImageAction(action, { nodeId, image, naturalWidth, naturalHeight }) {
     if (action === 'delete') {
+      if (this.state.onDeleteImage) return this.state.onDeleteImage(image);
       const node = this.nodes.get(nodeId);
       if (isPreviewNode(node)) {
         const index = node.data.images?.findIndex((item) => String(item.id) === String(image.id)) ?? -1;
@@ -1327,12 +1378,13 @@ export class NodeManager {
   getGenerationMultiMinWidth(node, ratio) {
     const resultCount = this.getGenerationLayoutCount(node);
     const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
+    const minShortSide = rows > 1 ? 320 : GENERATION_MIN_SHORT_SIDE;
     const verticalSpace = 24 + (rows - 1) * 8;
     const widthForHeight = (height) => GENERATION_MULTI_GRID_HORIZONTAL_SPACE
       + (height - verticalSpace) * GENERATION_MULTI_COLUMNS * ratio / rows;
     return Math.max(
-      GENERATION_MIN_SHORT_SIDE,
-      widthForHeight(GENERATION_MIN_SHORT_SIDE),
+      minShortSide,
+      widthForHeight(minShortSide),
       Math.min(GENERATION_MIN_LONG_SIDE, widthForHeight(GENERATION_MIN_LONG_SIDE)),
     );
   }
@@ -1608,7 +1660,7 @@ export class NodeManager {
       const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果" data-result-index="${index}">` : '<span class="generation-result-placeholder"></span>';
       return `<div class="generation-result-tile generation-tile-success" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
     }
-    return `<div class="generation-result-tile generation-tile-error">${badge}<span>${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span></div>`;
+      return `<div class="generation-result-tile generation-tile-error">${badge}<span class="generation-error-content"><span class="generation-error-text">${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span><button class="generation-error-copy" type="button" data-error-text="${escapeHtml(result?.error || '上游生图接口错误，请重试')}" aria-label="复制失败原因" title="复制失败原因">${this.inlineIcon('template-copy')}</button></span></div>`;
   }
 
   renderGenerationBody(node) {
@@ -1711,7 +1763,7 @@ export class NodeManager {
   }
 
   recordGenerationFailure(node, data, batchId, startedAt, error) {
-    const message = error?.message || String(error || '上游生图接口错误，请重试');
+    const message = localizeGenerationError(error?.message || String(error || '上游生图接口错误，请重试'));
     const createdAt = Date.now();
     data.elapsed = (performance.now() - startedAt) / 1000;
     data.status = 'error';
@@ -1796,9 +1848,8 @@ export class NodeManager {
               prompt,
             }),
       });
+      if (!response.ok) throw new Error(await responseErrorMessage(response, `${actionLabel}请求失败（HTTP ${response.status}）`));
       const payload = await response.json().catch(() => ({}));
-      const actionLabel = useImageToText ? '反推提示词' : '文本生成';
-      if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `${actionLabel}请求失败（HTTP ${response.status}）`);
       if (!payload.success || typeof payload.text !== 'string') throw new Error(`${actionLabel}响应无效`);
       if (!this.nodes.has(id)) return;
       this.setNodeText(id, payload.text);
@@ -1879,8 +1930,8 @@ export class NodeManager {
           referenceImages: snapshot.refs.map((ref) => ref.url),
         }),
       });
+      if (!response.ok) throw new Error(await responseErrorMessage(response, `图片生成请求失败（HTTP ${response.status}）`));
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `图片生成请求失败（HTTP ${response.status}）`);
       if (!payload.success || !Array.isArray(payload.images)) throw new Error('图片生成响应无效');
       if (!this.nodes.has(id) || this.generationTimers.get(id)?.controller !== controller) return;
 
@@ -1905,14 +1956,15 @@ export class NodeManager {
         receivedAt: createdAt,
         meta: snapshot,
       }));
-      [...data.results].reverse().forEach(({ id: resultId, index, url, width, height, elapsed, receivedAt }) => {
-        this.state.generationLog?.add({
+      [...data.results].reverse().forEach((result) => {
+        const log = this.state.generationLog?.add({
           ...snapshot,
           batchId,
-          resultIndex: index,
+          resultIndex: result.index,
           resultCount: data.results.length,
-          outputs: [{ id: resultId, url, width, height, elapsed, receivedAt }],
+          outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
         });
+        if (log) result.logId = log.id;
       });
       this.applyGenerationRatio(node);
       this.refreshGenerationNode(node);
@@ -2404,6 +2456,22 @@ export class NodeManager {
     return true;
   }
 
+  copyGenerationError(text) {
+    const value = String(text || '').trim();
+    if (!value) return;
+    const fallback = () => {
+      const input = document.createElement('textarea');
+      input.value = value;
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand('copy');
+      input.remove();
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(value).catch(fallback);
+    else fallback();
+  }
   bindEvents(container, id) {
     const resizeHandle = container.querySelector('.canvas-node-resize-handle');
     const textEditor = container.querySelector('.canvas-text-editor');
@@ -2720,6 +2788,14 @@ export class NodeManager {
       this.toggleTextParams(id);
     });
 
+    container.querySelectorAll('.generation-error-copy').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.copyGenerationError(button.dataset.errorText);
+      });
+    });
+
     container.querySelectorAll('.text-node-param-btn').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -2824,7 +2900,7 @@ export class NodeManager {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
-      if (e.target.closest('.canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
+      if (e.target.closest('.generation-error-copy, .generation-error-text, .canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
         e.stopPropagation();
         return;
       }

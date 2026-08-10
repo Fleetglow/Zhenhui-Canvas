@@ -53,7 +53,34 @@ app.add_middleware(
 async def validation_error_handler(_request: Request, _error: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": "请求参数无效"})
 
-# 数据模型
+
+def upstream_error_message(payload, fallback="上游服务未返回具体错误"):
+    if isinstance(payload, str):
+        return payload.strip() or fallback
+    if isinstance(payload, list):
+        messages = [upstream_error_message(item, "") for item in payload]
+        return "；".join(message for message in messages if message) or fallback
+    if isinstance(payload, dict):
+        for key in ("detail", "error", "message", "msg"):
+            if key in payload:
+                message = upstream_error_message(payload[key], "")
+                if message:
+                    return message
+        return json.dumps(payload, ensure_ascii=False)
+    return fallback
+
+
+def raise_for_upstream(response, label):
+    if response.is_success:
+        return
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = response.text.strip()
+    reason = upstream_error_message(payload)
+    raise HTTPException(status_code=502, detail=f"{label}（HTTP {response.status_code}）：{reason}")
+
+
 class ImageGenerateRequest(BaseModel):
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
@@ -365,7 +392,7 @@ async def submit_apimart_task(platform, model: str, prompt: str, size_ratio: str
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.post(submit_url, headers=headers, json=body)
-        response.raise_for_status()
+        raise_for_upstream(response, "图片生成任务提交失败")
         raw = response.json()
     
     # 提取 task_id
@@ -399,7 +426,7 @@ async def poll_apimart_task(platform, task_id: str):
     async with httpx.AsyncClient(timeout=timeout) as client:
         while time.monotonic() < deadline:
             response = await client.get(task_url, headers=headers)
-            response.raise_for_status()
+            raise_for_upstream(response, "图片生成任务轮询失败")
             raw = response.json()
             
             data = raw.get("data", {})
@@ -459,7 +486,7 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
                     mime = match.group(1).lower()
                 else:
                     downloaded = await client.get(reference)
-                    downloaded.raise_for_status()
+                    raise_for_upstream(downloaded, "参考图下载失败")
                     content = downloaded.content
                     mime = downloaded.headers.get("Content-Type", "image/png").split(";", 1)[0].lower()
                 if not content or len(content) > MAX_ASSET_BYTES:
@@ -474,8 +501,13 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
             response = await client.post(edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
         else:
             response = await client.post(generation_url, headers=headers, json=body)
-        response.raise_for_status()
-        raw = response.json()
+        raise_for_upstream(response, "OpenAI 图片生成失败")
+        try:
+            raw = response.json()
+        except ValueError as error:
+            raise HTTPException(status_code=502, detail="OpenAI 图片生成返回了无效 JSON") from error
+    if isinstance(raw, dict) and any(key in raw for key in ("error", "detail", "message")):
+        raise HTTPException(status_code=502, detail=f"OpenAI 图片生成失败：{upstream_error_message(raw)}")
     images = raw.get("data") if isinstance(raw, dict) else None
     if not isinstance(images, list) or not images or not isinstance(images[0], dict):
         raise HTTPException(status_code=502, detail="OpenAI 生图接口没有返回图片数据")
@@ -509,7 +541,7 @@ async def download_image_to_output(url: str, width: int, height: int):
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.get(url)
-        response.raise_for_status()
+        raise_for_upstream(response, "生成图片下载失败")
         output_path.write_bytes(response.content)
     
     return f"/api/assets/output/{filename}"

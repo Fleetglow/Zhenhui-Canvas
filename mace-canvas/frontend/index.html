@@ -1322,6 +1322,37 @@
       text-align: center;
       overflow-wrap: anywhere;
     }
+    .generation-error-content {
+      display: inline;
+      user-select: text;
+      cursor: text;
+      white-space: pre-wrap;
+    }
+    .generation-error-text {
+      user-select: text;
+    }
+    .generation-error-copy {
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      vertical-align: middle;
+      align-items: center;
+      justify-content: center;
+      margin-left: 6px;
+      padding: 4px;
+      border: 0;
+      border-radius: var(--Radius-8);
+      background: transparent;
+      color: currentColor;
+      cursor: pointer;
+    }
+    .generation-error-copy:hover {
+      background: var(--Colors-Semantic-Error-Alpha-3);
+    }
+    .generation-error-copy svg {
+      width: 16px;
+      height: 16px;
+    }
     .generation-progress-label {
       color: var(--Text-Disable);
       font-size: 12px;
