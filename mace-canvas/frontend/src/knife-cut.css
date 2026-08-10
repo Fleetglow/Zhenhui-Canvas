@@ -1,0 +1,41 @@
+/* 切割模式样式 */
+body.canvas-knife-cutting #canvas-container canvas {
+  cursor: crosshair !important;
+}
+
+body.canvas-knife-cutting .canvas-node {
+  pointer-events: none;
+}
+
+#knife-trail-svg {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 10000;
+}
+
+.knife-trail-path {
+  fill: none;
+  stroke: #ef4444;
+  stroke-width: 2.4;
+  stroke-dasharray: 7 6;
+  opacity: 0.88;
+  filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.35));
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 调试模式样式 */
+body.knife-debug .knife-connection-hit {
+  stroke: #dc2626 !important;
+  stroke-width: 4 !important;
+  opacity: 1 !important;
+}
+
+body.knife-debug .knife-node-protected {
+  outline: 2px dashed #f59e0b !important;
+  outline-offset: 4px;
+}
