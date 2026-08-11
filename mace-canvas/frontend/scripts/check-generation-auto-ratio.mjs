@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { alignGenerationDimension, calculateGenerationDimensions, resolveAutomaticRatio } from '../src/generationRatioResolver.js';
+import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from '../src/generationRatioResolver.js';
 
 const images = [
   { index: 1, width: 1600, height: 900 },
@@ -17,6 +17,8 @@ assert.deepEqual(resolveAutomaticRatio('参考图2的风格生成新图', images
 assert.deepEqual(resolveAutomaticRatio('修改图4', images), { width: 16, height: 9 });
 assert.deepEqual(resolveAutomaticRatio('', []), { width: 3, height: 4 });
 assert.deepEqual(calculateGenerationDimensions(5, 4, 3840, 8294400, true), { width: 3200, height: 2560 });
+assert.deepEqual(normalizeRatio(1440, 560), { width: 18, height: 7 });
+assert.deepEqual(normalizeRatio(1008, 1344), { width: 3, height: 4 });
 assert.equal(alignGenerationDimension(1001), 1008);
 assert.equal(alignGenerationDimension(1000), 1008);
 assert.equal(alignGenerationDimension(7), 16);

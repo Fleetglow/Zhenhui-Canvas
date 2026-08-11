@@ -3,7 +3,7 @@ function greatestCommonDivisor(a, b) {
   return a;
 }
 
-function normalizeRatio(width, height) {
+export function normalizeRatio(width, height) {
   width = Math.max(1, Math.round(Number(width) || 1));
   height = Math.max(1, Math.round(Number(height) || 1));
   const divisor = greatestCommonDivisor(width, height);

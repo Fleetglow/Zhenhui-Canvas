@@ -14,6 +14,15 @@ assert.match(source, /renderGenerationTile\(result, fallbackStatus, elapsed, ind
 assert.match(source, /generation-result-resolution[\s\S]*?data-result-index="\$\{index\}"/);
 assert.match(source, /generation-result-delete[\s\S]*?data-result-index="\$\{index\}"/);
 assert.match(source, /inlineIcon\('template-delete'\)/);
+const derivedSource = source.slice(source.indexOf('  async createPreviewDerivedNode'), source.indexOf('  async handlePreviewImageAction'));
+const rerunSource = derivedSource.slice(derivedSource.indexOf('      if (rerun)'), derivedSource.indexOf('      } else {'));
+assert.match(derivedSource, /const rerun = mode === 'rerun'[\s\S]*?createNode\('generation'/);
+assert.match(rerunSource, /getGenerationSettings[\s\S]*?reconcilePlatformData[\s\S]*?data\.prompt = meta\.prompt \|\| ''/);
+assert.doesNotMatch(rerunSource, /data\.image/);
+assert.match(derivedSource, /getIdleGenerationSize\(imageWidth, imageHeight\)[\s\S]*?node\.w = imageSize\.width[\s\S]*?node\.h = imageSize\.height/);
+assert.match(derivedSource, /mode === 'img2img'[\s\S]*?createNode\('generation', position\.x \+ node\.w \+ 80, position\.y\)[\s\S]*?createConnection\(nodeId, selectedId\)/);
+assert.match(source, /getIdleGenerationSize\(imageWidth, imageHeight, currentWidth = NODE_W\)[\s\S]*?getGenerationImageMinWidth\(ratio\)[\s\S]*?Number\(currentWidth\) \|\| NODE_W/);
+assert.match(source, /action === 'rerun'[\s\S]*?createPreviewDerivedNode\(image, 'rerun'\)[\s\S]*?action === 'img2img'[\s\S]*?createPreviewDerivedNode\(image, 'img2img'[\s\S]*?action === 'send'[\s\S]*?createPreviewDerivedNode\(image, 'send'/);
 assert.match(source, /if \(this\.state\.onDeleteImage\) return this\.state\.onDeleteImage\(image\)/);
 assert.match(source, /logId: result\.logId[\s\S]*?logOutputId: result\.logId \? result\.id/);
 assert.match(generationLog, /彻底删除/);

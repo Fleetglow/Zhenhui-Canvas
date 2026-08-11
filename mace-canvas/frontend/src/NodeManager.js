@@ -3,7 +3,7 @@
 
 import { icons as svgIcons } from './icons.js';
 import { readSetting } from './SettingsPanel.js';
-import { alignGenerationDimension, calculateGenerationDimensions, resolveAutomaticRatio } from './generationRatioResolver.js';
+import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -1129,16 +1129,18 @@ export class NodeManager {
     }
   }
 
-  async createPreviewDerivedNode(image, type, { naturalWidth = 0, naturalHeight = 0, rerun = false } = {}) {
+  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0 } = {}) {
     this.state.beginHistoryBatch?.();
     try {
+      const rerun = mode === 'rerun';
       const meta = image.meta || {};
-      const width = NODE_W;
       const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
       const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
-      const height = width / (imageWidth / imageHeight);
-      const position = this.findFreeNodePosition(width, height);
-      const nodeId = this.createNode(type, position.x, position.y);
+      const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
+      const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
+      const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
+      const position = this.findFreeNodePosition(layoutWidth, layoutHeight);
+      const nodeId = this.createNode('generation', position.x, position.y);
       const node = this.nodes.get(nodeId);
       if (!node) return false;
       const data = this.ensureGenerationData(node);
@@ -1146,20 +1148,24 @@ export class NodeManager {
         Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
         this.reconcilePlatformData(data, 'image');
         data.prompt = meta.prompt || '';
-        data.image = meta.refs?.[0]?.url || null;
       } else {
         data.image = image.url;
         data.idleImageWidth = imageWidth;
         data.idleImageHeight = imageHeight;
-        data.idleImageRatio = imageWidth / imageHeight;
+        data.idleImageRatio = imageSize.ratio;
+        node.w = imageSize.width;
+        node.h = imageSize.height;
       }
       data.status = 'idle';
       data.results = [];
-      node.w = width;
-      node.h = height;
-      if (rerun && data.image) await this.applyIdleImageRatio(node, data.image);
       this.refreshGenerationNode(node);
-      this.selectNode(nodeId);
+
+      let selectedId = nodeId;
+      if (mode === 'img2img') {
+        selectedId = this.createNode('generation', position.x + node.w + 80, position.y);
+        this.state.connectionManager?.createConnection(nodeId, selectedId);
+      }
+      this.selectNode(selectedId);
       this.state.focusSelection?.();
       return true;
     } finally {
@@ -1186,13 +1192,16 @@ export class NodeManager {
       }
       return false;
     }
-    if (action === 'rerun') {
-      const type = image.meta?.nodeType === 'img2img' ? 'img2img' : 'generation';
-      return this.createPreviewDerivedNode(image, type, { rerun: true });
-    }
+    if (action === 'rerun') return this.createPreviewDerivedNode(image, 'rerun');
     if (action === 'img2img') return this.createPreviewDerivedNode(image, 'img2img', { naturalWidth, naturalHeight });
-    if (action === 'send') return this.createPreviewDerivedNode(image, 'generation', { naturalWidth, naturalHeight });
+    if (action === 'send') return this.createPreviewDerivedNode(image, 'send', { naturalWidth, naturalHeight });
     return false;
+  }
+
+  getIdleGenerationSize(imageWidth, imageHeight, currentWidth = NODE_W) {
+    const ratio = Math.max(1, Number(imageWidth)) / Math.max(1, Number(imageHeight));
+    const width = Math.max(this.getGenerationImageMinWidth(ratio), Number(currentWidth) || NODE_W);
+    return { width, height: width / ratio, ratio };
   }
 
   applyIdleImageRatio(node, dataUrl) {
@@ -1200,13 +1209,12 @@ export class NodeManager {
       const image = new Image();
       image.onload = () => {
         if (image.naturalWidth > 0 && image.naturalHeight > 0) {
-          const ratio = image.naturalWidth / image.naturalHeight;
-          node.data.idleImageRatio = ratio;
+          const size = this.getIdleGenerationSize(image.naturalWidth, image.naturalHeight, node.w);
+          node.data.idleImageRatio = size.ratio;
           node.data.idleImageWidth = image.naturalWidth;
           node.data.idleImageHeight = image.naturalHeight;
-          const width = Math.max(this.getGenerationImageMinWidth(ratio), node.w || NODE_W);
-          node.w = width;
-          node.h = width / ratio;
+          node.w = size.width;
+          node.h = size.height;
         }
         resolve();
       };
@@ -1650,6 +1658,7 @@ export class NodeManager {
   renderGenerationBody(node) {
     const data = this.ensureGenerationData(node);
     const promptEmptyClass = data.prompt?.trim() ? '' : ' is-empty';
+    const ratioLabel = data.ratio === '自定义' ? `${data.customRatioWidth}:${data.customRatioHeight}` : data.ratio;
     let stage;
     if (data.status === 'idle') {
       const hasImage = Boolean(data.image);
@@ -1678,7 +1687,7 @@ export class NodeManager {
             <div class="generation-param-actions">
               ${this.renderGenerationParamGroup(node, 'platform', 'platform', this.platformLabel(data))}
               ${this.renderGenerationParamGroup(node, 'model', 'model', this.modelLabel(data, 'image'))}
-              ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${data.ratio}`)}
+              ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${ratioLabel}`)}
               ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
             </div>
             <div class="generation-param-utilities">
@@ -2118,6 +2127,13 @@ export class NodeManager {
     if (key === 'alignTo16' && value) {
       data.customWidth = alignGenerationDimension(data.customWidth);
       data.customHeight = alignGenerationDimension(data.customHeight);
+    }
+    if (['customWidth', 'customHeight'].includes(key) || (key === 'alignTo16' && value && data.ratio === '自定义')) {
+      const ratio = normalizeRatio(data.customWidth, data.customHeight);
+      data.fitImage = false;
+      data.ratio = '自定义';
+      data.customRatioWidth = ratio.width;
+      data.customRatioHeight = ratio.height;
     }
     if (key === 'ratio') {
       data.fitImage = false;

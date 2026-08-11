@@ -56,6 +56,7 @@ assert.match(source, /step="\$\{data\.alignTo16 \? 16 : 1\}"[^>]*data-key="custo
 assert.match(source, /alignGenerationDimension/);
 assert.match(source, /key === 'alignTo16' && value[\s\S]*?customWidth = alignGenerationDimension\(data\.customWidth\)[\s\S]*?customHeight = alignGenerationDimension\(data\.customHeight\)/);
 assert.match(source, /\['customWidth', 'customHeight'\]\.includes\(key\) && data\.alignTo16[\s\S]*?alignGenerationDimension\(value\)/);
+assert.match(setOptionSource, /\['customWidth', 'customHeight'\]\.includes\(key\)[\s\S]*?normalizeRatio\(data\.customWidth, data\.customHeight\)[\s\S]*?data\.ratio = '自定义'[\s\S]*?data\.customRatioWidth = ratio\.width[\s\S]*?data\.customRatioHeight = ratio\.height/);
 assert.match(source, /const TEXT_DEFAULTS = \{[\s\S]*?platformId:\s*''[\s\S]*?platform:\s*''[\s\S]*?model:\s*''/);
 assert.match(source, /lastTextSettings = \{ \.\.\.TEXT_DEFAULTS \}/);
 assert.match(source, /lastGenerationSettings = this\.getGenerationSettings\(GENERATION_DEFAULTS\)/);
@@ -105,7 +106,8 @@ assert.match(source, /generation-input-remove/);
 assert.match(source, /this\.inlineIcon\('textInput'\)/);
 assert.match(source, /const PARAM_ICONS = \{[\s\S]*?textInput:[\s\S]*?resolution:[\s\S]*?count:[\s\S]*?close:/);
 assert.match(source, /可直接文字生图，或由上游节点提供/);
-assert.match(source, /\$\{data\.quality\}·\$\{data\.resolution\}·\$\{data\.ratio\}/);
+assert.match(source, /const ratioLabel = data\.ratio === '自定义' \? `\$\{data\.customRatioWidth\}:\$\{data\.customRatioHeight\}` : data\.ratio/);
+assert.match(source, /\$\{data\.quality\}·\$\{data\.resolution\}·\$\{ratioLabel\}/);
 assert.match(source, /generation-param-icon-button[\s\S]*?this\.inlineIcon\('translate'\)/);
 assert.match(source, /generation-param-icon-button[\s\S]*?this\.inlineIcon\('optimize'\)/);
 assert.doesNotMatch(source, /generation-inputs-panel/);
