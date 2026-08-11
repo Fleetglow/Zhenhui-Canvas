@@ -160,8 +160,6 @@ const GENERATION_MIN_LONG_SIDE = 200;
 const GENERATION_MIN_SHORT_SIDE = 160;
 const GENERATION_MULTI_COLUMNS = 2;
 const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 32;
-const TEXT_INPUT_PREVIEW_LIMIT = 5;
-const GENERATION_INPUT_PREVIEW_LIMIT = 10;
 const PREVIEW_COLUMNS = 4;
 const PREVIEW_MIN_COLUMNS = 2;
 const PREVIEW_TILE_SIZE = 180;
@@ -255,8 +253,6 @@ const PARAM_ICONS = {
   play: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.29334 4.22471C10.382 4.84317 11.2375 5.32917 11.8469 5.77436C12.4605 6.22261 12.9144 6.69113 13.0769 7.3088C13.1961 7.7618 13.1961 8.23827 13.0769 8.69127C12.9144 9.30893 12.4605 9.77747 11.8469 10.2257C11.2375 10.6709 10.382 11.1569 9.29341 11.7753C8.24181 12.3728 7.35501 12.8766 6.68181 13.1629C6.00321 13.4516 5.38453 13.5979 4.78325 13.4275C4.34135 13.3023 3.93928 13.0646 3.61538 12.7378C3.1758 12.2943 2.99935 11.6813 2.91587 10.9436C2.83299 10.2113 2.833 9.25267 2.83301 8.03347V7.96667C2.833 6.7474 2.83299 5.78877 2.91587 5.05647C2.99935 4.31877 3.1758 3.70578 3.61538 3.26227C3.93928 2.93549 4.34135 2.69781 4.78325 2.5726C5.38453 2.40221 6.00321 2.5485 6.68181 2.83714C7.35501 3.12348 8.24181 3.62727 9.29334 4.22471Z" fill="currentColor"/></svg>`,
 
   stop: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg>`,
-  more: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="3" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="13" cy="8" r="1.25" fill="currentColor"/></svg>`,
-
   textInput: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 3H14M2 8H10M2 13H12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
   resolution: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13.333 1.5C14.3454 1.5 15.1658 2.32064 15.166 3.33301V10C15.166 11.0125 14.3455 11.833 13.333 11.833H8.5V13.5H10.666C10.9422 13.5 11.166 13.7239 11.166 14C11.166 14.2761 10.9422 14.5 10.666 14.5H5.33301C5.05701 14.4998 4.83301 14.276 4.83301 14C4.83301 13.724 5.05701 13.5002 5.33301 13.5H7.5V11.833H2.66602C1.65378 11.8327 0.833008 11.0123 0.833008 10V3.33301C0.833184 2.32085 1.65389 1.50034 2.66602 1.5H13.333ZM2.66602 2.5C2.20618 2.50034 1.83318 2.87313 1.83301 3.33301V10C1.83301 10.46 2.20607 10.8327 2.66602 10.833H13.333C13.7932 10.833 14.166 10.4602 14.166 10V3.33301C14.1658 2.87292 13.7931 2.5 13.333 2.5H2.66602Z" fill="#1C2024"/></svg>`,
   count: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M13.333 4.83301C14.3453 4.83301 15.1657 5.6538 15.166 6.66602V13.333C15.166 14.3455 14.3455 15.166 13.333 15.166H6.66602C5.6538 15.1657 4.83301 14.3453 4.83301 13.333V6.66602C4.83336 5.65402 5.65402 4.83336 6.66602 4.83301H13.333ZM6.66602 5.83301C6.2063 5.83336 5.83336 6.2063 5.83301 6.66602V13.333C5.83301 13.793 6.20608 14.1657 6.66602 14.166H13.333C13.7932 14.166 14.166 13.7932 14.166 13.333V6.66602C14.1657 6.20608 13.793 5.83301 13.333 5.83301H6.66602Z" fill="#1C2024"/><path d="M9.33301 0.833008C10.3423 0.833008 11.1657 1.65684 11.166 2.66602C11.166 2.94216 10.9422 3.16602 10.666 3.16602C10.3902 3.16566 10.166 2.94194 10.166 2.66602C10.1657 2.20912 9.78998 1.83301 9.33301 1.83301H2.66602C2.20934 1.83337 1.83337 2.20934 1.83301 2.66602V9.33301C1.83301 9.78998 2.20912 10.1657 2.66602 10.166C2.94194 10.166 3.16566 10.3902 3.16602 10.666C3.16602 10.9422 2.94216 11.166 2.66602 11.166C1.65684 11.1657 0.833008 10.3423 0.833008 9.33301V2.66602C0.833367 1.65706 1.65706 0.833367 2.66602 0.833008H9.33301Z" fill="#1C2024"/></svg>`,
@@ -284,7 +280,6 @@ export class NodeManager {
     this.selectedIds = new Set();
     this.lastSelectedId = null;
     this.dragging = null;
-    this.previewImageDragging = null;
     this.previewClickTimer = null;
     this.resizing = null;
     this.promptResizing = null;
@@ -307,20 +302,6 @@ export class NodeManager {
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
-    }, true);
-    document.addEventListener('dragover', (event) => {
-      if (!this.previewImageDragging) return;
-      const canvasRect = this.state.app?.canvas?.getBoundingClientRect();
-      if (!canvasRect || event.clientX < canvasRect.left || event.clientX > canvasRect.right || event.clientY < canvasRect.top || event.clientY > canvasRect.bottom) return;
-      event.preventDefault();
-      this.previewImageDragging.clientX = event.clientX;
-      this.previewImageDragging.clientY = event.clientY;
-    }, true);
-    document.addEventListener('drop', (event) => {
-      if (!this.previewImageDragging) return;
-      const canvasRect = this.state.app?.canvas?.getBoundingClientRect();
-      if (!canvasRect || event.clientX < canvasRect.left || event.clientX > canvasRect.right || event.clientY < canvasRect.top || event.clientY > canvasRect.bottom) return;
-      event.preventDefault();
     }, true);
     this.updateTransform();
   }
@@ -900,35 +881,6 @@ export class NodeManager {
     this.scheduleHistory();
   }
 
-  createGenerationNodeFromPreview(image, clientX, clientY) {
-    if (!image?.url || image.loadError) return false;
-    const canvas = this.state.app?.canvas;
-    const canvasRect = canvas?.getBoundingClientRect();
-    if (!canvasRect || clientX < canvasRect.left || clientX > canvasRect.right || clientY < canvasRect.top || clientY > canvasRect.bottom) return false;
-    if (document.elementFromPoint(clientX, clientY)?.closest('.canvas-node')) return false;
-    const scale = this.state.scale || 1;
-    const worldX = (clientX - canvasRect.left - this.state.position.x) / scale;
-    const worldY = (clientY - canvasRect.top - this.state.position.y) / scale;
-    const ratio = Math.max(1, Number(image.width) || 1) / Math.max(1, Number(image.height) || 1);
-    const width = NODE_W;
-    const height = width / ratio;
-    const generationNodeId = this.createNode('generation', worldX - width / 2, worldY - height / 2);
-    const generationNode = this.nodes.get(generationNodeId);
-    if (!generationNode) return false;
-    const data = this.ensureGenerationData(generationNode);
-    data.image = image.url;
-    data.idleImageRatio = ratio;
-    data.idleImageWidth = image.width;
-    data.idleImageHeight = image.height;
-    data.status = 'idle';
-    data.results = [];
-    generationNode.w = width;
-    generationNode.h = height;
-    this.refreshGenerationNode(generationNode);
-    this.scheduleHistory();
-    return true;
-  }
-
   commitPreviewImageOrder(id, grid) {
     const node = this.nodes.get(id);
     if (!isPreviewNode(node) || !grid) return false;
@@ -1410,32 +1362,47 @@ export class NodeManager {
 
   getGenerationInputs(node) {
     const connections = this.state.connectionManager?.connections || [];
-    let textIndex = 0;
-    let imageIndex = 0;
-    return connections
+    const inputs = connections
       .filter((connection) => connection.toNodeId === node.id)
       .map((connection) => this.nodes.get(connection.fromNodeId))
       .filter(Boolean)
       .flatMap((source) => {
         if (source.type === 'text' || source.type === 'text2img') {
-          const index = ++textIndex;
-          return [{
-            id: source.id,
-            kind: 'text',
-            index,
-            value: source.data.text || source.data.prompt || '',
-            label: `文本${index}`,
-          }];
+          return [{ id: source.id, key: `${source.id}:text`, kind: 'text', value: source.data.text || source.data.prompt || '' }];
         }
         const generated = isGenerationNode(source)
-          ? (source.data.results || []).filter((result) => result?.status === 'success' && result.url).map((result) => result.url)
+          ? (source.data.results || []).filter((result) => result?.status === 'success' && result.url)
           : [];
-        const images = generated.length ? generated : [source.data.image].filter(Boolean);
-        return images.map((url) => {
-          const index = ++imageIndex;
-          return { id: source.id, kind: 'image', index, value: url, label: `图片${index}` };
-        });
+        return generated.length
+          ? generated.map((result, index) => ({ id: source.id, key: `${source.id}:image:${result.id || index}`, kind: 'image', value: result.url }))
+          : [source.data.image ? { id: source.id, key: `${source.id}:image`, kind: 'image', value: source.data.image } : null].filter(Boolean);
       });
+    const inputOrder = Array.isArray(node.data.inputOrder) ? node.data.inputOrder : [];
+    const positions = new Map(inputOrder.map((key, index) => [String(key), index]));
+    const ordered = inputs
+      .map((input, index) => ({ ...input, position: positions.get(input.key) ?? positions.size + index }))
+      .sort((a, b) => Number(a.kind === 'image') - Number(b.kind === 'image') || a.position - b.position);
+    let textIndex = 0;
+    let imageIndex = 0;
+    return ordered.map(({ position, ...input }) => {
+      const index = input.kind === 'text' ? ++textIndex : ++imageIndex;
+      return { ...input, index, label: `${input.kind === 'text' ? '文本' : '图片'}${index}` };
+    });
+  }
+
+  commitGenerationInputOrder(id, list) {
+    const node = this.nodes.get(id);
+    if (!node || (!isGenerationNode(node) && !['text', 'text2img'].includes(node.type)) || !list) return false;
+    const inputs = this.getGenerationInputs(node);
+    const visibleKeys = Array.from(list.querySelectorAll('.generation-input-item')).map((item) => item.dataset.inputKey);
+    const visibleSet = new Set(visibleKeys);
+    const nextOrder = [...visibleKeys, ...inputs.map((input) => input.key).filter((key) => !visibleSet.has(key))];
+    const changed = nextOrder.some((key, index) => key !== inputs[index]?.key);
+    if (changed) {
+      node.data.inputOrder = nextOrder;
+      this.scheduleHistory();
+    }
+    return changed;
   }
 
   getGenerationPrompt(node) {
@@ -1526,15 +1493,13 @@ export class NodeManager {
   renderGenerationInputs(node) {
     const inputs = this.getGenerationInputs(node);
     if (!inputs.length) return '<span class="generation-input-empty">连接文本或图片节点作为输入来源</span>';
-    const limit = isGenerationNode(node) ? GENERATION_INPUT_PREVIEW_LIMIT : TEXT_INPUT_PREVIEW_LIMIT;
-    const visibleInputs = inputs.slice(0, limit);
-    const items = visibleInputs.map((input) => `
-      <div class="generation-input-item" data-source-id="${input.id}" title="${escapeHtml(input.label)}">
+    const items = inputs.map((input) => `
+      <div class="generation-input-item" data-source-id="${input.id}" data-input-key="${escapeHtml(input.key)}" data-input-kind="${input.kind}" title="${escapeHtml(input.label)}">
         <div class="generation-input-preview generation-input-${input.kind}">
           ${input.kind === 'text'
             ? this.inlineIcon('textInput')
             : input.value
-              ? `<img src="${escapeHtml(input.value)}" alt="">`
+              ? `<img src="${escapeHtml(input.value)}" alt="" draggable="false">`
               : this.inlineIcon('preview')}
         </div>
         <span class="generation-input-badge">
@@ -1544,8 +1509,7 @@ export class NodeManager {
         <span class="generation-input-label">${escapeHtml(input.label)}</span>
       </div>
     `).join('');
-    const remaining = inputs.length - visibleInputs.length;
-    return `${items}${remaining > 0 ? `<span class="generation-input-more" title="还有 ${remaining} 个输入" aria-label="还有 ${remaining} 个输入">${this.inlineIcon('more')}</span>` : ''}`;
+    return items;
   }
 
   renderGenerationMenu(node, menu) {
@@ -2734,38 +2698,17 @@ export class NodeManager {
         clearTimeout(this.previewClickTimer);
         this.previewClickTimer = null;
         tile.classList.add('is-dragging');
-        this.previewImageDragging = {
-          nodeId: id,
-          imageId: tile.dataset.imageId,
-          clientX: event.clientX,
-          clientY: event.clientY,
-        };
         if (event.dataTransfer) {
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('text/plain', tile.dataset.imageId || '');
         }
       });
-      tile.addEventListener('drag', (event) => {
-        if (!this.previewImageDragging || (!event.clientX && !event.clientY)) return;
-        this.previewImageDragging.clientX = event.clientX;
-        this.previewImageDragging.clientY = event.clientY;
-      });
       tile.addEventListener('dragend', (event) => {
         event.stopPropagation();
-        tile.classList.remove('is-dragging');
-        const dragState = this.previewImageDragging;
-        this.previewImageDragging = null;
-        const clientX = event.clientX || dragState?.clientX || 0;
-        const clientY = event.clientY || dragState?.clientY || 0;
-        const nodeRect = container.getBoundingClientRect();
-        const droppedOutsideNode = clientX < nodeRect.left || clientX > nodeRect.right || clientY < nodeRect.top || clientY > nodeRect.bottom;
+        if (tile.dataset.dropAccepted === 'true') this.commitPreviewImageOrder(id, previewGrid);
+        delete tile.dataset.dropAccepted;
+        previewGrid?.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
         const node = this.nodes.get(id);
-        if (droppedOutsideNode && node) {
-          const image = node.data.images?.find((item) => String(item.id) === dragState?.imageId);
-          this.createGenerationNodeFromPreview(image, clientX, clientY);
-        } else {
-          this.commitPreviewImageOrder(id, previewGrid);
-        }
         if (node) this.refreshNode(node);
       });
     });
@@ -2775,23 +2718,25 @@ export class NodeManager {
       event.preventDefault();
       event.stopPropagation();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      if (this.previewImageDragging && (event.clientX || event.clientY)) {
-        this.previewImageDragging.clientX = event.clientX;
-        this.previewImageDragging.clientY = event.clientY;
-      }
-      const targetTile = event.target.closest('.preview-image-tile');
+      previewGrid.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
+      const targetTile = event.target.closest('.preview-image-tile:not(.is-dragging)');
       if (!targetTile) {
+        const last = [...previewGrid.querySelectorAll('.preview-image-tile:not(.is-dragging)')].at(-1);
+        if (last) last.classList.add('is-drop-after');
         previewGrid.appendChild(draggingTile);
         return;
       }
-      if (targetTile === draggingTile) return;
       const targetRect = targetTile.getBoundingClientRect();
       const beforeTarget = event.clientX < targetRect.left + targetRect.width / 2;
+      targetTile.classList.add(beforeTarget ? 'is-drop-before' : 'is-drop-after');
       previewGrid.insertBefore(draggingTile, beforeTarget ? targetTile : targetTile.nextSibling);
     });
     previewGrid?.addEventListener('drop', (event) => {
+      const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
+      if (!draggingTile) return;
       event.preventDefault();
       event.stopPropagation();
+      draggingTile.dataset.dropAccepted = 'true';
     });
 
     container.querySelectorAll('.preview-image-media img').forEach((image) => {
@@ -2861,6 +2806,84 @@ export class NodeManager {
       event.stopPropagation();
       this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
     });
+
+    const bindInputSorting = (panel) => {
+      const list = panel?.querySelector('.generation-input-list');
+      if (!list) return;
+      const clearDropIndicator = () => list.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
+      list.addEventListener('pointerdown', (event) => {
+          const item = event.target.closest('.generation-input-item');
+          if (!item || event.button !== 0 || event.target.closest('.generation-input-remove')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const startX = event.clientX;
+          const startY = event.clientY;
+          const pointerId = event.pointerId;
+          let sorting = false;
+          let dropBefore;
+          const move = (moveEvent) => {
+            if (moveEvent.pointerId !== pointerId) return;
+            if (!sorting && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
+            moveEvent.preventDefault();
+            moveEvent.stopPropagation();
+            if (!sorting) {
+              sorting = true;
+              item.classList.add('is-dragging');
+              list.classList.add('is-sorting');
+            }
+            const listRect = list.getBoundingClientRect();
+            if (moveEvent.clientX < listRect.left + 24) list.scrollLeft -= 8;
+            else if (moveEvent.clientX > listRect.right - 24) list.scrollLeft += 8;
+            clearDropIndicator();
+            const kind = item.dataset.inputKind;
+            const siblings = [...list.querySelectorAll(`.generation-input-item[data-input-kind="${kind}"]:not(.is-dragging)`)];
+            const target = siblings.find((sibling) => {
+              const rect = sibling.getBoundingClientRect();
+              return moveEvent.clientX < rect.left + rect.width / 2;
+            });
+            if (target) {
+              target.classList.add('is-drop-before');
+              dropBefore = target;
+              return;
+            }
+            const last = siblings.at(-1);
+            if (last) {
+              last.classList.add('is-drop-after');
+              dropBefore = last.nextSibling;
+              return;
+            }
+            const boundary = kind === 'text'
+              ? list.querySelector('.generation-input-item[data-input-kind="image"]')
+              : [...list.querySelectorAll('.generation-input-item[data-input-kind="text"]')].at(-1);
+            if (boundary) boundary.classList.add(kind === 'text' ? 'is-drop-before' : 'is-drop-after');
+            dropBefore = kind === 'text' && boundary ? boundary : null;
+          };
+          const finish = (finishEvent) => {
+            if (finishEvent.pointerId !== pointerId) return;
+            document.removeEventListener('pointermove', move, true);
+            document.removeEventListener('pointerup', finish, true);
+            document.removeEventListener('pointercancel', finish, true);
+            if (!sorting) return;
+            const rect = list.getBoundingClientRect();
+            const droppedInside = finishEvent.type === 'pointerup'
+              && finishEvent.clientX >= rect.left && finishEvent.clientX <= rect.right
+              && finishEvent.clientY >= rect.top && finishEvent.clientY <= rect.bottom;
+            if (droppedInside && dropBefore !== undefined) {
+              list.insertBefore(item, dropBefore);
+              this.commitGenerationInputOrder(id, list);
+            }
+            clearDropIndicator();
+            list.classList.remove('is-sorting');
+            const node = this.nodes.get(id);
+            if (node) this.refreshNode(node);
+          };
+          document.addEventListener('pointermove', move, true);
+          document.addEventListener('pointerup', finish, true);
+          document.addEventListener('pointercancel', finish, true);
+      });
+    };
+    bindInputSorting(paramsPanel);
+    bindInputSorting(generationPanel);
 
     promptResize?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
