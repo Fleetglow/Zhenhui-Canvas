@@ -1396,6 +1396,8 @@ function isCanvasWheelTarget(target) {
   if (target.closest('#project-controls, #toolbar, #map-controls, #context-menu')) return false;
   const menu = target.closest('.generation-param-menu, .text-node-param-menu');
   if (menu && menu.scrollHeight > menu.clientHeight) return false;
+  const promptEditor = target.closest('.generation-prompt-editor, .text-node-prompt-editor');
+  if (promptEditor && promptEditor.scrollHeight > promptEditor.clientHeight) return false;
   if (target.closest('.canvas-node.text-editing .canvas-text-editor')) return false;
   return !!target.closest('.canvas-node, #canvas-container canvas');
 }

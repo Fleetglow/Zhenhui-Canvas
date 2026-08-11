@@ -224,6 +224,12 @@ assert.match(
 
 assert.match(
   mainSource,
+  /const promptEditor = target\.closest\('\.generation-prompt-editor, \.text-node-prompt-editor'\)[\s\S]*?promptEditor\.scrollHeight > promptEditor\.clientHeight[\s\S]*?return false/,
+  'scrollable prompt editors should keep native wheel scrolling while non-scrollable editors zoom the canvas'
+);
+
+assert.match(
+  mainSource,
   /function isCanvasWheelTarget\(target\)[\s\S]*?target\.closest\('\.canvas-node\.text-editing \.canvas-text-editor'\)[\s\S]*?return false/,
   'editing text should keep native wheel scrolling instead of zooming the canvas'
 );

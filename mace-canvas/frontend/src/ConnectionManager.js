@@ -146,7 +146,7 @@ export class ConnectionManager {
 
   updateHoverAt(x, y, target) {
     if (target?.closest?.('.connection-disconnect-btn')) return;
-    const onCanvas = target?.closest?.('.canvas-node, #canvas-container canvas');
+    const onCanvas = target?.closest?.('#canvas-container canvas');
     if (!onCanvas || this.drawingConnection || this.state.isPanning || this.state.nodeManager?.dragging) {
       this.setHoveredConnection(null);
       return;

@@ -64,6 +64,18 @@ assert.match(
   'selection and double-click removal should share one connection hit test'
 );
 
+assert.match(
+  connectionManagerSource,
+  /updateHoverAt\(x, y, target\)[\s\S]*?target\?\.closest\?\.\('#canvas-container canvas'\)[\s\S]*?setHoveredConnection\(null\)/,
+  'connection hover should only hit the canvas, never a line hidden behind a DOM node'
+);
+
+assert.match(
+  htmlSource,
+  /<div id="connection-control-layer"[^>]*><\/div>\s*<div id="node-layer"/,
+  'connection controls should render below the DOM node layer'
+);
+
 let selectedStrokeWidth = 0;
 const graphics = {
   clear() {},

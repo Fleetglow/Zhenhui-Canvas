@@ -282,7 +282,7 @@ POST /api/image-to-text
 
 - `Ctrl+Z` 撤销、`Ctrl+Y` / `Ctrl+Shift+Z` 反撤销保存节点与连线快照，最多 30 步；视口不进入历史。文本编辑保留浏览器原生文字撤销。
 - 支持粘贴截图、网页图片、资源管理器图片，以及拖入一个或多个图片文件；图片保存到 `.mace/assets/input/` 后创建生成节点。抓手/选择模式使用 `mace-canvas-interaction-mode` 记忆；小地图开关（`mace-canvas-minimap-visible`）、网格开关（`mace-canvas-grid-visible`）与吸附开关（`mace-canvas-snap-enabled`）均使用 localStorage 记忆，启动时恢复上一次开关状态。
-- 生成节点新建默认 `300×200`；未设置比例时可自由缩放，最长边至少 200px、最短边至少 160px。设置比例或已有图片/结果后缩放锁定比例；成功结果优先使用实际宽高。
+- 生成节点新建默认 `300×200`；空闲空节点可自由缩放。修改分辨率、比例或自定义比例只更新生成参数，不调整卡片尺寸；点击生成后才按目标比例调整。上传图片、生成中或已有结果时缩放锁定比例，最长边至少 200px、最短边至少 160px；成功结果优先使用实际宽高。
 - 生成节点空闲态双击：已上传图片则打开图片预览（imageLightbox 单图查看），未上传则打开文件选择框上传素材。该双击检测复用文本节点的 `lastTextPointerDown` 计时。
 - 跨浏览器实时同步：后端新增 `GET /api/project/stream`（SSE，纯 HTTP 无新增依赖），保存项目（`PUT /api/project`，带 `X-Client-Id` 头）后向所有已连接客户端广播快照并排除发送方；前端 `connectProjectSync` 用 `EventSource` 接收并 `applyProject(project, true)`，远端同步跳过 viewport 与 theme 以保留各自本地偏好，并写回 `lastSavedProject` 防回环。节点拖动结束（`endDrag`）强制保存以近实时传播移动。
 - 生成运行时先按本次数量创建 `generating` 占位结果。若已连接预览节点，占位会立即同步到预览；成功后按同一 `batchId` 替换，失败后移除。`outputToPreview` 只控制无连接时是否自动创建预览节点。
