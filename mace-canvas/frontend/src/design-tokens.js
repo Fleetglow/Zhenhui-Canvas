@@ -1,5 +1,5 @@
 // Auto-generated from Figma Tokens - DO NOT EDIT MANUALLY
-// Generated: 2026-07-08T01:22:27.450Z
+// Generated: 2026-08-11T05:19:42.008Z
 
 export const tokens = {
   Custom: {
@@ -103,7 +103,8 @@ export const tokens = {
       9: "rgba(0, 5, 29, 0.45490196347236633)",
       10: "rgba(0, 7, 27, 0.49803921580314636)",
       11: "rgba(0, 7, 20, 0.6235294342041016)",
-      12: "rgba(0, 5, 9, 0.8901960849761963)"
+      12: "rgba(0, 5, 9, 0.8901960849761963)",
+      "11-2": "rgba(0, 5, 9, 0.7099999785423279)"
     },
     Sage: {
       1: "#FBFDFC",
@@ -1128,6 +1129,7 @@ export const tokens = {
   },
   Text: {
     Main: "rgba(0, 5, 9, 0.8901960849761963)",
+    Sub: "rgba(0, 5, 9, 0.7099999785423279)",
     Second: "rgba(0, 7, 20, 0.6235294342041016)",
     Disable: "rgba(0, 8, 48, 0.27450981736183167)",
     White: "#FFFFFF"

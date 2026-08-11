@@ -181,6 +181,7 @@ assertCssRule('.canvas-text-node-content', /padding:\s*0;/, 'text node content s
 assertCssRule('.canvas-text-editor', /padding:\s*calc\(var\(--Spacing-16\) \* 1px\);/, 'text node editor should use the Figma 16px body padding');
 assertCssRule('.canvas-text-editor', /font-size:\s*calc\(var\(--Typography-Font-size-14\) \* 1px\);/, 'text node editor should use the Figma 14px font token');
 assertCssRule('.canvas-text-editor', /line-height:\s*calc\(var\(--Typography-Line-height-20\) \* 1px\);/, 'text node editor should use the Figma 20px line-height token');
+assertCssRule('.canvas-text-editor', /color:\s*var\(--Text-Sub\);/, 'entered text should use the Text/Sub semantic color token');
 
 assertCssRule('.canvas-text-toolbar', /padding:\s*calc\(var\(--Spacing-8\) \* 1px\) calc\(var\(--Spacing-12\) \* 1px\);/, 'text node toolbar should use the Figma 12px horizontal and 8px vertical padding');
 assertCssRule('.canvas-text-toolbar', /align-items:\s*flex-end;/, 'text node toolbar should align buttons to the bottom like Figma');

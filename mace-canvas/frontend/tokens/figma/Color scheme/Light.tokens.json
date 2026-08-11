@@ -1606,6 +1606,25 @@
             "ALL_SCOPES"
           ]
         }
+      },
+      "11-2": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0,
+            0.019607843831181526,
+            0.03529411926865578
+          ],
+          "alpha": 0.7099999785423279,
+          "hex": "#000509"
+        },
+        "$extensions": {
+          "com.figma.variableId": "VariableID:3553:422",
+          "com.figma.scopes": [
+            "ALL_SCOPES"
+          ]
+        }
       }
     },
     "Sage": {

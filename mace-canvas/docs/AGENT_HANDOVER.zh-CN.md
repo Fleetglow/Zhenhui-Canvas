@@ -290,6 +290,7 @@ POST /api/image-to-text
 - 创建菜单面板使用半透明背景和 `backdrop-filter` 背景模糊，提高复杂画布背景上的文字可读性。
 - 临时生成状态菜单、Mock 成功占位图及其专用检查已退役；不要恢复。
 - 文本节点参数浮层默认隐藏，仅由工具栏的“模型图标 + LLM”按钮开关；浮层宽度为 480px，切换节点、多选或进入文本编辑会关闭。
+- 文本节点已输入文字使用 `Text/Sub`，空文本节点占位提示使用 `Text/Disable`；对应 CSS 为 `var(--Text-Sub)` 和 `var(--Text-Disable)`。
 - 通用设置分为“基础设置”和“交互与显示”；节点悬停放大默认关闭，开启时同时启用上浮与缩放；连线流动特效默认开启。
 - 统一图片生成成功响应使用稳定 `/api/assets/output/<filename>` URL。
 - 上游图片生成错误由后端提取 `detail/error/message/msg` 等字段并转为具体原因；前端按同样字段解析，常见英文原因本地化后保留原始信息。生成节点失败格可直接选中错误文字，也可用复制按钮复制。
@@ -316,6 +317,12 @@ POST /api/image-to-text
 - **诊断脚本须在同一 Bash 调用内写完即运行**：Write 工具与无沙箱 Bash 的文件系统视图可能不一致，诊断脚本应在同一 Bash 调用里用 heredoc 写入并立即执行；`python -c` 多行在本环境会解析失败；SSE 流式读取须用 `read(1)` 逐字节，不可用 `read(1024)`（不足 1024 字节会阻塞到断连）。
 
 ## 9. 最近验证状态
+
+2026-08-11：
+
+- Figma Theme 新增 `Text/Sub`，引用 `Colors/Slate Alpha/11-2`；已同步 Light/Dark/Theme 源文件并重新生成 CSS/JS Token。
+- 文本节点已输入文字改用 `Text/Sub`，空文本节点占位提示仍使用 `Text/Disable`。
+- Text/Sub 定向样式检查和 `git diff --check` 通过；完整文本节点样式契约仍被既有占位符位置断言阻断，未运行生产构建。
 
 2026-08-10：
 

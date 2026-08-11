@@ -2,6 +2,23 @@
 
 ---
 
+## 2026-08-11 - 同步 Text/Sub Token 并调整文本节点文字颜色
+
+### 完成内容
+
+- 同步 Figma 最新导出：在 `Color scheme` 中加入 `Colors/Slate Alpha/11-2`，并让 `Theme/Text/Sub` 引用该变量。
+- 重新生成 `frontend/src/design-tokens.css`、`design-tokens-dark.css` 和 `design-tokens.js`；浅色与深色主题分别使用对应的 Text/Sub 颜色。
+- 文本节点中已输入文字改用 `var(--Text-Sub)`；空文本节点的占位提示继续使用 `var(--Text-Disable)`。
+- 为文本节点样式契约增加 Text/Sub 颜色断言。
+
+### 验证记录
+
+- `npm run tokens` 通过，Light、Dark、Theme 三份 Figma 源文件与最新导出完全一致。
+- Text/Sub 定向样式检查和 `git diff --check` 通过。
+- 完整 `check-text-node-style.mjs` 仍被既有占位符位置断言阻断，未运行生产构建。
+
+---
+
 ## 2026-08-11 - 文本编辑器样式修复与光标位置优化
 
 ### 完成内容

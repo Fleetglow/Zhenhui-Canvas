@@ -10,6 +10,31 @@
         ]
       }
     },
+    "Sub": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0,
+          0.019607843831181526,
+          0.03529411926865578
+        ],
+        "alpha": 0.7099999785423279,
+        "hex": "#000509"
+      },
+      "$extensions": {
+        "com.figma.variableId": "VariableID:3549:419",
+        "com.figma.scopes": [
+          "ALL_SCOPES"
+        ],
+        "com.figma.aliasData": {
+          "targetVariableId": "VariableID:179aa85756320afc103fdfa06315ca19d88b94fb/-1:-1",
+          "targetVariableName": "Colors/Slate Alpha/11-2",
+          "targetVariableSetId": "VariableCollectionId:d0ea850cf05fee9d27806828f31c86f236fbb953/-1:-1",
+          "targetVariableSetName": "Color scheme"
+        }
+      }
+    },
     "Second": {
       "$type": "color",
       "$value": "{Colors.Neutral.Neutral Alpha.11}",

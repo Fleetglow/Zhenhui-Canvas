@@ -81,6 +81,7 @@
   --Colors-Slate-Alpha-10: rgba(229, 237, 253, 0.48235294222831726);
   --Colors-Slate-Alpha-11: rgba(241, 247, 254, 0.7098039388656616);
   --Colors-Slate-Alpha-12: rgba(252, 253, 255, 0.9372549057006836);
+  --Colors-Slate-Alpha-11-2: rgba(252, 253, 255, 0.8199999928474426);
   --Colors-Sage-1: #101211;
   --Colors-Sage-2: #171918;
   --Colors-Sage-3: #202221;
@@ -948,6 +949,7 @@
   --Overlays-White-Alpha-11: rgba(255, 255, 255, 0.8999999761581421);
   --Overlays-White-Alpha-12: rgba(255, 255, 255, 0.949999988079071);
   --Text-Main: rgba(252, 253, 255, 0.9372549057006836);
+  --Text-Sub: rgba(252, 253, 255, 0.8199999928474426);
   --Text-Second: rgba(241, 247, 254, 0.7098039388656616);
   --Text-Disable: rgba(217, 237, 255, 0.364705890417099);
   --Text-White: #111113;
