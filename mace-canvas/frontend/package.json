@@ -12,6 +12,7 @@
     "test:templates": "node scripts/check-prompt-template-state.mjs && node scripts/check-prompt-template-ui.mjs"
   },
   "dependencies": {
+    "fflate": "^0.8.3",
     "pixi.js": "^8.19.0"
   },
   "devDependencies": {

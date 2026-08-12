@@ -4,6 +4,7 @@
 import { icons as svgIcons } from './icons.js';
 import { readSetting } from './SettingsPanel.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
+import { zip } from 'fflate';
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -303,6 +304,7 @@ export class NodeManager {
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
+      if (!event.target.closest('.generation-result-tile.generation-tile-success')) this.clearGenerationResultSelection();
     }, true);
     this.floatingToolbar = this.createFloatingToolbar();
     this.updateTransform();
@@ -571,7 +573,7 @@ export class NodeManager {
     });
     
     // 绑定事件监听器
-    toolbar.addEventListener('click', (e) => {
+    toolbar.addEventListener('click', async (e) => {
       const button = e.target.closest('.floating-toolbar-btn');
       if (!button) return;
       
@@ -600,26 +602,49 @@ export class NodeManager {
         case 'map':
           console.log('编辑地图功能待实现', nodeId);
           break;
-        case 'upload':
-          console.log('上传功能待实现', nodeId);
+        case 'upload': {
+          const input = document.createElement('input');
+          input.type = 'file';
+          input.accept = 'image/*';
+          input.addEventListener('change', async () => {
+            const [file] = input.files || [];
+            if (file) await this.setGenerationNodeImageFromFile(nodeId, file, true);
+          }, { once: true });
+          input.click();
           break;
-        case 'download':
-          // 下载图片
-          if (node.data.results?.length) {
-            const firstResult = node.data.results.find(r => r?.url);
-            if (firstResult) {
-              const link = document.createElement('a');
-              link.href = firstResult.url;
-              link.download = `generated-${Date.now()}.png`;
-              link.click();
-            }
-          } else if (node.data.image) {
+        }
+        case 'download': {
+          const urls = node.data.results?.filter((result) => result?.status === 'success' && result?.url).map((result) => result.url) || [];
+          if (!urls.length && node.data.image) urls.push(node.data.image);
+          if (!urls.length) break;
+          const timestamp = Date.now();
+          if (urls.length === 1) {
             const link = document.createElement('a');
-            link.href = node.data.image;
-            link.download = `image-${Date.now()}.png`;
+            link.href = urls[0];
+            link.download = `image-${timestamp}.png`;
             link.click();
+            break;
+          }
+          try {
+            const files = {};
+            await Promise.all(urls.map(async (url, index) => {
+              const response = await fetch(url);
+              if (!response.ok) throw new Error(`下载图片失败：${response.status}`);
+              const blob = await response.blob();
+              const extension = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
+              files[`image-${index + 1}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
+            }));
+            const archive = await new Promise((resolve, reject) => zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data)));
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
+            link.download = `images-${timestamp}.zip`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+          } catch (error) {
+            console.error('批量下载失败', error);
           }
           break;
+        }
       }
     });
     
@@ -631,6 +656,15 @@ export class NodeManager {
   hideFloatingToolbar() {
     if (!this.floatingToolbar) return;
     this.floatingToolbar.classList.remove('is-visible');
+  }
+
+  clearGenerationResultSelection() {
+    for (const node of this.nodes.values()) {
+      if (node.data?.selectedResultIndex < 0 || node.data?.selectedResultIndex == null) continue;
+      node.data.selectedResultIndex = -1;
+      node.container?.querySelector('.generation-result-tile.is-selected')?.classList.remove('is-selected');
+      this.scheduleHistory();
+    }
   }
 
   updateFloatingToolbar() {
@@ -1414,13 +1448,21 @@ export class NodeManager {
     });
   }
 
-  async setGenerationNodeImageFromFile(id, file) {
+  async setGenerationNodeImageFromFile(id, file, replaceResults = false) {
     const dataUrl = await this.readImageFile(file);
     if (!dataUrl) return false;
     const imageUrl = await this.state.persistAsset?.(dataUrl, 'input', file.name) || dataUrl;
     const node = this.nodes.get(id);
     if (!node || !isGenerationNode(node)) return false;
-    this.ensureGenerationData(node).image = imageUrl;
+    const data = this.ensureGenerationData(node);
+    if (replaceResults) {
+      data.status = 'idle';
+      data.results = [];
+      data.selectedResultIndex = -1;
+      data.error = '';
+      data.elapsed = 0;
+    }
+    data.image = imageUrl;
     await this.applyIdleImageRatio(node, imageUrl);
     this.refreshGenerationNode(node);
     this.scheduleHistory();
