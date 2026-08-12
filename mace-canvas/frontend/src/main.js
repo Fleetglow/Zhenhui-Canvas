@@ -1415,6 +1415,7 @@ function handleCanvasWheel(e) {
     return;
   }
   e.preventDefault();
+  state.nodeManager?.hideInputTextPreview();
   if (!readSetting('wheelZoom')) {
     state.position.x -= e.deltaX;
     state.position.y -= e.deltaY;
@@ -1460,7 +1461,10 @@ function handleDocumentPointerMove(e) {
   if (!state.isPanning || !state.dragStartPos) return;
   const dx = e.clientX - state.dragStartPos.x;
   const dy = e.clientY - state.dragStartPos.y;
-  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.didPan = true;
+  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+    state.didPan = true;
+    state.nodeManager?.hideInputTextPreview();
+  }
   state.position.x = state.dragStartCanvasPos.x + dx;
   state.position.y = state.dragStartCanvasPos.y + dy;
   updateTransform();
