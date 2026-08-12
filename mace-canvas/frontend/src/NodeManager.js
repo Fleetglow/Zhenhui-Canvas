@@ -631,6 +631,11 @@ export class NodeManager {
     return toolbar;
   }
 
+  hideFloatingToolbar() {
+    if (!this.floatingToolbar) return;
+    this.floatingToolbar.classList.remove('is-visible');
+  }
+
   updateFloatingToolbar() {
     console.log('[FloatingToolbar] 更新工具条', {
       hasToolbar: !!this.floatingToolbar,
@@ -3282,6 +3287,7 @@ export class NodeManager {
       this.startResize(id, node.w, node.h, point.x, point.y);
       container.classList.add('resizing');
       resizeHandle.setPointerCapture?.(e.pointerId);
+      this.hideFloatingToolbar();
     });
 
     resizeHandle?.addEventListener('pointermove', (e) => {
@@ -3295,6 +3301,7 @@ export class NodeManager {
       this.endResize();
       container.classList.remove('resizing');
       if (resizeHandle.hasPointerCapture?.(e.pointerId)) resizeHandle.releasePointerCapture(e.pointerId);
+      this.updateFloatingToolbar();
     };
 
     resizeHandle?.addEventListener('pointerup', finishResize);
