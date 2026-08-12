@@ -2773,7 +2773,7 @@ export class NodeManager {
     return true;
   }
 
-  copyGenerationError(text) {
+  copyGenerationError(text, button) {
     const value = String(text || '').trim();
     if (!value) return;
     const fallback = () => {
@@ -2786,8 +2786,32 @@ export class NodeManager {
       document.execCommand('copy');
       input.remove();
     };
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(value).catch(fallback);
-    else fallback();
+    
+    const showCopiedFeedback = () => {
+      if (!button) return;
+      const originalTitle = button.title;
+      const originalLabel = button.getAttribute('aria-label');
+      button.title = '已复制';
+      button.setAttribute('aria-label', '已复制');
+      button.classList.add('copied');
+      setTimeout(() => {
+        button.title = originalTitle;
+        button.setAttribute('aria-label', originalLabel);
+        button.classList.remove('copied');
+      }, 2000);
+    };
+    
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(value)
+        .then(showCopiedFeedback)
+        .catch(() => {
+          fallback();
+          showCopiedFeedback();
+        });
+    } else {
+      fallback();
+      showCopiedFeedback();
+    }
   }
   bindEvents(container, id) {
     const resizeHandle = container.querySelector('.canvas-node-resize-handle');
@@ -3200,7 +3224,7 @@ export class NodeManager {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.copyGenerationError(button.dataset.errorText);
+        this.copyGenerationError(button.dataset.errorText, button);
       });
     });
 
