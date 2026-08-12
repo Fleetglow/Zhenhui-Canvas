@@ -1,0 +1,11 @@
+{
+  "tasks": [
+    {"id": "1", "title": "添加日志系统", "status": "completed"},
+    {"id": "2", "title": "添加全局异常处理器", "status": "completed"},
+    {"id": "3", "title": "改进后台任务异常处理", "status": "completed"},
+    {"id": "4", "title": "改进 SSE 连接管理", "status": "completed"},
+    {"id": "5", "title": "添加 HTTP 连接池管理", "status": "completed"},
+    {"id": "6", "title": "改进启动脚本监控", "status": "completed"},
+    {"id": "7", "title": "测试验证所有修复", "status": "in_progress"}
+  ]
+}
