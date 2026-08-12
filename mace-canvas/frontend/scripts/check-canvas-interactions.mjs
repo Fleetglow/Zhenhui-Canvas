@@ -65,6 +65,11 @@ assert.match(
   /document\.addEventListener\('paste',[\s\S]*?containsNodes[\s\S]*?imageFilesFromTransfer\(transfer\)[\s\S]*?importImageFiles\(files, point\.x, point\.y\)[\s\S]*?containsNodes && state\.nodeManager\?\.pasteCopiedNodes/,
   'external images and internal node copies should use distinct paste paths'
 );
+assert.match(
+  nodeSource,
+  /textEditor\?\.addEventListener\('paste',[\s\S]*?contentEditable !== 'true'[\s\S]*?preventDefault\(\)[\s\S]*?getData\('text\/plain'\)[\s\S]*?execCommand\('insertText'[\s\S]*?node\.data\.text = textEditor\.textContent/,
+  'text editor paste should discard HTML and files and keep plain text only'
+);
 
 assert.match(
   mainSource,

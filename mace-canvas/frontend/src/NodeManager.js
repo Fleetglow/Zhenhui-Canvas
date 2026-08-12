@@ -2643,6 +2643,29 @@ export class NodeManager {
       e.stopPropagation();
       this.startTextEditing(id, e);
     });
+    textEditor?.addEventListener('paste', (event) => {
+      if (textEditor.contentEditable !== 'true') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      if (!document.execCommand('insertText', false, text)) {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount) return;
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      const node = this.nodes.get(id);
+      if (node) node.data.text = textEditor.textContent;
+      textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
+      this.scheduleHistory(400);
+    });
 
     idleFileInput?.addEventListener('click', (e) => e.stopPropagation());
     idleFileInput?.addEventListener('change', async (e) => {
