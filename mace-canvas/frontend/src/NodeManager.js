@@ -294,6 +294,7 @@ export class NodeManager {
     this.translationConfigured = false;
     this.translationNotice = null;
     this.translationNoticeTimer = null;
+    this.inputTextPreview = null;
     this.lastTextSettings = { ...TEXT_DEFAULTS };
     this.lastGenerationSettings = this.getGenerationSettings(GENERATION_DEFAULTS);
     this.lastTextPointerDown = { id: null, time: 0 };
@@ -362,6 +363,34 @@ export class NodeManager {
       notice.remove();
       if (this.translationNotice === notice) this.translationNotice = null;
     }, 3000);
+  }
+
+  showInputTextPreview(item) {
+    const source = this.nodes.get(Number(item?.dataset.sourceId));
+    const text = String(source?.data?.text || source?.data?.prompt || '').trim();
+    if (!text) return this.hideInputTextPreview();
+    this.hideInputTextPreview();
+    const preview = document.createElement('div');
+    preview.className = 'generation-input-text-preview';
+    const content = document.createElement('div');
+    content.className = 'generation-input-text-preview-content';
+    content.textContent = text;
+    preview.appendChild(content);
+    document.body.appendChild(preview);
+    const rect = item.getBoundingClientRect();
+    const center = rect.left + rect.width / 2;
+    const left = Math.min(window.innerWidth - preview.offsetWidth - 8, Math.max(8, center - preview.offsetWidth / 2));
+    const showBelow = rect.top - preview.offsetHeight - 10 < 8;
+    preview.classList.toggle('is-below', showBelow);
+    preview.style.left = `${left}px`;
+    preview.style.top = `${showBelow ? rect.bottom + 10 : rect.top - preview.offsetHeight - 10}px`;
+    preview.style.setProperty('--preview-arrow-left', `${Math.min(preview.offsetWidth - 12, Math.max(12, center - left))}px`);
+    this.inputTextPreview = preview;
+  }
+
+  hideInputTextPreview() {
+    this.inputTextPreview?.remove();
+    this.inputTextPreview = null;
   }
 
   async runTranslationOptimization(button) {
@@ -1494,7 +1523,7 @@ export class NodeManager {
     const inputs = this.getGenerationInputs(node);
     if (!inputs.length) return '<span class="generation-input-empty">连接文本或图片节点作为输入来源</span>';
     const items = inputs.map((input) => `
-      <div class="generation-input-item" data-source-id="${input.id}" data-input-key="${escapeHtml(input.key)}" data-input-kind="${input.kind}" title="${escapeHtml(input.label)}">
+      <div class="generation-input-item" data-source-id="${input.id}" data-input-key="${escapeHtml(input.key)}" data-input-kind="${input.kind}" aria-label="${escapeHtml(input.label)}">
         <div class="generation-input-preview generation-input-${input.kind}">
           ${input.kind === 'text'
             ? this.inlineIcon('textInput')
@@ -2212,6 +2241,7 @@ export class NodeManager {
   }
 
   updateParamPanels() {
+    this.hideInputTextPreview();
     const activeId = this.selectedIds.size === 1 ? Array.from(this.selectedIds)[0] : null;
     if (this.openGenerationMenu && Number(this.openGenerationMenu.split(':')[0]) !== activeId) this.closeGenerationMenu();
     if (this.openTextParamsNodeId !== activeId) {
@@ -2811,8 +2841,17 @@ export class NodeManager {
       const list = panel?.querySelector('.generation-input-list');
       if (!list) return;
       const clearDropIndicator = () => list.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
+      list.addEventListener('pointerover', (event) => {
+        const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
+        if (item && !item.contains(event.relatedTarget)) this.showInputTextPreview(item);
+      });
+      list.addEventListener('pointerout', (event) => {
+        const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
+        if (item && !item.contains(event.relatedTarget)) this.hideInputTextPreview();
+      });
       list.addEventListener('pointerdown', (event) => {
           const item = event.target.closest('.generation-input-item');
+          this.hideInputTextPreview();
           if (!item || event.button !== 0 || event.target.closest('.generation-input-remove')) return;
           event.preventDefault();
           event.stopPropagation();
