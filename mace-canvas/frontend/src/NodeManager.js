@@ -532,17 +532,25 @@ export class NodeManager {
     
     // 创建所有可能的按钮（用 data-button-type 标记）
     const allButtons = [
-      { action: 'preview', icon: 'preview', title: '预览', types: ['uploaded', 'generated'] },
       { action: 'crop', icon: 'crop', title: '裁剪', types: ['uploaded', 'generated'] },
       { action: 'annotation', icon: 'annotation', title: '标注', types: ['uploaded', 'generated'] },
+      null,
       { action: 'generate', icon: 'generate', title: '生成', types: ['uploaded'] },
       { action: 'regenerate', icon: 'generate', title: '重新生成', types: ['generated'] },
-      { action: 'map', icon: 'img2img', title: '编辑此图', types: ['uploaded', 'generated'] },
+      { action: 'map', icon: 'img2img', title: '用做参考图', types: ['uploaded', 'generated'] },
+      null,
       { action: 'upload', icon: 'upload', title: '上传', types: ['uploaded', 'generated'] },
       { action: 'download', icon: 'preview-download', title: '下载', types: ['uploaded', 'generated'] },
     ];
     
-    allButtons.forEach(({ action, icon, title, types }) => {
+    allButtons.forEach((config) => {
+      if (!config) {
+        const separator = document.createElement('span');
+        separator.className = 'floating-toolbar-separator';
+        toolbar.appendChild(separator);
+        return;
+      }
+      const { action, icon, title, types } = config;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'floating-toolbar-btn';
@@ -578,17 +586,6 @@ export class NodeManager {
       e.stopPropagation();
       
       switch (action) {
-        case 'preview':
-          // 打开图片预览
-          if (node.data.results?.length) {
-            const firstResult = node.data.results.find(r => r?.url);
-            if (firstResult) {
-              this.state.openLightbox?.(firstResult.url, node.data.results.map(r => r?.url).filter(Boolean));
-            }
-          } else if (node.data.image) {
-            this.state.openLightbox?.(node.data.image, [node.data.image]);
-          }
-          break;
         case 'crop':
           console.log('裁剪功能待实现', nodeId);
           break;
