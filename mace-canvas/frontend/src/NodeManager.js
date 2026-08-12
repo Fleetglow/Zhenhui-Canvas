@@ -1830,7 +1830,7 @@ export class NodeManager {
     return minutes ? `${minutes}m ${rest}s` : `${rest}s`;
   }
 
-  renderGenerationTile(result, fallbackStatus, elapsed, index = 0) {
+  renderGenerationTile(result, fallbackStatus, elapsed, index = 0, selected = false) {
     const status = result?.status || fallbackStatus;
     const time = this.formatGenerationElapsed(result?.elapsed ?? elapsed);
     const showBadge = status === 'generating' || readSetting('showGenerationTime');
@@ -1844,7 +1844,7 @@ export class NodeManager {
       const height = Number(result?.height) || 0;
       const resolution = width && height ? `${width} × ${height}` : '';
       const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果" data-result-index="${index}">` : '<span class="generation-result-placeholder"></span>';
-      return `<div class="generation-result-tile generation-tile-success" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
+      return `<div class="generation-result-tile generation-tile-success${selected ? ' is-selected' : ''}" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
     }
       return `<div class="generation-result-tile generation-tile-error">${badge}<span class="generation-error-content"><span class="generation-error-text">${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span><button class="generation-error-copy" type="button" data-error-text="${escapeHtml(result?.error || '上游生图接口错误，请重试')}" aria-label="复制失败原因" title="复制失败原因">${this.inlineIcon('template-copy')}</button></span></div>`;
   }
@@ -1863,7 +1863,12 @@ export class NodeManager {
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
       const results = Array.from({ length: data.results.length }, (_, index) => data.results[index] || null);
-      stage = `<div class="generation-multi-grid">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index)).join('')}</div>`;
+      const savedIndex = Number(data.selectedResultIndex);
+      const selectedIndex = Number.isInteger(savedIndex) && savedIndex >= 0 && results[savedIndex]?.status === 'success'
+        ? savedIndex
+        : -1;
+      data.selectedResultIndex = selectedIndex;
+      stage = `<div class="generation-multi-grid">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index, index === selectedIndex)).join('')}</div>`;
     } else {
       stage = `<div class="generation-single-state">${this.renderGenerationTile(data.results[0], data.status, data.elapsed, 0)}</div>`;
     }
@@ -1940,11 +1945,14 @@ export class NodeManager {
       data.status = 'idle';
       data.elapsed = 0;
       data.results = [];
+      data.selectedResultIndex = -1;
       data.error = '';
       node.w = NODE_W;
       node.h = data.idleImageRatio ? NODE_W / data.idleImageRatio : NODE_H;
     } else {
       data.results.splice(index, 1);
+      if (data.selectedResultIndex === index) data.selectedResultIndex = Math.min(index, data.results.length - 1);
+      else if (data.selectedResultIndex > index) data.selectedResultIndex -= 1;
       data.status = data.results.some((result) => result.status === 'success') ? 'success' : (data.results[0]?.status || 'idle');
       this.applyGenerationRatio(node);
     }
@@ -2150,6 +2158,7 @@ export class NodeManager {
     data.generationRequest = null;
     data.generationSnapshot = null;
     const createdAt = Date.now();
+    data.selectedResultIndex = -1;
     data.results = payload.images.map((image, index) => ({
       id: `${id}-${createdAt}-${index}`,
       index,
@@ -3362,6 +3371,14 @@ export class NodeManager {
       const generationResultTile = e.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
       if (generationResultTile) {
         const resultIndex = Number(generationResultTile.dataset.resultIndex);
+        const node = this.nodes.get(id);
+        if (node?.data?.results?.length > 1) {
+          const selected = node.data.selectedResultIndex === resultIndex;
+          node.data.selectedResultIndex = selected ? -1 : resultIndex;
+          container.querySelectorAll('.generation-result-tile.is-selected').forEach((tile) => tile.classList.remove('is-selected'));
+          generationResultTile.classList.toggle('is-selected', !selected);
+          this.scheduleHistory();
+        }
         const now = performance.now();
         const previous = this.lastGenerationResultPointerDown;
         const isDoubleClick = previous.id === id && previous.index === resultIndex && now - previous.time <= 360;
