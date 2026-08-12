@@ -530,6 +530,38 @@ export class NodeManager {
     const toolbar = document.createElement('div');
     toolbar.className = 'floating-toolbar';
     
+    // 创建所有可能的按钮（用 data-button-type 标记）
+    const allButtons = [
+      { action: 'preview', icon: 'preview', title: '预览', types: ['uploaded', 'generated'] },
+      { action: 'crop', icon: 'crop', title: '裁剪', types: ['uploaded', 'generated'] },
+      { action: 'annotation', icon: 'annotation', title: '标注', types: ['uploaded', 'generated'] },
+      { action: 'generate', icon: 'generate', title: '生成', types: ['uploaded'] },
+      { action: 'regenerate', icon: 'generate', title: '重新生成', types: ['generated'] },
+      { action: 'map', icon: 'img2img', title: '编辑此图', types: ['uploaded', 'generated'] },
+      { action: 'upload', icon: 'upload', title: '上传', types: ['uploaded', 'generated'] },
+      { action: 'download', icon: 'preview-download', title: '下载', types: ['uploaded', 'generated'] },
+    ];
+    
+    allButtons.forEach(({ action, icon, title, types }) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'floating-toolbar-btn';
+      button.dataset.action = action;
+      button.dataset.buttonTypes = types.join(',');
+      button.title = title;
+      
+      const iconEl = document.createElement('span');
+      iconEl.className = 'floating-toolbar-icon';
+      iconEl.innerHTML = this.inlineIcon(icon);
+      button.appendChild(iconEl);
+      
+      const labelEl = document.createElement('span');
+      labelEl.textContent = title;
+      button.appendChild(labelEl);
+      
+      toolbar.appendChild(button);
+    });
+    
     // 绑定事件监听器
     toolbar.addEventListener('click', (e) => {
       const button = e.target.closest('.floating-toolbar-btn');
@@ -634,55 +666,21 @@ export class NodeManager {
     
     // 判断节点状态
     const hasImage = !!node.data.image;
-    const hasResults = !!node.data.results?.length;
+    const hasSuccessfulResult = node.data.results?.some((result) => result?.status === 'success' && result?.url);
     const isGenerating = node.data.status === 'generating';
     
-    // 未上传图片或生成中：不显示工具条
-    if (!hasImage || isGenerating) {
+    // 空节点或生成中：不显示工具条
+    if ((!hasImage && !hasSuccessfulResult) || isGenerating) {
       this.floatingToolbar.classList.remove('is-visible');
       return;
     }
     
-    // 根据状态动态创建按钮
-    this.floatingToolbar.innerHTML = '';
-    
-    const buttons = hasResults
-      ? [
-          { action: 'preview', icon: 'preview', title: '预览' },
-          { action: 'crop', icon: 'crop', title: '裁剪' },
-          { action: 'annotation', icon: 'annotation', title: '标注' },
-          { action: 'regenerate', icon: 'generate', title: '重新生成' },
-          { action: 'map', icon: 'img2img', title: '编辑此图' },
-          { action: 'upload', icon: 'upload', title: '上传' },
-          { action: 'download', icon: 'preview-download', title: '下载' },
-        ]
-      : [
-          { action: 'preview', icon: 'preview', title: '预览' },
-          { action: 'crop', icon: 'crop', title: '裁剪' },
-          { action: 'annotation', icon: 'annotation', title: '标注' },
-          { action: 'generate', icon: 'generate', title: '生成' },
-          { action: 'map', icon: 'img2img', title: '编辑此图' },
-          { action: 'upload', icon: 'upload', title: '上传' },
-          { action: 'download', icon: 'preview-download', title: '下载' },
-        ];
-    
-    buttons.forEach(({ action, icon, title }) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'floating-toolbar-btn';
-      button.dataset.action = action;
-      button.title = title;
-      
-      const iconEl = document.createElement('span');
-      iconEl.className = 'floating-toolbar-icon';
-      iconEl.innerHTML = this.inlineIcon(icon);
-      button.appendChild(iconEl);
-      
-      const labelEl = document.createElement('span');
-      labelEl.textContent = title;
-      button.appendChild(labelEl);
-      
-      this.floatingToolbar.appendChild(button);
+    // 根据状态显示/隐藏不同的按钮
+    const buttonType = hasSuccessfulResult ? 'generated' : 'uploaded';
+    const buttons = this.floatingToolbar.querySelectorAll('.floating-toolbar-btn');
+    buttons.forEach((button) => {
+      const types = button.dataset.buttonTypes.split(',');
+      button.style.display = types.includes(buttonType) ? '' : 'none';
     });
     
     // 计算位置：将节点的画布坐标转换为屏幕坐标
@@ -814,9 +812,10 @@ export class NodeManager {
       minW: isGeneration ? 300 : type === 'preview' ? 300 : cfg.w,
       minH: isGeneration ? 200 : cfg.h,
       data: {
-        text: '', prompt: '', promptHeight: isGeneration ? 151 : 116, image: null, status: 'idle',
+        text: '', prompt: '', promptHeight: isGeneration ? 151 : 116,
         ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
+        image: null, status: 'idle',
       },
       container: null,
     };
@@ -1914,6 +1913,7 @@ export class NodeManager {
 
   refreshGenerationNode(node) {
     this.refreshNode(node);
+    this.updateFloatingToolbar();
   }
 
   updateGenerationElapsed(node, batchId = node.data?.generationBatchId, previewIds = node.data?.generationPreviewIds || [], elapsed = this.generationElapsed(node.data)) {
