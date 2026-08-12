@@ -304,6 +304,7 @@ export class NodeManager {
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
     }, true);
+    this.floatingToolbar = this.createFloatingToolbar();
     this.updateTransform();
   }
 
@@ -318,9 +319,15 @@ export class NodeManager {
   }
 
   inlineIcon(name, tone = 'neutral') {
+    console.log('[inlineIcon]', name, 'PARAM_ICONS:', !!PARAM_ICONS[name], 'svgIcons:', !!svgIcons[name]);
     const svg = PARAM_ICONS[name] || svgIcons[name];
-    if (!svg) return '';
-    return themeInlineSvg(svg, tone);
+    if (!svg) {
+      console.warn('[inlineIcon] 图标不存在:', name);
+      return '';
+    }
+    const result = themeInlineSvg(svg, tone);
+    console.log('[inlineIcon] 返回结果长度:', result?.length);
+    return result;
   }
 
   updateApiSettings(settings = {}) {
@@ -518,9 +525,178 @@ export class NodeManager {
     return '';
   }
 
+  createFloatingToolbar() {
+    console.log('[FloatingToolbar] 创建工具条', { bodyExists: !!document.body });
+    const toolbar = document.createElement('div');
+    toolbar.className = 'floating-toolbar';
+    
+    // 创建按钮配置
+    const buttons = [
+      { action: 'preview', icon: 'preview', title: '预览' },
+      { action: 'crop', icon: 'crop', title: '裁剪' },
+      { action: 'annotation', icon: 'annotation', title: '标注' },
+      { action: 'generate', icon: 'generate', title: '生成' },
+      { action: 'map', icon: 'img2img', title: '编辑此图' },
+      { action: 'upload', icon: 'upload', title: '上传' },
+      { action: 'download', icon: 'preview-download', title: '下载' },
+    ];
+    
+    // 创建按钮并添加图标和文本
+    buttons.forEach(({ action, icon, title }) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'floating-toolbar-btn';
+      button.dataset.action = action;
+      button.title = title;
+      
+      // 添加图标容器
+      const iconEl = document.createElement('span');
+      iconEl.className = 'floating-toolbar-icon';
+      iconEl.innerHTML = this.inlineIcon(icon);
+      button.appendChild(iconEl);
+      
+      // 添加文本标签
+      const labelEl = document.createElement('span');
+      labelEl.textContent = title;
+      button.appendChild(labelEl);
+      
+      toolbar.appendChild(button);
+    });
+    
+    // 绑定事件监听器
+    toolbar.addEventListener('click', (e) => {
+      const button = e.target.closest('.floating-toolbar-btn');
+      if (!button) return;
+      
+      const action = button.dataset.action;
+      const nodeId = this.selectedId;
+      if (!nodeId) return;
+      
+      const node = this.nodes.get(nodeId);
+      if (!node) return;
+      
+      e.preventDefault();
+      e.stopPropagation();
+      
+      switch (action) {
+        case 'preview':
+          // 打开图片预览
+          if (node.data.results?.length) {
+            const firstResult = node.data.results.find(r => r?.url);
+            if (firstResult) {
+              this.state.openLightbox?.(firstResult.url, node.data.results.map(r => r?.url).filter(Boolean));
+            }
+          } else if (node.data.image) {
+            this.state.openLightbox?.(node.data.image, [node.data.image]);
+          }
+          break;
+        case 'crop':
+          console.log('裁剪功能待实现', nodeId);
+          break;
+        case 'annotation':
+          console.log('标注功能待实现', nodeId);
+          break;
+        case 'generate':
+          // 触发生成
+          this.state.generate?.(nodeId);
+          break;
+        case 'map':
+          console.log('编辑地图功能待实现', nodeId);
+          break;
+        case 'upload':
+          console.log('上传功能待实现', nodeId);
+          break;
+        case 'download':
+          // 下载图片
+          if (node.data.results?.length) {
+            const firstResult = node.data.results.find(r => r?.url);
+            if (firstResult) {
+              const link = document.createElement('a');
+              link.href = firstResult.url;
+              link.download = `generated-${Date.now()}.png`;
+              link.click();
+            }
+          } else if (node.data.image) {
+            const link = document.createElement('a');
+            link.href = node.data.image;
+            link.download = `image-${Date.now()}.png`;
+            link.click();
+          }
+          break;
+      }
+    });
+    
+    document.body.appendChild(toolbar);
+    console.log('[FloatingToolbar] 工具条已添加到 body', toolbar);
+    return toolbar;
+  }
+
+  updateFloatingToolbar() {
+    console.log('[FloatingToolbar] 更新工具条', {
+      hasToolbar: !!this.floatingToolbar,
+      selectedSize: this.selectedIds.size,
+      selectedId: this.selectedId
+    });
+    if (!this.floatingToolbar) return;
+    
+    // 只有单选且为生成节点时才显示
+    if (this.selectedIds.size !== 1 || !this.selectedId) {
+      this.floatingToolbar.classList.remove('is-visible');
+      return;
+    }
+    
+    const node = this.nodes.get(this.selectedId);
+    console.log('[FloatingToolbar] 节点信息', {
+      hasNode: !!node,
+      type: node?.type,
+      isGeneration: node?.type === 'generation' || node?.type === 'img2img'
+    });
+    if (!node || (node.type !== 'generation' && node.type !== 'img2img')) {
+      this.floatingToolbar.classList.remove('is-visible');
+      return;
+    }
+    
+    // 计算位置：将节点的画布坐标转换为屏幕坐标
+    // 先显示工具条，然后在下一帧计算位置（避免 offsetWidth 为 0）
+    this.floatingToolbar.classList.add('is-visible');
+    
+    requestAnimationFrame(() => {
+      const toolbarWidth = this.floatingToolbar.offsetWidth;
+      const toolbarHeight = this.floatingToolbar.offsetHeight;
+      
+      // 节点的画布坐标
+      const nodeCanvasX = node.x;
+      const nodeCanvasY = node.y;
+      
+      // 转换为屏幕坐标（考虑画布的平移和缩放）
+      const screenX = nodeCanvasX * this.state.scale + this.state.position.x;
+      const screenY = nodeCanvasY * this.state.scale + this.state.position.y;
+      
+      // 工具条位置：节点上方 10px，水平居中
+      const x = screenX + (node.w * this.state.scale) / 2 - toolbarWidth / 2;
+      const y = screenY - toolbarHeight - 10;
+      
+      this.floatingToolbar.style.left = `${x}px`;
+      this.floatingToolbar.style.top = `${y}px`;
+      
+      console.log('[FloatingToolbar] 显示工具条', { 
+        x, y, 
+        nodeX: node.x, 
+        nodeY: node.y,
+        screenX,
+        screenY,
+        toolbarWidth,
+        toolbarHeight,
+        scale: this.state.scale,
+        position: this.state.position,
+      });
+    });
+  }
+
   updateTransform() {
     if (!this.layer) return;
     this.layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${this.state.scale})`;
+    this.updateFloatingToolbar(); // 画布变换时更新工具条位置
   }
 
   serializeNodes() {
@@ -2174,6 +2350,7 @@ export class NodeManager {
     this.state.selectedNodeIds = new Set(this.selectedIds);
     this.setSelected(id, true);
     this.updateParamPanels();
+    this.updateFloatingToolbar();
     this.requestMinimapRender();
   }
 
@@ -2191,6 +2368,7 @@ export class NodeManager {
     this.state.selectedNodeId = this.selectedId;
     this.state.selectedNodeIds = new Set(this.selectedIds);
     this.updateParamPanels();
+    this.updateFloatingToolbar();
     this.requestMinimapRender();
   }
 
@@ -2204,6 +2382,7 @@ export class NodeManager {
     this.state.selectedNodeId = this.selectedId;
     this.state.selectedNodeIds = new Set(this.selectedIds);
     this.updateParamPanels();
+    this.updateFloatingToolbar();
     this.requestMinimapRender();
     return true;
   }
@@ -2222,6 +2401,7 @@ export class NodeManager {
     this.state.selectedNodeId = this.selectedId;
     this.state.selectedNodeIds = new Set(this.selectedIds);
     this.updateParamPanels();
+    this.updateFloatingToolbar();
     if (changed) this.requestMinimapRender();
     return changed;
   }
@@ -2277,6 +2457,7 @@ export class NodeManager {
     this.state.selectedNodeId = null;
     this.state.selectedNodeIds = new Set();
     this.updateParamPanels();
+    this.updateFloatingToolbar();
     if (refresh) this.requestMinimapRender();
   }
 
@@ -2341,6 +2522,15 @@ export class NodeManager {
       return item && { id: nodeId, x: item.x, y: item.y };
     }).filter(Boolean);
     this.dragging = { id, nodeX, nodeY, pointerX, pointerY, items, container: node.container };
+    // 拖动开始时隐藏工具条
+    if (this.floatingToolbar) {
+      this.floatingToolbar.classList.remove('is-visible');
+    }
+    
+    // 拖动时隐藏工具条
+    if (this.floatingToolbar) {
+      this.floatingToolbar.classList.remove('is-visible');
+    }
   }
 
   updateDrag(pointerX, pointerY) {
@@ -2371,6 +2561,8 @@ export class NodeManager {
     this.dragging = null;
     this.scheduleHistory();
     this.state.saveProject?.(true);
+    // 拖动结束后重新显示工具条
+    this.updateFloatingToolbar();
   }
 
   startResize(id, nodeW, nodeH, pointerX, pointerY) {
@@ -2477,6 +2669,8 @@ export class NodeManager {
       this.state.requestMinimapRender();
     }
   }
+
+
 
   clientToWorld(clientX, clientY) {
     const rect = this.state.app.canvas.getBoundingClientRect();
