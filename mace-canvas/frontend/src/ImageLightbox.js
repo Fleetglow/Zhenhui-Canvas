@@ -83,7 +83,7 @@ export class ImageLightbox {
         <section class="il-stage">
           <img class="il-result" alt="">
           <div class="il-original-wrap" hidden><img class="il-original" alt=""></div>
-          <div class="il-meta-pill"><span data-il="resolution">--</span><span class="il-separator">丨</span><span data-il="elapsed">0s</span></div>
+          <div class="il-meta-pill"><span data-il="resolution">--</span><span class="il-separator" data-il="elapsed-separator">丨</span><span data-il="elapsed">0s</span></div>
           <button class="il-download" type="button">${this.icon('preview-download')}<span>下载</span></button>
           <button class="il-nav il-prev" type="button" aria-label="上一张">${this.icon('previewArrowLeft')}</button>
           <button class="il-nav il-next" type="button" aria-label="下一张">${this.icon('previewArrowRight')}</button>
@@ -112,7 +112,7 @@ export class ImageLightbox {
               <div class="il-section-title">参考图</div>
               <div class="il-refs" data-il="refs"></div>
             </section>
-            <section class="il-section">
+            <section class="il-section il-params-section">
               <div class="il-section-title">参数配置</div>
               <div class="il-params">
                 <div><span>平台</span><strong data-il="platform">--</strong></div>
@@ -151,6 +151,7 @@ export class ImageLightbox {
     this.rail = this.root.querySelector('.il-compare-rail');
     this.prompt = this.elements.prompt;
     this.refsSection = this.root.querySelector('.il-refs-section');
+    this.paramsSection = this.root.querySelector('.il-params-section');
     this.expandButton = this.root.querySelector('.il-expand');
     this.copyButton = this.root.querySelector('.il-copy');
     this.copyNotice = this.root.querySelector('.il-copy-notice');
@@ -265,7 +266,10 @@ export class ImageLightbox {
     this.root.querySelector('.il-prev').hidden = single;
     this.root.querySelector('.il-next').hidden = single;
     this.elements.resolution.textContent = '--';
-    this.elements.elapsed.textContent = formatDuration(image.elapsed);
+    const hasElapsed = Number(image.elapsed) > 0;
+    this.elements.elapsed.textContent = hasElapsed ? formatDuration(image.elapsed) : '';
+    this.elements.elapsed.hidden = !hasElapsed;
+    this.elements.elapsedSeparator.hidden = !hasElapsed;
     this.renderInfo(image, version);
     if (this.result.complete && this.result.naturalWidth) this.result.onload();
   }
@@ -288,14 +292,25 @@ export class ImageLightbox {
     this.expandButton.textContent = '展开';
     this.elements.refs.innerHTML = refs.map((ref) => `<img src="${escapeHtml(ref.url)}" alt="${escapeHtml(ref.name || '参考图')}" title="${escapeHtml(ref.name || '')}">`).join('');
     this.refsSection.hidden = !refs.length;
-    this.elements.platform.textContent = meta.platform || '--';
-    this.elements.model.textContent = meta.model || '--';
-    this.elements.quality.textContent = meta.request?.quality || meta.quality || '--';
+    const params = {
+      platform: meta.platform || '',
+      model: meta.model || '',
+      quality: meta.request?.quality || meta.quality || '',
+      format: image.format || '',
+    };
+    Object.entries(params).forEach(([key, value]) => {
+      this.elements[key].textContent = value;
+      this.elements[key].parentElement.hidden = !value;
+    });
     this.elements.size.textContent = '--';
     this.elements.ratio.textContent = '--';
-    this.elements.format.textContent = image.format || '--';
+    this.elements.size.parentElement.hidden = false;
+    this.elements.ratio.parentElement.hidden = false;
+    this.paramsSection.hidden = !Object.values(params).some(Boolean);
     const created = formatCreatedAt(meta.createdAt || image.receivedAt);
-    this.elements.created.textContent = [created && `创建于 ${created}`, `耗时${formatDuration(image.elapsed)}`].filter(Boolean).join(' · ');
+    const elapsed = Number(image.elapsed) > 0 ? `耗时${formatDuration(image.elapsed)}` : '';
+    this.elements.created.textContent = [created && `创建于 ${created}`, elapsed].filter(Boolean).join(' · ');
+    this.elements.created.hidden = !this.elements.created.textContent;
     requestAnimationFrame(() => {
       if (version !== this.renderVersion) return;
       this.expandButton.hidden = this.prompt.scrollHeight <= this.prompt.clientHeight + 1;
@@ -315,6 +330,8 @@ export class ImageLightbox {
     const divisor = gcd(width, height);
     const size = `${width}x${height}`;
     const ratio = `${width / divisor}:${height / divisor}`;
+    this.elements.size.parentElement.hidden = false;
+    this.elements.ratio.parentElement.hidden = false;
     this.elements.resolution.textContent = size;
     this.elements.size.textContent = size;
     this.elements.ratio.textContent = ratio;

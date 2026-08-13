@@ -5,9 +5,9 @@
   display: none;
   align-items: center;
   justify-content: center;
-  background: var(--Colors-Neutral-Neutral-Alpha-2);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
+  background: var(--modal-backdrop);
+  -webkit-backdrop-filter: var(--modal-backdrop-blur);
+  backdrop-filter: var(--modal-backdrop-blur);
   font-family: var(--Typography-Font-family-text), 'PingFang SC', sans-serif;
 }
 

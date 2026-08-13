@@ -11,7 +11,17 @@ const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
 
 assert.match(source, /const GENERATION_DEFAULTS = \{[\s\S]*?platformId:\s*''[\s\S]*?platform:\s*''[\s\S]*?model:\s*''[\s\S]*?count:\s*1[\s\S]*?quality:\s*'自动'[\s\S]*?resolution:\s*'1K'[\s\S]*?ratio:\s*'3:4'[\s\S]*?customRatioWidth:\s*3[\s\S]*?customRatioHeight:\s*4[\s\S]*?customWidth:\s*1008[\s\S]*?customHeight:\s*1344[\s\S]*?alignTo16:\s*true/);
 assert.match(source, /generationTimers = new Map\(\)/);
-assert.match(source, /openGenerationMenu = null/);
+assert.match(source, /openGenerationParamsNodeId = null/);
+assert.match(source, /openGenerationParams\(id\)[\s\S]*?openGenerationParamsNodeId = id/);
+assert.match(source, /updateParamPanels\(\)[\s\S]*?generationParamsOpen[\s\S]*?node\.data\.status !== 'generating'/);
+assert.match(source, /case 'generate':[\s\S]*?openGenerationParams\(nodeId\)/);
+assert.match(source, /case 'regenerate':[\s\S]*?applyImageGenerationSettings[\s\S]*?openGenerationParams\(nodeId\)/);
+assert.match(source, /case 'map':[\s\S]*?addGenerationReference[\s\S]*?openGenerationParams\(nodeId\)/);
+assert.match(source, /normalizeCopiedGeneration\(snapshot\)[\s\S]*?status: 'idle'[\s\S]*?generationJobId: ''/);
+assert.match(source, /copySelectedNodes\(\)[\s\S]*?normalizeCopiedGeneration/);
+assert.match(source, /localReferences[\s\S]*?getGenerationInputs\(node\)/);
+assert.match(source, /isGenerationNode\(node\) \? \(node\.data\.image[\s\S]*?\? '图片' : '生成'/);
+
 assert.match(source, /ensureGenerationData\(node\)/);
 assert.match(source, /ensureGenerationData\(node\) \{[\s\S]*?node\.data \|\|= \{\};[\s\S]*?Object\.assign\(node\.data, \{ \.\.\.GENERATION_DEFAULTS, \.\.\.node\.data \}\)/);
 assert.match(source, /getGenerationRatio\(node\)/);

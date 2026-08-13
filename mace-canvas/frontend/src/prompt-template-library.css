@@ -11,7 +11,7 @@
 
 .prompt-template-modal-root.is-open { display: flex; }
 .prompt-template-backdrop,
-.prompt-layer-backdrop { position: absolute; inset: 0; background: var(--Colors-Neutral-Neutral-Alpha-2); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.prompt-layer-backdrop { position: absolute; inset: 0; background: var(--modal-backdrop); -webkit-backdrop-filter: var(--modal-backdrop-blur); backdrop-filter: var(--modal-backdrop-blur); }
 .prompt-layer-backdrop { z-index: 2; }
 
 .prompt-template-dialog,

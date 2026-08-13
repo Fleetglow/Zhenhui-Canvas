@@ -1,6 +1,6 @@
 .settings-root { position: fixed; inset: 0; z-index: 300; display: none; font-family: var(--font); color: var(--Text-Main); }
 .settings-root.is-open { display: flex; align-items: center; justify-content: center; }
-.settings-backdrop { position: absolute; inset: 0; background: var(--Colors-Neutral-Neutral-Alpha-2); backdrop-filter: blur(18px); }
+.settings-backdrop { position: absolute; inset: 0; background: var(--modal-backdrop); -webkit-backdrop-filter: var(--modal-backdrop-blur); backdrop-filter: var(--modal-backdrop-blur); }
 .settings-panel { position: relative; width: min(1200px, calc(100vw - 32px)); height: min(800px, calc(100vh - 32px)); overflow: hidden; border: 0; border-radius: var(--Radius-16); background: var(--Panel-solid); box-shadow: inset 0 0 0 1px var(--Colors-Neutral-Neutral-Alpha-4), var(--panel-shadow); }
 .settings-panel > header { height: 60px; padding: 0 16px 0 24px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); }
 .settings-panel h1 { font-size: 18px; line-height: 24px; font-weight: 600; }

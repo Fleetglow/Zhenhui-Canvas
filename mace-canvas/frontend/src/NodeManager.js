@@ -289,6 +289,8 @@ export class NodeManager {
     this.textGenerationControllers = new Map();
     this.textGenerationTimers = new Map();
     this.openGenerationMenu = null;
+    this.openGenerationParamsNodeId = null;
+    this.forceOpenGenerationParams = false;
     this.openTextMenu = null;
     this.openTextParamsNodeId = null;
     this.apiSettings = { activePlatformId: '', platforms: [] };
@@ -304,7 +306,9 @@ export class NodeManager {
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
-      if (!event.target.closest('.generation-result-tile.generation-tile-success')) this.clearGenerationResultSelection();
+      // 点击工具条按钮或图片时不清除选中状态
+      const clickedToolbarOrTile = event.target.closest('.generation-result-tile.generation-tile-success, .floating-toolbar');
+      if (!clickedToolbarOrTile) this.clearGenerationResultSelection();
     }, true);
     this.floatingToolbar = this.createFloatingToolbar();
     this.updateTransform();
@@ -321,14 +325,12 @@ export class NodeManager {
   }
 
   inlineIcon(name, tone = 'neutral') {
-    console.log('[inlineIcon]', name, 'PARAM_ICONS:', !!PARAM_ICONS[name], 'svgIcons:', !!svgIcons[name]);
     const svg = PARAM_ICONS[name] || svgIcons[name];
     if (!svg) {
       console.warn('[inlineIcon] 图标不存在:', name);
       return '';
     }
     const result = themeInlineSvg(svg, tone);
-    console.log('[inlineIcon] 返回结果长度:', result?.length);
     return result;
   }
 
@@ -527,8 +529,14 @@ export class NodeManager {
     return '';
   }
 
+  toolbarImage(node) {
+    const selected = node.data.results?.[node.data.selectedResultIndex];
+    return selected?.status === 'success' && selected.url
+      ? selected
+      : node.data.results?.find((result) => result?.status === 'success' && result.url);
+  }
+
   createFloatingToolbar() {
-    console.log('[FloatingToolbar] 创建工具条', { bodyExists: !!document.body });
     const toolbar = document.createElement('div');
     toolbar.className = 'floating-toolbar';
     
@@ -595,13 +603,38 @@ export class NodeManager {
           console.log('标注功能待实现', nodeId);
           break;
         case 'generate':
-        case 'regenerate':
-          // 触发生成
-          this.state.generate?.(nodeId);
+          this.openGenerationParams(nodeId);
           break;
-        case 'map':
-          console.log('编辑地图功能待实现', nodeId);
+        case 'regenerate': {
+          const image = this.toolbarImage(node);
+          this.applyImageGenerationSettings(node, image?.meta);
+          this.openGenerationParams(nodeId);
           break;
+        }
+        case 'map': {
+          const data = this.ensureGenerationData(node);
+          const savedSelectedIndex = data.selectedResultIndex;
+          
+          // 在任何可能触发渲染的操作前，先决定要添加哪些图片URL
+          const urlsToAdd = [];
+          if (savedSelectedIndex != null && savedSelectedIndex >= 0 && data.results?.[savedSelectedIndex]?.status === 'success') {
+            urlsToAdd.push(data.results[savedSelectedIndex].url);
+          } else {
+            const successResults = (data.results || []).filter((result) => result?.status === 'success' && result.url);
+            urlsToAdd.push(...successResults.map((r) => r.url));
+            if (data.image) urlsToAdd.push(data.image);
+          }
+          
+          // 现在可以安全地调用可能触发渲染的方法
+          const image = this.toolbarImage(node);
+          this.applyImageGenerationSettings(node, image?.meta);
+          
+          // 添加之前确定的URL
+          urlsToAdd.forEach((url) => this.addGenerationReference(node, url));
+          
+          this.openGenerationParams(nodeId);
+          break;
+        }
         case 'upload': {
           const input = document.createElement('input');
           input.type = 'file';
@@ -646,10 +679,9 @@ export class NodeManager {
           break;
         }
       }
-    });
+    }, true); // 使用捕获阶段确保能捕获到事件
     
     document.body.appendChild(toolbar);
-    console.log('[FloatingToolbar] 工具条已添加到 body', toolbar);
     return toolbar;
   }
 
@@ -668,11 +700,6 @@ export class NodeManager {
   }
 
   updateFloatingToolbar() {
-    console.log('[FloatingToolbar] 更新工具条', {
-      hasToolbar: !!this.floatingToolbar,
-      selectedSize: this.selectedIds.size,
-      selectedId: this.selectedId
-    });
     if (!this.floatingToolbar) return;
     
     // 只有单选且为生成节点时才显示
@@ -682,14 +709,6 @@ export class NodeManager {
     }
     
     const node = this.nodes.get(this.selectedId);
-    console.log('[FloatingToolbar] 节点信息', {
-      hasNode: !!node,
-      type: node?.type,
-      isGeneration: node?.type === 'generation' || node?.type === 'img2img',
-      hasImage: !!node?.data?.image,
-      hasResults: !!node?.data?.results?.length,
-      status: node?.data?.status
-    });
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) {
       this.floatingToolbar.classList.remove('is-visible');
       return;
@@ -736,18 +755,6 @@ export class NodeManager {
       
       this.floatingToolbar.style.left = `${x}px`;
       this.floatingToolbar.style.top = `${y}px`;
-      
-      console.log('[FloatingToolbar] 显示工具条', { 
-        x, y, 
-        nodeX: node.x, 
-        nodeY: node.y,
-        screenX,
-        screenY,
-        toolbarWidth,
-        toolbarHeight,
-        scale: this.state.scale,
-        position: this.state.position,
-      });
     });
   }
 
@@ -902,12 +909,21 @@ export class NodeManager {
     return this.serializeNodes().filter((node) => this.selectedIds.has(node.id));
   }
 
+  normalizeCopiedGeneration(snapshot) {
+    if (!isGenerationNode(snapshot) || snapshot.data?.status !== 'generating') return snapshot;
+    Object.assign(snapshot.data, {
+      status: 'idle', results: [], elapsed: 0, error: '', generationJobId: '', generationStartedAt: 0,
+      generationBatchId: '', generationPreviewIds: [], generationRequest: null, generationSnapshot: null,
+    });
+    return snapshot;
+  }
+
   copySelectedNodes() {
     const nodes = this.selectedSnapshots();
     if (!nodes.length) return false;
     const selected = new Set(nodes.map((node) => node.id));
     this.clipboard = {
-      nodes: cloneSerializable(nodes),
+      nodes: cloneSerializable(nodes).map((node) => this.normalizeCopiedGeneration(node)),
       connections: this.preserveCopiedConnections()
         ? this.state.connectionManager.serializeConnections()
           .filter((connection) => selected.has(connection.fromNodeId) || selected.has(connection.toNodeId))
@@ -981,7 +997,7 @@ export class NodeManager {
     el.innerHTML = `
       <div class="canvas-node-label">
         <span class="canvas-node-label-icon">${this.inlineIcon(cfg.icon || 'text')}</span>
-        <span>${cfg.label || node.type}</span>
+        <span>${isGenerationNode(node) ? (node.data.image || node.data.results?.some((result) => result?.status === 'success' && result.url) ? '图片' : '生成') : (cfg.label || node.type)}</span>
       </div>
       <div class="canvas-node-card">
         <button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>
@@ -1227,6 +1243,7 @@ export class NodeManager {
       if (url && !refs.some((ref) => ref.url === url)) refs.push({ url, name });
     };
     addRef(data.image, '参考图1');
+    (data.localReferences || []).forEach((url, index) => addRef(url, `参考图${index + 1}`));
     inputs.filter((input) => input.kind === 'image').forEach((input) => addRef(input.value, input.label));
     const request = this.getGenerationSettings(data);
     const prompt = this.getGenerationPrompt(node);
@@ -1412,6 +1429,31 @@ export class NodeManager {
     if (action === 'img2img') return this.createPreviewDerivedNode(image, 'img2img', { naturalWidth, naturalHeight });
     if (action === 'send') return this.createPreviewDerivedNode(image, 'send', { naturalWidth, naturalHeight });
     return false;
+  }
+
+  addGenerationReference(node, url) {
+    if (!url) return;
+    const data = this.ensureGenerationData(node);
+    data.localReferences = [...new Set([...(data.localReferences || []), url])];
+    this.refreshGenerationNode(node);
+    this.scheduleHistory();
+  }
+
+  applyImageGenerationSettings(node, meta = {}) {
+    const data = this.ensureGenerationData(node);
+    Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
+    data.prompt = meta.prompt || data.prompt || '';
+    this.reconcilePlatformData(data, 'image');
+  }
+
+  openGenerationParams(id) {
+    const node = this.nodes.get(id);
+    if (!isGenerationNode(node)) return;
+    if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
+    this.openGenerationParamsNodeId = id;
+    this.forceOpenGenerationParams = true;
+    this.closeGenerationMenu();
+    this.updateParamPanels();
   }
 
   getIdleGenerationSize(imageWidth, imageHeight, currentWidth = NODE_W) {
@@ -1634,7 +1676,8 @@ export class NodeManager {
 
   getGenerationInputs(node) {
     const connections = this.state.connectionManager?.connections || [];
-    const inputs = connections
+    const localReferences = (node.data.localReferences || []).map((value, index) => ({ id: `local:${index}`, key: `local:${index}`, kind: 'image', value, position: index }));
+    const inputs = [...connections
       .filter((connection) => connection.toNodeId === node.id)
       .map((connection) => this.nodes.get(connection.fromNodeId))
       .filter(Boolean)
@@ -1648,7 +1691,7 @@ export class NodeManager {
         return generated.length
           ? generated.map((result, index) => ({ id: source.id, key: `${source.id}:image:${result.id || index}`, kind: 'image', value: result.url }))
           : [source.data.image ? { id: source.id, key: `${source.id}:image`, kind: 'image', value: source.data.image } : null].filter(Boolean);
-      });
+      }), ...localReferences];
     const inputOrder = Array.isArray(node.data.inputOrder) ? node.data.inputOrder : [];
     const positions = new Map(inputOrder.map((key, index) => [String(key), index]));
     const ordered = inputs
@@ -1675,6 +1718,15 @@ export class NodeManager {
       this.scheduleHistory();
     }
     return changed;
+  }
+
+  removeGenerationInput(id, key) {
+    if (!String(key).startsWith('local:')) return;
+    const node = this.nodes.get(id);
+    if (!node) return;
+    node.data.localReferences?.splice(Number(String(key).slice(6)), 1);
+    this.refreshGenerationNode(node);
+    this.scheduleHistory();
   }
 
   getGenerationPrompt(node) {
@@ -1776,7 +1828,7 @@ export class NodeManager {
         </div>
         <span class="generation-input-badge">
           <span class="generation-input-index">${input.index}</span>
-          <button class="generation-input-remove" type="button" data-source-id="${input.id}" aria-label="删除${escapeHtml(input.label)}">${this.inlineIcon('close')}</button>
+          <button class="generation-input-remove" type="button" data-source-id="${input.id}" data-input-key="${escapeHtml(input.key)}" aria-label="删除${escapeHtml(input.label)}">${this.inlineIcon('close')}</button>
         </span>
         <span class="generation-input-label">${escapeHtml(input.label)}</span>
       </div>
@@ -1909,7 +1961,9 @@ export class NodeManager {
       const selectedIndex = Number.isInteger(savedIndex) && savedIndex >= 0 && results[savedIndex]?.status === 'success'
         ? savedIndex
         : -1;
-      data.selectedResultIndex = selectedIndex;
+      if (savedIndex !== selectedIndex) {
+      }
+      // 不修改 data.selectedResultIndex，只用于渲染
       stage = `<div class="generation-multi-grid">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index, index === selectedIndex)).join('')}</div>`;
     } else {
       stage = `<div class="generation-single-state">${this.renderGenerationTile(data.results[0], data.status, data.elapsed, 0)}</div>`;
@@ -2501,6 +2555,14 @@ export class NodeManager {
     this.hideInputTextPreview();
     const activeId = this.selectedIds.size === 1 ? Array.from(this.selectedIds)[0] : null;
     if (this.openGenerationMenu && Number(this.openGenerationMenu.split(':')[0]) !== activeId) this.closeGenerationMenu();
+    if (this.openGenerationParamsNodeId !== activeId || this.nodes.get(activeId)?.data?.status === 'generating') {
+      this.openGenerationParamsNodeId = null;
+      this.forceOpenGenerationParams = false;
+    }
+    const activeNode = this.nodes.get(activeId);
+    if (!this.openGenerationParamsNodeId && activeNode && isGenerationNode(activeNode) && !activeNode.data.image && !activeNode.data.results?.some((result) => result?.status === 'success' && result.url)) {
+      this.openGenerationParamsNodeId = activeId;
+    }
     if (this.openTextParamsNodeId !== activeId) {
       this.openTextParamsNodeId = null;
       this.closeTextMenu();
@@ -2510,7 +2572,10 @@ export class NodeManager {
       const isGenerationNode = node.type === 'generation' || node.type === 'img2img';
       const isEditing = this.editingTextNodeId === node.id;
       const textParamsOpen = isTextNode && !isEditing && node.id === this.openTextParamsNodeId;
-      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || isGenerationNode)));
+      const shouldShowByDefault = !node.data.image && !node.data.results?.some((result) => result?.status === 'success' && result.url);
+      const generationParamsOpen = isGenerationNode && node.id === this.openGenerationParamsNodeId && node.data.status !== 'generating' && (this.forceOpenGenerationParams || shouldShowByDefault);
+      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || generationParamsOpen)));
+      node.container?.classList.toggle('generation-params-open', generationParamsOpen);
       node.container?.classList.toggle('text-params-open', textParamsOpen);
       node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(textParamsOpen));
       if (isGenerationNode || isTextNode) {
@@ -3144,7 +3209,8 @@ export class NodeManager {
       if (!button) return;
       event.preventDefault();
       event.stopPropagation();
-      this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+      this.removeGenerationInput(id, button.dataset.inputKey);
+      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
     });
     generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
     generationPanel?.addEventListener('click', (event) => {
@@ -3152,7 +3218,8 @@ export class NodeManager {
       if (!button) return;
       event.preventDefault();
       event.stopPropagation();
-      this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+      this.removeGenerationInput(id, button.dataset.inputKey);
+      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
     });
 
     const bindInputSorting = (panel) => {
