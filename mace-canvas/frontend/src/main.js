@@ -199,8 +199,17 @@ function undoCanvas() {
     canvasHistoryPendingActions.push('undo');
     return true;
   }
+  // 清除待处理的历史捕获定时器
   clearTimeout(canvasHistoryTimer);
-  captureCanvasHistory();
+  canvasHistoryTimer = null;
+  // 如果当前状态还未成为历史，立即捕获
+  const currentSnapshot = canvasHistorySnapshot();
+  if (currentSnapshot !== canvasHistoryCurrent) {
+    canvasUndoStack.push(canvasHistoryCurrent);
+    if (canvasUndoStack.length > CANVAS_HISTORY_LIMIT) canvasUndoStack.shift();
+    canvasRedoStack.length = 0;
+    canvasHistoryCurrent = currentSnapshot;
+  }
   if (!canvasUndoStack.length) return false;
   const target = canvasUndoStack.pop();
   canvasRedoStack.push(canvasHistoryCurrent);
@@ -213,8 +222,16 @@ function redoCanvas() {
     canvasHistoryPendingActions.push('redo');
     return true;
   }
+  // 清除待处理的历史捕获定时器
   clearTimeout(canvasHistoryTimer);
-  captureCanvasHistory();
+  canvasHistoryTimer = null;
+  // 如果当前状态还未成为历史，立即捕获
+  const currentSnapshot = canvasHistorySnapshot();
+  if (currentSnapshot !== canvasHistoryCurrent) {
+    canvasUndoStack.push(canvasHistoryCurrent);
+    if (canvasUndoStack.length > CANVAS_HISTORY_LIMIT) canvasUndoStack.shift();
+    canvasHistoryCurrent = currentSnapshot;
+  }
   if (!canvasRedoStack.length) return false;
   const target = canvasRedoStack.pop();
   canvasUndoStack.push(canvasHistoryCurrent);

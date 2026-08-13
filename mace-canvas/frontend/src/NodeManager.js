@@ -2629,6 +2629,7 @@ export class NodeManager {
     this.state.selectedNodeIds = new Set(this.selectedIds);
     this.updateParamPanels();
     this.requestMinimapRender();
+    this.scheduleHistory();
     return deleted;
   }
 
