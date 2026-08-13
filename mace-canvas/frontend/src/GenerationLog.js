@@ -13,9 +13,10 @@ function clone(value) {
 }
 
 function formatDuration(milliseconds) {
-  const seconds = Math.max(0, Math.round(Number(milliseconds) || 0) / 1000);
-  const minutes = Math.floor(seconds / 60);
-  return minutes ? `${minutes}m ${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`;
+  const totalSeconds = Math.max(0, Math.round(Number(milliseconds) || 0) / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = Math.floor(totalSeconds % 60);
+  return minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`;
 }
 
 function formatDate(value) {
@@ -160,9 +161,11 @@ export class GenerationLog {
             </div>
             <button class="gl-delete" type="button" data-action="delete-log" data-log-id="${escapeHtml(log.id)}" aria-label="彻底删除" title="彻底删除">${this.icon('template-delete')}</button>
           </div>
-          <div class="gl-subline"><time>${formatDate(log.createdAt)}</time><span>输出 ${log.outputs.length}</span></div>
-          <p class="gl-error" title="${escapeHtml(log.error || '')}"${log.error ? '' : ' hidden'}>${escapeHtml(log.error || '')}</p>
-          <p class="gl-prompt" title="${escapeHtml(log.prompt || '无提示词')}">${escapeHtml(log.prompt || '无提示词')}</p>
+          <div class="gl-footer">
+            <div class="gl-subline"><time>${formatDate(log.createdAt)}</time><span>输出 ${log.outputs.length}</span></div>
+            <p class="gl-error" title="${escapeHtml(log.error || '')}"${log.error ? '' : ' hidden'}>${escapeHtml(log.error || '')}</p>
+            <p class="gl-prompt" title="${escapeHtml(log.prompt || '无提示词')}">${escapeHtml(log.prompt || '无提示词')}</p>
+          </div>
         </div>
       </article>
     `;

@@ -269,7 +269,7 @@ export class ImageLightbox {
     const hasElapsed = Number(image.elapsed) > 0;
     this.elements.elapsed.textContent = hasElapsed ? formatDuration(image.elapsed) : '';
     this.elements.elapsed.hidden = !hasElapsed;
-    this.elements.elapsedSeparator.hidden = !hasElapsed;
+    if (this.elements.elapsedSeparator) this.elements.elapsedSeparator.hidden = !hasElapsed;
     this.renderInfo(image, version);
     if (this.result.complete && this.result.naturalWidth) this.result.onload();
   }
@@ -302,10 +302,23 @@ export class ImageLightbox {
       this.elements[key].textContent = value;
       this.elements[key].parentElement.hidden = !value;
     });
-    this.elements.size.textContent = '--';
-    this.elements.ratio.textContent = '--';
-    this.elements.size.parentElement.hidden = false;
-    this.elements.ratio.parentElement.hidden = false;
+    
+    // 尺寸和比例
+    const width = image.width || meta.request?.width || 0;
+    const height = image.height || meta.request?.height || 0;
+    if (width && height) {
+      this.elements.size.textContent = `${width}x${height}`;
+      const gcd = (a, b) => b === 0 ? a : gcd(b, a % b);
+      const divisor = gcd(width, height);
+      this.elements.ratio.textContent = `${width / divisor}:${height / divisor}`;
+      this.elements.size.parentElement.hidden = false;
+      this.elements.ratio.parentElement.hidden = false;
+    } else {
+      this.elements.size.textContent = '--';
+      this.elements.ratio.textContent = '--';
+      this.elements.size.parentElement.hidden = false;
+      this.elements.ratio.parentElement.hidden = false;
+    }
     this.paramsSection.hidden = !Object.values(params).some(Boolean);
     const created = formatCreatedAt(meta.createdAt || image.receivedAt);
     const elapsed = Number(image.elapsed) > 0 ? `耗时${formatDuration(image.elapsed)}` : '';
