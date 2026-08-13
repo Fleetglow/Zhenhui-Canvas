@@ -126,7 +126,7 @@ export class ImageLightbox {
             <div class="il-created" data-il="created"></div>
             <div class="il-actions">
               <button type="button" data-action="rerun">${this.icon('template-replace')}<span>再次运行</span></button>
-              <button type="button" data-action="img2img">${this.icon('img2img')}<span>图生图</span></button>
+              <button type="button" data-action="img2img">${this.icon('img2img')}<span>用做参考图</span></button>
               <button type="button" data-action="send">${this.icon('preview-send')}<span>发送到画布</span></button>
               <button type="button" data-action="delete">${this.icon('template-delete')}<span>彻底删除</span></button>
             </div>
@@ -150,8 +150,11 @@ export class ImageLightbox {
     this.original = this.root.querySelector('.il-original');
     this.rail = this.root.querySelector('.il-compare-rail');
     this.prompt = this.elements.prompt;
+    this.promptSection = this.root.querySelector('.il-prompt-section');
     this.refsSection = this.root.querySelector('.il-refs-section');
     this.paramsSection = this.root.querySelector('.il-params-section');
+    this.rerunButton = this.root.querySelector('[data-action="rerun"]');
+    this.sendButton = this.root.querySelector('[data-action="send"]');
     this.expandButton = this.root.querySelector('.il-expand');
     this.copyButton = this.root.querySelector('.il-copy');
     this.copyNotice = this.root.querySelector('.il-copy-notice');
@@ -269,7 +272,7 @@ export class ImageLightbox {
     const hasElapsed = Number(image.elapsed) > 0;
     this.elements.elapsed.textContent = hasElapsed ? formatDuration(image.elapsed) : '';
     this.elements.elapsed.hidden = !hasElapsed;
-    if (this.elements.elapsedSeparator) this.elements.elapsedSeparator.hidden = !hasElapsed;
+    if (this.elements['elapsed-separator']) this.elements['elapsed-separator'].hidden = !hasElapsed;
     this.renderInfo(image, version);
     if (this.result.complete && this.result.naturalWidth) this.result.onload();
   }
@@ -290,8 +293,14 @@ export class ImageLightbox {
     this.prompt.textContent = prompt || '无提示词';
     this.prompt.classList.remove('is-expanded');
     this.expandButton.textContent = '展开';
+    this.promptSection.hidden = !prompt;
     this.elements.refs.innerHTML = refs.map((ref) => `<img src="${escapeHtml(ref.url)}" alt="${escapeHtml(ref.name || '参考图')}" title="${escapeHtml(ref.name || '')}">`).join('');
     this.refsSection.hidden = !refs.length;
+    
+    // 上传的图片没有生成参数，不显示"再次运行"和"发送到画布"按钮
+    const hasGenerationMeta = Boolean(meta.platform || meta.model);
+    if (this.rerunButton) this.rerunButton.hidden = !hasGenerationMeta;
+    if (this.sendButton) this.sendButton.hidden = !hasGenerationMeta;
     const params = {
       platform: meta.platform || '',
       model: meta.model || '',
@@ -316,10 +325,10 @@ export class ImageLightbox {
     } else {
       this.elements.size.textContent = '--';
       this.elements.ratio.textContent = '--';
-      this.elements.size.parentElement.hidden = false;
-      this.elements.ratio.parentElement.hidden = false;
+      this.elements.size.parentElement.hidden = true;
+      this.elements.ratio.parentElement.hidden = true;
     }
-    this.paramsSection.hidden = !Object.values(params).some(Boolean);
+    this.paramsSection.hidden = !Object.values(params).some(Boolean) && !width && !height;
     const created = formatCreatedAt(meta.createdAt || image.receivedAt);
     const elapsed = Number(image.elapsed) > 0 ? `耗时${formatDuration(image.elapsed)}` : '';
     this.elements.created.textContent = [created && `创建于 ${created}`, elapsed].filter(Boolean).join(' · ');

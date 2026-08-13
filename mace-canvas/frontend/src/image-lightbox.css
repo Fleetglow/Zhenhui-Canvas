@@ -62,8 +62,15 @@
 .il-original-wrap[hidden],
 .il-compare-rail[hidden],
 .il-nav[hidden],
+.il-prompt-section[hidden],
 .il-refs-section[hidden],
-.il-expand[hidden] { display: none !important; }
+.il-params-section[hidden],
+.il-expand[hidden],
+.il-params > div[hidden],
+.il-separator[hidden],
+[data-il="elapsed"][hidden],
+[data-il="elapsed-separator"][hidden],
+.il-actions button[hidden] { display: none !important; }
 
 .il-meta-pill,
 .il-download,
@@ -93,6 +100,7 @@
 }
 
 .il-separator { color: var(--Text-Disable); }
+.il-separator[hidden] { display: none !important; }
 
 .il-download,
 .il-nav,
