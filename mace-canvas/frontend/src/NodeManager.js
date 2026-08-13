@@ -621,8 +621,13 @@ export class NodeManager {
             urlsToAdd.push(data.results[savedSelectedIndex].url);
           } else {
             const successResults = (data.results || []).filter((result) => result?.status === 'success' && result.url);
-            urlsToAdd.push(...successResults.map((r) => r.url));
-            if (data.image) urlsToAdd.push(data.image);
+            if (successResults.length > 0) {
+              // 如果有生成结果，只使用生成结果
+              urlsToAdd.push(...successResults.map((r) => r.url));
+            } else if (data.image) {
+              // 如果没有生成结果，使用上传的原图
+              urlsToAdd.push(data.image);
+            }
           }
           
           // 现在可以安全地调用可能触发渲染的方法
