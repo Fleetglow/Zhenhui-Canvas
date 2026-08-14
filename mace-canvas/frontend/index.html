@@ -1866,6 +1866,14 @@
       user-select: text;
       cursor: text;
     }
+    .generation-prompt-box:has(.generation-prompt-editor[contenteditable="false"]) {
+      background: var(--Colors-Neutral-Neutral-Alpha-2);
+    }
+    .generation-prompt-editor[contenteditable="false"] {
+      color: var(--Text-Disable);
+      cursor: not-allowed;
+      user-select: none;
+    }
     .generation-prompt-editor.is-empty::before {
       position: absolute;
       top: 0;

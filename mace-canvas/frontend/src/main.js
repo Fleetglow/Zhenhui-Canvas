@@ -1338,9 +1338,10 @@ function finishPan(e) {
     state.nodeManager?.deselectAll();
     state.connectionManager?.clearSelection();
   }
-  // 平移结束后移除 panning 类
+  // 平移结束后移除 panning 类，并按最新画布位置重算工具条
   if (wasPanning) {
     document.body.classList.remove('is-panning');
+    state.nodeManager?.updateFloatingToolbar();
   }
   return { wasPanning, didPan };
 }

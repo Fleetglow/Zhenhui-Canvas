@@ -608,6 +608,7 @@ export class NodeManager {
         case 'regenerate': {
           const image = this.toolbarImage(node);
           this.applyImageGenerationSettings(node, image?.meta);
+          this.refreshGenerationNode(node);
           this.openGenerationParams(nodeId);
           break;
         }
@@ -706,6 +707,12 @@ export class NodeManager {
 
   updateFloatingToolbar() {
     if (!this.floatingToolbar) return;
+
+    // 平移时由 CSS 隐藏，结束后再统一计算位置
+    if (this.state.isPanning) {
+      this.floatingToolbar.classList.remove('is-visible');
+      return;
+    }
     
     // 只有单选且为生成节点时才显示
     if (this.selectedIds.size !== 1 || !this.selectedId) {
@@ -1461,7 +1468,8 @@ export class NodeManager {
   applyImageGenerationSettings(node, meta = {}) {
     const data = this.ensureGenerationData(node);
     Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
-    data.prompt = meta.prompt || data.prompt || '';
+    if (this.hasConnectedTextInput(node)) data.prompt = '';
+    else data.prompt = meta.prompt || data.prompt || '';
     this.reconcilePlatformData(data, 'image');
   }
 
@@ -1693,6 +1701,14 @@ export class NodeManager {
     this.requestMinimapRender();
   }
 
+  hasConnectedTextInput(node) {
+    return (this.state.connectionManager?.connections || []).some((connection) => {
+      if (connection.toNodeId !== node?.id) return false;
+      const source = this.nodes.get(connection.fromNodeId);
+      return source?.type === 'text' || source?.type === 'text2img';
+    });
+  }
+
   getGenerationInputs(node) {
     const connections = this.state.connectionManager?.connections || [];
     const localReferences = (node.data.localReferences || []).map((value, index) => ({ id: `local:${index}`, key: `local:${index}`, kind: 'image', value, position: index }));
@@ -1750,7 +1766,8 @@ export class NodeManager {
 
   getGenerationPrompt(node) {
     const inputs = this.getGenerationInputs(node);
-    return [...inputs.filter((input) => input.kind === 'text').map((input) => input.value), node.data.prompt]
+    const textPrompt = inputs.filter((input) => input.kind === 'text').map((input) => input.value);
+    return [...textPrompt, ...(textPrompt.length ? [] : [node.data.prompt])]
       .filter((value) => String(value || '').trim())
       .join('\n');
   }
@@ -1964,6 +1981,7 @@ export class NodeManager {
 
   renderGenerationBody(node) {
     const data = this.ensureGenerationData(node);
+    const hasConnectedText = this.hasConnectedTextInput(node);
     const promptEmptyClass = data.prompt?.trim() ? '' : ' is-empty';
     const ratioLabel = data.ratio === '自定义' ? `${data.customRatioWidth}:${data.customRatioHeight}` : data.ratio;
     let stage;
@@ -1994,7 +2012,7 @@ export class NodeManager {
         <div class="generation-node-params-panel">
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
           <div class="generation-prompt-box" style="height:${data.promptHeight || 151}px">
-            <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="可直接文字生图，或由上游节点提供">${escapeHtml(data.prompt)}</div>
+            <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtml(data.prompt)}</div>
             <button class="generation-prompt-resize" type="button" aria-label="调整提示词高度"></button>
           </div>
           <div class="generation-params-footer">
@@ -3226,7 +3244,12 @@ export class NodeManager {
 
     generationPromptEditor?.addEventListener('input', () => {
       const node = this.nodes.get(id);
-      if (node) node.data.prompt = generationPromptEditor.textContent;
+      if (node && this.hasConnectedTextInput(node)) {
+        node.data.prompt = '';
+        generationPromptEditor.textContent = '';
+      } else if (node) {
+        node.data.prompt = generationPromptEditor.textContent;
+      }
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
       this.scheduleHistory(400);
     });
