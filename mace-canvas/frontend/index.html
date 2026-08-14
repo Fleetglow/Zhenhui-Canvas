@@ -530,6 +530,12 @@
     .floating-toolbar.is-visible {
       display: flex;
     }
+    body.is-panning .floating-toolbar.is-visible,
+    body.is-panning .canvas-node.params-open .generation-node-params-panel,
+    body.is-panning .canvas-node.generation-params-open .generation-node-params-panel,
+    body.is-panning .canvas-node.text-params-open .text-node-params-panel {
+      display: none !important;
+    }
     .floating-toolbar-btn {
       height: 32px;
       display: flex;
@@ -810,10 +816,8 @@
       display: flex;
     }
     .text-node-params-panel .text-node-input-list {
-      min-height: 72px;
-      flex: 0 0 72px;
       align-items: center;
-      padding: 10px 8px 8px;
+      padding: 4px 0 0 0;
       box-sizing: border-box;
     }
     .text-node-params-panel .text-node-input-list:has(.generation-input-empty) {
@@ -1765,10 +1769,8 @@
       display: flex;
     }
     .generation-node-params-panel > .generation-input-list {
-      min-height: 72px;
-      flex: 0 0 72px;
       align-items: center;
-      padding: 10px 8px 8px;
+      padding: 4px 0 0 0;
       box-sizing: border-box;
     }
     .generation-node-params-panel > .generation-input-list:has(.generation-input-empty) {

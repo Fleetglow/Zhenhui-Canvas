@@ -707,12 +707,6 @@ export class NodeManager {
   updateFloatingToolbar() {
     if (!this.floatingToolbar) return;
     
-    // 如果正在平移画布，不显示工具条
-    if (this.state.isPanning) {
-      this.floatingToolbar.classList.remove('is-visible');
-      return;
-    }
-    
     // 只有单选且为生成节点时才显示
     if (this.selectedIds.size !== 1 || !this.selectedId) {
       this.floatingToolbar.classList.remove('is-visible');
@@ -1428,6 +1422,20 @@ export class NodeManager {
         return true;
       }
       if (isGenerationNode(node)) {
+        // 删除上传图片（idle image）
+        if (String(image.id) === 'idle') {
+          const data = this.ensureGenerationData(node);
+          data.image = null;
+          data.idleImageRatio = null;
+          data.idleImageWidth = null;
+          data.idleImageHeight = null;
+          node.w = NODE_W;
+          node.h = NODE_H;
+          this.refreshGenerationNode(node);
+          this.scheduleHistory();
+          return true;
+        }
+        // 删除生成结果
         const data = this.ensureGenerationData(node);
         const index = data.results.findIndex((result) => String(result.id) === String(image.id));
         if (index < 0) return false;
@@ -2054,6 +2062,8 @@ export class NodeManager {
       data.results = [];
       data.selectedResultIndex = -1;
       data.error = '';
+      data.localReferences = []; // 清空本地引用（上传的图片）
+      data.inputOrder = []; // 清空输入顺序
       node.w = NODE_W;
       node.h = data.idleImageRatio ? NODE_W / data.idleImageRatio : NODE_H;
     } else {
@@ -2579,9 +2589,6 @@ export class NodeManager {
       this.closeTextMenu();
     }
     
-    // 如果正在平移画布，隐藏所有参数面板
-    const isPanning = this.state.isPanning;
-    
     for (const [, node] of this.nodes) {
       const isTextNode = node.type === 'text' || node.type === 'text2img';
       const isGenerationNode = node.type === 'generation' || node.type === 'img2img';
@@ -2590,13 +2597,10 @@ export class NodeManager {
       const shouldShowByDefault = !node.data.image && !node.data.results?.some((result) => result?.status === 'success' && result.url);
       const generationParamsOpen = isGenerationNode && node.id === this.openGenerationParamsNodeId && node.data.status !== 'generating' && (this.forceOpenGenerationParams || shouldShowByDefault);
       
-      // 平移时强制隐藏参数面板
-      const shouldShowParams = !isPanning && (textParamsOpen || generationParamsOpen);
-      
-      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && shouldShowParams));
-      node.container?.classList.toggle('generation-params-open', !isPanning && generationParamsOpen);
-      node.container?.classList.toggle('text-params-open', !isPanning && textParamsOpen);
-      node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(!isPanning && textParamsOpen));
+      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || generationParamsOpen)));
+      node.container?.classList.toggle('generation-params-open', generationParamsOpen);
+      node.container?.classList.toggle('text-params-open', textParamsOpen);
+      node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(textParamsOpen));
       if (isGenerationNode || isTextNode) {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           list.innerHTML = this.renderGenerationInputs(node);
