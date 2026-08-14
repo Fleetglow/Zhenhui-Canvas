@@ -420,7 +420,23 @@ async function deleteImageEverywhere(image) {
     } else if (node.type === 'generation' || node.type === 'img2img') {
       const data = state.nodeManager.ensureGenerationData(node);
       const indexes = data.results.map((result, index) => result?.url === url ? index : -1).filter((index) => index >= 0).reverse();
+      const hadImage = data.image === url;
+      const references = data.localReferences || [];
+      data.localReferences = references.filter((reference) => reference !== url);
+      if (hadImage) {
+        data.image = null;
+        data.idleImageRatio = null;
+        data.idleImageWidth = null;
+        data.idleImageHeight = null;
+        if (!data.results.length) {
+          node.w = node.minW || 300;
+          node.h = node.minH || 300;
+        }
+      }
       indexes.forEach((index) => state.nodeManager.removeGenerationResult(node.id, index));
+      if (!indexes.length && (hadImage || data.localReferences.length !== references.length)) {
+        state.nodeManager.refreshGenerationNode(node);
+      }
     }
   }
 
