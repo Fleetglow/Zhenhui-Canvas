@@ -1542,6 +1542,36 @@ function bindEvents() {
   document.addEventListener('pointerup', handleDocumentPointerUp, { capture: true });
   document.addEventListener('pointercancel', handleDocumentPointerUp, { capture: true });
 
+  // 阻止所有图片的 Alt + 左键保存行为
+  document.addEventListener('dragstart', (e) => {
+    if (e.target.tagName === 'IMG') {
+      e.preventDefault();
+      return false;
+    }
+  }, true);
+
+  // 监听 DOM 变化，给新添加的图片设置 draggable="false"
+  const imgObserver = new MutationObserver((mutations) => {
+    mutations.forEach((mutation) => {
+      mutation.addedNodes.forEach((node) => {
+        if (node.nodeType === 1) {
+          if (node.tagName === 'IMG') {
+            node.draggable = false;
+          }
+          node.querySelectorAll?.('img').forEach((img) => {
+            img.draggable = false;
+          });
+        }
+      });
+    });
+  });
+  imgObserver.observe(document.body, { childList: true, subtree: true });
+
+  // 初始化已存在的图片
+  document.querySelectorAll('img').forEach((img) => {
+    img.draggable = false;
+  });
+
   document.addEventListener('copy', (event) => {
     if (isTextEditingTarget(event.target) || isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
     if (!state.nodeManager?.copySelectedNodes()) return;
@@ -2319,4 +2349,43 @@ init().then(() => {
   updateMapButtons();
   // 初始化小地图
   if (state.showMinimap) setTimeout(() => scheduleMinimapRender(), 100);
+
+  // 图片保护：阻止拖拽和快速保存
+  // 阻止 Alt + 点击图片触发浏览器保存 - 只针对节点内的图片，不影响节点复制功能
+  const preventAltClick = (e) => {
+    // 只阻止节点内部的图片元素，不阻止节点本身
+    if (e.target.tagName === 'IMG' && e.altKey) {
+      // 检查图片是否在节点的内容区域内
+      const isInNodeContent = e.target.closest('.node-content, .preview-image-tile');
+      if (isInNodeContent) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        return false;
+      }
+    }
+  };
+
+  // 在捕获阶段阻止所有可能触发保存的事件
+  ['mousedown', 'mouseup', 'click', 'auxclick', 'contextmenu', 'pointerdown', 'pointerup'].forEach(eventType => {
+    document.addEventListener(eventType, preventAltClick, true);
+  });
+
+  document.addEventListener('dragstart', (e) => {
+    if (e.target.tagName === 'IMG') {
+      e.preventDefault();
+    }
+  }, true);
+
+  // 给所有现有和未来的图片添加 draggable=false
+  const protectImages = () => {
+    document.querySelectorAll('img').forEach(img => {
+      img.draggable = false;
+    });
+  };
+  protectImages();
+  
+  // 监听 DOM 变化，保护新添加的图片
+  const observer = new MutationObserver(() => protectImages());
+  observer.observe(document.body, { childList: true, subtree: true });
 }).catch(console.error);

@@ -1093,9 +1093,9 @@ export class NodeManager {
       const mediaWidth = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio);
       const mediaHeight = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio);
       return `
-        <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" draggable="true" data-image-id="${escapeHtml(image.id)}">
+        <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" data-image-id="${escapeHtml(image.id)}">
           <div class="preview-image-media" style="width:${mediaWidth}px;height:${mediaHeight}px">
-            <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}" draggable="false" data-image-id="${escapeHtml(image.id)}">
+            <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}" draggable="false" data-image-id="${escapeHtml(image.id)}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">
           </div>
           <div class="preview-image-error"><span>${this.inlineIcon('preview')}</span><span>图片加载失败</span></div>
           <span class="preview-image-elapsed">${this.formatGenerationElapsed(image.elapsed)}</span>
@@ -1828,7 +1828,7 @@ export class NodeManager {
           ${input.kind === 'text'
             ? this.inlineIcon('textInput')
             : input.value
-              ? `<img src="${escapeHtml(input.value)}" alt="" draggable="false">`
+              ? `<img src="${escapeHtml(input.value)}" alt="" draggable="false" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">`
               : this.inlineIcon('preview')}
         </div>
         <span class="generation-input-badge">
@@ -1942,7 +1942,7 @@ export class NodeManager {
       const width = Number(result?.width) || 0;
       const height = Number(result?.height) || 0;
       const resolution = width && height ? `${width} × ${height}` : '';
-      const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果" data-result-index="${index}">` : '<span class="generation-result-placeholder"></span>';
+      const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果" draggable="false" data-result-index="${index}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">` : '<span class="generation-result-placeholder"></span>';
       return `<div class="generation-result-tile generation-tile-success${selected ? ' is-selected' : ''}" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
     }
       return `<div class="generation-result-tile generation-tile-error">${badge}<span class="generation-error-content"><span class="generation-error-text">${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span><button class="generation-error-copy" type="button" data-error-text="${escapeHtml(result?.error || '上游生图接口错误，请重试')}" aria-label="复制失败原因" title="复制失败原因">${this.inlineIcon('template-copy')}</button></span></div>`;
@@ -1957,7 +1957,7 @@ export class NodeManager {
       const hasImage = Boolean(data.image);
       const idleResolution = data.idleImageWidth && data.idleImageHeight ? `${data.idleImageWidth} × ${data.idleImageHeight}` : '';
       stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
-        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(data.image)}" alt="上传图片"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
+        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(data.image)}" alt="上传图片" draggable="false" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
         : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
@@ -2651,7 +2651,10 @@ export class NodeManager {
     this.nodes.delete(id);
 
     this.selectedIds.delete(id);
-    if (this.selectedId === id) this.selectedId = null;
+    if (this.selectedId === id) {
+      this.selectedId = null;
+      this.hideFloatingToolbar();
+    }
     this.state.selectedNodeId = this.selectedId;
     this.state.selectedNodeIds = new Set(this.selectedIds);
     this.updateParamPanels();
