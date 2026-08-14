@@ -707,6 +707,12 @@ export class NodeManager {
   updateFloatingToolbar() {
     if (!this.floatingToolbar) return;
     
+    // 如果正在平移画布，不显示工具条
+    if (this.state.isPanning) {
+      this.floatingToolbar.classList.remove('is-visible');
+      return;
+    }
+    
     // 只有单选且为生成节点时才显示
     if (this.selectedIds.size !== 1 || !this.selectedId) {
       this.floatingToolbar.classList.remove('is-visible');
@@ -2572,6 +2578,10 @@ export class NodeManager {
       this.openTextParamsNodeId = null;
       this.closeTextMenu();
     }
+    
+    // 如果正在平移画布，隐藏所有参数面板
+    const isPanning = this.state.isPanning;
+    
     for (const [, node] of this.nodes) {
       const isTextNode = node.type === 'text' || node.type === 'text2img';
       const isGenerationNode = node.type === 'generation' || node.type === 'img2img';
@@ -2579,10 +2589,14 @@ export class NodeManager {
       const textParamsOpen = isTextNode && !isEditing && node.id === this.openTextParamsNodeId;
       const shouldShowByDefault = !node.data.image && !node.data.results?.some((result) => result?.status === 'success' && result.url);
       const generationParamsOpen = isGenerationNode && node.id === this.openGenerationParamsNodeId && node.data.status !== 'generating' && (this.forceOpenGenerationParams || shouldShowByDefault);
-      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || generationParamsOpen)));
-      node.container?.classList.toggle('generation-params-open', generationParamsOpen);
-      node.container?.classList.toggle('text-params-open', textParamsOpen);
-      node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(textParamsOpen));
+      
+      // 平移时强制隐藏参数面板
+      const shouldShowParams = !isPanning && (textParamsOpen || generationParamsOpen);
+      
+      node.container?.classList.toggle('params-open', Boolean(node.id === activeId && shouldShowParams));
+      node.container?.classList.toggle('generation-params-open', !isPanning && generationParamsOpen);
+      node.container?.classList.toggle('text-params-open', !isPanning && textParamsOpen);
+      node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(!isPanning && textParamsOpen));
       if (isGenerationNode || isTextNode) {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           list.innerHTML = this.renderGenerationInputs(node);
@@ -2653,8 +2667,9 @@ export class NodeManager {
     this.selectedIds.delete(id);
     if (this.selectedId === id) {
       this.selectedId = null;
-      this.hideFloatingToolbar();
     }
+    // 删除任何节点时都隐藏悬浮工具条
+    this.hideFloatingToolbar();
     this.state.selectedNodeId = this.selectedId;
     this.state.selectedNodeIds = new Set(this.selectedIds);
     this.updateParamPanels();

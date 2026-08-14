@@ -1301,6 +1301,8 @@ function beginPan(e, clearSelectionOnClick = false) {
   state.dragStartCanvasPos = { ...state.position };
   state.app.canvas.style.cursor = 'grabbing';
   state.app.canvas.setPointerCapture(e.pointerId);
+  state.nodeManager?.hideFloatingToolbar();
+  state.nodeManager?.updateParamPanels();
 }
 
 function finishPan(e) {
@@ -1320,6 +1322,11 @@ function finishPan(e) {
     state.nodeManager?.finishTextEditing();
     state.nodeManager?.deselectAll();
     state.connectionManager?.clearSelection();
+  }
+  // 平移结束后重新显示悬浮工具条和参数面板
+  if (wasPanning && didPan) {
+    state.nodeManager?.updateFloatingToolbar();
+    state.nodeManager?.updateParamPanels();
   }
   return { wasPanning, didPan };
 }
