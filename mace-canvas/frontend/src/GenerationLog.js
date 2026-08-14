@@ -262,6 +262,7 @@ export class GenerationLog {
         if (!log.outputs.length) this.logs.splice(this.logs.indexOf(log), 1);
       }
       this.render();
+      this.close();
       return true;
     }
     const completed = await this.onImageAction(action, context);

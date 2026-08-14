@@ -378,6 +378,9 @@
   height: 64px;
   object-fit: cover;
   border-radius: var(--Radius-8);
+  -webkit-user-drag: none;
+  user-drag: none;
+  user-select: none;
 }
 
 .il-params {
