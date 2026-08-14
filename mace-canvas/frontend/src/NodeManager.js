@@ -1393,6 +1393,7 @@ export class NodeManager {
         Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
         this.reconcilePlatformData(data, 'image');
         data.prompt = meta.prompt || '';
+        data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
       } else {
         data.image = image.url;
         data.idleImageWidth = imageWidth;
@@ -3240,6 +3241,34 @@ export class NodeManager {
       if (node) node.data.prompt = promptEditor.textContent;
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
       this.scheduleHistory(400);
+    });
+
+    generationPromptEditor?.addEventListener('paste', (event) => {
+      if (generationPromptEditor.contentEditable !== 'true') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      if (!document.execCommand('insertText', false, text)) {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount) return;
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      const node = this.nodes.get(id);
+      if (node) node.data.prompt = generationPromptEditor.textContent;
+      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
+      this.scheduleHistory(400);
+    });
+    generationPromptEditor?.addEventListener('drop', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
     });
 
     generationPromptEditor?.addEventListener('input', () => {
