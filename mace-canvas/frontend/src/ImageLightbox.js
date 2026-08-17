@@ -93,6 +93,7 @@ export class ImageLightbox {
             <button class="il-zoom" type="button" data-il="zoom" title="恢复到原图实际比例">100%</button>
             <button class="il-fit" type="button" title="最长边铺满画布" aria-label="最大化显示">${this.icon('preview-fit')}</button>
           </div>
+          <button class="il-compare-button" type="button" hidden aria-pressed="false">${this.icon('compare')}<span>对比</span></button>
           <div class="il-compare-rail" hidden>
             <span class="il-compare-line"></span>
             <span class="il-compare-handle">${this.icon('preview-compare-handle')}</span>
@@ -149,6 +150,7 @@ export class ImageLightbox {
     this.originalWrap = this.root.querySelector('.il-original-wrap');
     this.original = this.root.querySelector('.il-original');
     this.rail = this.root.querySelector('.il-compare-rail');
+    this.compareButton = this.root.querySelector('.il-compare-button');
     this.prompt = this.elements.prompt;
     this.promptSection = this.root.querySelector('.il-prompt-section');
     this.refsSection = this.root.querySelector('.il-refs-section');
@@ -174,6 +176,11 @@ export class ImageLightbox {
     this.expandButton.addEventListener('click', () => this.togglePrompt());
     this.elements.zoom.addEventListener('click', () => this.setNaturalZoom());
     this.root.querySelector('.il-fit').addEventListener('click', () => this.fitToStage());
+    this.compareButton.addEventListener('pointerdown', (event) => event.stopPropagation());
+    this.compareButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.toggleCompare();
+    });
     this.root.querySelector('.il-actions').addEventListener('click', (event) => {
       const button = event.target.closest('[data-action]');
       if (!button) return;
@@ -245,6 +252,8 @@ export class ImageLightbox {
         : [];
     this.compare = Boolean(compare && refs[0]?.url);
     this.root.classList.toggle('is-compare', this.compare);
+    this.compareButton.hidden = !refs[0]?.url;
+    this.compareButton.setAttribute('aria-pressed', String(this.compare));
     this.applyResultGeometry(image);
     this.resetView();
     const version = ++this.renderVersion;
@@ -296,6 +305,7 @@ export class ImageLightbox {
     this.promptSection.hidden = !prompt;
     this.elements.refs.innerHTML = refs.map((ref) => `<img src="${escapeHtml(ref.url)}" alt="${escapeHtml(ref.name || '参考图')}" title="${escapeHtml(ref.name || '')}">`).join('');
     this.refsSection.hidden = !refs.length;
+    this.compareButton.hidden = !refs.length;
     
     // 上传的图片没有生成参数，不显示"再次运行"和"发送到画布"按钮
     const hasGenerationMeta = Boolean(meta.platform || meta.model);
@@ -380,6 +390,30 @@ export class ImageLightbox {
       bottom: 'auto',
       objectFit: 'fill',
     });
+  }
+
+  toggleCompare() {
+    const image = this.currentImage();
+    const refs = image?.meta?.refs?.length
+      ? image.meta.refs
+      : image?.compareUrl
+        ? [{ url: image.compareUrl, name: '参考图1' }]
+        : [];
+    if (!refs[0]?.url) return;
+    this.compare = !this.compare;
+    this.root.classList.toggle('is-compare', this.compare);
+    this.compareButton.setAttribute('aria-pressed', String(this.compare));
+    this.originalWrap.hidden = !this.compare;
+    this.rail.hidden = !this.compare;
+    if (this.compare) {
+      this.original.alt = '参考图';
+      this.original.src = refs[0].url;
+    } else {
+      this.original.src = '';
+      this.original.alt = '';
+    }
+    this.setSplit(this.split);
+    this.applyTransform();
   }
 
   navigate(direction) {
