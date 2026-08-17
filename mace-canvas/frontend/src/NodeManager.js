@@ -1374,10 +1374,51 @@ export class NodeManager {
     }
   }
 
+  async splitGenerationResult(nodeId, index) {
+    const node = this.nodes.get(nodeId);
+    const result = isGenerationNode(node) ? this.ensureGenerationData(node).results[index] : null;
+    if (!result?.url) return false;
+    return this.createPreviewDerivedNode({
+      id: result.id,
+      url: result.url,
+      width: result.width,
+      height: result.height,
+      meta: result.meta,
+    }, 'split');
+  }
+
+  showGenerationResultMenu(x, y, nodeId, index) {
+    this.closeGenerationResultMenu();
+    const menu = document.createElement('div');
+    menu.className = 'generation-result-context-menu';
+    menu.innerHTML = `<button type="button"><span class="menu-icon"><span class="ui-icon">${this.inlineIcon('split')}</span></span><span>拆分</span></button>`;
+    menu.style.left = `${Math.min(x, window.innerWidth - 176)}px`;
+    menu.style.top = `${Math.min(y, window.innerHeight - 52)}px`;
+    menu.addEventListener('click', async (event) => {
+      if (!event.target.closest('button')) return;
+      this.closeGenerationResultMenu();
+      await this.splitGenerationResult(nodeId, index);
+    });
+    document.body.appendChild(menu);
+    this.generationResultMenu = menu;
+    requestAnimationFrame(() => document.addEventListener('pointerdown', this.closeGenerationResultMenuOnOutside, true));
+  }
+
+  closeGenerationResultMenuOnOutside = (event) => {
+    if (!this.generationResultMenu?.contains(event.target)) this.closeGenerationResultMenu();
+  };
+
+  closeGenerationResultMenu() {
+    document.removeEventListener('pointerdown', this.closeGenerationResultMenuOnOutside, true);
+    this.generationResultMenu?.remove();
+    this.generationResultMenu = null;
+  }
+
   async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0 } = {}) {
     this.state.beginHistoryBatch?.();
     try {
       const rerun = mode === 'rerun';
+      const split = mode === 'split';
       const meta = image.meta || {};
       const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
       const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
@@ -1394,6 +1435,13 @@ export class NodeManager {
         this.reconcilePlatformData(data, 'image');
         data.prompt = meta.prompt || '';
         data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
+      } else if (split) {
+        Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
+        this.reconcilePlatformData(data, 'image');
+        data.prompt = meta.prompt || '';
+        data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
+        node.w = imageSize.width;
+        node.h = imageSize.height;
       } else {
         data.image = image.url;
         data.idleImageWidth = imageWidth;
@@ -1404,6 +1452,17 @@ export class NodeManager {
       }
       data.status = 'idle';
       data.results = [];
+      if (split) {
+        data.status = 'success';
+        data.results = [{
+          ...image,
+          id: image.id || `split-${Date.now()}`,
+          status: 'success',
+          width: imageWidth,
+          height: imageHeight,
+          meta,
+        }];
+      }
       this.refreshGenerationNode(node);
 
       let selectedId = nodeId;
@@ -2998,6 +3057,13 @@ export class NodeManager {
     }
   }
   bindEvents(container, id) {
+    container.addEventListener('contextmenu', (event) => {
+      const tile = event.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
+      if (!tile || !container.contains(tile)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
+    }, true);
     const resizeHandle = container.querySelector('.canvas-node-resize-handle');
     const textEditor = container.querySelector('.canvas-text-editor');
     const paramsPanel = container.querySelector('.text-node-params-panel');
@@ -3152,6 +3218,12 @@ export class NodeManager {
         clearTimeout(this.previewClickTimer);
         this.previewClickTimer = null;
         this.openPreviewImage(id, tile.dataset.imageId, true, tile);
+      });
+      tile.addEventListener('contextmenu', (event) => {
+        if (!tile.classList.contains('generation-tile-success')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
       });
       tile.addEventListener('dragstart', (event) => {
         event.stopPropagation();
