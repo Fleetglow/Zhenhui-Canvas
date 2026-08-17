@@ -614,31 +614,19 @@ export class NodeManager {
         }
         case 'map': {
           const data = this.ensureGenerationData(node);
-          const savedSelectedIndex = data.selectedResultIndex;
-          
-          // 在任何可能触发渲染的操作前，先决定要添加哪些图片URL
-          const urlsToAdd = [];
-          if (savedSelectedIndex != null && savedSelectedIndex >= 0 && data.results?.[savedSelectedIndex]?.status === 'success') {
-            urlsToAdd.push(data.results[savedSelectedIndex].url);
-          } else {
-            const successResults = (data.results || []).filter((result) => result?.status === 'success' && result.url);
-            if (successResults.length > 0) {
-              // 如果有生成结果，只使用生成结果
-              urlsToAdd.push(...successResults.map((r) => r.url));
-            } else if (data.image) {
-              // 如果没有生成结果，使用上传的原图
-              urlsToAdd.push(data.image);
-            }
+          const selectedIndex = Number.isInteger(data.selectedResultIndex) ? data.selectedResultIndex : -1;
+          const successResults = (data.results || []).filter((result) => result?.status === 'success' && result.url);
+          let sourceId = nodeId;
+          if (successResults.length > 1 && selectedIndex >= 0 && data.results?.[selectedIndex]?.status === 'success') {
+            sourceId = await this.splitGenerationResult(nodeId, selectedIndex);
+            if (!sourceId) break;
           }
-          
-          // 现在可以安全地调用可能触发渲染的方法
-          const image = this.toolbarImage(node);
-          this.applyImageGenerationSettings(node, image?.meta);
-          
-          // 添加之前确定的URL
-          urlsToAdd.forEach((url) => this.addGenerationReference(node, url));
-          
-          this.openGenerationParams(nodeId);
+          const source = this.nodes.get(sourceId);
+          if (!source) break;
+          const generationId = this.createNode('generation', source.x + source.w + 80, source.y);
+          this.state.connectionManager?.createConnection(sourceId, generationId);
+          this.selectNode(generationId);
+          this.state.focusSelection?.();
           break;
         }
         case 'upload': {
@@ -3058,8 +3046,10 @@ export class NodeManager {
   }
   bindEvents(container, id) {
     container.addEventListener('contextmenu', (event) => {
+      const node = this.nodes.get(id);
+      const data = node && isGenerationNode(node) ? this.ensureGenerationData(node) : null;
       const tile = event.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
-      if (!tile || !container.contains(tile)) return;
+      if (!data || !tile || !container.contains(tile) || data.results?.filter((result) => result?.status === 'success' && result.url).length < 2) return;
       event.preventDefault();
       event.stopPropagation();
       this.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
@@ -3220,7 +3210,9 @@ export class NodeManager {
         this.openPreviewImage(id, tile.dataset.imageId, true, tile);
       });
       tile.addEventListener('contextmenu', (event) => {
-        if (!tile.classList.contains('generation-tile-success')) return;
+        const node = this.nodes.get(id);
+        const results = node ? this.ensureGenerationData(node).results : [];
+        if (!tile.classList.contains('generation-tile-success') || results.filter((result) => result?.status === 'success' && result.url).length < 2) return;
         event.preventDefault();
         event.stopPropagation();
         this.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
