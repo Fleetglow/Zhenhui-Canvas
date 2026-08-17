@@ -616,6 +616,59 @@
       height: 100%;
       display: block;
     }
+    .floating-edit-menu {
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 4px;
+      width: 110px;
+      display: none;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 4px;
+      box-sizing: border-box;
+      overflow: hidden;
+      color: var(--Text-Main);
+      background: var(--Panel-solid);
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      border-radius: 12px;
+      box-shadow: var(--panel-shadow);
+    }
+    .floating-toolbar.is-edit-menu-open .floating-edit-menu {
+      display: flex;
+    }
+    .floating-edit-menu-item {
+      width: 100px;
+      height: 36px;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 8px;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 20px;
+      letter-spacing: 0.04px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .floating-edit-menu-item:hover,
+    .floating-edit-menu-item:focus-visible {
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      outline: none;
+    }
+    .floating-edit-menu-icon {
+      width: 16px;
+      height: 16px;
+      flex: 0 0 16px;
+      background: currentColor;
+      -webkit-mask: var(--edit-menu-icon) center / contain no-repeat;
+      mask: var(--edit-menu-icon) center / contain no-repeat;
+    }
     .canvas-node.dragging {
       cursor: grabbing;
     }

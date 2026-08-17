@@ -304,6 +304,7 @@ export class NodeManager {
     this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
     this.clipboard = { nodes: [], connections: [] };
     document.addEventListener('pointerdown', (event) => {
+      if (!event.target.closest('.floating-toolbar')) this.closeFloatingEditMenu();
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
       // 点击工具条按钮或图片时不清除选中状态
@@ -542,8 +543,7 @@ export class NodeManager {
     
     // 创建所有可能的按钮（用 data-button-type 标记）
     const allButtons = [
-      { action: 'crop', icon: 'crop', title: '裁剪', types: ['uploaded', 'generated'] },
-      { action: 'annotation', icon: 'annotation', title: '标注', types: ['uploaded', 'generated'] },
+      { action: 'edit', icon: 'annotation', title: '编辑', types: ['uploaded', 'generated'] },
       null,
       { action: 'generate', icon: 'generate', title: '生成', types: ['uploaded'] },
       { action: 'regenerate', icon: 'generate', title: '重新生成', types: ['generated'] },
@@ -567,6 +567,10 @@ export class NodeManager {
       button.dataset.action = action;
       button.dataset.buttonTypes = types.join(',');
       button.title = title;
+      if (action === 'edit') {
+        button.setAttribute('aria-haspopup', 'menu');
+        button.setAttribute('aria-expanded', 'false');
+      }
       
       const iconEl = document.createElement('span');
       iconEl.className = 'floating-toolbar-icon';
@@ -579,13 +583,46 @@ export class NodeManager {
       
       toolbar.appendChild(button);
     });
+
+    const editMenu = document.createElement('div');
+    editMenu.className = 'floating-edit-menu';
+    editMenu.setAttribute('role', 'menu');
+    [
+      { action: 'annotation', title: '标注', iconName: 'annotation' },
+      { action: 'local-redraw', title: '局部重绘', icon: '/edit-menu-icons/local-redraw.svg' },
+      { action: 'crop', title: '裁剪', icon: '/edit-menu-icons/crop.svg' },
+      { action: 'expand', title: '扩图', icon: '/edit-menu-icons/expand.svg' },
+    ].forEach(({ action, title, icon, iconName }) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'floating-edit-menu-item';
+      item.dataset.action = action;
+      item.setAttribute('role', 'menuitem');
+
+      const iconEl = document.createElement('span');
+      if (iconName) {
+        iconEl.className = 'floating-toolbar-icon';
+        iconEl.innerHTML = this.inlineIcon(iconName);
+      } else {
+        iconEl.className = 'floating-edit-menu-icon';
+        iconEl.style.setProperty('--edit-menu-icon', `url("${icon}")`);
+      }
+      item.appendChild(iconEl);
+
+      const labelEl = document.createElement('span');
+      labelEl.textContent = title;
+      item.appendChild(labelEl);
+      editMenu.appendChild(item);
+    });
+    toolbar.appendChild(editMenu);
     
     // 绑定事件监听器
     toolbar.addEventListener('click', async (e) => {
+      const menuItem = e.target.closest('.floating-edit-menu-item');
       const button = e.target.closest('.floating-toolbar-btn');
-      if (!button) return;
+      if (!menuItem && !button) return;
       
-      const action = button.dataset.action;
+      const action = menuItem?.dataset.action || button.dataset.action;
       const nodeId = this.selectedId;
       if (!nodeId) return;
       
@@ -594,6 +631,13 @@ export class NodeManager {
       
       e.preventDefault();
       e.stopPropagation();
+
+      if (action === 'edit') {
+        const isOpen = toolbar.classList.toggle('is-edit-menu-open');
+        button.setAttribute('aria-expanded', String(isOpen));
+        return;
+      }
+      this.closeFloatingEditMenu();
       
       switch (action) {
         case 'crop':
@@ -601,6 +645,12 @@ export class NodeManager {
           break;
         case 'annotation':
           console.log('标注功能待实现', nodeId);
+          break;
+        case 'local-redraw':
+          console.log('局部重绘功能待实现', nodeId);
+          break;
+        case 'expand':
+          console.log('扩图功能待实现', nodeId);
           break;
         case 'generate':
           this.openGenerationParams(nodeId);
@@ -679,8 +729,15 @@ export class NodeManager {
     return toolbar;
   }
 
+  closeFloatingEditMenu() {
+    if (!this.floatingToolbar) return;
+    this.floatingToolbar.classList.remove('is-edit-menu-open');
+    this.floatingToolbar.querySelector('[data-action="edit"]')?.setAttribute('aria-expanded', 'false');
+  }
+
   hideFloatingToolbar() {
     if (!this.floatingToolbar) return;
+    this.closeFloatingEditMenu();
     this.floatingToolbar.classList.remove('is-visible');
   }
 
@@ -698,19 +755,19 @@ export class NodeManager {
 
     // 平移时由 CSS 隐藏，结束后再统一计算位置
     if (this.state.isPanning) {
-      this.floatingToolbar.classList.remove('is-visible');
+      this.hideFloatingToolbar();
       return;
     }
     
     // 只有单选且为生成节点时才显示
     if (this.selectedIds.size !== 1 || !this.selectedId) {
-      this.floatingToolbar.classList.remove('is-visible');
+      this.hideFloatingToolbar();
       return;
     }
     
     const node = this.nodes.get(this.selectedId);
     if (!node || (node.type !== 'generation' && node.type !== 'img2img')) {
-      this.floatingToolbar.classList.remove('is-visible');
+      this.hideFloatingToolbar();
       return;
     }
     
@@ -721,7 +778,7 @@ export class NodeManager {
     
     // 空节点或生成中：不显示工具条
     if ((!hasImage && !hasSuccessfulResult) || isGenerating) {
-      this.floatingToolbar.classList.remove('is-visible');
+      this.hideFloatingToolbar();
       return;
     }
     
