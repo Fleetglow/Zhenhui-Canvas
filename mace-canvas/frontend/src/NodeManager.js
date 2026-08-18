@@ -2,6 +2,7 @@
 // Nodes are rendered as HTML and inline SVG so text/icons stay sharp at any zoom.
 
 import { icons as svgIcons } from './icons.js';
+import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
 import { readSetting } from './SettingsPanel.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { zip } from 'fflate';
@@ -312,6 +313,7 @@ export class NodeManager {
       if (!clickedToolbarOrTile) this.clearGenerationResultSelection();
     }, true);
     this.floatingToolbar = this.createFloatingToolbar();
+    this.imageAnnotationEditor = new ImageAnnotationEditor({ icon: (name) => this.inlineIcon(name) });
     this.updateTransform();
   }
 
@@ -537,6 +539,87 @@ export class NodeManager {
       : node.data.results?.find((result) => result?.status === 'success' && result.url);
   }
 
+  annotationSource(node) {
+    if (!isGenerationNode(node)) return null;
+    const data = this.ensureGenerationData(node);
+    const successIndexes = data.results
+      .map((result, index) => result?.status === 'success' && result.url ? index : -1)
+      .filter((index) => index >= 0);
+    const selectedIndex = Number.isInteger(data.selectedResultIndex) && successIndexes.includes(data.selectedResultIndex)
+      ? data.selectedResultIndex
+      : successIndexes[0];
+    if (selectedIndex != null) {
+      return {
+        kind: 'result',
+        resultIndex: selectedIndex,
+        successCount: successIndexes.length,
+        result: data.results[selectedIndex],
+        url: data.results[selectedIndex].url,
+      };
+    }
+    return data.image ? { kind: 'upload', successCount: 0, url: data.image } : null;
+  }
+
+  async openImageEditMode(nodeId, mode) {
+    if (mode === 'annotation') return this.openImageAnnotation(nodeId);
+    const label = { 'local-redraw': '局部重绘', crop: '裁剪', expand: '扩图' }[mode];
+    if (label) console.log(`${label}功能待实现`, nodeId);
+    return false;
+  }
+
+  async openImageAnnotation(nodeId) {
+    const node = this.nodes.get(nodeId);
+    const source = this.annotationSource(node);
+    if (!source) return false;
+    this.hideFloatingToolbar();
+    return this.imageAnnotationEditor.open({
+      url: source.url,
+      onApply: (output) => this.applyImageAnnotation(nodeId, source, output),
+      onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
+      onClose: () => this.updateFloatingToolbar(),
+    });
+  }
+
+  async applyImageAnnotation(nodeId, source, { dataUrl, width, height }) {
+    const persistedUrl = await this.state.persistAsset?.(dataUrl, 'output', `annotation-${Date.now()}.png`);
+    if (!persistedUrl) throw new Error('标注图片保存失败，请重试');
+    const node = this.nodes.get(nodeId);
+    if (!node || !isGenerationNode(node)) throw new Error('原图片节点已不存在');
+
+    if (source.kind === 'result' && source.successCount > 1) {
+      await this.createPreviewDerivedNode({
+        ...source.result,
+        id: `annotation-${globalThis.crypto?.randomUUID?.() || Date.now()}`,
+        url: persistedUrl,
+        width,
+        height,
+      }, 'split');
+      await this.state.saveProject?.(true);
+      return true;
+    }
+
+    const data = this.ensureGenerationData(node);
+    if (source.kind === 'result') {
+      const result = data.results[source.resultIndex];
+      if (!result) throw new Error('原图片结果已不存在');
+      data.results[source.resultIndex] = { ...result, url: persistedUrl, width, height, status: 'success' };
+      data.status = 'success';
+      this.applyGenerationRatio(node);
+    } else {
+      const size = this.getIdleGenerationSize(width, height, node.w);
+      data.image = persistedUrl;
+      data.idleImageWidth = width;
+      data.idleImageHeight = height;
+      data.idleImageRatio = size.ratio;
+      node.w = size.width;
+      node.h = size.height;
+    }
+    this.refreshGenerationNode(node);
+    this.scheduleHistory();
+    await this.state.saveProject?.(true);
+    return true;
+  }
+
   createFloatingToolbar() {
     const toolbar = document.createElement('div');
     toolbar.className = 'floating-toolbar';
@@ -641,16 +724,10 @@ export class NodeManager {
       
       switch (action) {
         case 'crop':
-          console.log('裁剪功能待实现', nodeId);
-          break;
         case 'annotation':
-          console.log('标注功能待实现', nodeId);
-          break;
         case 'local-redraw':
-          console.log('局部重绘功能待实现', nodeId);
-          break;
         case 'expand':
-          console.log('扩图功能待实现', nodeId);
+          await this.openImageEditMode(nodeId, action);
           break;
         case 'generate':
           this.openGenerationParams(nodeId);

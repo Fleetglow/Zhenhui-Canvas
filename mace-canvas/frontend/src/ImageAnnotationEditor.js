@@ -1,0 +1,683 @@
+const ICON_ROOT = '/annotation-icons';
+const HISTORY_LIMIT = 60;
+
+const clone = (value) => globalThis.structuredClone?.(value) || JSON.parse(JSON.stringify(value));
+const iconImage = (name) => `<img src="${ICON_ROOT}/${name}.svg" alt="" draggable="false">`;
+
+function loadImage(source) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('图片解码失败'));
+    image.src = source;
+  });
+}
+
+export class ImageAnnotationEditor {
+  constructor({ icon = () => '' } = {}) {
+    this.icon = icon;
+    this.root = this.createRoot();
+    this.viewport = this.root.querySelector('.iae-viewport');
+    this.stage = this.root.querySelector('.iae-stage');
+    this.baseCanvas = this.root.querySelector('.iae-base-canvas');
+    this.annotationCanvas = this.root.querySelector('.iae-annotation-canvas');
+    this.previewCanvas = this.root.querySelector('.iae-preview-canvas');
+    this.baseContext = this.baseCanvas.getContext('2d');
+    this.annotationContext = this.annotationCanvas.getContext('2d');
+    this.previewContext = this.previewCanvas.getContext('2d');
+    this.status = this.root.querySelector('.iae-status');
+    this.zoomButton = this.root.querySelector('[data-action="fit"]');
+    this.applyButton = this.root.querySelector('[data-action="apply"]');
+    this.undoButton = this.root.querySelector('[data-action="undo"]');
+    this.redoButton = this.root.querySelector('[data-action="redo"]');
+    this.clearButton = this.root.querySelector('[data-action="clear"]');
+    this.modeButton = this.root.querySelector('[data-action="toggle-mode-menu"]');
+    this.sizeControl = this.root.querySelector('.iae-size-control');
+    this.sizeRange = this.root.querySelector('[data-role="size-range"]');
+    this.sizeValue = this.root.querySelector('.iae-size-value');
+    this.brushCursor = this.root.querySelector('.iae-brush-cursor');
+    this.colorInput = this.root.querySelector('[data-role="color"]');
+    this.colorSwatch = this.root.querySelector('.iae-color-swatch');
+    this.tool = 'brush';
+    this.color = '#ff3b30';
+    this.size = 8;
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.operations = [];
+    this.history = [[]];
+    this.historyIndex = 0;
+    this.spaceDown = false;
+    this.drawState = null;
+    this.panState = null;
+    this.textInput = null;
+    this.objectUrl = '';
+    this.context = null;
+    this.opened = false;
+    this.saving = false;
+    this.openSequence = 0;
+    this.sizeNoticeTimer = null;
+    this.bindEvents();
+    this.updateControls();
+  }
+
+  createRoot() {
+    const root = document.createElement('div');
+    root.className = 'iae-root';
+    root.tabIndex = -1;
+    root.innerHTML = `
+      <div class="iae-toolbar" role="toolbar" aria-label="标注工具">
+        <button class="iae-mode" data-action="toggle-mode-menu" type="button" aria-label="切换编辑模式" aria-haspopup="menu" aria-expanded="false">
+          <span class="iae-mode-icon">${this.icon('annotation')}</span><span>标注</span>${iconImage('chevron-down')}
+        </button>
+        <span class="iae-separator"></span>
+        <div class="iae-tools">
+          ${this.toolButton('brush', '自由画笔', this.icon('annotation'))}
+          ${this.toolButton('rectangle', '矩形', iconImage('rectangle'))}
+          ${this.toolButton('ellipse', '椭圆', iconImage('ellipse'))}
+          ${this.toolButton('number', '数字标签', iconImage('number'))}
+          ${this.toolButton('text', '文字', iconImage('text'))}
+          <label class="iae-color" title="颜色">
+            <span class="iae-color-swatch"></span>
+            <input data-role="color" type="color" value="#ff3b30" aria-label="标注颜色">
+          </label>
+          <label class="iae-size-control" title="笔刷大小">
+            <output class="iae-size-value">8px</output>
+            <input data-role="size-range" type="range" min="1" max="64" value="8" aria-label="笔刷大小">
+          </label>
+          ${this.toolButton('eraser', '橡皮擦', iconImage('eraser'))}
+          <button class="iae-icon-button" data-action="undo" type="button" title="撤销 (Ctrl+Z)" aria-label="撤销">${iconImage('undo')}</button>
+          <button class="iae-icon-button" data-action="redo" type="button" title="恢复 (Ctrl+Y)" aria-label="恢复">${iconImage('redo')}</button>
+          <button class="iae-clear" data-action="clear" type="button">${iconImage('clear')}<span>清空</span></button>
+        </div>
+        <span class="iae-separator"></span>
+        <button class="iae-apply" data-action="apply" type="button">${iconImage('check')}<span>应用标注</span></button>
+      </div>
+      <div class="iae-mode-menu" role="menu" aria-label="编辑模式">
+        <button class="iae-mode-menu-item" data-mode="annotation" type="button" role="menuitem" aria-current="true"><span class="iae-mode-menu-inline-icon">${this.icon('annotation')}</span><span>标注</span></button>
+        <button class="iae-mode-menu-item" data-mode="local-redraw" type="button" role="menuitem"><span class="iae-mode-menu-icon" style="--iae-mode-icon: url('/edit-menu-icons/local-redraw.svg')"></span><span>局部重绘</span></button>
+        <button class="iae-mode-menu-item" data-mode="crop" type="button" role="menuitem"><span class="iae-mode-menu-icon" style="--iae-mode-icon: url('/edit-menu-icons/crop.svg')"></span><span>裁剪</span></button>
+        <button class="iae-mode-menu-item" data-mode="expand" type="button" role="menuitem"><span class="iae-mode-menu-icon" style="--iae-mode-icon: url('/edit-menu-icons/expand.svg')"></span><span>扩图</span></button>
+      </div>
+      <button class="iae-close" data-action="close" type="button" title="关闭 (Esc)" aria-label="关闭">${this.icon('template-cancel')}</button>
+      <div class="iae-viewport">
+        <div class="iae-stage">
+          <canvas class="iae-base-canvas"></canvas>
+          <canvas class="iae-annotation-canvas"></canvas>
+          <canvas class="iae-preview-canvas"></canvas>
+        </div>
+      </div>
+      <div class="iae-brush-cursor" aria-hidden="true"></div>
+      <div class="iae-status" role="status"></div>
+      <button class="iae-zoom" data-action="fit" type="button" title="自适应显示">100%</button>
+    `;
+    return root;
+  }
+
+  toolButton(tool, title, icon) {
+    return `<button class="iae-tool-button${tool === 'brush' ? ' is-active' : ''}" data-tool="${tool}" type="button" title="${title}" aria-label="${title}"><span class="iae-tool-icon">${icon}</span></button>`;
+  }
+
+  bindEvents() {
+    this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
+    this.root.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (!event.target.closest('.iae-mode, .iae-mode-menu')) this.closeModeMenu();
+    });
+    this.root.querySelectorAll('[data-tool]').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        this.setTool(button.dataset.tool);
+      });
+    });
+    this.root.querySelectorAll('[data-action]').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        this.handleAction(button.dataset.action);
+      });
+    });
+    this.root.querySelectorAll('[data-mode]').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        void this.selectMode(button.dataset.mode);
+      });
+    });
+    this.colorInput.addEventListener('input', () => {
+      this.color = this.colorInput.value;
+      this.colorSwatch.style.background = this.color;
+    });
+    this.sizeRange.addEventListener('pointerdown', () => this.sizeControl.classList.add('is-adjusting'));
+    this.sizeRange.addEventListener('pointerup', () => this.sizeControl.classList.remove('is-adjusting'));
+    this.sizeRange.addEventListener('pointercancel', () => this.sizeControl.classList.remove('is-adjusting'));
+    this.sizeRange.addEventListener('blur', () => this.sizeControl.classList.remove('is-adjusting'));
+    this.sizeRange.addEventListener('input', () => this.updateSizeControl());
+    this.viewport.addEventListener('wheel', (event) => this.handleWheel(event), { passive: false });
+    this.previewCanvas.addEventListener('pointerdown', (event) => this.handlePointerDown(event));
+    this.previewCanvas.addEventListener('pointerenter', (event) => {
+      this.root.classList.add('is-canvas-hovered');
+      this.updateBrushCursor(event);
+    });
+    this.previewCanvas.addEventListener('pointermove', (event) => {
+      this.updateBrushCursor(event);
+      this.handlePointerMove(event);
+    });
+    this.previewCanvas.addEventListener('pointerleave', () => this.root.classList.remove('is-canvas-hovered'));
+    this.previewCanvas.addEventListener('pointerup', (event) => this.handlePointerUp(event));
+    this.previewCanvas.addEventListener('pointercancel', (event) => this.handlePointerUp(event));
+    window.addEventListener('pointerup', (event) => this.handlePointerUp(event), true);
+    window.addEventListener('pointercancel', (event) => this.handlePointerUp(event), true);
+    document.addEventListener('keydown', (event) => this.handleKeyDown(event), true);
+    document.addEventListener('keyup', (event) => {
+      if (!this.opened || event.code !== 'Space') return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.spaceDown = false;
+      this.root.classList.remove('is-space-panning');
+    }, true);
+    window.addEventListener('blur', () => {
+      this.spaceDown = false;
+      this.panState = null;
+      this.root.classList.remove('is-space-panning', 'is-panning');
+    });
+  }
+
+  async open(context) {
+    if (!context?.url) return false;
+    if (this.opened) this.close();
+    const sequence = ++this.openSequence;
+    this.context = context;
+    this.opened = true;
+    this.saving = false;
+    this.operations = [];
+    this.history = [[]];
+    this.historyIndex = 0;
+    this.tool = 'brush';
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.setStatus('正在载入图片…', 'loading');
+    this.root.classList.remove('is-saving');
+    this.root.classList.add('is-loading');
+    this.closeModeMenu();
+    this.updateSizeControl();
+    this.applyButton.disabled = false;
+    document.body.appendChild(this.root);
+    this.setTool('brush');
+    this.updateControls();
+    this.root.focus();
+
+    let loadingObjectUrl = '';
+    try {
+      const response = await fetch(context.url);
+      if (!response.ok) throw new Error(`图片载入失败（HTTP ${response.status}）`);
+      if (!this.opened || sequence !== this.openSequence) return false;
+      const blob = await response.blob();
+      if (!this.opened || sequence !== this.openSequence) return false;
+      loadingObjectUrl = URL.createObjectURL(blob);
+      const image = await loadImage(loadingObjectUrl);
+      if (!this.opened || sequence !== this.openSequence) {
+        URL.revokeObjectURL(loadingObjectUrl);
+        return false;
+      }
+      this.objectUrl = loadingObjectUrl;
+      loadingObjectUrl = '';
+      this.setCanvasSize(image.naturalWidth, image.naturalHeight);
+      this.baseContext.clearRect(0, 0, image.naturalWidth, image.naturalHeight);
+      this.baseContext.drawImage(image, 0, 0);
+      this.renderAnnotations();
+      this.root.classList.remove('is-loading');
+      this.setStatus('');
+      requestAnimationFrame(() => this.fitToViewport());
+      return true;
+    } catch (error) {
+      if (loadingObjectUrl) URL.revokeObjectURL(loadingObjectUrl);
+      if (!this.opened || sequence !== this.openSequence) return false;
+      this.root.classList.remove('is-loading');
+      this.setStatus(error?.message || '图片载入失败', 'error');
+      return false;
+    }
+  }
+
+  close() {
+    if (!this.opened || this.saving) return;
+    const context = this.context;
+    this.cancelTextInput();
+    this.closeModeMenu();
+    this.opened = false;
+    this.openSequence += 1;
+    this.context = null;
+    this.drawState = null;
+    this.panState = null;
+    this.spaceDown = false;
+    clearTimeout(this.sizeNoticeTimer);
+    this.sizeNoticeTimer = null;
+    this.sizeControl.classList.remove('is-adjusting');
+    this.root.classList.remove('is-canvas-hovered');
+    this.root.remove();
+    if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
+    this.objectUrl = '';
+    context?.onClose?.();
+  }
+
+  setCanvasSize(width, height) {
+    [this.baseCanvas, this.annotationCanvas, this.previewCanvas].forEach((canvas) => {
+      canvas.width = width;
+      canvas.height = height;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    });
+    this.stage.style.width = `${width}px`;
+    this.stage.style.height = `${height}px`;
+  }
+
+  handleAction(action) {
+    if (action === 'toggle-mode-menu') this.toggleModeMenu();
+    if (action === 'close') this.close();
+    if (action === 'fit') this.fitToViewport();
+    if (action === 'undo') this.undo();
+    if (action === 'redo') this.redo();
+    if (action === 'clear') this.clear();
+    if (action === 'apply') void this.apply();
+  }
+
+  handleKeyDown(event) {
+    if (!this.opened) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.root.classList.contains('is-mode-menu-open')) this.closeModeMenu();
+      else this.close();
+      return;
+    }
+    const smaller = event.code === 'BracketLeft' || event.key === '[' || event.key === '【';
+    const larger = event.code === 'BracketRight' || event.key === ']' || event.key === '】';
+    if (!this.textInput && !event.ctrlKey && !event.metaKey && !event.altKey && (smaller || larger)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const min = Number(this.sizeRange.min);
+      const max = Number(this.sizeRange.max);
+      this.sizeRange.value = String(Math.max(min, Math.min(max, this.size + (larger ? 1 : -1))));
+      this.updateSizeControl();
+      this.showSizeNotice();
+      return;
+    }
+    if (event.code === 'Space' && !this.textInput && !event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.spaceDown = true;
+      this.root.classList.add('is-space-panning');
+    }
+    if (!(event.ctrlKey || event.metaKey)) return;
+    if (event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      event.stopPropagation();
+      event.shiftKey ? this.redo() : this.undo();
+    }
+    if (event.key.toLowerCase() === 'y') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.redo();
+    }
+  }
+
+  toggleModeMenu() {
+    const isOpen = this.root.classList.toggle('is-mode-menu-open');
+    this.modeButton.setAttribute('aria-expanded', String(isOpen));
+  }
+
+  closeModeMenu() {
+    this.root.classList.remove('is-mode-menu-open');
+    this.modeButton.setAttribute('aria-expanded', 'false');
+  }
+
+  async selectMode(mode) {
+    this.closeModeMenu();
+    if (mode === 'annotation') return;
+    const label = { 'local-redraw': '局部重绘', crop: '裁剪', expand: '扩图' }[mode] || '该编辑模式';
+    try {
+      const switched = await this.context?.onModeChange?.(mode);
+      if (switched === false && this.opened) this.setStatus(`${label}功能待实现`, 'info');
+    } catch (error) {
+      if (this.opened) this.setStatus(error?.message || `${label}切换失败`, 'error');
+    }
+  }
+
+  updateSizeControl() {
+    this.size = Number(this.sizeRange.value);
+    const min = Number(this.sizeRange.min);
+    const max = Number(this.sizeRange.max);
+    const progress = (this.size - min) / (max - min);
+    this.sizeValue.textContent = `${this.size}px`;
+    this.sizeValue.style.left = `${7 + progress * 106}px`;
+    this.updateBrushCursorSize();
+  }
+
+  showSizeNotice() {
+    clearTimeout(this.sizeNoticeTimer);
+    this.sizeControl.classList.add('is-adjusting');
+    this.sizeNoticeTimer = setTimeout(() => this.sizeControl.classList.remove('is-adjusting'), 700);
+  }
+
+  updateBrushCursor(event) {
+    this.brushCursor.style.left = `${event.clientX}px`;
+    this.brushCursor.style.top = `${event.clientY}px`;
+    this.updateBrushCursorSize();
+  }
+
+  updateBrushCursorSize() {
+    const diameter = `${this.size * this.zoom}px`;
+    this.brushCursor.style.width = diameter;
+    this.brushCursor.style.height = diameter;
+  }
+
+  setTool(tool) {
+    this.commitTextInput();
+    this.tool = tool;
+    this.root.querySelectorAll('[data-tool]').forEach((button) => button.classList.toggle('is-active', button.dataset.tool === tool));
+    this.root.dataset.tool = tool;
+  }
+
+  imagePoint(event) {
+    const rect = this.previewCanvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(this.previewCanvas.width, (event.clientX - rect.left) / this.zoom)),
+      y: Math.max(0, Math.min(this.previewCanvas.height, (event.clientY - rect.top) / this.zoom)),
+    };
+  }
+
+  handlePointerDown(event) {
+    if (this.saving || this.root.classList.contains('is-loading')) return;
+    if (event.button === 1 || (event.button === 0 && this.spaceDown)) {
+      event.preventDefault();
+      this.panState = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX: this.pan.x, panY: this.pan.y };
+      this.previewCanvas.setPointerCapture(event.pointerId);
+      this.root.classList.add('is-panning');
+      return;
+    }
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const point = this.imagePoint(event);
+    if (this.tool === 'number') {
+      this.addOperation({ type: 'number', ...point, number: this.nextNumber(), color: this.color, size: this.size });
+      return;
+    }
+    if (this.tool === 'text') {
+      this.showTextInput(point, event.clientX, event.clientY);
+      return;
+    }
+    this.commitTextInput();
+    this.drawState = {
+      pointerId: event.pointerId,
+      type: this.tool,
+      start: point,
+      end: point,
+      points: [point],
+      color: this.color,
+      size: this.size,
+    };
+    this.previewCanvas.setPointerCapture(event.pointerId);
+    this.renderPreview();
+  }
+
+  handlePointerMove(event) {
+    if (this.panState?.pointerId === event.pointerId) {
+      this.pan.x = this.panState.panX + event.clientX - this.panState.x;
+      this.pan.y = this.panState.panY + event.clientY - this.panState.y;
+      this.applyTransform();
+      return;
+    }
+    if (this.drawState?.pointerId !== event.pointerId) return;
+    const point = this.imagePoint(event);
+    this.drawState.end = point;
+    if (this.drawState.type === 'brush' || this.drawState.type === 'eraser') this.drawState.points.push(point);
+    this.renderPreview();
+  }
+
+  handlePointerUp(event) {
+    if (this.panState?.pointerId === event.pointerId) {
+      this.panState = null;
+      this.root.classList.remove('is-panning');
+      return;
+    }
+    if (this.drawState?.pointerId !== event.pointerId) return;
+    const state = this.drawState;
+    this.drawState = null;
+    this.previewContext.clearRect(0, 0, this.previewCanvas.width, this.previewCanvas.height);
+    if (state.type === 'brush' || state.type === 'eraser') {
+      if (state.points.length) this.addOperation({ type: state.type, points: state.points, color: state.color, size: state.size });
+      return;
+    }
+    if (Math.hypot(state.end.x - state.start.x, state.end.y - state.start.y) >= 2) {
+      this.addOperation({ type: state.type, start: state.start, end: state.end, color: state.color, size: state.size });
+    }
+  }
+
+  handleWheel(event) {
+    event.preventDefault();
+    const rect = this.viewport.getBoundingClientRect();
+    const cursor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const point = { x: (cursor.x - this.pan.x) / this.zoom, y: (cursor.y - this.pan.y) / this.zoom };
+    const next = Math.max(0.05, Math.min(8, this.zoom * Math.exp(-event.deltaY * 0.0015)));
+    this.zoom = next;
+    this.pan.x = cursor.x - point.x * next;
+    this.pan.y = cursor.y - point.y * next;
+    this.applyTransform();
+  }
+
+  fitToViewport() {
+    if (!this.previewCanvas.width || !this.viewport.clientWidth) return;
+    const padding = 72;
+    this.zoom = Math.min(1, (this.viewport.clientWidth - padding * 2) / this.previewCanvas.width, (this.viewport.clientHeight - padding * 2) / this.previewCanvas.height);
+    this.zoom = Math.max(0.05, this.zoom);
+    this.pan.x = (this.viewport.clientWidth - this.previewCanvas.width * this.zoom) / 2;
+    this.pan.y = (this.viewport.clientHeight - this.previewCanvas.height * this.zoom) / 2;
+    this.applyTransform();
+  }
+
+  applyTransform() {
+    this.stage.style.transform = `translate3d(${this.pan.x}px, ${this.pan.y}px, 0) scale(${this.zoom})`;
+    this.zoomButton.textContent = `${Math.round(this.zoom * 100)}%`;
+    this.updateBrushCursorSize();
+  }
+
+  renderPreview() {
+    this.previewContext.clearRect(0, 0, this.previewCanvas.width, this.previewCanvas.height);
+    if (!this.drawState) return;
+    const operation = this.drawState.type === 'brush' || this.drawState.type === 'eraser'
+      ? { ...this.drawState, points: this.drawState.points }
+      : this.drawState;
+    this.drawAction(this.previewContext, operation.type === 'eraser'
+      ? { ...operation, type: 'brush', color: 'rgba(255,255,255,.82)' }
+      : operation);
+  }
+
+  renderAnnotations() {
+    this.annotationContext.clearRect(0, 0, this.annotationCanvas.width, this.annotationCanvas.height);
+    this.operations.forEach((operation) => this.drawAction(this.annotationContext, operation));
+    this.updateControls();
+  }
+
+  drawAction(context, operation) {
+    context.save();
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.lineWidth = operation.size;
+    context.strokeStyle = operation.color;
+    context.fillStyle = operation.color;
+    if (operation.type === 'eraser') context.globalCompositeOperation = 'destination-out';
+
+    if (operation.type === 'brush' || operation.type === 'eraser') {
+      const points = operation.points || [];
+      if (points.length === 1) {
+        context.beginPath();
+        context.arc(points[0].x, points[0].y, operation.size / 2, 0, Math.PI * 2);
+        context.fill();
+      } else if (points.length > 1) {
+        context.beginPath();
+        context.moveTo(points[0].x, points[0].y);
+        points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
+        context.stroke();
+      }
+    }
+
+    if (operation.type === 'rectangle') {
+      context.strokeRect(operation.start.x, operation.start.y, operation.end.x - operation.start.x, operation.end.y - operation.start.y);
+    }
+
+    if (operation.type === 'ellipse') {
+      const x = (operation.start.x + operation.end.x) / 2;
+      const y = (operation.start.y + operation.end.y) / 2;
+      context.beginPath();
+      context.ellipse(x, y, Math.abs(operation.end.x - operation.start.x) / 2, Math.abs(operation.end.y - operation.start.y) / 2, 0, 0, Math.PI * 2);
+      context.stroke();
+    }
+
+    if (operation.type === 'number') {
+      const radius = Math.max(12, operation.size * 1.6);
+      context.beginPath();
+      context.arc(operation.x, operation.y, radius, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#ffffff';
+      context.font = `700 ${Math.round(radius * 1.15)}px Arial, sans-serif`;
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillText(String(operation.number), operation.x, operation.y + 0.5);
+    }
+
+    if (operation.type === 'text') {
+      context.font = `600 ${operation.fontSize}px Arial, sans-serif`;
+      context.textAlign = 'left';
+      context.textBaseline = 'top';
+      context.fillText(operation.text, operation.x, operation.y);
+    }
+    context.restore();
+  }
+
+  showTextInput(point, clientX, clientY) {
+    this.commitTextInput();
+    const input = document.createElement('input');
+    input.className = 'iae-text-input';
+    input.type = 'text';
+    input.placeholder = '输入文字';
+    input.style.left = `${clientX}px`;
+    input.style.top = `${clientY}px`;
+    input.style.color = this.color;
+    input.style.fontSize = `${Math.max(14, Math.max(16, this.size * 3) * this.zoom)}px`;
+    input.dataset.x = String(point.x);
+    input.dataset.y = String(point.y);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.commitTextInput();
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelTextInput();
+      }
+    });
+    input.addEventListener('blur', () => this.commitTextInput(), { once: true });
+    document.body.appendChild(input);
+    this.textInput = input;
+    requestAnimationFrame(() => input.focus());
+  }
+
+  commitTextInput() {
+    const input = this.textInput;
+    if (!input) return;
+    this.textInput = null;
+    const text = input.value.trim();
+    const x = Number(input.dataset.x);
+    const y = Number(input.dataset.y);
+    input.remove();
+    if (text) this.addOperation({ type: 'text', text, x, y, color: this.color, fontSize: Math.max(16, this.size * 3) });
+  }
+
+  cancelTextInput() {
+    this.textInput?.remove();
+    this.textInput = null;
+  }
+
+  nextNumber() {
+    return Math.max(0, ...this.operations.filter((operation) => operation.type === 'number').map((operation) => Number(operation.number) || 0)) + 1;
+  }
+
+  addOperation(operation) {
+    this.operations.push(operation);
+    this.pushHistory();
+    this.renderAnnotations();
+  }
+
+  pushHistory() {
+    this.history = this.history.slice(0, this.historyIndex + 1);
+    this.history.push(clone(this.operations));
+    if (this.history.length > HISTORY_LIMIT) this.history.shift();
+    this.historyIndex = this.history.length - 1;
+  }
+
+  undo() {
+    this.commitTextInput();
+    if (this.historyIndex <= 0) return;
+    this.historyIndex -= 1;
+    this.operations = clone(this.history[this.historyIndex]);
+    this.renderAnnotations();
+  }
+
+  redo() {
+    this.commitTextInput();
+    if (this.historyIndex >= this.history.length - 1) return;
+    this.historyIndex += 1;
+    this.operations = clone(this.history[this.historyIndex]);
+    this.renderAnnotations();
+  }
+
+  clear() {
+    this.commitTextInput();
+    if (!this.operations.length) return;
+    this.operations = [];
+    this.pushHistory();
+    this.renderAnnotations();
+  }
+
+  updateControls() {
+    this.undoButton.disabled = this.historyIndex <= 0;
+    this.redoButton.disabled = this.historyIndex >= this.history.length - 1;
+    this.clearButton.disabled = !this.operations.length;
+    this.colorSwatch.style.background = this.color;
+  }
+
+  setStatus(message, kind = '') {
+    this.status.textContent = message;
+    this.status.dataset.kind = kind;
+    this.status.classList.toggle('is-visible', Boolean(message));
+  }
+
+  async apply() {
+    if (this.saving || !this.context?.onApply || !this.baseCanvas.width) return;
+    this.commitTextInput();
+    this.saving = true;
+    this.root.classList.add('is-saving');
+    this.applyButton.disabled = true;
+    this.setStatus('正在保存标注…', 'loading');
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = this.baseCanvas.width;
+      canvas.height = this.baseCanvas.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(this.baseCanvas, 0, 0);
+      context.drawImage(this.annotationCanvas, 0, 0);
+      const saved = await this.context.onApply({
+        dataUrl: canvas.toDataURL('image/png'),
+        width: canvas.width,
+        height: canvas.height,
+      });
+      if (saved === false) throw new Error('标注保存失败，请重试');
+      this.saving = false;
+      this.root.classList.remove('is-saving');
+      this.close();
+    } catch (error) {
+      this.saving = false;
+      this.root.classList.remove('is-saving');
+      this.applyButton.disabled = false;
+      this.setStatus(error?.message || '标注保存失败，请重试', 'error');
+    }
+  }
+}
