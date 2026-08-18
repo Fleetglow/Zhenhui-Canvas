@@ -28,6 +28,9 @@ export class ImageAnnotationEditor {
     this.status = this.root.querySelector('.iae-status');
     this.zoomButton = this.root.querySelector('[data-action="fit"]');
     this.applyButton = this.root.querySelector('[data-action="apply"]');
+    this.toolbarScroll = this.root.querySelector('.iae-toolbar-scroll');
+    this.toolbarScrollDrag = null;
+    this.applyLabel = this.applyButton.querySelector('span:last-child');
     this.undoButton = this.root.querySelector('[data-action="undo"]');
     this.redoButton = this.root.querySelector('[data-action="redo"]');
     this.clearButton = this.root.querySelector('[data-action="clear"]');
@@ -39,8 +42,11 @@ export class ImageAnnotationEditor {
     this.colorInput = this.root.querySelector('[data-role="color"]');
     this.colorSwatch = this.root.querySelector('.iae-color-swatch');
     this.tool = 'brush';
+    this.mode = 'annotation';
     this.color = '#ff3b30';
-    this.size = 8;
+    this.annotationSize = 16;
+    this.localRedrawSize = 80;
+    this.size = this.annotationSize;
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
     this.operations = [];
@@ -66,6 +72,7 @@ export class ImageAnnotationEditor {
     root.tabIndex = -1;
     root.innerHTML = `
       <div class="iae-toolbar" role="toolbar" aria-label="标注工具">
+        <div class="iae-toolbar-scroll">
         <button class="iae-mode" data-action="toggle-mode-menu" type="button" aria-label="切换编辑模式" aria-haspopup="menu" aria-expanded="false">
           <span class="iae-mode-icon">${this.icon('annotation')}</span><span>标注</span>${iconImage('chevron-down')}
         </button>
@@ -81,8 +88,8 @@ export class ImageAnnotationEditor {
             <input data-role="color" type="color" value="#ff3b30" aria-label="标注颜色">
           </label>
           <label class="iae-size-control" title="笔刷大小">
-            <output class="iae-size-value">8px</output>
-            <input data-role="size-range" type="range" min="1" max="64" value="8" aria-label="笔刷大小">
+            <output class="iae-size-value">16px</output>
+            <input data-role="size-range" type="range" min="1" max="300" value="16" aria-label="笔刷大小">
           </label>
           ${this.toolButton('eraser', '橡皮擦', iconImage('eraser'))}
           <button class="iae-icon-button" data-action="undo" type="button" title="撤销 (Ctrl+Z)" aria-label="撤销">${iconImage('undo')}</button>
@@ -90,7 +97,8 @@ export class ImageAnnotationEditor {
           <button class="iae-clear" data-action="clear" type="button">${iconImage('clear')}<span>清空</span></button>
         </div>
         <span class="iae-separator"></span>
-        <button class="iae-apply" data-action="apply" type="button">${iconImage('check')}<span>应用标注</span></button>
+          <button class="iae-apply" data-action="apply" type="button">${iconImage('check')}<span>应用标注</span></button>
+        </div>
       </div>
       <div class="iae-mode-menu" role="menu" aria-label="编辑模式">
         <button class="iae-mode-menu-item" data-mode="annotation" type="button" role="menuitem" aria-current="true"><span class="iae-mode-menu-inline-icon">${this.icon('annotation')}</span><span>标注</span></button>
@@ -110,6 +118,8 @@ export class ImageAnnotationEditor {
       <div class="iae-status" role="status"></div>
       <button class="iae-zoom" data-action="fit" type="button" title="自适应显示">100%</button>
     `;
+    const sizeValue = root.querySelector('.iae-size-value');
+    root.appendChild(sizeValue);
     return root;
   }
 
@@ -123,6 +133,18 @@ export class ImageAnnotationEditor {
       event.stopPropagation();
       if (!event.target.closest('.iae-mode, .iae-mode-menu')) this.closeModeMenu();
     });
+    this.toolbarScroll.addEventListener('scroll', () => this.updateToolbarScrollControls(), { passive: true });
+    this.toolbarScroll.addEventListener('wheel', (event) => {
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      event.preventDefault();
+      this.toolbarScroll.scrollLeft += delta;
+    }, { passive: false });
+    this.toolbarScroll.addEventListener('pointerdown', (event) => this.startToolbarScrollDrag(event));
+    this.toolbarScroll.addEventListener('pointermove', (event) => this.updateToolbarScrollDrag(event));
+    this.toolbarScroll.addEventListener('pointerup', (event) => this.endToolbarScrollDrag(event));
+    this.toolbarScroll.addEventListener('pointercancel', (event) => this.endToolbarScrollDrag(event));
+    window.addEventListener('resize', () => this.updateToolbarScrollControls());
     this.root.querySelectorAll('[data-tool]').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -145,10 +167,22 @@ export class ImageAnnotationEditor {
       this.color = this.colorInput.value;
       this.colorSwatch.style.background = this.color;
     });
-    this.sizeRange.addEventListener('pointerdown', () => this.sizeControl.classList.add('is-adjusting'));
-    this.sizeRange.addEventListener('pointerup', () => this.sizeControl.classList.remove('is-adjusting'));
-    this.sizeRange.addEventListener('pointercancel', () => this.sizeControl.classList.remove('is-adjusting'));
-    this.sizeRange.addEventListener('blur', () => this.sizeControl.classList.remove('is-adjusting'));
+    this.sizeRange.addEventListener('pointerdown', () => {
+      this.sizeControl.classList.add('is-adjusting');
+      this.root.classList.add('is-size-adjusting');
+    });
+    this.sizeRange.addEventListener('pointerup', () => {
+      this.sizeControl.classList.remove('is-adjusting');
+      this.root.classList.remove('is-size-adjusting');
+    });
+    this.sizeRange.addEventListener('pointercancel', () => {
+      this.sizeControl.classList.remove('is-adjusting');
+      this.root.classList.remove('is-size-adjusting');
+    });
+    this.sizeRange.addEventListener('blur', () => {
+      this.sizeControl.classList.remove('is-adjusting');
+      this.root.classList.remove('is-size-adjusting');
+    });
     this.sizeRange.addEventListener('input', () => this.updateSizeControl());
     this.viewport.addEventListener('wheel', (event) => this.handleWheel(event), { passive: false });
     this.previewCanvas.addEventListener('pointerdown', (event) => this.handlePointerDown(event));
@@ -186,6 +220,7 @@ export class ImageAnnotationEditor {
     const sequence = ++this.openSequence;
     this.context = context;
     this.opened = true;
+    this.setMode(context.mode || 'annotation', false);
     this.saving = false;
     this.operations = [];
     this.history = [[]];
@@ -200,6 +235,10 @@ export class ImageAnnotationEditor {
     this.updateSizeControl();
     this.applyButton.disabled = false;
     document.body.appendChild(this.root);
+    requestAnimationFrame(() => {
+      this.updateSizeControl();
+      this.updateToolbarScrollControls();
+    });
     this.setTool('brush');
     this.updateControls();
     this.root.focus();
@@ -318,9 +357,51 @@ export class ImageAnnotationEditor {
     }
   }
 
+  startToolbarScrollDrag(event) {
+    if (event.button !== 0 || event.target.closest('button, input, label')) return;
+    this.toolbarScrollDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startScrollLeft: this.toolbarScroll.scrollLeft,
+      moved: false,
+    };
+    this.toolbarScroll.setPointerCapture?.(event.pointerId);
+  }
+
+  updateToolbarScrollDrag(event) {
+    const drag = this.toolbarScrollDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const delta = event.clientX - drag.startX;
+    if (Math.abs(delta) > 8) drag.moved = true;
+    if (!drag.moved) return;
+    event.preventDefault();
+    this.toolbarScroll.scrollLeft = drag.startScrollLeft - delta;
+  }
+
+  endToolbarScrollDrag(event) {
+    if (!this.toolbarScrollDrag || this.toolbarScrollDrag.pointerId !== event.pointerId) return;
+    this.toolbarScroll.releasePointerCapture?.(event.pointerId);
+    this.toolbarScrollDrag = null;
+  }
+
+  updateToolbarScrollControls() {
+    if (!this.toolbarScroll) return;
+    const maxScroll = Math.max(0, this.toolbarScroll.scrollWidth - this.toolbarScroll.clientWidth);
+    const hasOverflow = maxScroll > 1;
+    this.root.classList.toggle('has-toolbar-overflow', hasOverflow);
+    this.root.classList.toggle('has-toolbar-scroll-left', hasOverflow && this.toolbarScroll.scrollLeft > 1);
+    this.root.classList.toggle('has-toolbar-scroll-right', hasOverflow && this.toolbarScroll.scrollLeft < maxScroll - 1);
+  }
+
   toggleModeMenu() {
     const isOpen = this.root.classList.toggle('is-mode-menu-open');
     this.modeButton.setAttribute('aria-expanded', String(isOpen));
+    if (isOpen) {
+      const rect = this.modeButton.getBoundingClientRect();
+      const menu = this.root.querySelector('.iae-mode-menu');
+      menu.style.left = `${rect.left}px`;
+      menu.style.top = `${rect.bottom + 8}px`;
+    }
   }
 
   closeModeMenu() {
@@ -330,11 +411,15 @@ export class ImageAnnotationEditor {
 
   async selectMode(mode) {
     this.closeModeMenu();
-    if (mode === 'annotation') return;
+    if (mode === 'annotation') {
+      this.setMode('annotation');
+      return;
+    }
     const label = { 'local-redraw': '局部重绘', crop: '裁剪', expand: '扩图' }[mode] || '该编辑模式';
     try {
       const switched = await this.context?.onModeChange?.(mode);
       if (switched === false && this.opened) this.setStatus(`${label}功能待实现`, 'info');
+      else if (switched !== false && this.opened) this.setMode(mode);
     } catch (error) {
       if (this.opened) this.setStatus(error?.message || `${label}切换失败`, 'error');
     }
@@ -342,18 +427,29 @@ export class ImageAnnotationEditor {
 
   updateSizeControl() {
     this.size = Number(this.sizeRange.value);
+    if (this.mode === 'local-redraw') this.localRedrawSize = this.size;
+    else this.annotationSize = this.size;
     const min = Number(this.sizeRange.min);
     const max = Number(this.sizeRange.max);
     const progress = (this.size - min) / (max - min);
     this.sizeValue.textContent = `${this.size}px`;
     this.sizeValue.style.left = `${7 + progress * 106}px`;
+    if (this.sizeControl?.isConnected) {
+      const rect = this.sizeControl.getBoundingClientRect();
+      this.sizeValue.style.left = `${rect.left + 7 + progress * 106}px`;
+      this.sizeValue.style.top = `${rect.bottom + 8}px`;
+    }
     this.updateBrushCursorSize();
   }
 
   showSizeNotice() {
     clearTimeout(this.sizeNoticeTimer);
     this.sizeControl.classList.add('is-adjusting');
-    this.sizeNoticeTimer = setTimeout(() => this.sizeControl.classList.remove('is-adjusting'), 700);
+    this.root.classList.add('is-size-adjusting');
+    this.sizeNoticeTimer = setTimeout(() => {
+      this.sizeControl.classList.remove('is-adjusting');
+      this.root.classList.remove('is-size-adjusting');
+    }, 700);
   }
 
   updateBrushCursor(event) {
@@ -368,11 +464,36 @@ export class ImageAnnotationEditor {
     this.brushCursor.style.height = diameter;
   }
 
+  setMode(mode, reset = true) {
+    this.mode = mode === 'local-redraw' ? 'local-redraw' : 'annotation';
+    const localRedraw = this.mode === 'local-redraw';
+    this.root.classList.toggle('is-local-redraw', localRedraw);
+    this.modeButton.querySelector('.iae-mode-icon').classList.toggle('is-local-redraw', localRedraw);
+    this.modeButton.querySelector('span:nth-child(2)').textContent = localRedraw ? '局部重绘' : '标注';
+    this.sizeRange.value = String(localRedraw ? this.localRedrawSize : this.annotationSize);
+    this.updateSizeControl();
+    this.applyLabel.textContent = this.mode === 'local-redraw' ? '生成遮罩' : '应用标注';
+    this.root.querySelectorAll('[data-mode]').forEach((button) => {
+      button.toggleAttribute('aria-current', button.dataset.mode === this.mode);
+    });
+    if (reset) {
+      this.commitTextInput();
+      this.operations = [];
+      this.history = [[]];
+      this.historyIndex = 0;
+      this.renderAnnotations();
+    }
+    this.setTool('brush');
+    this.updateControls();
+    requestAnimationFrame(() => this.updateToolbarScrollControls());
+  }
+
   setTool(tool) {
     this.commitTextInput();
     this.tool = tool;
     this.root.querySelectorAll('[data-tool]').forEach((button) => button.classList.toggle('is-active', button.dataset.tool === tool));
     this.root.dataset.tool = tool;
+    this.root.classList.toggle('is-local-redraw-empty', this.mode === 'local-redraw' && !this.operations.length);
   }
 
   imagePoint(event) {
@@ -410,7 +531,7 @@ export class ImageAnnotationEditor {
       start: point,
       end: point,
       points: [point],
-      color: this.color,
+      color: this.mode === 'local-redraw' ? '#ff3b30' : this.color,
       size: this.size,
     };
     this.previewCanvas.setPointerCapture(event.pointerId);
@@ -491,7 +612,22 @@ export class ImageAnnotationEditor {
 
   renderAnnotations() {
     this.annotationContext.clearRect(0, 0, this.annotationCanvas.width, this.annotationCanvas.height);
-    this.operations.forEach((operation) => this.drawAction(this.annotationContext, operation));
+    if (this.mode === 'local-redraw') {
+      const mask = document.createElement('canvas');
+      mask.width = this.annotationCanvas.width;
+      mask.height = this.annotationCanvas.height;
+      const maskContext = mask.getContext('2d');
+      this.operations.forEach((operation) => this.drawAction(maskContext, operation.type === 'eraser'
+        ? operation
+        : { ...operation, color: '#ffffff' }));
+      this.annotationContext.fillStyle = 'rgba(255, 59, 48, .42)';
+      this.annotationContext.fillRect(0, 0, this.annotationCanvas.width, this.annotationCanvas.height);
+      this.annotationContext.globalCompositeOperation = 'destination-in';
+      this.annotationContext.drawImage(mask, 0, 0);
+      this.annotationContext.globalCompositeOperation = 'source-over';
+    } else {
+      this.operations.forEach((operation) => this.drawAction(this.annotationContext, operation));
+    }
     this.updateControls();
   }
 
@@ -651,25 +787,42 @@ export class ImageAnnotationEditor {
   }
 
   async apply() {
-    if (this.saving || !this.context?.onApply || !this.baseCanvas.width) return;
+    const onApply = this.mode === 'local-redraw'
+      ? this.context?.onApplyLocalRedraw || this.context?.onApply
+      : this.context?.onApplyAnnotation || this.context?.onApply;
+    if (this.saving || !onApply || !this.baseCanvas.width) return;
     this.commitTextInput();
     this.saving = true;
     this.root.classList.add('is-saving');
     this.applyButton.disabled = true;
-    this.setStatus('正在保存标注…', 'loading');
+    this.setStatus(this.mode === 'local-redraw' ? '正在生成遮罩…' : '正在保存标注…', 'loading');
     try {
       const canvas = document.createElement('canvas');
       canvas.width = this.baseCanvas.width;
       canvas.height = this.baseCanvas.height;
       const context = canvas.getContext('2d');
-      context.drawImage(this.baseCanvas, 0, 0);
-      context.drawImage(this.annotationCanvas, 0, 0);
-      const saved = await this.context.onApply({
+      if (this.mode === 'local-redraw') {
+        context.fillStyle = '#000000';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        const mask = document.createElement('canvas');
+        mask.width = canvas.width;
+        mask.height = canvas.height;
+        const maskContext = mask.getContext('2d');
+        this.operations.forEach((operation) => this.drawAction(maskContext, operation.type === 'eraser'
+          ? operation
+          : { ...operation, color: '#ffffff' }));
+        context.drawImage(mask, 0, 0);
+      } else {
+        context.drawImage(this.baseCanvas, 0, 0);
+        context.drawImage(this.annotationCanvas, 0, 0);
+      }
+      const saved = await onApply({
         dataUrl: canvas.toDataURL('image/png'),
         width: canvas.width,
         height: canvas.height,
+        mode: this.mode,
       });
-      if (saved === false) throw new Error('标注保存失败，请重试');
+      if (saved === false) throw new Error(this.mode === 'local-redraw' ? '遮罩生成失败，请重试' : '标注保存失败，请重试');
       this.saving = false;
       this.root.classList.remove('is-saving');
       this.close();
@@ -677,7 +830,7 @@ export class ImageAnnotationEditor {
       this.saving = false;
       this.root.classList.remove('is-saving');
       this.applyButton.disabled = false;
-      this.setStatus(error?.message || '标注保存失败，请重试', 'error');
+      this.setStatus(error?.message || (this.mode === 'local-redraw' ? '遮罩生成失败，请重试' : '标注保存失败，请重试'), 'error');
     }
   }
 }

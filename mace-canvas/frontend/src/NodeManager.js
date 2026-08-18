@@ -207,6 +207,10 @@ const TEXT_DEFAULTS = {
   model: '',
 };
 
+const LOCAL_REDRAW_PROMPT = `对输入图像进行局部重绘。第一张参考图是原图，第二张参考图是黑白遮罩：白色区域需要重绘，黑色区域必须保持原图不变。
+重绘时保持原图的透视、光线、材质、镜头语言和整体风格一致，不要添加边框、水印或无关文字。
+用户重绘要求：请根据遮罩区域自然补全并优化画面。`;
+
 const GENERATION_DEFAULTS = {
   platformId: '',
   platform: '',
@@ -562,9 +566,97 @@ export class NodeManager {
 
   async openImageEditMode(nodeId, mode) {
     if (mode === 'annotation') return this.openImageAnnotation(nodeId);
-    const label = { 'local-redraw': '局部重绘', crop: '裁剪', expand: '扩图' }[mode];
+    if (mode === 'local-redraw') return this.openLocalRedraw(nodeId);
+    const label = { crop: '裁剪', expand: '扩图' }[mode];
     if (label) console.log(`${label}功能待实现`, nodeId);
     return false;
+  }
+
+  async openLocalRedraw(nodeId) {
+    const node = this.nodes.get(nodeId);
+    const source = this.annotationSource(node);
+    if (!source) return false;
+    if (this.imageAnnotationEditor.opened) {
+      this.imageAnnotationEditor.setMode('local-redraw');
+      return true;
+    }
+    this.hideFloatingToolbar();
+    return this.imageAnnotationEditor.open({
+      mode: 'local-redraw',
+      url: source.url,
+      onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
+      onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
+      onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
+      onClose: () => this.updateFloatingToolbar(),
+    });
+  }
+
+  async applyLocalRedraw(nodeId, source, { dataUrl, width, height, mode }) {
+    if (mode !== 'local-redraw') return false;
+    const maskUrl = await this.state.persistAsset?.(dataUrl, 'input', `redraw-mask-${Date.now()}.png`);
+    if (!maskUrl) throw new Error('遮罩图片保存失败，请重试');
+    const node = this.nodes.get(nodeId);
+    if (!node || !isGenerationNode(node)) throw new Error('原图片节点已不存在');
+
+    this.state.beginHistoryBatch?.();
+    try {
+      let sourceId = nodeId;
+      if (source.kind === 'result' && source.successCount > 1) {
+        sourceId = await this.splitGenerationResult(nodeId, source.resultIndex);
+        if (!sourceId) throw new Error('原图节点创建失败，请重试');
+      }
+      const sourceNode = this.nodes.get(sourceId);
+      if (!sourceNode) throw new Error('原图节点已不存在');
+      const sourceSize = this.getIdleGenerationSize(width, height, sourceNode.w);
+      const maskNodeId = this.createNode('generation', sourceNode.x, sourceNode.y + sourceNode.h + 80);
+      const maskNode = this.nodes.get(maskNodeId);
+      const maskData = this.ensureGenerationData(maskNode);
+      Object.assign(maskData, {
+        image: maskUrl,
+        idleImageWidth: width,
+        idleImageHeight: height,
+        idleImageRatio: sourceSize.ratio,
+        status: 'idle',
+        results: [],
+        prompt: '',
+      });
+      maskNode.w = sourceSize.width;
+      maskNode.h = sourceSize.height;
+      this.refreshGenerationNode(maskNode);
+
+      const targetId = this.createNode('generation', sourceNode.x + sourceNode.w + 80, sourceNode.y);
+      const target = this.nodes.get(targetId);
+      const targetData = this.ensureGenerationData(target);
+      const sourceMeta = source.result?.meta?.request;
+      Object.assign(targetData, this.getGenerationSettings({
+        ...GENERATION_DEFAULTS,
+        ...(sourceMeta || this.getGenerationSettings(this.ensureGenerationData(sourceNode))),
+      }));
+      const ratio = this.ratioPartsFromDimensions(width, height);
+      targetData.count = 1;
+      targetData.prompt = LOCAL_REDRAW_PROMPT;
+      targetData.fitImage = true;
+      targetData.ratio = '自定义';
+      targetData.customRatioWidth = ratio.width;
+      targetData.customRatioHeight = ratio.height;
+      targetData.automaticRatioWidth = ratio.width;
+      targetData.automaticRatioHeight = ratio.height;
+      this.calculateGenerationSize(target);
+      this.reconcilePlatformData(targetData, 'image');
+      this.refreshGenerationNode(target);
+
+      const connections = this.state.connectionManager;
+      if (!connections?.createConnection(sourceId, targetId, false) || !connections.createConnection(maskNodeId, targetId, false)) {
+        throw new Error('局部重绘节点连接失败，请重试');
+      }
+      this.selectNode(targetId);
+      this.state.focusSelection?.();
+      this.scheduleHistory();
+      await this.state.saveProject?.(true);
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
+    }
   }
 
   async openImageAnnotation(nodeId) {
@@ -574,7 +666,8 @@ export class NodeManager {
     this.hideFloatingToolbar();
     return this.imageAnnotationEditor.open({
       url: source.url,
-      onApply: (output) => this.applyImageAnnotation(nodeId, source, output),
+      onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
+      onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
       onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
       onClose: () => this.updateFloatingToolbar(),
     });
@@ -1594,7 +1687,7 @@ export class NodeManager {
       }
       this.selectNode(selectedId);
       this.state.focusSelection?.();
-      return true;
+      return nodeId;
     } finally {
       this.state.endHistoryBatch?.();
     }
