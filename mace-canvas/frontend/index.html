@@ -733,6 +733,14 @@
       background: transparent;
       transition: box-shadow 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
     }
+    .node-card-radius-disabled .canvas-node-card,
+    .node-card-radius-disabled .canvas-node-card .generation-idle-preview,
+    .node-card-radius-disabled .canvas-node-card .generation-result-tile,
+    .node-card-radius-disabled .canvas-node-card .generation-idle-preview img,
+    .node-card-radius-disabled .canvas-node-card .generation-tile-success img {
+      border-radius: 0;
+    }
+
     .canvas-node-card::before {
       content: '';
       position: absolute;

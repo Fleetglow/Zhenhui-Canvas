@@ -604,10 +604,15 @@ function updateNodeHoverMotion(enabled = readSetting('nodeHoverMotion')) {
   document.documentElement.classList.toggle('node-hover-motion-disabled', !enabled);
 }
 
+function updateNodeCardRadius(enabled = readSetting('nodeCardRadius')) {
+  document.documentElement.classList.toggle('node-card-radius-disabled', !enabled);
+}
+
 // ===== 初始化 PixiJS =====
 async function init() {
   applyStoredTheme();
   updateNodeHoverMotion();
+  updateNodeCardRadius();
   loadCanvasBgState();
   inlineSvgIcons();
   const container = document.getElementById('canvas-container');
@@ -693,6 +698,7 @@ async function init() {
     onChange: (name, enabled) => {
       if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
       if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);
+      if (name === 'nodeCardRadius') updateNodeCardRadius(enabled);
       if (name === 'connectionFlow') state.connectionManager?.setAnimationEnabled(enabled);
     },
   });

@@ -4,6 +4,7 @@ const SETTINGS = {
   showGenerationTime: ['mace-show-generation-time', true],
   wheelZoom: ['mace-wheel-zoom', true],
   nodeHoverMotion: ['mace-node-hover-motion', false],
+  nodeCardRadius: ['mace-node-card-radius', true],
   connectionFlow: ['mace-connection-flow', true],
   xDelete: ['mace-x-delete', false],
   outputToPreview: ['mace-output-to-preview', false],
@@ -828,14 +829,15 @@ export class SettingsPanel {
       <section class="settings-general-group"><h2>基础设置</h2><div class="settings-general-grid">
         ${this.switchRow('loadRecent', '启动时加载最近画布', '启动应用后，会加载并打开最近打开的画布')}
         ${this.switchRow('preserveConnections', '复制节点时保持连线', '开启后，复制节点时会自动保持连线')}
-        ${this.switchRow('xDelete', 'X键删除节点', 'Blender玩家狂喜，选中节点后按X键可删除')}
         ${this.switchRow('outputToPreview', '输出至预览', '开启后，点击生成时会自动创建或复用“预览”节点')}
+        ${this.switchRow('xDelete', 'X键删除节点', 'Blender玩家狂喜，选中节点后按X键可删除')}
       </div></section>
       <section class="settings-general-group"><h2>交互与显示</h2><div class="settings-general-grid">
         ${this.switchRow('showGenerationTime', '显示图片生成时间', '开启后，图片右上角常驻显示生成时间')}
         ${this.switchRow('wheelZoom', '鼠标滚轮缩放', '关闭后，滚轮改为上下滚动画布')}
-        ${this.switchRow('nodeHoverMotion', '节点悬停放大', '开启后，悬停节点时会同时上浮并放大卡片')}
+        ${this.switchRow('nodeCardRadius', '节点卡片圆角', '开启后，节点卡片使用圆角样式')}
         ${this.switchRow('connectionFlow', '连线流动特效', '开启后，选中节点时相关连线会显示流动效果')}
+        ${this.switchRow('nodeHoverMotion', '节点悬停放大', '开启后，悬停节点时会同时上浮并放大卡片')}
       </div></section>
     </div>`;
   }
