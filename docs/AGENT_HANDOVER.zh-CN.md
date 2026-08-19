@@ -136,14 +136,24 @@ tests/test_image_generation_contract.py
   设置安全、协议分发、本地假上游、图片生成和多图图像理解契约测试
 
 .mace/settings.json
-  本地平台地址、协议、模型和完整 API Key；已被 Git 忽略
+  历史旧数据目录，仅首次启动时自动迁移；迁移后不再使用
 
-.mace/project.json
-  单项目画布、生成日志和提示词模板库状态
+%AppData%/ZhenHui Canvas/data-location.json
+  当前数据目录定位及其他应用级小配置
 
-.mace/assets/input/
-.mace/assets/output/
-  输入素材与生成结果
+我的文档/ZhenHui Canvas/
+  默认数据目录：project.json、settings.json、assets/input/、assets/output/ 和 backups/
+
+### 3.1 数据保存
+
+- 设置 > 数据保存支持查看当前完整数据路径、迁移目录、ZIP 导入和导出。
+- 更换目录使用系统选择文件夹窗口；确认后迁移完整数据，目标目录必须为空，旧目录保留。迁移失败会清理目标目录已复制内容并继续使用原目录。
+- 导入/导出可分别勾选“配置”与“项目和素材”，至少选择一项，默认全选。配置包含 API Key。
+- 导出 ZIP 以 `zhenhui-canvas-backup/manifest.json` 标记格式版本；当前版本为 `1`，后续项目功能通过 manifest 扩展。
+- 导入覆盖所选范围：配置覆盖 `settings.json`；项目和素材覆盖 `project.json`、`assets/input/`、`assets/output/`。不合并数据，不改当前数据目录。
+- 导入前自动在 `backups/` 创建同范围 ZIP 备份，最多保留最近 `3` 份；清除数据功能已取消。
+- 更换目录和导入覆盖均使用设置页内确认气泡；导入/导出执行时对应按钮显示 loading。
+- 导入项目后后端经 SSE 广播新项目快照，前端刷新后重新加载项目和设置。
 ```
 
 ## 4. API 设置现状
@@ -344,11 +354,11 @@ POST /api/image-to-text
 - 生成日志每图一条、无数量上限，保存 `batchId/resultIndex/resultCount`；失败也记录。日志弹窗最大 `1240×820px`，默认 5 列并随视口降为 4/3/2 列；图片缩略图带内边距，提示词固定单行省略。
 - 失败日志使用浅红虚线错误面板；点击失败原因可复制完整错误。生成节点错误复制按钮点击后显示已复制提示 1.5 秒并变为绿色，自动恢复原样。
 - 图片预览和日志卡片的“彻底删除”均使用提示词模板库同款页面内确认气泡。确认后同步删除日志记录、预览/生成节点图片引用及匹配的 `.mace/assets/output/` 本地文件；取消不修改数据。关联优先使用 `logId/logOutputId/sourceResultId`，旧数据兼容 URL 匹配。
-- 项目每秒比较快照，仅变化时写 `.mace/project.json`。
+- 项目每秒比较快照，仅变化时写当前数据目录的 `project.json`。
 - 提示词模板、分组、排序和图片 URL 位于项目快照的 `promptTemplates`；旧项目缺少该字段时恢复内置模板。
 - 模板图片先保存到 `.mace/assets/input/`，项目文件只保存 `/api/assets/input/...` URL；取消未保存模板可能留下孤儿图片，当前不自动清理。
 - 生成中的任务和占位会原样持久化；刷新后恢复节点与连线并继续轮询后台任务，不再归一为 idle。
-- 从图片预览或生成日志彻底删除时会删除关联输出文件；单独删除画布节点仍不会自动进行孤儿资源扫描，资产孤儿分析仍未实现。
+- 默认数据目录为系统“文档/ZhenHui Canvas”；当前目录路径由 `%AppData%/ZhenHui Canvas/data-location.json` 保存。首次发现旧 `.mace/` 且默认目录不存在时自动迁移全部数据，旧目录保留。
 
 ## 8. 安全与本地边界
 
@@ -456,12 +466,12 @@ POST /api/image-to-text
 - 图像编辑菜单四种模式均已实现；后续按真实使用反馈优化交互。
 - 视频模型被分类但在 UI 中隐藏，视频生成未实现。
 - 资产孤儿检测与安全清理未实现。
-- 多项目、数据导入导出和目录迁移未实现。
+- 多项目和目录迁移尚未实现。
 - 主 JS chunk 超过 500 kB；当前只是警告，尚未出现真实性能问题，不提前拆包。
 
 ## 11. Git 与工作区
 
-- 当前分支：`feature/local-redraw`。
+- 当前分支：`master`。
 - 不自动 push。
 - `frontend/dist/` 是构建产物，不提交。
 - 用户已删除或整合的旧计划、旧交接文档不要恢复。

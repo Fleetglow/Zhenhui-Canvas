@@ -46,12 +46,13 @@
 .settings-platform-drag:active { cursor: grabbing; }
 .settings-platform-item.is-dragging { opacity: .45; }
 .settings-platform-item.is-drop-target { box-shadow: inset 0 2px 0 var(--Colors-Accent-Accent-9); }
-.settings-delete-popover { position: fixed; z-index: 5; width: min(280px, calc(100vw - 16px)); padding: 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); background: var(--Panel-solid); box-shadow: 0 8px 32px rgba(15, 23, 42, .14); }
+.settings-delete-popover, .settings-storage-popover { position: fixed; z-index: 5; width: min(280px, calc(100vw - 16px)); padding: 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); background: var(--Panel-solid); box-shadow: 0 8px 32px rgba(15, 23, 42, .14); }
+.settings-storage-popover { top: 50%; left: 50%; transform: translate(-50%, -50%); }
 .settings-delete-popover.is-above { transform: translateY(-100%); }
-.settings-delete-popover h3 { margin: 0 0 8px; font-size: 16px; line-height: 24px; }
-.settings-delete-popover p { margin: 0 0 16px; color: var(--Text-Second); font-size: 13px; line-height: 20px; }
-.settings-delete-popover > div { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.settings-delete-popover button { height: 36px; padding: 0 12px; border-radius: var(--Radius-8); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.settings-delete-popover h3, .settings-storage-popover h3 { margin: 0 0 8px; font-size: 16px; line-height: 24px; }
+.settings-delete-popover p, .settings-storage-popover p { margin: 0 0 16px; color: var(--Text-Second); font-size: 13px; line-height: 20px; }
+.settings-delete-popover > div, .settings-storage-popover > div { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.settings-delete-popover button, .settings-storage-popover button { height: 36px; padding: 0 12px; border-radius: var(--Radius-8); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
 .settings-danger-button { border: 1px solid var(--Colors-Semantic-Error-9); background: var(--Colors-Semantic-Error-9); color: var(--Text-White); }
 .settings-danger-button:hover { background: var(--Colors-Semantic-Error-10); }
 .settings-api-content { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
@@ -109,20 +110,26 @@
 .settings-sections button, .settings-about button { min-height: 36px; padding: 0 14px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-solid); color: var(--Text-Main); }
 .settings-icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .settings-icon-button .settings-icon, .settings-icon-button .settings-icon svg { width: 16px; height: 16px; }
-.settings-sections button:disabled { opacity: .5; cursor: not-allowed; }
-.settings-sections { width: 100%; height: 708px; display: flex; flex-direction: column; gap: 16px; }
-.settings-sections section { width: 100%; height: 100px; min-height: 100px; padding: 16px; }
-.settings-sections section.settings-cache-card { height: 148px; min-height: 148px; }
+.settings-sections { width: 100%; min-height: 708px; display: flex; flex-direction: column; gap: 16px; }
+.settings-sections section { width: 100%; min-height: 100px; padding: 16px; }
+.settings-sections section.settings-cache-card { min-height: 168px; }
 .settings-sections h3 { height: 20px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
 .settings-sections input { margin-top: 8px; }
-.settings-sections section > div { height: 40px; display: flex; gap: 8px; margin-top: 8px; }
-.settings-sections button { height: 40px; min-height: 40px; flex: 0 0 auto; white-space: nowrap; }
-.settings-cache-card button:first-child { width: 80px; }
-.settings-cache-card button:last-child { width: 94px; }
-.settings-sections section:nth-child(2) button:first-child, .settings-sections section:nth-child(3) button { width: 108px; }
-.settings-sections section:nth-child(2) button:last-child { width: 116px; }
-.settings-sections .is-danger { color: var(--Colors-Semantic-Error-11); border-color: var(--Colors-Semantic-Error-Alpha-6); }
-.settings-about-page { width: 960px; min-height: 740px; padding: 16px; }
+.settings-sections section > div { min-height: 40px; display: flex; gap: 8px; margin-top: 8px; }
+.settings-sections button { height: 40px; min-height: 40px; flex: 0 0 auto; white-space: nowrap; cursor: pointer; }
+.settings-sections button:disabled { opacity: .5; cursor: not-allowed; }
+.settings-sections button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: background .15s, border-color .15s; }
+.settings-sections button:not(:disabled):hover { border-color: var(--Colors-Neutral-Neutral-Alpha-7); background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.settings-sections button:not(:disabled):active { background: var(--Colors-Neutral-Neutral-Alpha-4); }
+.settings-inline-spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: settings-spin .7s linear infinite; }
+@keyframes settings-spin { to { transform: rotate(360deg); } }
+.settings-cache-card button:first-child { width: 96px; }
+.settings-sections p { margin: 8px 0 0; color: var(--Text-Second); font-size: 12px; line-height: 16px; }
+.settings-storage-card { min-height: 132px !important; }
+.settings-storage-options { gap: 16px !important; align-items: center; }
+.settings-storage-option { display: inline-flex; align-items: center; gap: 8px; color: var(--Text-Main); font-size: 14px; line-height: 20px; cursor: pointer; }
+.settings-storage-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--Colors-Accent-Accent-9); }
+.settings-storage-notice { margin: 0 !important; color: var(--Text-Second); }
 .settings-about { position: relative; width: 928px; height: 708px; text-align: center; }
 .settings-logo { position: absolute; left: 424px; top: 236px; }
 .settings-logo, .settings-logo svg { width: 80px; height: 80px; display: block; }

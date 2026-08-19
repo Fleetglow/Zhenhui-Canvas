@@ -11,18 +11,77 @@ from pathlib import Path
 import asyncio
 import base64
 import binascii
+import ctypes
 import httpx
+import io
 import json
+import os
 import re
+import shutil
 import time
 import uuid
 import uvicorn
+import zipfile
+from datetime import datetime
 from urllib.parse import urlparse
 
-PROJECT_FILE = Path(__file__).resolve().parents[1] / ".mace" / "project.json"
-SETTINGS_FILE = PROJECT_FILE.parent / "settings.json"
-ASSET_DIR = PROJECT_FILE.parent / "assets"
+ROOT_DIR = Path(__file__).resolve().parents[1]
+APP_CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "ZhenHui Canvas"
+LOCATION_FILE = APP_CONFIG_DIR / "data-location.json"
+
+
+def documents_dir():
+    try:
+        guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}").bytes_le)
+        value = ctypes.c_wchar_p()
+        ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(value))
+        path = Path(value.value)
+        ctypes.windll.ole32.CoTaskMemFree(value)
+        return path
+    except Exception:
+        return Path.home() / "Documents"
+
+
+DEFAULT_DATA_DIR = documents_dir() / "ZhenHui Canvas"
+LEGACY_DATA_DIR = ROOT_DIR / ".mace"
+DATA_DIR = DEFAULT_DATA_DIR
+PROJECT_FILE = DATA_DIR / "project.json"
+SETTINGS_FILE = DATA_DIR / "settings.json"
+ASSET_DIR = DATA_DIR / "assets"
+BACKUP_DIR = DATA_DIR / "backups"
 ASSET_TYPES = {"input", "output"}
+
+
+def set_data_dir(path: Path, persist=True):
+    global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR
+    DATA_DIR = path.expanduser().resolve()
+    PROJECT_FILE = DATA_DIR / "project.json"
+    SETTINGS_FILE = DATA_DIR / "settings.json"
+    ASSET_DIR = DATA_DIR / "assets"
+    BACKUP_DIR = DATA_DIR / "backups"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if persist:
+        APP_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        LOCATION_FILE.write_text(json.dumps({"dataDir": str(DATA_DIR)}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def initialize_storage():
+    APP_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    configured = None
+    if LOCATION_FILE.exists():
+        try:
+            configured = Path(json.loads(LOCATION_FILE.read_text(encoding="utf-8")).get("dataDir", ""))
+        except (OSError, ValueError, TypeError):
+            configured = None
+    target = configured if configured and configured.is_dir() else DEFAULT_DATA_DIR
+    if target.resolve() == DEFAULT_DATA_DIR.resolve() and LEGACY_DATA_DIR.is_dir() and not target.exists():
+        target.mkdir(parents=True)
+        for item in LEGACY_DATA_DIR.iterdir():
+            shutil.copytree(item, target / item.name) if item.is_dir() else shutil.copy2(item, target / item.name)
+    set_data_dir(target, persist=True)
+
+
+initialize_storage()
 
 # 跨浏览器实时同步：保存项目时向所有已连接客户端推送快照
 PROJECT_SUBSCRIBERS: set = set()
@@ -911,6 +970,177 @@ async def image_to_text(request: ImageToTextRequest):
             raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 50MB")
         image_urls.append(image_url)
     return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
+
+def storage_layout():
+    return {"dataDir": str(DATA_DIR), "defaultDataDir": str(DEFAULT_DATA_DIR)}
+
+
+def archive_paths(include_config: bool, include_project: bool, destination):
+    root = "zhenhui-canvas-backup"
+    manifest = {"version": 1, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
+    destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    if include_config:
+        if SETTINGS_FILE.exists():
+            destination.write(SETTINGS_FILE, f"{root}/settings.json")
+        else:
+            destination.writestr(f"{root}/settings.json", json.dumps(default_settings(), ensure_ascii=False, indent=2))
+    if include_project:
+        if PROJECT_FILE.exists():
+            destination.write(PROJECT_FILE, f"{root}/project.json")
+        else:
+            destination.writestr(f"{root}/project.json", json.dumps(project_dict(ProjectModel()), ensure_ascii=False, indent=2))
+        for kind in ASSET_TYPES:
+            directory = ASSET_DIR / kind
+            if directory.is_dir():
+                for file in directory.iterdir():
+                    if file.is_file():
+                        destination.write(file, f"{root}/assets/{kind}/{file.name}")
+
+
+def create_backup(include_config: bool, include_project: bool):
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    target = BACKUP_DIR / f"backup-{stamp}.zip"
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive_paths(include_config, include_project, archive)
+    backups = sorted(BACKUP_DIR.glob("backup-*.zip"), key=lambda item: item.stat().st_mtime, reverse=True)
+    for old in backups[3:]:
+        old.unlink(missing_ok=True)
+    return target
+
+
+def zip_member_path(name: str):
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise HTTPException(status_code=400, detail="ZIP 包含无效路径")
+    return path
+
+
+@app.get("/api/storage")
+async def get_storage():
+    return storage_layout()
+
+
+@app.post("/api/storage/choose-directory")
+async def choose_storage_directory():
+    def choose():
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        selected = filedialog.askdirectory(title="选择 ZhenHui Canvas 数据目录", mustexist=False)
+        root.destroy()
+        return selected
+    try:
+        selected = await asyncio.to_thread(choose)
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"无法打开目录选择窗口：{error}") from error
+    if not selected:
+        return {"cancelled": True, **storage_layout()}
+    target = Path(selected).expanduser().resolve()
+    if target == DATA_DIR.resolve():
+        raise HTTPException(status_code=400, detail="选择的目录已经是当前数据目录")
+    if target.exists() and any(target.iterdir()):
+        raise HTTPException(status_code=400, detail="目标目录必须为空")
+    source = DATA_DIR
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for item in source.iterdir():
+            shutil.copytree(item, target / item.name) if item.is_dir() else shutil.copy2(item, target / item.name)
+        set_data_dir(target)
+        return storage_layout()
+    except Exception as error:
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"数据迁移失败：{error}") from error
+
+
+@app.post("/api/storage/export")
+async def export_storage(includeConfig: bool = True, includeProject: bool = True):
+    if not includeConfig and not includeProject:
+        raise HTTPException(status_code=400, detail="至少选择一项导出数据")
+
+    def choose():
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        target = filedialog.asksaveasfilename(
+            title="导出 ZhenHui Canvas 数据",
+            defaultextension=".zip",
+            initialfile=f"zhenhui-canvas-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip",
+            filetypes=[("ZIP 数据包", "*.zip")],
+        )
+        root.destroy()
+        return target
+
+    try:
+        selected = await asyncio.to_thread(choose)
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"无法打开保存窗口：{error}") from error
+    if not selected:
+        return {"cancelled": True}
+    target = Path(selected).expanduser().resolve()
+    try:
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive_paths(includeConfig, includeProject, archive)
+    except OSError as error:
+        raise HTTPException(status_code=500, detail=f"导出失败：{error}") from error
+    return {"success": True, "path": str(target)}
+
+
+@app.post("/api/storage/import")
+async def import_storage(request: Request, includeConfig: bool = True, includeProject: bool = True):
+    if not includeConfig and not includeProject:
+        raise HTTPException(status_code=400, detail="至少选择一项导入数据")
+    content = await request.body()
+    try:
+        source = io.BytesIO(content)
+        with zipfile.ZipFile(source) as archive:
+            names = {zip_member_path(name).as_posix() for name in archive.namelist()}
+            root = "zhenhui-canvas-backup/"
+            manifest_name = f"{root}manifest.json"
+            if manifest_name not in names:
+                raise HTTPException(status_code=400, detail="不是有效的 ZhenHui Canvas 数据包")
+            manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
+            if int(manifest.get("version", 0)) != 1:
+                raise HTTPException(status_code=400, detail="不支持的数据包版本")
+            required = []
+            if includeConfig:
+                required.append(f"{root}settings.json")
+            if includeProject:
+                required.append(f"{root}project.json")
+            if any(item not in names for item in required):
+                raise HTTPException(status_code=400, detail="ZIP 不包含所选数据")
+            create_backup(includeConfig, includeProject)
+            if includeConfig:
+                SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                SETTINGS_FILE.write_bytes(archive.read(f"{root}settings.json"))
+            if includeProject:
+                PROJECT_FILE.parent.mkdir(parents=True, exist_ok=True)
+                PROJECT_FILE.write_bytes(archive.read(f"{root}project.json"))
+                if ASSET_DIR.exists():
+                    shutil.rmtree(ASSET_DIR)
+                for name in names:
+                    prefix = f"{root}assets/"
+                    if name.startswith(prefix) and name != prefix:
+                        relative = Path(name[len(prefix):])
+                        if len(relative.parts) != 2 or relative.parts[0] not in ASSET_TYPES:
+                            continue
+                        target = ASSET_DIR / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(archive.read(name))
+    except HTTPException:
+        raise
+    except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:
+        raise HTTPException(status_code=400, detail=f"数据包无效：{error}") from error
+    if includeProject:
+        payload = project_dict(ProjectModel(**json.loads(PROJECT_FILE.read_text(encoding="utf-8"))))
+        await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    return {"success": True, **storage_layout()}
+
 
 @app.get("/api/settings")
 async def get_settings():

@@ -57,6 +57,15 @@ export class SettingsPanel {
     this.apiSaveVersion = 0;
     this.apiSaveQueue = Promise.resolve();
     this.deleteConfirmation = null;
+    this.storageConfirmation = null;
+    this.storage = { dataDir: '', defaultDataDir: '' };
+    this.storageNotice = '';
+    this.storageBusy = false;
+    this.storageAction = '';
+    this.storageExportConfig = true;
+    this.storageExportProject = true;
+    this.storageImportConfig = true;
+    this.storageImportProject = true;
     this.draggedPlatformId = null;
     this.draggedModel = null;
     this.root = document.createElement('div');
@@ -77,8 +86,9 @@ export class SettingsPanel {
       } else if (this.sponsorOpen) {
         this.sponsorOpen = false;
         this.render();
-      } else if (this.deleteConfirmation) {
+      } else if (this.deleteConfirmation || this.storageConfirmation) {
         this.deleteConfirmation = null;
+        this.storageConfirmation = null;
         this.render();
       } else {
         this.close();
@@ -86,6 +96,7 @@ export class SettingsPanel {
     });
     this.render();
     this.loadApiSettings();
+    this.loadStorage();
   }
 
   icon(name) {
@@ -128,6 +139,97 @@ export class SettingsPanel {
     this.onApiSettingsChange?.(this.apiSettingsSnapshot());
   }
 
+  async loadStorage() {
+    try {
+      const response = await fetch('/api/storage');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      this.storage = await response.json();
+      if (this.root.classList.contains('is-open') && this.page === 'data') this.render();
+    } catch (error) {
+      this.storageNotice = `数据目录读取失败：${error.message}`;
+      if (this.root.classList.contains('is-open') && this.page === 'data') this.render();
+    }
+  }
+
+  async chooseStorageDirectory() {
+    this.storageBusy = true;
+    this.storageAction = 'directory';
+    this.storageNotice = '';
+    this.render();
+    try {
+      const response = await fetch('/api/storage/choose-directory', { method: 'POST' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      if (!data.cancelled) {
+        this.storage = data;
+        this.storageNotice = '数据目录已迁移，正在刷新';
+        this.reloadProject();
+      }
+    } catch (error) {
+      this.storageNotice = `更换目录失败：${error.message}`;
+    } finally {
+      this.storageBusy = false;
+      this.storageAction = '';
+      this.render();
+    }
+  }
+
+  reloadProject() {
+    window.location.reload();
+  }
+
+  async exportStorage() {
+    const includeConfig = this.storageExportConfig;
+    const includeProject = this.storageExportProject;
+    if (!includeConfig && !includeProject) {
+      this.storageNotice = '至少选择一项导出数据';
+      this.render();
+      return;
+    }
+    this.storageBusy = true;
+    this.storageAction = 'export';
+    this.storageNotice = '';
+    this.render();
+    try {
+      const response = await fetch(`/api/storage/export?includeConfig=${includeConfig}&includeProject=${includeProject}`, { method: 'POST' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      this.storageNotice = data.cancelled ? '' : `数据已导出到：${data.path}`;
+    } catch (error) {
+      this.storageNotice = `导出失败：${error.message}`;
+    } finally {
+      this.storageBusy = false;
+      this.storageAction = '';
+      this.render();
+    }
+  }
+
+  async importStorage(file) {
+    const includeConfig = this.storageImportConfig;
+    const includeProject = this.storageImportProject;
+    if (!file || (!includeConfig && !includeProject)) {
+      this.storageNotice = !file ? '请选择 ZIP 文件' : '至少选择一项导入数据';
+      this.render();
+      return;
+    }
+    this.storageBusy = true;
+    this.storageAction = 'import';
+    this.storageNotice = '';
+    this.render();
+    try {
+      const response = await fetch(`/api/storage/import?includeConfig=${includeConfig}&includeProject=${includeProject}`, { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      this.storage = data;
+      this.storageNotice = '数据已导入，正在刷新';
+      this.reloadProject();
+    } catch (error) {
+      this.storageNotice = `导入失败：${error.message}`;
+      this.storageBusy = false;
+      this.storageAction = '';
+      this.render();
+    }
+  }
   async loadApiSettings() {
     const version = this.apiSaveVersion;
     try {
@@ -208,6 +310,7 @@ export class SettingsPanel {
   close() {
     this.sponsorOpen = false;
     this.deleteConfirmation = null;
+    this.storageConfirmation = null;
     this.modelSelector = null;
     document.querySelector('.model-selector-backdrop')?.remove();
     this.root.classList.remove('is-open');
@@ -216,8 +319,8 @@ export class SettingsPanel {
 
   async handleClick(event) {
     const target = event.target.closest('[data-action]');
-    const insideConfirmation = event.target.closest('.settings-delete-popover');
-    const opensConfirmation = target?.dataset.action === 'delete-platform';
+    const insideConfirmation = event.target.closest('.settings-delete-popover, .settings-storage-popover');
+    const opensConfirmation = ['delete-platform', 'choose-storage-directory', 'confirm-storage-action', 'cancel-storage-action'].includes(target?.dataset.action);
     if (this.deleteConfirmation && !insideConfirmation && !opensConfirmation) {
       this.deleteConfirmation = null;
       if (!target) {
@@ -238,6 +341,33 @@ export class SettingsPanel {
     if (target.dataset.action === 'close-sponsor-backdrop' && event.target === target) {
       this.sponsorOpen = false;
       this.render();
+    }
+    if (target.dataset.action === 'choose-storage-directory') {
+      this.storageConfirmation = { action: 'directory' };
+      this.render();
+      return;
+    }
+    if (target.dataset.action === 'confirm-storage-action') {
+      const action = this.storageConfirmation?.action;
+      this.storageConfirmation = null;
+      this.render();
+      if (action === 'directory') await this.chooseStorageDirectory();
+      if (action === 'import') await this.importStorage(this.storageFile);
+      return;
+    }
+    if (target.dataset.action === 'cancel-storage-action') {
+      this.storageConfirmation = null;
+      this.storageFile = null;
+      this.render();
+      return;
+    }
+    if (target.dataset.action === 'export-storage') {
+      await this.exportStorage();
+      return;
+    }
+    if (target.dataset.action === 'import-storage') {
+      this.root.querySelector('[data-storage-import]')?.click();
+      return;
     }
     if (target.dataset.action === 'page') {
       this.page = target.dataset.page;
@@ -345,6 +475,19 @@ export class SettingsPanel {
   }
 
   handleChange(event) {
+    if (event.target.dataset.storageImport !== undefined) {
+      this.storageFile = event.target.files?.[0] || null;
+      if (this.storageFile) {
+        this.storageConfirmation = { action: 'import' };
+        this.render();
+      }
+      return;
+    }
+    const storageOption = event.target.dataset.storageOption;
+    if (storageOption) {
+      this[storageOption] = event.target.checked;
+      return;
+    }
     const field = event.target.dataset.field;
     const platform = this.activePlatform();
     if (field && platform) {
@@ -908,10 +1051,13 @@ export class SettingsPanel {
   }
 
   renderData() {
-    return `<div class="settings-sections">
-      <section class="settings-cache-card"><h3>资源缓存目录</h3><input value="C:\\Users\\Administrator\\AppData\\Roaming\\ZhenHui Canvas" disabled><div><button disabled>更换目录</button><button disabled>打开文件夹</button></div></section>
-      <section><h3>导入导出</h3><div><button disabled>导出所有数据</button><button disabled>从ZIP导入数据</button></div></section>
-      <section><h3>清除数据</h3><div><button class="is-danger" disabled>清除所有数据</button></div></section>
+    const busy = this.storageBusy ? 'disabled' : '';
+    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''}><span>项目和素材</span></label>`;
+    return `<div class="settings-sections settings-storage-sections">
+      <section class="settings-cache-card"><h3>数据目录</h3><input value="${escapeHtml(this.storage.dataDir || '正在读取...')}" disabled><div><button data-action="choose-storage-directory" ${busy}>${this.storageAction === 'directory' ? '处理中...' : '更换目录'}</button></div><p>更换目录会迁移全部数据；目标目录必须为空。</p></section>
+      <section class="settings-storage-card"><h3>导出数据</h3><div class="settings-storage-options">${options('storageExport')}</div><div><button data-action="export-storage" ${busy}>${this.storageAction === 'export' ? '<i class="settings-inline-spinner"></i>导出中...' : '导出 ZIP'}</button></div></section>
+      <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据。</p></section>
+      ${this.storageNotice ? `<p class="settings-storage-notice">${escapeHtml(this.storageNotice)}</p>` : ''}
     </div>`;
   }
 
@@ -937,6 +1083,13 @@ export class SettingsPanel {
     </section>`;
   }
 
+  renderStorageConfirmation() {
+    const action = this.storageConfirmation?.action;
+    if (!action) return '';
+    const isImport = action === 'import';
+    return `<section class="settings-storage-popover" role="alertdialog" aria-labelledby="settings-storage-title"><h3 id="settings-storage-title">${isImport ? '导入数据' : '更换数据目录'}</h3><p>${isImport ? '导入会覆盖所选数据，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。'}</p><div><button class="settings-primary-button" data-action="confirm-storage-action">继续</button><button class="settings-outline-button" data-action="cancel-storage-action">取消</button></div></section>`;
+  }
+
   render({ preserveScroll = false } = {}) {
     const scrollTop = preserveScroll
       ? this.root.querySelector('.settings-main > main')?.scrollTop ?? 0
@@ -945,7 +1098,7 @@ export class SettingsPanel {
     const nav = [['general', 'settings', '通用'], ['api', 'settings-api', 'API配置'], ['data', 'settings-data', '数据保存'], ['about', 'settings-about', '关于']]
       .map(([page, icon, label]) => `<button data-action="page" data-page="${page}" class="${this.page === page ? 'is-active' : ''}">${this.icon(icon)}<span>${label}</span></button>`).join('');
     const sponsor = this.sponsorOpen ? `<div class="settings-sponsor-backdrop" data-action="close-sponsor-backdrop"><div class="settings-sponsor-dialog" role="dialog" aria-modal="true" aria-label="赞助作者"><header><h2>赞助作者</h2><button class="settings-close" data-action="close-sponsor" aria-label="关闭">${this.icon('template-close')}</button></header><main><figure><img src="/settings-assets/支付宝.png" alt="支付宝二维码"><figcaption>支付宝</figcaption></figure><figure><img src="/settings-assets/微信.png" alt="微信二维码"><figcaption>微信</figcaption></figure></main><footer>感谢支持</footer></div></div>` : '';
-    this.root.innerHTML = `<div class="settings-backdrop" data-action="backdrop"></div><div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav>${nav}</nav><main>${pages[this.page]}</main></div></div>${this.renderDeleteConfirmation()}${sponsor}`;
+    this.root.innerHTML = `<div class="settings-backdrop" data-action="backdrop"></div><div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav>${nav}</nav><main>${pages[this.page]}</main></div></div>${this.renderDeleteConfirmation()}${this.renderStorageConfirmation()}${sponsor}`;
     if (preserveScroll) this.root.querySelector('.settings-main > main').scrollTop = scrollTop;
   }
 }
