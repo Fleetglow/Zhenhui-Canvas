@@ -2,6 +2,17 @@
 
 ---
 
+## 2026-08-19 - 清理废弃节点逻辑
+
+- 删除已从创建菜单移除的 `text2img` / `img2img` 复合节点创建链路及相关判断。
+- 删除无入口的旧 `image` 节点配置与渲染分支；保留当前 `image-generation`、`text`、`preview` 三类节点。
+- 移除切割模式调试日志输出。
+- 清理 `.pi-subagents/` 诊断产物和任务文件。
+- 按当前项目没有历史画布的前提，移除旧节点类型迁移逻辑。
+- `node --check frontend/src/NodeManager.js`、`node --check frontend/src/main.js`、`git diff --check` 通过。
+
+---
+
 ## 2026-08-18 - 图片节点类型迁移
 
 ### 完成内容

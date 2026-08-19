@@ -172,10 +172,6 @@ const PREVIEW_HEADER_HEIGHT = 28;
 
 const IMAGE_GENERATION_TYPE = 'image-generation';
 
-function normalizeNodeType(type) {
-  return ['generation', 'img2img'].includes(type) ? IMAGE_GENERATION_TYPE : type;
-}
-
 function isGenerationNode(node) {
   return node?.type === IMAGE_GENERATION_TYPE;
 }
@@ -201,9 +197,6 @@ function readTextNodeStyle(theme) {
 const NODE_CONFIG = {
   text:      { w: NODE_W, h: NODE_H, label: '文本', icon: 'text' },
   [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'img2img' },
-  image:     { w: NODE_W, h: NODE_H, label: '图像', icon: 'preview' },
-  text2img:  { w: NODE_W, h: NODE_H, label: '文生图', icon: 'text2img' },
-  img2img:   { w: NODE_W, h: NODE_H, label: '图生图', icon: 'img2img' },
   preview:   { w: 512, h: 264, label: '预览', icon: 'preview' },
 };
 
@@ -425,10 +418,10 @@ export class NodeManager {
     const configError = this.translationConfigError();
     if (!node || !['translate', 'optimize'].includes(action)) return;
     if (configError) return this.showTranslationConfigNotice(button, configError);
-    const text = node.type === 'text' || node.type === 'text2img'
+    const text = node.type === 'text'
       ? String(node.data.text || '').trim()
       : String(this.ensureGenerationData(node).prompt || '').trim();
-    if (!text) return this.showTranslationConfigNotice(button, node.type === 'text' || node.type === 'text2img' ? '请输入要翻译或优化的文本' : '请输入要翻译或优化的提示词');
+    if (!text) return this.showTranslationConfigNotice(button, node.type === 'text' ? '请输入要翻译或优化的文本' : '请输入要翻译或优化的提示词');
     const actionButtons = [...button.closest(".canvas-text-tools, .generation-param-utilities").querySelectorAll("[data-translation-action]")];
     actionButtons.forEach((item) => { item.disabled = true; });
     button.classList.add("is-loading");
@@ -441,7 +434,7 @@ export class NodeManager {
       if (!response.ok) throw new Error(await responseErrorMessage(response, '翻译优化请求失败'));
       const payload = await response.json().catch(() => ({}));
       if (typeof payload.text !== 'string') throw new Error('翻译优化响应无效');
-      if (node.type === 'text' || node.type === 'text2img') this.setNodeText(id, payload.text);
+      if (node.type === 'text') this.setNodeText(id, payload.text);
       else this.setNodePrompt(id, payload.text);
     } catch (error) {
       this.showTranslationConfigNotice(button, error?.message || '翻译优化请求失败');
@@ -502,7 +495,7 @@ export class NodeManager {
   }
 
   reconcileNodePlatform(node) {
-    if (node?.type === 'text' || node?.type === 'text2img') this.reconcilePlatformData(node.data, 'text');
+    if (node?.type === 'text') this.reconcilePlatformData(node.data, 'text');
     if (isGenerationNode(node)) this.reconcilePlatformData(node.data, 'image');
   }
 
@@ -1173,7 +1166,7 @@ export class NodeManager {
     savedNodes.forEach((saved) => {
       const id = Number(saved?.id);
       if (!Number.isFinite(id)) return;
-      const type = NODE_CONFIG[normalizeNodeType(saved.type)] ? normalizeNodeType(saved.type) : 'text';
+      const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
       const cfg = NODE_CONFIG[type];
       const isGeneration = isGenerationNode({ type });
       const data = {
@@ -1204,7 +1197,7 @@ export class NodeManager {
       this.nodes.set(id, node);
       this.layer?.appendChild(node.container);
       this.nextId = Math.max(this.nextId, id + 1);
-      if (type === 'text' || type === 'text2img') this.lastTextSettings = this.recentPlatformSettings(data, 'text');
+      if (type === 'text') this.lastTextSettings = this.recentPlatformSettings(data, 'text');
       if (isGeneration) this.lastGenerationSettings = {
         ...this.getGenerationSettings(data),
         ...this.recentPlatformSettings(data, 'image'),
@@ -1215,7 +1208,6 @@ export class NodeManager {
   }
 
   createNode(type, x, y) {
-    type = normalizeNodeType(type);
     const id = this.nextId++;
     const cfg = NODE_CONFIG[type] || NODE_CONFIG.text;
     const isGeneration = isGenerationNode({ type });
@@ -1248,7 +1240,7 @@ export class NodeManager {
   }
 
   createNodeFromSnapshot(saved, x = saved.x, y = saved.y) {
-    const type = NODE_CONFIG[normalizeNodeType(saved.type)] ? normalizeNodeType(saved.type) : 'text';
+    const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
     const cfg = NODE_CONFIG[type];
     const isGeneration = isGenerationNode({ type });
     const data = {
@@ -1391,7 +1383,7 @@ export class NodeManager {
   }
 
   renderNodeBody(node) {
-    if (node.type === 'text' || node.type === 'text2img') {
+    if (node.type === 'text') {
       const textEmptyClass = node.data.text?.trim() ? '' : ' is-empty';
       const promptEmptyClass = node.data.prompt?.trim() ? '' : ' is-empty';
       const imageInputCount = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value).length;
@@ -1433,15 +1425,6 @@ export class NodeManager {
 
     if (isGenerationNode(node)) {
       return this.renderGenerationBody(node);
-    }
-
-    if (node.type === 'image') {
-      return `
-        <div class="canvas-node-content canvas-simple-node-content">
-          <span class="canvas-upload-icon">${this.inlineIcon('preview')}</span>
-          <span>双击上传图片</span>
-        </div>
-      `;
     }
 
     if (node.type === 'preview') {
@@ -2133,7 +2116,7 @@ export class NodeManager {
     return (this.state.connectionManager?.connections || []).some((connection) => {
       if (connection.toNodeId !== node?.id) return false;
       const source = this.nodes.get(connection.fromNodeId);
-      return source?.type === 'text' || source?.type === 'text2img';
+      return source?.type === 'text';
     });
   }
 
@@ -2145,7 +2128,7 @@ export class NodeManager {
       .map((connection) => this.nodes.get(connection.fromNodeId))
       .filter(Boolean)
       .flatMap((source) => {
-        if (source.type === 'text' || source.type === 'text2img') {
+        if (source.type === 'text') {
           return [{ id: source.id, key: `${source.id}:text`, kind: 'text', value: source.data.text || source.data.prompt || '' }];
         }
         const generated = isGenerationNode(source)
@@ -2170,7 +2153,7 @@ export class NodeManager {
 
   commitGenerationInputOrder(id, list) {
     const node = this.nodes.get(id);
-    if (!node || (!isGenerationNode(node) && !['text', 'text2img'].includes(node.type)) || !list) return false;
+    if (!node || (!isGenerationNode(node) && node.type !== 'text') || !list) return false;
     const inputs = this.getGenerationInputs(node);
     const visibleKeys = Array.from(list.querySelectorAll('.generation-input-item')).map((item) => item.dataset.inputKey);
     const visibleSet = new Set(visibleKeys);
@@ -2249,7 +2232,7 @@ export class NodeManager {
 
   toggleTextParams(id) {
     const node = this.nodes.get(id);
-    if (!node || !['text', 'text2img'].includes(node.type)) return;
+    if (!node || node.type !== 'text') return;
     if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
     this.openTextParamsNodeId = this.openTextParamsNodeId === id ? null : id;
     this.closeTextMenu();
@@ -2575,7 +2558,7 @@ export class NodeManager {
 
   async runTextGeneration(id) {
     const node = this.nodes.get(id);
-    if (!node || !['text', 'text2img'].includes(node.type)) return;
+    if (!node || node.type !== 'text') return;
     const button = node.container?.querySelector('.text-node-run-btn');
     const imageInputs = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value);
     const hasImageInput = imageInputs.length > 0;
@@ -3036,7 +3019,7 @@ export class NodeManager {
     }
     
     for (const [, node] of this.nodes) {
-      const isTextNode = node.type === 'text' || node.type === 'text2img';
+      const isTextNode = node.type === 'text';
       const isImageGenerationNode = isGenerationNode(node);
       const isEditing = this.editingTextNodeId === node.id;
       const textParamsOpen = isTextNode && !isEditing && node.id === this.openTextParamsNodeId;
@@ -3300,7 +3283,7 @@ export class NodeManager {
 
   startTextEditing(id, mouseEvent = null) {
     const node = this.nodes.get(id);
-    if (!node || (node.type !== 'text' && node.type !== 'text2img')) return;
+    if (!node || node.type !== 'text') return;
     if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
     if (this.editingTextNodeId && this.editingTextNodeId !== id) this.finishTextEditing();
     this.openTextParamsNodeId = null;
@@ -3452,7 +3435,7 @@ export class NodeManager {
     inputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const node = this.nodes.get(id);
-      if (!node || (!isGenerationNode(node) && !['text', 'text2img'].includes(node.type))) return;
+      if (!node || (!isGenerationNode(node) && node.type !== 'text')) return;
       e.preventDefault();
       e.stopPropagation();
       this.state.connectionManager?.startDrawConnection(id, 'input');

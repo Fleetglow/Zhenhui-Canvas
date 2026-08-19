@@ -14,8 +14,6 @@ import { mergePrompt } from './promptTemplateState.js';
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
-const COMPOUND_CREATE_TYPES = new Set(['text2img', 'img2img']);
-const COMPOUND_NODE_GAP = 80;
 const DEFAULT_NODE_WIDTH = 300;
 const IMPORTED_NODE_GAP = 32;
 const SUPPORTED_IMAGE_FILE = /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i;
@@ -2066,7 +2064,6 @@ function showContextMenu(x, y, { fromNodeId = null, toNodeId = null } = {}) {
       const nodeType = item.dataset.nodeType;
       const compatible = fromNodeId != null
         ? Boolean(fromNode
-          && !COMPOUND_CREATE_TYPES.has(nodeType)
           && state.connectionManager?.canConnectTypes(fromNode.type, nodeType))
         : Boolean(toNode
           && inputMenuTypes.has(nodeType)
@@ -2104,40 +2101,14 @@ function createSingleNodeAt(type, canvasX, canvasY) {
   return state.nodeManager.createNode(type, canvasX, canvasY);
 }
 
-function createTextToImageChain(canvasX, canvasY) {
-  const textId = createSingleNodeAt('text', canvasX, canvasY);
-  const generationId = createSingleNodeAt(
-    'image-generation',
-    canvasX + DEFAULT_NODE_WIDTH + COMPOUND_NODE_GAP,
-    canvasY,
-  );
-  state.connectionManager?.createConnection(textId, generationId);
-  return generationId;
-}
-
-function createImageToImageChain(canvasX, canvasY) {
-  const sourceGenerationId = createSingleNodeAt('image-generation', canvasX, canvasY);
-  const targetGenerationId = createSingleNodeAt(
-    'image-generation',
-    canvasX + DEFAULT_NODE_WIDTH + COMPOUND_NODE_GAP,
-    canvasY,
-  );
-  state.connectionManager?.createConnection(sourceGenerationId, targetGenerationId);
-  return targetGenerationId;
-}
-
 function createNodeAt(type, canvasX, canvasY) {
-  let id;
-  if (type === 'text2img') id = createTextToImageChain(canvasX, canvasY);
-  else if (type === 'img2img') id = createImageToImageChain(canvasX, canvasY);
-  else id = createSingleNodeAt(type, canvasX, canvasY);
+  const id = createSingleNodeAt(type, canvasX, canvasY);
   scheduleMinimapRender();
   return id;
 }
 
 
 // ===== 切割模式 =====
-const DEBUG_KNIFE = true;
 const KNIFE_TRAIL_LIMIT = 120;
 const KNIFE_BEZIER_SEGMENTS = 28;
 const KNIFE_HIT_THRESHOLD = 12;
@@ -2252,8 +2223,6 @@ function applyKnifeCut(from, to) {
   toRemove.forEach((conn) => {
     state.connectionManager.removeConnection(conn.fromNodeId, conn.toNodeId);
   });
-
-  if (DEBUG_KNIFE) console.log('切割删除连线:', toRemove.length);
 }
 
 // 平滑轨迹（二次贝塞尔）
@@ -2327,7 +2296,6 @@ function startKnifeCut(e) {
   state.knifeChanged = false;
   document.body.classList.add('canvas-knife');
   renderKnifeTrail();
-  if (DEBUG_KNIFE) console.log('🔪 开始切割', point);
   return true;
 }
 
@@ -2335,7 +2303,6 @@ function startKnifeCut(e) {
 function continueKnifeCut(e) {
   if (!state.isKnifeCutting) return;
   if (!e.ctrlKey) {
-    if (DEBUG_KNIFE) console.log('🔪 Ctrl 松开，取消切割');
     cleanupKnifeMode();
     return;
   }
@@ -2353,15 +2320,11 @@ function continueKnifeCut(e) {
     state.knifeTrail = state.knifeTrail.slice(-KNIFE_TRAIL_LIMIT);
   }
   renderKnifeTrail();
-  if (DEBUG_KNIFE && state.knifeTrail.length % 10 === 0) {
-    console.log('🔪 轨迹点数:', state.knifeTrail.length);
-  }
 }
 
 // 结束切割
 function endKnifeCut(e) {
   if (!state.isKnifeCutting) return false;
-  if (DEBUG_KNIFE) console.log('🔪 结束切割，改动:', state.knifeChanged);
   cleanupKnifeMode();
   if (state.knifeChanged) {
     scheduleSave();
