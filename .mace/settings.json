@@ -1,0 +1,51 @@
+{
+  "activePlatformId": "platform-1785825095565",
+  "platforms": [
+    {
+      "id": "63355",
+      "name": "65535",
+      "baseURL": "https://task-api-1-cn.65535.space/apimart",
+      "apiKey": "sk-e2c99c03b86e3882d5fd6d685368873ae5f3185d028f0263",
+      "protocol": "apimart",
+      "imageModels": [
+        "gpt-image-2",
+        "gpt-image-2-auto",
+        "gpt-image-2-eco",
+        "gpt-image-2-lite",
+        "gpt-image-2-n",
+        "gpt-image-2-native",
+        "gemini-3.1-flash-image",
+        "gemini-3-pro-image",
+        "grok-imagine-image",
+        "grok-imagine-image-quality"
+      ],
+      "textModels": []
+    },
+    {
+      "id": "platform-1785825095565",
+      "name": "APIQIK 主站",
+      "baseURL": "https://api.apiqik.com",
+      "apiKey": "sk-ceprcz14koA7UP0KFj1u2MdcLhoiZ30jLIMKquGHrH6neiUa",
+      "protocol": "openai",
+      "imageModels": [
+        "gpt-image-2"
+      ],
+      "textModels": [
+        "gpt-5.6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra"
+      ]
+    }
+  ],
+  "translationPlatform": {
+    "name": "翻译优化",
+    "baseURL": "https://api2.65535.space",
+    "apiKey": "sk-b7414c589bac34ab20caaa970462fb89d5e5ef2c9c472be8",
+    "protocol": "openai",
+    "textModels": [
+      "gpt-5.6-luna",
+      "gpt-5.6-sol",
+      "gpt-5.6-terra"
+    ]
+  }
+}

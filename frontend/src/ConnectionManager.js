@@ -1,0 +1,449 @@
+import * as PIXI from 'pixi.js';
+import { icons as svgIcons } from './icons.js';
+
+function pointSegmentDistanceSquared(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  const t = lengthSquared ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared)) : 0;
+  const x = ax + dx * t;
+  const y = ay + dy * t;
+  return (px - x) ** 2 + (py - y) ** 2;
+}
+
+function readTokenStroke(token, fallback) {
+  if (typeof document === 'undefined') return fallback;
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(token)
+    .trim();
+  const rgba = value.match(/^rgba?\(([^)]+)\)$/i);
+  if (!rgba) return fallback;
+  const [r, g, b, a] = rgba[1].split(',').map((part) => Number(part.trim()));
+  if (![r, g, b].every(Number.isFinite)) return fallback;
+  return {
+    color: (r << 16) + (g << 8) + b,
+    alpha: Number.isFinite(a) ? a : 1,
+  };
+}
+
+function readConnectionStroke() {
+  return readTokenStroke(
+    '--Colors-Neutral-Neutral-Alpha-8',
+    { color: 0x000830, alpha: 0.27450981736183167 }
+  );
+}
+
+function readAnimationStroke() {
+  return readTokenStroke(
+    '--Colors-Neutral-Neutral-Alpha-12',
+    { color: 0x000509, alpha: 0.8901960849761963 }
+  );
+}
+
+function getCurvePoint(from, to, t) {
+  const inverse = 1 - t;
+  const controlOffset = Math.abs(to.x - from.x) * 0.5;
+  return {
+    x: inverse ** 3 * from.x
+      + 3 * inverse ** 2 * t * (from.x + controlOffset)
+      + 3 * inverse * t ** 2 * (to.x - controlOffset)
+      + t ** 3 * to.x,
+    y: inverse ** 3 * from.y
+      + 3 * inverse ** 2 * t * from.y
+      + 3 * inverse * t ** 2 * to.y
+      + t ** 3 * to.y,
+  };
+}
+
+function drawCurveRange(graphics, from, to, start, end, steps = 12) {
+  const first = getCurvePoint(from, to, start);
+  graphics.moveTo(first.x, first.y);
+  for (let index = 1; index <= steps; index += 1) {
+    const point = getCurvePoint(from, to, start + ((end - start) * index) / steps);
+    graphics.lineTo(point.x, point.y);
+  }
+}
+
+const ANIMATION_DURATION = 1500;
+
+// Mace Canvas - connection manager (PixiJS v8)
+// Manages node-to-node Bezier connections.
+export class ConnectionManager {
+  constructor(state) {
+    this.state = state;
+    this.connections = [];
+    this.drawingConnection = null;
+    this.selectedConnection = null;
+    this.hoveredConnection = null;
+    this.disconnectButton = this.createDisconnectButton();
+    this.animationElapsed = 0;
+    this.animationTickerAttached = false;
+    this.animationTick = (ticker) => this.updateAnimations(ticker?.deltaMS || 16.67);
+    this.reducedMotionQuery = typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+    this.reducedMotion = Boolean(this.reducedMotionQuery?.matches);
+    this.reducedMotionQuery?.addEventListener?.('change', (event) => {
+      this.reducedMotion = event.matches;
+      this.syncAnimationTicker();
+    });
+    if (this.state.connectionLayer) this.state.connectionLayer.sortableChildren = true;
+    this.syncAnimationTicker();
+  }
+
+  createDisconnectButton() {
+    if (typeof document === 'undefined') return null;
+    const layer = document.getElementById('connection-control-layer');
+    if (!layer) return null;
+    const button = document.createElement('button');
+    button.className = 'connection-disconnect-btn';
+    button.type = 'button';
+    button.title = '断开连线';
+    button.setAttribute('aria-label', '断开连线');
+    button.innerHTML = svgIcons['template-close']
+      ?.replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"') || '';
+    button.addEventListener('pointerdown', (event) => event.stopPropagation());
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const connection = this.hoveredConnection;
+      if (connection) this.removeConnection(connection.fromNodeId, connection.toNodeId);
+    });
+    layer.appendChild(button);
+    return button;
+  }
+
+  updateTransform() {
+    const layer = this.disconnectButton?.parentElement;
+    if (!layer) return;
+    layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${this.state.scale})`;
+  }
+
+  setHoveredConnection(connection) {
+    if (connection === this.hoveredConnection) return;
+    this.hoveredConnection = connection;
+    this.updateDisconnectButton();
+  }
+
+  updateDisconnectButton() {
+    const button = this.disconnectButton;
+    const connection = this.hoveredConnection;
+    if (!button || !connection || !this.connections.includes(connection)) {
+      button?.classList.remove('is-visible');
+      return;
+    }
+    const from = this.state.nodeManager.getOutputPoint(connection.fromNodeId);
+    const to = this.state.nodeManager.getInputPoint(connection.toNodeId);
+    if (!from || !to) {
+      button.classList.remove('is-visible');
+      return;
+    }
+    const point = getCurvePoint(from, to, 0.5);
+    button.style.left = `${point.x}px`;
+    button.style.top = `${point.y}px`;
+    button.classList.add('is-visible');
+  }
+
+  updateHoverAt(x, y, target) {
+    if (target?.closest?.('.connection-disconnect-btn')) return;
+    const onCanvas = target?.closest?.('#canvas-container canvas');
+    if (!onCanvas || this.drawingConnection || this.state.isPanning || this.state.nodeManager?.dragging) {
+      this.setHoveredConnection(null);
+      return;
+    }
+    const threshold = 12 / Math.max(this.state.scale || 1, 0.1);
+    this.setHoveredConnection(this.findConnectionAt(x, y, threshold));
+  }
+
+  serializeConnections() {
+    return this.connections.map(({ fromNodeId, toNodeId }) => ({ fromNodeId, toNodeId }));
+  }
+
+  restoreConnections(savedConnections = []) {
+    this.cancelDrawConnection();
+    this.setHoveredConnection(null);
+    this.connections.forEach((connection) => {
+      connection.graphics?.destroy();
+      connection.animationGraphics?.destroy();
+    });
+    this.connections = [];
+    this.selectedConnection = null;
+    savedConnections.forEach((connection) => {
+      this.createConnection(Number(connection.fromNodeId), Number(connection.toNodeId));
+    });
+    this.redraw();
+  }
+
+  setAnimationEnabled(enabled) {
+    this.state.connectionFlowEnabled = enabled;
+    this.syncAnimationTicker();
+  }
+
+  syncAnimationTicker() {
+    const ticker = this.state.app?.ticker;
+    const shouldRun = Boolean(ticker && !this.reducedMotion && this.state.connectionFlowEnabled !== false);
+    if (shouldRun && !this.animationTickerAttached) {
+      ticker.add(this.animationTick);
+      this.animationTickerAttached = true;
+    } else if (!shouldRun && this.animationTickerAttached) {
+      ticker.remove(this.animationTick);
+      this.animationTickerAttached = false;
+    }
+    if (!shouldRun) this.clearAnimationGraphics();
+  }
+
+  clearAnimationGraphics(conn = null) {
+    const connections = conn ? [conn] : this.connections;
+    connections.forEach((connection) => connection.animationGraphics?.clear());
+  }
+
+  isConnectionAnimated(conn) {
+    const selectedIds = this.state.nodeManager?.selectedIds || this.state.selectedNodeIds;
+    return selectedIds instanceof Set
+      && (selectedIds.has(conn.fromNodeId) || selectedIds.has(conn.toNodeId));
+  }
+
+  ensureAnimationGraphics(conn) {
+    if (!conn.animationGraphics) {
+      conn.animationGraphics = new PIXI.Graphics();
+      conn.animationGraphics.zIndex = 1;
+      this.state.connectionLayer.addChild(conn.animationGraphics);
+    }
+    return conn.animationGraphics;
+  }
+
+  drawAnimationRange(graphics, from, to, start, length) {
+    const end = start + length;
+    if (end <= 1) {
+      drawCurveRange(graphics, from, to, start, end);
+      return;
+    }
+    drawCurveRange(graphics, from, to, start, 1);
+    drawCurveRange(graphics, from, to, 0, end - 1);
+  }
+
+  drawConnectionAnimation(conn, progress) {
+    const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
+    const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
+    if (!from || !to) return;
+    const graphics = this.ensureAnimationGraphics(conn);
+    const stroke = readAnimationStroke();
+    graphics.clear();
+    this.drawAnimationRange(graphics, from, to, progress, 0.15);
+    graphics.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha });
+    graphics.stroke();
+  }
+
+  updateAnimations(deltaMS) {
+    if (this.reducedMotion) return;
+    this.animationElapsed = (this.animationElapsed + deltaMS) % ANIMATION_DURATION;
+    const progress = this.animationElapsed / ANIMATION_DURATION;
+    this.connections.forEach((conn) => {
+      if (this.isConnectionAnimated(conn)) this.drawConnectionAnimation(conn, progress);
+      else this.clearAnimationGraphics(conn);
+    });
+  }
+
+  canConnectTypes(fromType, toType) {
+    if (!fromType || !toType || fromType === 'preview') return false;
+    if (toType === 'preview' && fromType !== 'image-generation') return false;
+    return true;
+  }
+
+  canConnect(fromNodeId, toNodeId) {
+    const fromNode = this.state.nodeManager?.nodes?.get(fromNodeId);
+    const toNode = this.state.nodeManager?.nodes?.get(toNodeId);
+    if (!fromNode || !toNode || fromNodeId === toNodeId) return false;
+    return this.canConnectTypes(fromNode.type, toNode.type);
+  }
+
+  createConnection(fromNodeId, toNodeId, captureHistory = true) {
+    if (!this.canConnect(fromNodeId, toNodeId)) return false;
+    if (this.connections.some((connection) =>
+      connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
+    )) return false;
+    const conn = { fromNodeId, toNodeId };
+    this.connections.push(conn);
+    this.redrawConnection(conn);
+    this.state.nodeManager?.updateParamPanels();
+    const target = this.state.nodeManager?.nodes?.get(toNodeId);
+    if (target?.type === 'image-generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
+    if (captureHistory) this.state.scheduleHistoryCapture?.();
+    return true;
+  }
+
+  redrawConnection(conn) {
+    const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
+    const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
+    if (!from || !to) return;
+
+    if (!conn.graphics) {
+      conn.graphics = new PIXI.Graphics();
+      this.state.connectionLayer.addChild(conn.graphics);
+    }
+
+    const g = conn.graphics;
+    g.clear();
+
+    const dx = Math.abs(to.x - from.x) * 0.5;
+    g.moveTo(from.x, from.y);
+    g.bezierCurveTo(from.x + dx, from.y, to.x - dx, to.y, to.x, to.y);
+    const stroke = readConnectionStroke();
+    g.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha });
+    g.stroke();
+    if (conn === this.hoveredConnection) this.updateDisconnectButton();
+  }
+
+  isConnectionNear(conn, x, y, threshold) {
+    const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
+    const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
+    if (!from || !to) return false;
+
+    const controlOffset = Math.abs(to.x - from.x) * 0.5;
+    const thresholdSquared = threshold * threshold;
+    let previous = from;
+    for (let step = 1; step <= 24; step += 1) {
+      const t = step / 24;
+      const inverse = 1 - t;
+      const current = {
+        x: inverse ** 3 * from.x
+          + 3 * inverse ** 2 * t * (from.x + controlOffset)
+          + 3 * inverse * t ** 2 * (to.x - controlOffset)
+          + t ** 3 * to.x,
+        y: inverse ** 3 * from.y
+          + 3 * inverse ** 2 * t * from.y
+          + 3 * inverse * t ** 2 * to.y
+          + t ** 3 * to.y,
+      };
+      if (pointSegmentDistanceSquared(x, y, previous.x, previous.y, current.x, current.y) <= thresholdSquared) {
+        return true;
+      }
+      previous = current;
+    }
+    return false;
+  }
+
+  findConnectionAt(x, y, threshold = 8 / Math.max(this.state.scale || 1, 0.1)) {
+    for (let index = this.connections.length - 1; index >= 0; index -= 1) {
+      if (this.isConnectionNear(this.connections[index], x, y, threshold)) {
+        return this.connections[index];
+      }
+    }
+    return null;
+  }
+
+  selectConnectionAt(x, y) {
+    const selected = this.findConnectionAt(x, y);
+    this.selectConnection(selected);
+    return Boolean(selected);
+  }
+
+  selectConnection(connection) {
+    if (connection === this.selectedConnection) return;
+    const previous = this.selectedConnection;
+    this.selectedConnection = connection;
+    if (previous) this.redrawConnection(previous);
+    if (connection) this.redrawConnection(connection);
+  }
+
+  clearSelection() {
+    this.selectConnection(null);
+  }
+
+  deleteSelectedConnection() {
+    const connection = this.selectedConnection;
+    if (!connection) return false;
+    return this.removeConnection(connection.fromNodeId, connection.toNodeId);
+  }
+
+  removeConnectionAt(x, y) {
+    const connection = this.findConnectionAt(x, y);
+    if (!connection) return false;
+    return this.removeConnection(connection.fromNodeId, connection.toNodeId);
+  }
+
+  redraw() {
+    this.connections.forEach(conn => this.redrawConnection(conn));
+    this.updateDisconnectButton();
+  }
+
+  removeConnection(fromNodeId, toNodeId) {
+    const index = this.connections.findIndex((connection) =>
+      connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
+    );
+    if (index < 0) return false;
+    const [connection] = this.connections.splice(index, 1);
+    if (this.selectedConnection === connection) this.selectedConnection = null;
+    if (this.hoveredConnection === connection) this.setHoveredConnection(null);
+    connection.graphics?.destroy();
+    connection.animationGraphics?.destroy();
+    this.state.nodeManager?.updateParamPanels();
+    // 切割模式下不自动捕获历史（由切割函数统一管理）
+    if (!this.state.isKnifeCutting) {
+      this.state.scheduleHistoryCapture?.();
+    }
+    return true;
+  }
+
+  removeConnectionsForNode(nodeId) {
+    if (this.selectedConnection?.fromNodeId === nodeId || this.selectedConnection?.toNodeId === nodeId) {
+      this.selectedConnection = null;
+    }
+    if (this.hoveredConnection?.fromNodeId === nodeId || this.hoveredConnection?.toNodeId === nodeId) {
+      this.setHoveredConnection(null);
+    }
+    this.connections.forEach(conn => {
+      if (conn.fromNodeId === nodeId || conn.toNodeId === nodeId) {
+        conn.graphics?.destroy();
+        conn.animationGraphics?.destroy();
+      }
+    });
+    this.connections = this.connections.filter(conn =>
+      conn.fromNodeId !== nodeId && conn.toNodeId !== nodeId
+    );
+    this.state.nodeManager?.updateParamPanels();
+  }
+
+  startDrawConnection(nodeId, direction = 'output') {
+    this.cancelDrawConnection();
+    this.clearSelection();
+    this.setHoveredConnection(null);
+    this.drawingConnection = direction === 'input' ? { toNodeId: nodeId } : { fromNodeId: nodeId };
+    this.drawingConnection.graphics = new PIXI.Graphics();
+    this.state.connectionLayer.addChild(this.drawingConnection.graphics);
+  }
+
+  updateDrawingConnection(mouseX, mouseY) {
+    if (!this.drawingConnection) return;
+    const { fromNodeId, toNodeId } = this.drawingConnection;
+    const from = fromNodeId != null ? this.state.nodeManager.getOutputPoint(fromNodeId) : { x: mouseX, y: mouseY };
+    const to = toNodeId != null ? this.state.nodeManager.getInputPoint(toNodeId) : { x: mouseX, y: mouseY };
+    if (!from || !to) return;
+
+    const g = this.drawingConnection.graphics;
+    g.clear();
+    const dx = Math.abs(to.x - from.x) * 0.5;
+    g.moveTo(from.x, from.y);
+    g.bezierCurveTo(from.x + dx, from.y, to.x - dx, to.y, to.x, to.y);
+    const stroke = readConnectionStroke();
+    g.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha, dashPattern: [6, 4] });
+    g.stroke();
+  }
+
+  finishDrawConnection(otherNodeId) {
+    if (!this.drawingConnection) return;
+    const { fromNodeId, toNodeId, graphics } = this.drawingConnection;
+    graphics.destroy();
+    this.drawingConnection = null;
+    const sourceId = fromNodeId ?? otherNodeId;
+    const targetId = toNodeId ?? otherNodeId;
+    if (sourceId === targetId) return;
+    this.createConnection(sourceId, targetId);
+  }
+
+  cancelDrawConnection() {
+    if (!this.drawingConnection) return;
+    this.drawingConnection.graphics.destroy();
+    this.drawingConnection = null;
+  }
+}
