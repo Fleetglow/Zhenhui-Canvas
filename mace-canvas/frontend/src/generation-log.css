@@ -33,6 +33,27 @@
   border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
 }
 .gl-heading { display: flex; align-items: baseline; gap: 9px; }
+.gl-header-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.gl-header-actions { display: flex; align-items: center; gap: 6px; }
+.gl-header-actions .gl-text-button span { color: inherit; }
+.gl-text-button,
+.gl-batch-actions button { min-height: 30px; padding: 5px 9px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: 8px; background: transparent; color: var(--Text-Second); cursor: pointer; font: inherit; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; }
+.gl-text-button:hover,
+.gl-batch-actions button:hover:not(:disabled) { color: var(--Text-Main); background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.gl-batch-toggle,
+.gl-batch-actions .gl-batch-download-button { color: var(--Text-Main); border-color: var(--Colors-Neutral-Neutral-Alpha-8); }
+.gl-batch-toggle:hover,
+.gl-batch-actions .gl-batch-download-button:hover { color: var(--Text-Main); border-color: var(--Colors-Neutral-Neutral-Alpha-8); background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.gl-text-button.gl-danger-button,
+.gl-batch-actions .gl-danger-button { color: var(--Colors-Semantic-Error-9); border-color: var(--Colors-Semantic-Error-Alpha-6); }
+.gl-text-button.gl-danger-button:hover,
+.gl-batch-actions .gl-danger-button:hover:not(:disabled) { color: var(--Colors-Semantic-Error-11); background: var(--Colors-Semantic-Error-Alpha-2); }
+.gl-batch-actions { min-height: 44px; padding: 7px 16px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); color: var(--Text-Second); font-size: 12px; }
+.gl-batch-actions > span { margin-right: auto; }
+.gl-select-all { display: inline-flex; align-items: center; gap: 6px; color: var(--Text-Second); cursor: pointer; }
+.gl-select-all input { width: 14px; height: 14px; margin: 0; accent-color: var(--Colors-Neutral-Neutral-12); }
+.gl-batch-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.gl-batch-actions .gl-icon { width: 14px; height: 14px; }
 .gl-header h2 { font-size: 18px; line-height: 28px; font-weight: 700; letter-spacing: -.02em; }
 .gl-header span { color: var(--Text-Second); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .gl-icon-button,
@@ -49,6 +70,9 @@
 .gl-close .gl-icon { width: 20px; height: 20px; }
 
 .gl-grid {
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
   flex: 1;
   min-height: 0;
   padding: 16px;
@@ -74,6 +98,12 @@
 .gl-card:hover .gl-delete { opacity: 1; }
 .gl-card.is-failed { background: var(--Colors-Semantic-Error-Alpha-2); border-color: var(--Colors-Semantic-Error-Alpha-6); }
 .gl-card.is-failed:hover { border-color: var(--Colors-Semantic-Error-Alpha-8); box-shadow: 0 10px 22px var(--Colors-Semantic-Error-Alpha-3); }
+
+.gl-select-rect { position: absolute; z-index: 5; pointer-events: none; border: 1px solid var(--Colors-Neutral-Neutral-12); background: var(--Colors-Neutral-Neutral-Alpha-3); }
+
+.gl-card.is-selected { border-color: var(--Colors-Neutral-Neutral-12); box-shadow: 0 0 0 2px var(--Colors-Neutral-Neutral-Alpha-4); }
+.gl-select { min-height: 30px; padding: 7px 10px 0; display: flex; align-items: center; gap: 6px; color: var(--Text-Second); font-size: 11px; cursor: pointer; }
+.gl-select input { width: 14px; height: 14px; margin: 0; accent-color: var(--Colors-Neutral-Neutral-12); }
 
 .gl-media {
   position: relative;
