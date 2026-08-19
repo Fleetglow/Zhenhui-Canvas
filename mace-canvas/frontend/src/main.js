@@ -417,7 +417,7 @@ async function deleteImageEverywhere(image) {
     if (node.type === 'preview') {
       const indexes = (node.data.images || []).map((item, index) => item?.url === url ? index : -1).filter((index) => index >= 0).reverse();
       indexes.forEach((index) => state.nodeManager.removePreviewImage(node.id, index));
-    } else if (node.type === 'generation' || node.type === 'img2img') {
+    } else if (node.type === 'image-generation') {
       const data = state.nodeManager.ensureGenerationData(node);
       const indexes = data.results.map((result, index) => result?.url === url ? index : -1).filter((index) => index >= 0).reverse();
       const hadImage = data.image === url;
@@ -484,7 +484,7 @@ async function importImageFiles(files, canvasX, canvasY) {
   try {
     const nodes = files.map((file, index) => ({
       file,
-      id: createSingleNodeAt('generation', canvasX + index * (DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP), canvasY),
+      id: createSingleNodeAt('image-generation', canvasX + index * (DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP), canvasY),
     }));
     await Promise.all(nodes.map(({ id, file }) => state.nodeManager.setGenerationNodeImageFromFile(id, file)));
     scheduleMinimapRender();
@@ -2054,7 +2054,7 @@ function showContextMenu(x, y, { fromNodeId = null, toNodeId = null } = {}) {
   if (fromNodeId != null || toNodeId != null) {
     const fromNode = state.nodeManager?.nodes?.get(fromNodeId);
     const toNode = state.nodeManager?.nodes?.get(toNodeId);
-    const inputMenuTypes = new Set(['generation', 'text']);
+    const inputMenuTypes = new Set(['image-generation', 'text']);
     let visibleCount = 0;
     menu.querySelectorAll('.menu-item[data-node-type]').forEach((item) => {
       const nodeType = item.dataset.nodeType;
@@ -2101,7 +2101,7 @@ function createSingleNodeAt(type, canvasX, canvasY) {
 function createTextToImageChain(canvasX, canvasY) {
   const textId = createSingleNodeAt('text', canvasX, canvasY);
   const generationId = createSingleNodeAt(
-    'generation',
+    'image-generation',
     canvasX + DEFAULT_NODE_WIDTH + COMPOUND_NODE_GAP,
     canvasY,
   );
@@ -2110,9 +2110,9 @@ function createTextToImageChain(canvasX, canvasY) {
 }
 
 function createImageToImageChain(canvasX, canvasY) {
-  const sourceGenerationId = createSingleNodeAt('generation', canvasX, canvasY);
+  const sourceGenerationId = createSingleNodeAt('image-generation', canvasX, canvasY);
   const targetGenerationId = createSingleNodeAt(
-    'generation',
+    'image-generation',
     canvasX + DEFAULT_NODE_WIDTH + COMPOUND_NODE_GAP,
     canvasY,
   );

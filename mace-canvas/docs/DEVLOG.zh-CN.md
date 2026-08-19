@@ -2,6 +2,22 @@
 
 ---
 
+## 2026-08-18 - 图片节点类型迁移
+
+### 完成内容
+
+- 图片节点内部类型从 `generation` 迁移为 `image-generation`，为未来通用 `generation` 节点预留类型名。
+- 新建、导入、派生、局部重绘、扩图、参考图连线和预览输出统一使用新类型。
+- 读取旧项目、历史记录和复制快照时，旧 `generation`、`img2img` 自动迁移为 `image-generation`；后续保存写入新类型。
+- 创建菜单仅保留“图片、文本、预览”，已移除“文生图、图生图”。
+
+### 验证记录
+
+- `node --check frontend/src/NodeManager.js`、`node --check frontend/src/main.js`、`node --check frontend/src/ConnectionManager.js` 通过。
+- `git diff --check` 通过。
+
+---
+
 ## 2026-08-18 - 实现局部重绘与编辑器响应式工具栏
 
 ### 完成内容

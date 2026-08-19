@@ -246,7 +246,7 @@ export class ConnectionManager {
 
   canConnectTypes(fromType, toType) {
     if (!fromType || !toType || fromType === 'preview') return false;
-    if (toType === 'preview' && !['generation', 'img2img'].includes(fromType)) return false;
+    if (toType === 'preview' && fromType !== 'image-generation') return false;
     return true;
   }
 
@@ -267,7 +267,7 @@ export class ConnectionManager {
     this.redrawConnection(conn);
     this.state.nodeManager?.updateParamPanels();
     const target = this.state.nodeManager?.nodes?.get(toNodeId);
-    if (target?.type === 'generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
+    if (target?.type === 'image-generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
     if (captureHistory) this.state.scheduleHistoryCapture?.();
     return true;
   }

@@ -90,7 +90,7 @@ const manager = new ConnectionManager({
   nodeManager: {
     nodes: new Map([
       [1, { id: 1, type: 'text' }],
-      [2, { id: 2, type: 'generation' }],
+      [2, { id: 2, type: 'image-generation' }],
     ]),
     getOutputPoint: () => ({ x: 0, y: 100 }),
     getInputPoint: () => ({ x: 100, y: 0 }),
@@ -106,9 +106,9 @@ assert.equal(manager.selectedConnection, connection, 'the hit connection should 
 assert.equal(selectedStrokeWidth, 2, 'connections should use the thinner 2px stroke');
 assert.equal(manager.deleteSelectedConnection(), true, 'the selected connection should be deletable');
 assert.equal(manager.connections.length, 0, 'deleting the selected connection should remove it');
-assert.equal(manager.canConnectTypes('generation', 'preview'), true, 'generation should connect to preview');
+assert.equal(manager.canConnectTypes('image-generation', 'preview'), true, 'image-generation should connect to preview');
 assert.equal(manager.canConnectTypes('text', 'preview'), false, 'text should not connect to preview');
-assert.equal(manager.canConnectTypes('preview', 'generation'), false, 'preview should not be a connection source');
+assert.equal(manager.canConnectTypes('preview', 'image-generation'), false, 'preview should not be a connection source');
 
 assert.match(
   nodeManagerSource,

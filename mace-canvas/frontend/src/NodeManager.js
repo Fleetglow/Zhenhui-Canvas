@@ -170,8 +170,14 @@ const PREVIEW_PADDING = 12;
 const PREVIEW_SECTION_GAP = 12;
 const PREVIEW_HEADER_HEIGHT = 28;
 
+const IMAGE_GENERATION_TYPE = 'image-generation';
+
+function normalizeNodeType(type) {
+  return ['generation', 'img2img'].includes(type) ? IMAGE_GENERATION_TYPE : type;
+}
+
 function isGenerationNode(node) {
-  return node?.type === 'generation' || node?.type === 'img2img';
+  return node?.type === IMAGE_GENERATION_TYPE;
 }
 
 function isPreviewNode(node) {
@@ -194,7 +200,7 @@ function readTextNodeStyle(theme) {
 
 const NODE_CONFIG = {
   text:      { w: NODE_W, h: NODE_H, label: '文本', icon: 'text' },
-  generation: { w: NODE_W, h: NODE_H, label: '生成', icon: 'generate' },
+  [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'generate' },
   image:     { w: NODE_W, h: NODE_H, label: '图像', icon: 'preview' },
   text2img:  { w: NODE_W, h: NODE_H, label: '文生图', icon: 'text2img' },
   img2img:   { w: NODE_W, h: NODE_H, label: '图生图', icon: 'img2img' },
@@ -665,7 +671,7 @@ export class NodeManager {
       const sourceNode = this.nodes.get(sourceId);
       if (!sourceNode) throw new Error('原图片节点已不存在');
       const size = this.getIdleGenerationSize(width, height, sourceNode.w);
-      const inputId = this.createNode('generation', sourceNode.x, sourceNode.y + sourceNode.h + 80);
+      const inputId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x, sourceNode.y + sourceNode.h + 80);
       const inputNode = this.nodes.get(inputId);
       const inputData = this.ensureGenerationData(inputNode);
       Object.assign(inputData, {
@@ -681,7 +687,7 @@ export class NodeManager {
       inputNode.h = size.height;
       this.refreshGenerationNode(inputNode);
 
-      const targetId = this.createNode('generation', inputNode.x + inputNode.w + 80, inputNode.y);
+      const targetId = this.createNode(IMAGE_GENERATION_TYPE, inputNode.x + inputNode.w + 80, inputNode.y);
       const target = this.nodes.get(targetId);
       const targetData = this.ensureGenerationData(target);
       const sourceMeta = source.result?.meta?.request;
@@ -751,7 +757,7 @@ export class NodeManager {
       const sourceNode = this.nodes.get(sourceId);
       if (!sourceNode) throw new Error('原图节点已不存在');
       const sourceSize = this.getIdleGenerationSize(width, height, sourceNode.w);
-      const maskNodeId = this.createNode('generation', sourceNode.x, sourceNode.y + sourceNode.h + 80);
+      const maskNodeId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x, sourceNode.y + sourceNode.h + 80);
       const maskNode = this.nodes.get(maskNodeId);
       const maskData = this.ensureGenerationData(maskNode);
       Object.assign(maskData, {
@@ -767,7 +773,7 @@ export class NodeManager {
       maskNode.h = sourceSize.height;
       this.refreshGenerationNode(maskNode);
 
-      const targetId = this.createNode('generation', sourceNode.x + sourceNode.w + 80, sourceNode.y);
+      const targetId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x + sourceNode.w + 80, sourceNode.y);
       const target = this.nodes.get(targetId);
       const targetData = this.ensureGenerationData(target);
       const sourceMeta = source.result?.meta?.request;
@@ -988,7 +994,7 @@ export class NodeManager {
           }
           const source = this.nodes.get(sourceId);
           if (!source) break;
-          const generationId = this.createNode('generation', source.x + source.w + 80, source.y);
+          const generationId = this.createNode(IMAGE_GENERATION_TYPE, source.x + source.w + 80, source.y);
           this.state.connectionManager?.createConnection(sourceId, generationId);
           this.selectNode(generationId);
           this.state.focusSelection?.();
@@ -1081,7 +1087,7 @@ export class NodeManager {
     }
     
     const node = this.nodes.get(this.selectedId);
-    if (!node || (node.type !== 'generation' && node.type !== 'img2img')) {
+    if (!node || !isGenerationNode(node)) {
       this.hideFloatingToolbar();
       return;
     }
@@ -1167,9 +1173,9 @@ export class NodeManager {
     savedNodes.forEach((saved) => {
       const id = Number(saved?.id);
       if (!Number.isFinite(id)) return;
-      const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
+      const type = NODE_CONFIG[normalizeNodeType(saved.type)] ? normalizeNodeType(saved.type) : 'text';
       const cfg = NODE_CONFIG[type];
-      const isGeneration = type === 'generation' || type === 'img2img';
+      const isGeneration = isGenerationNode({ type });
       const data = {
         text: '',
         prompt: '',
@@ -1209,9 +1215,10 @@ export class NodeManager {
   }
 
   createNode(type, x, y) {
+    type = normalizeNodeType(type);
     const id = this.nextId++;
     const cfg = NODE_CONFIG[type] || NODE_CONFIG.text;
-    const isGeneration = type === 'generation' || type === 'img2img';
+    const isGeneration = isGenerationNode({ type });
     const node = {
       id,
       type,
@@ -1241,9 +1248,9 @@ export class NodeManager {
   }
 
   createNodeFromSnapshot(saved, x = saved.x, y = saved.y) {
-    const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
+    const type = NODE_CONFIG[normalizeNodeType(saved.type)] ? normalizeNodeType(saved.type) : 'text';
     const cfg = NODE_CONFIG[type];
-    const isGeneration = type === 'generation' || type === 'img2img';
+    const isGeneration = isGenerationNode({ type });
     const data = {
       text: '', prompt: '', promptHeight: isGeneration ? 151 : 116, image: null, status: 'idle',
       ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
@@ -1424,7 +1431,7 @@ export class NodeManager {
       `;
     }
 
-    if (node.type === 'generation' || node.type === 'img2img') {
+    if (isGenerationNode(node)) {
       return this.renderGenerationBody(node);
     }
 
@@ -1486,7 +1493,7 @@ export class NodeManager {
             </div>
           </div>
         </div>
-        ${images.length ? `<div class="preview-image-grid" style="grid-template-columns:repeat(${columns}, ${PREVIEW_TILE_SIZE}px); gap:${PREVIEW_GAP}px">${tiles}</div>` : '<div class="preview-empty">连接生成节点后，生成结果会自动添加到这里</div>'}
+        ${images.length ? `<div class="preview-image-grid" style="grid-template-columns:repeat(${columns}, ${PREVIEW_TILE_SIZE}px); gap:${PREVIEW_GAP}px">${tiles}</div>` : '<div class="preview-empty">连接图片节点后，生成结果会自动添加到这里</div>'}
       </div>
     `;
   }
@@ -1786,7 +1793,7 @@ export class NodeManager {
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
       const position = this.findFreeNodePosition(layoutWidth, layoutHeight);
-      const nodeId = this.createNode('generation', position.x, position.y);
+      const nodeId = this.createNode(IMAGE_GENERATION_TYPE, position.x, position.y);
       const node = this.nodes.get(nodeId);
       if (!node) return false;
       const data = this.ensureGenerationData(node);
@@ -1827,7 +1834,7 @@ export class NodeManager {
 
       let selectedId = nodeId;
       if (mode === 'img2img') {
-        selectedId = this.createNode('generation', position.x + node.w + 80, position.y);
+        selectedId = this.createNode(IMAGE_GENERATION_TYPE, position.x + node.w + 80, position.y);
         this.state.connectionManager?.createConnection(nodeId, selectedId);
       }
       this.selectNode(selectedId);
@@ -2106,7 +2113,7 @@ export class NodeManager {
   }
 
   applyGenerationRatio(node) {
-    if (!node || (node.type !== 'generation' && node.type !== 'img2img')) return;
+    if (!node || !isGenerationNode(node)) return;
     const data = this.ensureGenerationData(node);
     const ratio = this.getGenerationDisplayRatio(node);
     const targetWidth = this.getGenerationLayoutCount(node) > 1
@@ -3030,17 +3037,17 @@ export class NodeManager {
     
     for (const [, node] of this.nodes) {
       const isTextNode = node.type === 'text' || node.type === 'text2img';
-      const isGenerationNode = node.type === 'generation' || node.type === 'img2img';
+      const isImageGenerationNode = isGenerationNode(node);
       const isEditing = this.editingTextNodeId === node.id;
       const textParamsOpen = isTextNode && !isEditing && node.id === this.openTextParamsNodeId;
       const shouldShowByDefault = !node.data.image && !node.data.results?.some((result) => result?.status === 'success' && result.url);
-      const generationParamsOpen = isGenerationNode && node.id === this.openGenerationParamsNodeId && node.data.status !== 'generating' && (this.forceOpenGenerationParams || shouldShowByDefault);
+      const generationParamsOpen = isImageGenerationNode && node.id === this.openGenerationParamsNodeId && node.data.status !== 'generating' && (this.forceOpenGenerationParams || shouldShowByDefault);
       
       node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || generationParamsOpen)));
       node.container?.classList.toggle('generation-params-open', generationParamsOpen);
       node.container?.classList.toggle('text-params-open', textParamsOpen);
       node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(textParamsOpen));
-      if (isGenerationNode || isTextNode) {
+      if (isImageGenerationNode || isTextNode) {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           list.innerHTML = this.renderGenerationInputs(node);
         });
