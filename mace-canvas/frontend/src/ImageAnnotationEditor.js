@@ -39,8 +39,13 @@ export class ImageAnnotationEditor {
     this.sizeRange = this.root.querySelector('[data-role="size-range"]');
     this.sizeValue = this.root.querySelector('.iae-size-value');
     this.brushCursor = this.root.querySelector('.iae-brush-cursor');
+    this.cropFrame = this.root.querySelector('.iae-crop-frame');
+    this.cropHandles = [...this.root.querySelectorAll('[data-crop-handle]')];
+    this.cropDrag = null;
     this.colorInput = this.root.querySelector('[data-role="color"]');
     this.colorSwatch = this.root.querySelector('.iae-color-swatch');
+    this.cropRect = null;
+    this.cropPreset = 'free';
     this.tool = 'brush';
     this.mode = 'annotation';
     this.color = '#ff3b30';
@@ -96,6 +101,9 @@ export class ImageAnnotationEditor {
           <button class="iae-icon-button" data-action="redo" type="button" title="恢复 (Ctrl+Y)" aria-label="恢复">${iconImage('redo')}</button>
           <button class="iae-clear" data-action="clear" type="button">${iconImage('clear')}<span>清空</span></button>
         </div>
+        <div class="iae-crop-tools" aria-label="裁剪比例">
+          ${['free', 'original', '1:1', '4:3', '3:4', '16:9', '9:16'].map((preset) => `<button class="iae-crop-preset${preset === 'free' ? ' is-active' : ''}" data-crop-preset="${preset}" type="button">${preset === 'original' ? '原图' : preset === 'free' ? '自由' : preset}</button>`).join('')}
+        </div>
         <span class="iae-separator"></span>
           <button class="iae-apply" data-action="apply" type="button">${iconImage('check')}<span>应用标注</span></button>
         </div>
@@ -115,6 +123,9 @@ export class ImageAnnotationEditor {
         </div>
       </div>
       <div class="iae-brush-cursor" aria-hidden="true"></div>
+      <div class="iae-crop-frame" aria-label="裁剪框">
+        ${['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((handle) => `<button class="iae-crop-handle iae-crop-handle-${handle}" data-crop-handle="${handle}" type="button" aria-label="调整裁剪框"></button>`).join('')}
+      </div>
       <div class="iae-status" role="status"></div>
       <button class="iae-zoom" data-action="fit" type="button" title="自适应显示">100%</button>
     `;
@@ -129,6 +140,13 @@ export class ImageAnnotationEditor {
 
   bindEvents() {
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
+    this.root.addEventListener('pointerdown', (event) => {
+      if (event.target === this.previewCanvas || event.target.closest('.iae-toolbar, .iae-mode-menu, .iae-close, .iae-zoom')) return;
+      this.handlePanPointerDown(event);
+    }, true);
+    this.root.addEventListener('pointermove', (event) => {
+      if (this.panState?.pointerId === event.pointerId && event.target !== this.previewCanvas) this.handlePointerMove(event);
+    }, true);
     this.root.addEventListener('click', (event) => {
       event.stopPropagation();
       if (!event.target.closest('.iae-mode, .iae-mode-menu')) this.closeModeMenu();
@@ -163,6 +181,11 @@ export class ImageAnnotationEditor {
         void this.selectMode(button.dataset.mode);
       });
     });
+    this.root.querySelectorAll('[data-crop-preset]').forEach((button) => {
+      button.addEventListener('click', () => this.setCropPreset(button.dataset.cropPreset));
+    });
+    this.cropFrame.addEventListener('pointerdown', (event) => this.startCropDrag(event));
+    this.cropFrame.addEventListener('wheel', (event) => this.handleWheel(event), { passive: false });
     this.colorInput.addEventListener('input', () => {
       this.color = this.colorInput.value;
       this.colorSwatch.style.background = this.color;
@@ -197,6 +220,9 @@ export class ImageAnnotationEditor {
     this.previewCanvas.addEventListener('pointerleave', () => this.root.classList.remove('is-canvas-hovered'));
     this.previewCanvas.addEventListener('pointerup', (event) => this.handlePointerUp(event));
     this.previewCanvas.addEventListener('pointercancel', (event) => this.handlePointerUp(event));
+    this.cropFrame.addEventListener('pointermove', (event) => this.updateCropDrag(event));
+    this.cropFrame.addEventListener('pointerup', (event) => this.endCropDrag(event));
+    this.cropFrame.addEventListener('pointercancel', (event) => this.endCropDrag(event));
     window.addEventListener('pointerup', (event) => this.handlePointerUp(event), true);
     window.addEventListener('pointercancel', (event) => this.handlePointerUp(event), true);
     document.addEventListener('keydown', (event) => this.handleKeyDown(event), true);
@@ -210,6 +236,7 @@ export class ImageAnnotationEditor {
     window.addEventListener('blur', () => {
       this.spaceDown = false;
       this.panState = null;
+      this.cropDrag = null;
       this.root.classList.remove('is-space-panning', 'is-panning');
     });
   }
@@ -225,6 +252,7 @@ export class ImageAnnotationEditor {
     this.operations = [];
     this.history = [[]];
     this.historyIndex = 0;
+    this.cropRect = null;
     this.tool = 'brush';
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
@@ -264,6 +292,7 @@ export class ImageAnnotationEditor {
       this.renderAnnotations();
       this.root.classList.remove('is-loading');
       this.setStatus('');
+      this.initCropRect();
       requestAnimationFrame(() => this.fitToViewport());
       return true;
     } catch (error) {
@@ -465,14 +494,17 @@ export class ImageAnnotationEditor {
   }
 
   setMode(mode, reset = true) {
-    this.mode = mode === 'local-redraw' ? 'local-redraw' : 'annotation';
+    this.mode = ['annotation', 'local-redraw', 'crop'].includes(mode) ? mode : 'annotation';
     const localRedraw = this.mode === 'local-redraw';
+    const crop = this.mode === 'crop';
     this.root.classList.toggle('is-local-redraw', localRedraw);
+    this.root.classList.toggle('is-crop', crop);
     this.modeButton.querySelector('.iae-mode-icon').classList.toggle('is-local-redraw', localRedraw);
-    this.modeButton.querySelector('span:nth-child(2)').textContent = localRedraw ? '局部重绘' : '标注';
+    this.modeButton.querySelector('.iae-mode-icon').classList.toggle('is-crop', crop);
+    this.modeButton.querySelector('span:nth-child(2)').textContent = crop ? '裁剪' : localRedraw ? '局部重绘' : '标注';
     this.sizeRange.value = String(localRedraw ? this.localRedrawSize : this.annotationSize);
     this.updateSizeControl();
-    this.applyLabel.textContent = this.mode === 'local-redraw' ? '生成遮罩' : '应用标注';
+    this.applyLabel.textContent = crop ? '应用' : localRedraw ? '生成遮罩' : '应用标注';
     this.root.querySelectorAll('[data-mode]').forEach((button) => {
       button.toggleAttribute('aria-current', button.dataset.mode === this.mode);
     });
@@ -484,6 +516,7 @@ export class ImageAnnotationEditor {
       this.renderAnnotations();
     }
     this.setTool('brush');
+    this.updateCropOverlay();
     this.updateControls();
     requestAnimationFrame(() => this.updateToolbarScrollControls());
   }
@@ -504,6 +537,135 @@ export class ImageAnnotationEditor {
     };
   }
 
+  initCropRect() {
+    if (!this.baseCanvas.width || this.cropRect) return;
+    this.cropRect = {
+      x: this.baseCanvas.width * .1,
+      y: this.baseCanvas.height * .1,
+      width: this.baseCanvas.width * .8,
+      height: this.baseCanvas.height * .8,
+    };
+    this.updateCropOverlay();
+  }
+
+  clampCropRect(rect) {
+    const width = Math.max(20, Math.min(this.baseCanvas.width, rect.width));
+    const height = Math.max(20, Math.min(this.baseCanvas.height, rect.height));
+    return {
+      x: Math.max(0, Math.min(this.baseCanvas.width - width, rect.x)),
+      y: Math.max(0, Math.min(this.baseCanvas.height - height, rect.y)),
+      width,
+      height,
+    };
+  }
+
+  setCropPreset(preset) {
+    if (this.mode !== 'crop' || !this.cropRect) return;
+    this.cropPreset = preset;
+    this.root.querySelectorAll('[data-crop-preset]').forEach((button) => button.classList.toggle('is-active', button.dataset.cropPreset === preset));
+    if (preset === 'free') return;
+    const ratio = preset === 'original'
+      ? this.baseCanvas.width / this.baseCanvas.height
+      : ({ '1:1': 1, '4:3': 4 / 3, '3:4': 3 / 4, '16:9': 16 / 9, '9:16': 9 / 16 }[preset]);
+    if (!ratio) return;
+    const centerX = this.cropRect.x + this.cropRect.width / 2;
+    const centerY = this.cropRect.y + this.cropRect.height / 2;
+    let width = Math.sqrt(this.cropRect.width * this.cropRect.height * ratio);
+    let height = width / ratio;
+    const scale = Math.min(1, this.baseCanvas.width / width, this.baseCanvas.height / height);
+    width *= scale;
+    height *= scale;
+    this.cropRect = this.clampCropRect({ x: centerX - width / 2, y: centerY - height / 2, width, height });
+    this.updateCropOverlay();
+  }
+
+  updateCropOverlay() {
+    if (!this.cropFrame) return;
+    const visible = this.mode === 'crop' && this.cropRect && !this.root.classList.contains('is-loading');
+    this.cropFrame.classList.toggle('is-visible', Boolean(visible));
+    if (!visible) return;
+    const viewport = this.viewport.getBoundingClientRect();
+    this.cropFrame.style.left = `${viewport.left + this.pan.x + this.cropRect.x * this.zoom}px`;
+    this.cropFrame.style.top = `${viewport.top + this.pan.y + this.cropRect.y * this.zoom}px`;
+    this.cropFrame.style.width = `${this.cropRect.width * this.zoom}px`;
+    this.cropFrame.style.height = `${this.cropRect.height * this.zoom}px`;
+  }
+
+  startCropDrag(event) {
+    if (this.mode !== 'crop' || this.saving || event.button !== 0 || this.spaceDown) return;
+    event.preventDefault();
+    const handle = event.target.closest('[data-crop-handle]')?.dataset.cropHandle || 'move';
+    this.cropDrag = {
+      pointerId: event.pointerId,
+      handle,
+      startX: event.clientX,
+      startY: event.clientY,
+      startRect: { ...this.cropRect },
+    };
+    this.cropFrame.setPointerCapture?.(event.pointerId);
+  }
+
+  resizeCropRect(start, handle, dx, dy, shift, alt) {
+    if (handle === 'move') return this.clampCropRect({ ...start, x: start.x + dx, y: start.y + dy });
+    let left = start.x;
+    let right = start.x + start.width;
+    let top = start.y;
+    let bottom = start.y + start.height;
+    if (handle.includes('w')) { left += dx; if (alt) right -= dx; }
+    if (handle.includes('e')) { right += dx; if (alt) left -= dx; }
+    if (handle.includes('n')) { top += dy; if (alt) bottom -= dy; }
+    if (handle.includes('s')) { bottom += dy; if (alt) top -= dy; }
+    if (shift) {
+      const ratio = start.width / start.height;
+      const corner = handle.length === 2;
+      let width = Math.max(20, Math.abs(right - left));
+      let height = Math.max(20, Math.abs(bottom - top));
+      if (corner) {
+        if (width / height > ratio) height = width / ratio;
+        else width = height * ratio;
+      } else if (handle === 'e' || handle === 'w') height = width / ratio;
+      else width = height * ratio;
+      if (handle.includes('w')) left = right - width; else right = left + width;
+      if (handle.includes('n')) top = bottom - height; else bottom = top + height;
+    }
+    if (alt) {
+      const centerX = start.x + start.width / 2;
+      const centerY = start.y + start.height / 2;
+      const width = Math.abs(right - left);
+      const height = Math.abs(bottom - top);
+      left = centerX - width / 2;
+      right = centerX + width / 2;
+      top = centerY - height / 2;
+      bottom = centerY + height / 2;
+    }
+    return this.clampCropRect({ x: Math.min(left, right), y: Math.min(top, bottom), width: Math.abs(right - left), height: Math.abs(bottom - top) });
+  }
+
+  updateCropDrag(event) {
+    const drag = this.cropDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    const dx = (event.clientX - drag.startX) / this.zoom;
+    const dy = (event.clientY - drag.startY) / this.zoom;
+    this.cropRect = this.resizeCropRect(drag.startRect, drag.handle, dx, dy, event.shiftKey, event.altKey);
+    this.updateCropOverlay();
+  }
+
+  endCropDrag(event) {
+    if (!this.cropDrag || this.cropDrag.pointerId !== event.pointerId) return;
+    this.cropFrame.releasePointerCapture?.(event.pointerId);
+    this.cropDrag = null;
+  }
+  handlePanPointerDown(event) {
+    if (this.saving || this.root.classList.contains('is-loading')) return;
+    if (event.button !== 1 && !(event.button === 0 && this.spaceDown)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.panState = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX: this.pan.x, panY: this.pan.y };
+    this.root.setPointerCapture?.(event.pointerId);
+    this.root.classList.add('is-panning');
+  }
+
   handlePointerDown(event) {
     if (this.saving || this.root.classList.contains('is-loading')) return;
     if (event.button === 1 || (event.button === 0 && this.spaceDown)) {
@@ -513,6 +675,7 @@ export class ImageAnnotationEditor {
       this.root.classList.add('is-panning');
       return;
     }
+    if (this.mode === 'crop') return;
     if (event.button !== 0) return;
     event.preventDefault();
     const point = this.imagePoint(event);
@@ -597,6 +760,7 @@ export class ImageAnnotationEditor {
     this.stage.style.transform = `translate3d(${this.pan.x}px, ${this.pan.y}px, 0) scale(${this.zoom})`;
     this.zoomButton.textContent = `${Math.round(this.zoom * 100)}%`;
     this.updateBrushCursorSize();
+    this.updateCropOverlay();
   }
 
   renderPreview() {
@@ -789,13 +953,15 @@ export class ImageAnnotationEditor {
   async apply() {
     const onApply = this.mode === 'local-redraw'
       ? this.context?.onApplyLocalRedraw || this.context?.onApply
-      : this.context?.onApplyAnnotation || this.context?.onApply;
+      : this.mode === 'crop'
+        ? this.context?.onApplyCrop || this.context?.onApply
+        : this.context?.onApplyAnnotation || this.context?.onApply;
     if (this.saving || !onApply || !this.baseCanvas.width) return;
     this.commitTextInput();
     this.saving = true;
     this.root.classList.add('is-saving');
     this.applyButton.disabled = true;
-    this.setStatus(this.mode === 'local-redraw' ? '正在生成遮罩…' : '正在保存标注…', 'loading');
+    this.setStatus(this.mode === 'local-redraw' ? '正在生成遮罩…' : this.mode === 'crop' ? '正在裁剪图片…' : '正在保存标注…', 'loading');
     try {
       const canvas = document.createElement('canvas');
       canvas.width = this.baseCanvas.width;
@@ -812,6 +978,15 @@ export class ImageAnnotationEditor {
           ? operation
           : { ...operation, color: '#ffffff' }));
         context.drawImage(mask, 0, 0);
+      } else if (this.mode === 'crop') {
+        const crop = this.clampCropRect(this.cropRect);
+        const x = Math.round(crop.x);
+        const y = Math.round(crop.y);
+        const width = Math.max(1, Math.round(crop.width));
+        const height = Math.max(1, Math.round(crop.height));
+        canvas.width = width;
+        canvas.height = height;
+        context.drawImage(this.baseCanvas, x, y, width, height, 0, 0, width, height);
       } else {
         context.drawImage(this.baseCanvas, 0, 0);
         context.drawImage(this.annotationCanvas, 0, 0);
@@ -822,7 +997,7 @@ export class ImageAnnotationEditor {
         height: canvas.height,
         mode: this.mode,
       });
-      if (saved === false) throw new Error(this.mode === 'local-redraw' ? '遮罩生成失败，请重试' : '标注保存失败，请重试');
+      if (saved === false) throw new Error(this.mode === 'local-redraw' ? '遮罩生成失败，请重试' : this.mode === 'crop' ? '裁剪失败，请重试' : '标注保存失败，请重试');
       this.saving = false;
       this.root.classList.remove('is-saving');
       this.close();
@@ -830,7 +1005,7 @@ export class ImageAnnotationEditor {
       this.saving = false;
       this.root.classList.remove('is-saving');
       this.applyButton.disabled = false;
-      this.setStatus(error?.message || (this.mode === 'local-redraw' ? '遮罩生成失败，请重试' : '标注保存失败，请重试'), 'error');
+      this.setStatus(error?.message || (this.mode === 'local-redraw' ? '遮罩生成失败，请重试' : this.mode === 'crop' ? '裁剪失败，请重试' : '标注保存失败，请重试'), 'error');
     }
   }
 }

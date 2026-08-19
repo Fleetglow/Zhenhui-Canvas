@@ -186,10 +186,95 @@
   flex-basis: 354px;
 }
 
-.iae-root.is-local-redraw .iae-brush-cursor {
-  border-color: rgba(255, 59, 48, .9);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .9);
+.iae-mode-icon.is-crop {
+  background: currentColor;
+  -webkit-mask: url('/edit-menu-icons/crop.svg') center / contain no-repeat;
+  mask: url('/edit-menu-icons/crop.svg') center / contain no-repeat;
 }
+
+.iae-mode-icon.is-crop > *,
+.iae-mode-icon.is-local-redraw > * {
+  display: none;
+}
+
+.iae-crop-tools {
+  display: none;
+  width: auto;
+  height: 36px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.iae-crop-preset {
+  height: 36px;
+  flex: 0 0 auto;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--Text-Main, #1c2024);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.iae-crop-preset:hover,
+.iae-crop-preset.is-active {
+  background: var(--Colors-Neutral-Neutral-Alpha-3, rgba(0, 0, 51, .06));
+}
+
+.iae-root.is-crop .iae-tools {
+  display: none;
+}
+
+.iae-root.is-crop .iae-crop-tools {
+  display: flex;
+}
+
+.iae-root.is-crop .iae-toolbar {
+  max-width: calc(100vw - 112px);
+}
+
+.iae-crop-frame {
+  position: fixed;
+  z-index: 10;
+  display: none;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, .95);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, .52);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+}
+
+.iae-crop-frame.is-visible {
+  display: block;
+}
+
+.iae-crop-handle {
+  position: absolute;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .24);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+}
+
+.iae-crop-handle-nw { top: 0; left: 0; cursor: nwse-resize; }
+.iae-crop-handle-n { top: 0; left: 50%; width: 34px; height: 12px; cursor: ns-resize; }
+.iae-crop-handle-ne { top: 0; left: 100%; cursor: nesw-resize; }
+.iae-crop-handle-e { top: 50%; left: 100%; width: 12px; height: 34px; cursor: ew-resize; }
+.iae-crop-handle-se { top: 100%; left: 100%; cursor: nwse-resize; }
+.iae-crop-handle-s { top: 100%; left: 50%; width: 34px; height: 12px; cursor: ns-resize; }
+.iae-crop-handle-sw { top: 100%; left: 0; cursor: nesw-resize; }
+.iae-crop-handle-w { top: 50%; left: 0; width: 12px; height: 34px; cursor: ew-resize; }
+
 
 .iae-mode-menu-item {
   display: flex;

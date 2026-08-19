@@ -567,11 +567,63 @@ export class NodeManager {
   async openImageEditMode(nodeId, mode) {
     if (mode === 'annotation') return this.openImageAnnotation(nodeId);
     if (mode === 'local-redraw') return this.openLocalRedraw(nodeId);
-    const label = { crop: '裁剪', expand: '扩图' }[mode];
-    if (label) console.log(`${label}功能待实现`, nodeId);
+    if (mode === 'crop') return this.openImageCrop(nodeId);
+    const label = { expand: '扩图' }[mode];
     return false;
   }
 
+  async openImageCrop(nodeId) {
+    const node = this.nodes.get(nodeId);
+    const source = this.annotationSource(node);
+    if (!source) return false;
+    if (this.imageAnnotationEditor.opened) {
+      this.imageAnnotationEditor.setMode('crop');
+      return true;
+    }
+    this.hideFloatingToolbar();
+    return this.imageAnnotationEditor.open({
+      mode: 'crop',
+      url: source.url,
+      onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
+      onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
+      onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
+      onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
+      onClose: () => this.updateFloatingToolbar(),
+    });
+  }
+
+  async applyImageCrop(nodeId, source, { dataUrl, width, height, mode }) {
+    if (mode !== 'crop') return false;
+    const persistedUrl = await this.state.persistAsset?.(dataUrl, 'output', `crop-${Date.now()}.png`);
+    if (!persistedUrl) throw new Error('裁剪图片保存失败，请重试');
+    const node = this.nodes.get(nodeId);
+    if (!node || !isGenerationNode(node)) throw new Error('原图片节点已不存在');
+    if (source.kind === 'result' && source.successCount > 1) {
+      await this.createPreviewDerivedNode({ ...source.result, id: `crop-${globalThis.crypto?.randomUUID?.() || Date.now()}`, url: persistedUrl, width, height }, 'split');
+      await this.state.saveProject?.(true);
+      return true;
+    }
+    const data = this.ensureGenerationData(node);
+    if (source.kind === 'result') {
+      const result = data.results[source.resultIndex];
+      if (!result) throw new Error('原图片结果已不存在');
+      data.results[source.resultIndex] = { ...result, url: persistedUrl, width, height, status: 'success' };
+      data.status = 'success';
+      this.applyGenerationRatio(node);
+    } else {
+      const size = this.getIdleGenerationSize(width, height, node.w);
+      data.image = persistedUrl;
+      data.idleImageWidth = width;
+      data.idleImageHeight = height;
+      data.idleImageRatio = size.ratio;
+      node.w = size.width;
+      node.h = size.height;
+    }
+    this.refreshGenerationNode(node);
+    this.scheduleHistory();
+    await this.state.saveProject?.(true);
+    return true;
+  }
   async openLocalRedraw(nodeId) {
     const node = this.nodes.get(nodeId);
     const source = this.annotationSource(node);
@@ -586,6 +638,7 @@ export class NodeManager {
       url: source.url,
       onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
       onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
+      onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
       onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
       onClose: () => this.updateFloatingToolbar(),
     });
@@ -668,6 +721,7 @@ export class NodeManager {
       url: source.url,
       onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
       onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
+      onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
       onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
       onClose: () => this.updateFloatingToolbar(),
     });
