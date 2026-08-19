@@ -192,7 +192,14 @@
   mask: url('/edit-menu-icons/crop.svg') center / contain no-repeat;
 }
 
+.iae-mode-icon.is-expand {
+  background: currentColor;
+  -webkit-mask: url('/edit-menu-icons/expand.svg') center / contain no-repeat;
+  mask: url('/edit-menu-icons/expand.svg') center / contain no-repeat;
+}
+
 .iae-mode-icon.is-crop > *,
+.iae-mode-icon.is-expand > *,
 .iae-mode-icon.is-local-redraw > * {
   display: none;
 }
@@ -224,11 +231,13 @@
   background: var(--Colors-Neutral-Neutral-Alpha-3, rgba(0, 0, 51, .06));
 }
 
-.iae-root.is-crop .iae-tools {
+.iae-root.is-crop .iae-tools,
+.iae-root.is-expand .iae-tools {
   display: none;
 }
 
-.iae-root.is-crop .iae-crop-tools {
+.iae-root.is-crop .iae-crop-tools,
+.iae-root.is-expand .iae-crop-tools {
   display: flex;
 }
 
@@ -251,6 +260,12 @@
 .iae-crop-frame.is-visible {
   display: block;
 }
+
+.iae-root.is-expand .iae-crop-frame {
+  background-color: #fff;
+  background-repeat: no-repeat;
+}
+
 
 .iae-crop-handle {
   position: absolute;

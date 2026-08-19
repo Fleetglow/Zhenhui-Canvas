@@ -211,6 +211,7 @@ const LOCAL_REDRAW_PROMPT = `对输入图像进行局部重绘。第一张参考
 重绘时保持原图的透视、光线、材质、镜头语言和整体风格一致，不要添加边框、水印或无关文字。
 用户重绘要求：请根据遮罩区域自然补全并优化画面。`;
 
+const EXPAND_PROMPT = '对输入图像进行扩图和画布重构，保持原有图片不变，保持主体、透视、光线、材质、边缘连续性和整体风格一致。根据目标画布自然补全白色空白区域';
 const GENERATION_DEFAULTS = {
   platformId: '',
   platform: '',
@@ -568,6 +569,7 @@ export class NodeManager {
     if (mode === 'annotation') return this.openImageAnnotation(nodeId);
     if (mode === 'local-redraw') return this.openLocalRedraw(nodeId);
     if (mode === 'crop') return this.openImageCrop(nodeId);
+    if (mode === 'expand') return this.openImageExpand(nodeId);
     const label = { expand: '扩图' }[mode];
     return false;
   }
@@ -587,6 +589,7 @@ export class NodeManager {
       onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
       onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
       onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
+      onApplyExpand: (output) => this.applyImageExpand(nodeId, source, output),
       onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
       onClose: () => this.updateFloatingToolbar(),
     });
@@ -624,6 +627,92 @@ export class NodeManager {
     await this.state.saveProject?.(true);
     return true;
   }
+  async openImageExpand(nodeId) {
+    const node = this.nodes.get(nodeId);
+    const source = this.annotationSource(node);
+    if (!source) return false;
+    if (this.imageAnnotationEditor.opened) {
+      this.imageAnnotationEditor.setMode('expand');
+      return true;
+    }
+    this.hideFloatingToolbar();
+    return this.imageAnnotationEditor.open({
+      mode: 'expand',
+      url: source.url,
+      onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
+      onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
+      onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
+      onApplyExpand: (output) => this.applyImageExpand(nodeId, source, output),
+      onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
+      onClose: () => this.updateFloatingToolbar(),
+    });
+  }
+
+  async applyImageExpand(nodeId, source, { dataUrl, width, height, mode }) {
+    if (mode !== 'expand') return false;
+    const persistedUrl = await this.state.persistAsset?.(dataUrl, 'input', `expand-${Date.now()}.png`);
+    if (!persistedUrl) throw new Error('扩图图片保存失败，请重试');
+    const node = this.nodes.get(nodeId);
+    if (!node || !isGenerationNode(node)) throw new Error('原图片节点已不存在');
+
+    this.state.beginHistoryBatch?.();
+    try {
+      let sourceId = nodeId;
+      if (source.kind === 'result' && source.successCount > 1) {
+        sourceId = await this.splitGenerationResult(nodeId, source.resultIndex);
+        if (!sourceId) throw new Error('原图节点创建失败，请重试');
+      }
+      const sourceNode = this.nodes.get(sourceId);
+      if (!sourceNode) throw new Error('原图片节点已不存在');
+      const size = this.getIdleGenerationSize(width, height, sourceNode.w);
+      const inputId = this.createNode('generation', sourceNode.x, sourceNode.y + sourceNode.h + 80);
+      const inputNode = this.nodes.get(inputId);
+      const inputData = this.ensureGenerationData(inputNode);
+      Object.assign(inputData, {
+        image: persistedUrl,
+        idleImageWidth: width,
+        idleImageHeight: height,
+        idleImageRatio: size.ratio,
+        status: 'idle',
+        results: [],
+        prompt: '',
+      });
+      inputNode.w = size.width;
+      inputNode.h = size.height;
+      this.refreshGenerationNode(inputNode);
+
+      const targetId = this.createNode('generation', inputNode.x + inputNode.w + 80, inputNode.y);
+      const target = this.nodes.get(targetId);
+      const targetData = this.ensureGenerationData(target);
+      const sourceMeta = source.result?.meta?.request;
+      Object.assign(targetData, this.getGenerationSettings({
+        ...GENERATION_DEFAULTS,
+        ...(sourceMeta || this.getGenerationSettings(this.ensureGenerationData(sourceNode))),
+      }));
+      const ratio = this.ratioPartsFromDimensions(width, height);
+      targetData.count = 1;
+      targetData.prompt = EXPAND_PROMPT;
+      targetData.fitImage = true;
+      targetData.ratio = '自定义';
+      targetData.customRatioWidth = ratio.width;
+      targetData.customRatioHeight = ratio.height;
+      targetData.automaticRatioWidth = ratio.width;
+      targetData.automaticRatioHeight = ratio.height;
+      this.calculateGenerationSize(target);
+      this.reconcilePlatformData(targetData, 'image');
+      this.refreshGenerationNode(target);
+
+      if (!this.state.connectionManager?.createConnection(inputId, targetId, false)) throw new Error('扩图节点连接失败，请重试');
+      this.selectNode(targetId);
+      this.state.focusSelection?.();
+      this.scheduleHistory();
+      await this.state.saveProject?.(true);
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
+    }
+  }
+
   async openLocalRedraw(nodeId) {
     const node = this.nodes.get(nodeId);
     const source = this.annotationSource(node);
@@ -639,6 +728,7 @@ export class NodeManager {
       onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
       onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
       onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
+      onApplyExpand: (output) => this.applyImageExpand(nodeId, source, output),
       onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
       onClose: () => this.updateFloatingToolbar(),
     });
@@ -722,6 +812,7 @@ export class NodeManager {
       onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
       onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
       onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
+      onApplyExpand: (output) => this.applyImageExpand(nodeId, source, output),
       onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
       onClose: () => this.updateFloatingToolbar(),
     });
