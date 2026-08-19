@@ -200,7 +200,7 @@ function readTextNodeStyle(theme) {
 
 const NODE_CONFIG = {
   text:      { w: NODE_W, h: NODE_H, label: '文本', icon: 'text' },
-  [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'generate' },
+  [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'img2img' },
   image:     { w: NODE_W, h: NODE_H, label: '图像', icon: 'preview' },
   text2img:  { w: NODE_W, h: NODE_H, label: '文生图', icon: 'text2img' },
   img2img:   { w: NODE_W, h: NODE_H, label: '图生图', icon: 'img2img' },
@@ -1376,7 +1376,7 @@ export class NodeManager {
     el.innerHTML = `
       <div class="canvas-node-label">
         <span class="canvas-node-label-icon">${this.inlineIcon(cfg.icon || 'text')}</span>
-        <span>${isGenerationNode(node) ? (node.data.image || node.data.results?.some((result) => result?.status === 'success' && result.url) ? '图片' : '生成') : (cfg.label || node.type)}</span>
+        <span>${isGenerationNode(node) ? '图片' : (cfg.label || node.type)}</span>
       </div>
       <div class="canvas-node-card">
         <button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>
