@@ -1,7 +1,7 @@
 # ZhenHui Canvas 智能体交接文档
 
-更新日期：2026-08-18
-项目根目录：`D:\AI\ZhenHui Canvas\mace-canvas`
+更新日期：2026-08-19
+项目根目录：`D:\AI\ZhenHui Canvas`
 当前开发分支：`master`
 
 本文只记录当前现役事实。历史过程与正式提交追溯见 `docs/DEVLOG.zh-CN.md`。
@@ -12,7 +12,7 @@
 - Git 作者固定为 `Fleetglow <47961924@qq.com>`。
 - Git 提交信息使用中文，不添加额外前缀或后缀；不自动 push。
 - 不回滚用户或其他工具留下的改动。
-- 不提交 `.mace/`、`frontend/dist/`、`.hermes/`、`.learnings/`、`.pi-subagents/` 或凭据。
+- 不提交 `.mace/logs/`、`frontend/dist/`、`node_modules/`、`__pycache__/`、`.pi-subagents/` 或凭据。
 - UI 调整优先核对 Figma、Design Token 和用户指定的参考项目；当前 API 设置参考项目为 `D:\AI\Infinite-Canvas`。
 - 用户删除或整合的旧计划、旧交接文档不要恢复。
 

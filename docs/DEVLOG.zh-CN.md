@@ -2,6 +2,16 @@
 
 ---
 
+## 2026-08-19 - 目录结构调整
+
+- 将 `mace-canvas/` 内容提升到项目根目录，移除嵌套层。
+- 合并 `.gitignore`，排除 `__pycache__/`、`node_modules/`、`dist/`、`.mace/logs/`、`.pi-subagents/` 等构建产物和临时文件。
+- 保留 `.mace/` 项目数据（`settings.json`、`project.json`、`assets/`）到 Git。
+- 删除旧 `build-tokens.js`（`package.json` 已改用 `.mjs`）、运行时日志和 Python 字节码缓存。
+- Git 自动跟踪文件重命名，保留完整历史。
+
+---
+
 ## 2026-08-19 - 清理废弃节点逻辑
 
 - 删除已从创建菜单移除的 `text2img` / `img2img` 复合节点创建链路及相关判断。
