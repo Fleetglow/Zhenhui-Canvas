@@ -266,6 +266,8 @@ export class ConnectionManager {
     this.connections.push(conn);
     this.redrawConnection(conn);
     this.state.nodeManager?.updateParamPanels();
+    const target = this.state.nodeManager?.nodes?.get(toNodeId);
+    if (target?.type === 'generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
     if (captureHistory) this.state.scheduleHistoryCapture?.();
     return true;
   }

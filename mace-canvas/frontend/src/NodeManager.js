@@ -211,7 +211,7 @@ const LOCAL_REDRAW_PROMPT = `对输入图像进行局部重绘。第一张参考
 重绘时保持原图的透视、光线、材质、镜头语言和整体风格一致，不要添加边框、水印或无关文字。
 用户重绘要求：请根据遮罩区域自然补全并优化画面。`;
 
-const EXPAND_PROMPT = '对输入图像进行扩图和画布重构，保持原有图片不变，保持主体、透视、光线、材质、边缘连续性和整体风格一致。根据目标画布自然补全白色空白区域';
+const EXPAND_PROMPT = '保持原图内容不变，扩展并填充白色空白区域';
 const GENERATION_DEFAULTS = {
   platformId: '',
   platform: '',
@@ -1882,6 +1882,7 @@ export class NodeManager {
     const data = this.ensureGenerationData(node);
     data.localReferences = [...new Set([...(data.localReferences || []), url])];
     this.refreshGenerationNode(node);
+    void this.fitGenerationRatioToFirstImage(node.id);
     this.scheduleHistory();
   }
 
