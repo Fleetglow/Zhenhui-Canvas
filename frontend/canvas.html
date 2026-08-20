@@ -784,6 +784,29 @@
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-10);
       box-shadow: var(--panel-shadow);
     }
+    .canvas-multi-selection-bounds {
+      position: absolute;
+      z-index: 20;
+      box-sizing: border-box;
+      border: var(--multi-selection-stroke, 1px) solid #0eafff;
+      pointer-events: none;
+    }
+    .canvas-multi-selection-bounds i {
+      position: absolute;
+      width: var(--multi-selection-handle-size, 9px);
+      height: var(--multi-selection-handle-size, 9px);
+      border: var(--multi-selection-stroke, 1px) solid #0eafff;
+      border-radius: 50%;
+      background: var(--Panel-solid);
+      pointer-events: auto;
+      transform: translate(-50%, -50%);
+      transition: background-color .12s ease;
+    }
+    .canvas-multi-selection-bounds i:hover { background: var(--Colors-Accent-Accent-3); }
+    .canvas-multi-selection-bounds i:nth-child(1) { top: 0; left: 0; cursor: nwse-resize; }
+    .canvas-multi-selection-bounds i:nth-child(2) { top: 0; left: 100%; cursor: nesw-resize; }
+    .canvas-multi-selection-bounds i:nth-child(3) { top: 100%; left: 100%; cursor: nwse-resize; }
+    .canvas-multi-selection-bounds i:nth-child(4) { top: 100%; left: 0; cursor: nesw-resize; }
     .canvas-node-resize-handle {
       position: absolute;
       right: 2px;

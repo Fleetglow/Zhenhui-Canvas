@@ -274,6 +274,13 @@ export class NodeManager {
     this.textNodeStyle = readTextNodeStyle(this.theme);
     this.layer = document.getElementById('node-layer');
     this.layer?.addEventListener('pointerdown', (event) => {
+      const handle = event.target.closest('[data-multi-selection-corner]');
+      if (handle) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.startMultiSelectionResize(Number(handle.dataset.multiSelectionCorner), event);
+        return;
+      }
       const button = event.target.closest('[data-translation-action], .canvas-text-tools .canvas-icon-action');
       if (!button) return;
       event.preventDefault();
@@ -288,6 +295,7 @@ export class NodeManager {
     this.dragging = null;
     this.previewClickTimer = null;
     this.resizing = null;
+    this.multiSelectionResizing = null;
     this.promptResizing = null;
     this.editingTextNodeId = null;
     this.generationTimers = new Map();
@@ -1131,8 +1139,34 @@ export class NodeManager {
 
   updateTransform() {
     if (!this.layer) return;
-    this.layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${this.state.scale})`;
+    const scale = Math.max(0.1, this.state.scale);
+    this.layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${scale})`;
+    this.layer.style.setProperty('--multi-selection-stroke', `${1 / scale}px`);
+    this.layer.style.setProperty('--multi-selection-handle-size', `${9 / scale}px`);
+    this.updateMultiSelectionBounds();
     this.updateFloatingToolbar(); // 画布变换时更新工具条位置
+  }
+
+  updateMultiSelectionBounds() {
+    if (!this.layer) return;
+    let bounds = this.layer.querySelector('.canvas-multi-selection-bounds');
+    if (this.selectedIds.size < 2) {
+      bounds?.remove();
+      return;
+    }
+    const nodes = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+    if (nodes.length < 2) return;
+    bounds ||= document.createElement('div');
+    bounds.className = 'canvas-multi-selection-bounds';
+    if (!bounds.isConnected) {
+      bounds.innerHTML = '<i data-multi-selection-corner="0"></i><i data-multi-selection-corner="1"></i><i data-multi-selection-corner="2"></i><i data-multi-selection-corner="3"></i>';
+      this.layer.appendChild(bounds);
+    }
+    const left = Math.min(...nodes.map((node) => node.x));
+    const top = Math.min(...nodes.map((node) => node.y));
+    const right = Math.max(...nodes.map((node) => node.x + node.w));
+    const bottom = Math.max(...nodes.map((node) => node.y + node.h));
+    Object.assign(bounds.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
   }
 
   serializeNodes() {
@@ -1366,10 +1400,6 @@ export class NodeManager {
     el.style.height = `${node.h}px`;
 
     el.innerHTML = `
-      <div class="canvas-node-label">
-        <span class="canvas-node-label-icon">${this.inlineIcon(cfg.icon || 'text')}</span>
-        <span>${isGenerationNode(node) ? '图片' : (cfg.label || node.type)}</span>
-      </div>
       <div class="canvas-node-card">
         <button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>
         <button class="canvas-node-port canvas-node-port-out" type="button" aria-label="输出端口"></button>
@@ -3005,6 +3035,7 @@ export class NodeManager {
 
   updateParamPanels() {
     this.hideInputTextPreview();
+    this.updateMultiSelectionBounds();
     const activeId = this.selectedIds.size === 1 ? Array.from(this.selectedIds)[0] : null;
     if (this.openGenerationMenu && Number(this.openGenerationMenu.split(':')[0]) !== activeId) this.closeGenerationMenu();
     if (this.openGenerationParamsNodeId !== activeId || this.nodes.get(activeId)?.data?.status === 'generating') {
@@ -3114,6 +3145,61 @@ export class NodeManager {
     return true;
   }
 
+  startMultiSelectionResize(corner, event) {
+    if (this.selectedIds.size < 2) return;
+    const nodes = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+    const left = Math.min(...nodes.map((node) => node.x));
+    const top = Math.min(...nodes.map((node) => node.y));
+    const right = Math.max(...nodes.map((node) => node.x + node.w));
+    const bottom = Math.max(...nodes.map((node) => node.y + node.h));
+    const corners = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }];
+    const anchor = corners[(corner + 2) % 4];
+    const dragged = corners[corner];
+    this.multiSelectionResizing = {
+      anchor,
+      vector: { x: dragged.x - anchor.x, y: dragged.y - anchor.y },
+      nodes: nodes.map((node) => ({ id: node.id, x: node.x, y: node.y, w: node.w, h: node.h })),
+    };
+    const handle = event.currentTarget === this.layer ? event.target : event.currentTarget;
+    handle.setPointerCapture?.(event.pointerId);
+    const move = (moveEvent) => this.updateMultiSelectionResize(moveEvent.clientX, moveEvent.clientY);
+    const finish = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', finish);
+      handle.removeEventListener('pointercancel', finish);
+      this.multiSelectionResizing = null;
+      this.scheduleHistory();
+      this.state.saveProject?.(true);
+      this.requestMinimapRender();
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', finish);
+    handle.addEventListener('pointercancel', finish);
+    this.hideFloatingToolbar();
+  }
+
+  updateMultiSelectionResize(clientX, clientY) {
+    const resize = this.multiSelectionResizing;
+    if (!resize) return;
+    const point = this.clientToWorld(clientX, clientY);
+    const dx = point.x - resize.anchor.x;
+    const dy = point.y - resize.anchor.y;
+    const denominator = resize.vector.x ** 2 + resize.vector.y ** 2;
+    const scale = Math.max(0.2, (dx * resize.vector.x + dy * resize.vector.y) / denominator);
+    resize.nodes.forEach((original) => {
+      const node = this.nodes.get(original.id);
+      if (!node) return;
+      node.x = resize.anchor.x + (original.x - resize.anchor.x) * scale;
+      node.y = resize.anchor.y + (original.y - resize.anchor.y) * scale;
+      node.w = original.w * scale;
+      node.h = original.h * scale;
+      Object.assign(node.container.style, { left: `${node.x}px`, top: `${node.y}px`, width: `${node.w}px`, height: `${node.h}px` });
+    });
+    this.updateMultiSelectionBounds();
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+  }
+
   startDrag(id, nodeX, nodeY, pointerX, pointerY) {
     const node = this.nodes.get(id);
     if (!node) return;
@@ -3154,6 +3240,7 @@ export class NodeManager {
       node.container.style.top = `${node.y}px`;
     });
     this.state.connectionManager?.redraw();
+    this.updateMultiSelectionBounds();
     this.requestMinimapRender();
   }
 
@@ -3225,6 +3312,7 @@ export class NodeManager {
     }
     node.container.style.width = `${newW}px`;
     node.container.style.height = `${newH}px`;
+    this.updateMultiSelectionBounds();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
   }
