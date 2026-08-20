@@ -108,8 +108,8 @@ def _default_index():
     workspace_id = _project_id()
     project_id = _project_id()
     now = datetime.now().isoformat(timespec="seconds")
-    return {"version": 1, "activeProjectId": project_id,
-            "workspaces": [{"id": workspace_id, "name": "默认工作空间", "projectIds": [project_id]}],
+    return {"version": 1, "activeProjectId": project_id, "defaultWorkspaceId": workspace_id,
+            "workspaces": [{"id": workspace_id, "name": "默认工作空间", "projectIds": [project_id], "order": 0, "createdAt": now}],
             "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名项目", "createdAt": now, "updatedAt": now}]}
 
 
@@ -131,7 +131,17 @@ def _migrate_projects():
 
 def _read_index():
     _migrate_projects()
-    return json.loads(PROJECT_INDEX_FILE.read_text(encoding="utf-8"))
+    index = json.loads(PROJECT_INDEX_FILE.read_text(encoding="utf-8"))
+    changed = False
+    if not index.get("defaultWorkspaceId") and index.get("workspaces"):
+        index["defaultWorkspaceId"] = next((item["id"] for item in index["workspaces"] if item["name"] == "默认工作空间"), index["workspaces"][0]["id"])
+        changed = True
+    for order, workspace in enumerate(index.get("workspaces", [])):
+        if "order" not in workspace:
+            workspace["order"] = order
+            changed = True
+    if changed: _write_index(index)
+    return index
 
 
 def _write_index(index):
@@ -298,6 +308,7 @@ class WorkspaceCreateRequest(BaseModel):
 class WorkspaceUpdateRequest(BaseModel):
     name: Optional[str] = None
     projectIds: Optional[List[str]] = None
+    pinned: Optional[bool] = None
 
 def project_dict(project: ProjectModel):
     return project.model_dump() if hasattr(project, "model_dump") else project.dict()
@@ -1213,7 +1224,7 @@ async def list_projects():
 @app.post("/api/workspaces")
 async def create_workspace(request: WorkspaceCreateRequest):
     index = _read_index()
-    workspace = {"id": _project_id(), "name": request.name.strip() or "新工作空间", "projectIds": []}
+    workspace = {"id": _project_id(), "name": request.name.strip() or "新工作空间", "projectIds": [], "order": max((item.get("order", 0) for item in index["workspaces"]), default=-1) + 1, "createdAt": now_iso()}
     index["workspaces"].append(workspace)
     _write_index(index)
     return workspace
@@ -1226,8 +1237,43 @@ async def update_workspace(workspace_id: str, request: WorkspaceUpdateRequest):
         raise HTTPException(status_code=404, detail="工作空间不存在")
     if request.name is not None: workspace["name"] = request.name.strip() or workspace["name"]
     if request.projectIds is not None: workspace["projectIds"] = request.projectIds
+    if request.pinned is not None: workspace["pinned"] = request.pinned
     _write_index(index)
     return workspace
+
+@app.delete("/api/workspaces/{workspace_id}")
+async def delete_workspace(workspace_id: str, project_action: str = "move"):
+    index = _read_index()
+    workspace = next((item for item in index["workspaces"] if item["id"] == workspace_id), None)
+    if not workspace: raise HTTPException(status_code=404, detail="工作空间不存在")
+    if workspace_id == index.get("defaultWorkspaceId"): raise HTTPException(status_code=400, detail="默认工作空间无法删除")
+    default = next((item for item in index["workspaces"] if item["id"] == index.get("defaultWorkspaceId")), None)
+    if not default: default = next((item for item in index["workspaces"] if item["id"] != workspace_id), None)
+    if not default: raise HTTPException(status_code=400, detail="至少保留一个工作空间")
+    project_ids = set(workspace["projectIds"])
+    if project_ids and project_action == "delete":
+        remaining = [item for item in index["projects"] if item["id"] not in project_ids]
+        if not remaining:
+            opened_at = now_iso()
+            project = {"id": _project_id(), "workspaceId": default["id"], "name": f"新建项目 {datetime.now().strftime('%H:%M:%S')}", "createdAt": opened_at, "updatedAt": opened_at, "lastOpenedAt": opened_at}
+            remaining.append(project)
+            default["projectIds"].append(project["id"])
+            path = _project_path(project["id"])
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "project.json").write_text(json.dumps(project_dict(ProjectModel()), ensure_ascii=False, indent=2), encoding="utf-8")
+        index["projects"] = remaining
+        TRASH_DIR.mkdir(parents=True, exist_ok=True)
+        for project_id in project_ids:
+            source = _project_path(project_id)
+            if source.exists(): shutil.move(str(source), str(TRASH_DIR / f"{now_iso().replace(':', '-')}-{project_id}"))
+    elif project_ids:
+        default["projectIds"].extend(workspace["projectIds"])
+        for project in index["projects"]:
+            if project["id"] in project_ids: project["workspaceId"] = default["id"]
+    index["workspaces"].remove(workspace)
+    if not any(item["id"] == index["activeProjectId"] for item in index["projects"]): index["activeProjectId"] = index["projects"][0]["id"]
+    _write_index(index)
+    return {"success": True}
 
 @app.post("/api/projects")
 async def create_project(request: ProjectCreateRequest):
@@ -1235,7 +1281,8 @@ async def create_project(request: ProjectCreateRequest):
     workspace = next((item for item in index["workspaces"] if item["id"] == request.workspaceId), None)
     if not workspace: raise HTTPException(status_code=404, detail="工作空间不存在")
     default_name = f"新建项目 {datetime.now().strftime('%H:%M:%S')}"
-    project = {"id": _project_id(), "workspaceId": workspace["id"], "name": request.name.strip() or default_name, "createdAt": now_iso(), "updatedAt": now_iso()}
+    opened_at = now_iso()
+    project = {"id": _project_id(), "workspaceId": workspace["id"], "name": request.name.strip() or default_name, "createdAt": opened_at, "updatedAt": opened_at, "lastOpenedAt": opened_at}
     index["projects"].append(project)
     workspace["projectIds"].append(project["id"])
     index["activeProjectId"] = project["id"]
@@ -1264,7 +1311,9 @@ async def update_project(project_id: str, request: ProjectUpdateRequest):
 @app.post("/api/projects/{project_id}/activate")
 async def activate_project(project_id: str):
     index = _read_index()
-    if not any(item["id"] == project_id for item in index["projects"]): raise HTTPException(status_code=404, detail="项目不存在")
+    project = next((item for item in index["projects"] if item["id"] == project_id), None)
+    if not project: raise HTTPException(status_code=404, detail="项目不存在")
+    project["lastOpenedAt"] = now_iso()
     index["activeProjectId"] = project_id
     _write_index(index)
     return index

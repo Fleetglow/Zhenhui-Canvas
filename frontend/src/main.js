@@ -256,15 +256,6 @@ function projectSnapshot() {
 }
 
 function applyProject(project, remote = false) {
-  if (!remote) {
-    if (project?.theme === 'dark') {
-      document.documentElement.dataset.theme = 'dark';
-      localStorage.setItem('mace-canvas-theme', 'dark');
-    } else {
-      delete document.documentElement.dataset.theme;
-      localStorage.setItem('mace-canvas-theme', 'light');
-    }
-  }
   state.canvasBgLight = project?.canvasBackground?.light || null;
   state.canvasBgDark = project?.canvasBackground?.dark || null;
   if (!remote) {
