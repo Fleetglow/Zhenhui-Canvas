@@ -2595,6 +2595,7 @@ export class NodeManager {
         signal: controller.signal,
         body: JSON.stringify(useImageToText
           ? {
+              projectId: this.state.projectId,
               platformId: node.data.platformId,
               model: node.data.model,
               imageUrls: imageInputs.map((input) => input.value),
@@ -2801,6 +2802,7 @@ export class NodeManager {
       data.elapsed = 0;
       const snapshot = this.getGenerationSnapshot(node, data, Date.now());
       const request = {
+        projectId: this.state.projectId,
         platformId: data.platformId,
         model: data.model,
         prompt: snapshot.prompt,

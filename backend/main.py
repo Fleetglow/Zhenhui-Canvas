@@ -49,16 +49,22 @@ PROJECT_FILE = DATA_DIR / "project.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 ASSET_DIR = DATA_DIR / "assets"
 BACKUP_DIR = DATA_DIR / "backups"
+PROJECTS_DIR = DATA_DIR / "projects"
+PROJECT_INDEX_FILE = DATA_DIR / "projects.json"
+TRASH_DIR = DATA_DIR / "trash" / "projects"
 ASSET_TYPES = {"input", "output"}
 
 
 def set_data_dir(path: Path, persist=True):
-    global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR
+    global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR, PROJECTS_DIR, PROJECT_INDEX_FILE, TRASH_DIR
     DATA_DIR = path.expanduser().resolve()
     PROJECT_FILE = DATA_DIR / "project.json"
     SETTINGS_FILE = DATA_DIR / "settings.json"
     ASSET_DIR = DATA_DIR / "assets"
     BACKUP_DIR = DATA_DIR / "backups"
+    PROJECTS_DIR = DATA_DIR / "projects"
+    PROJECT_INDEX_FILE = DATA_DIR / "projects.json"
+    TRASH_DIR = DATA_DIR / "trash" / "projects"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if persist:
         APP_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -83,14 +89,65 @@ def initialize_storage():
 
 initialize_storage()
 
+
+def _project_id():
+    return uuid.uuid4().hex
+
+
+def now_iso():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _project_path(project_id):
+    if not re.fullmatch(r"[a-f0-9]{32}", project_id or ""):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return PROJECTS_DIR / project_id
+
+
+def _default_index():
+    workspace_id = _project_id()
+    project_id = _project_id()
+    now = datetime.now().isoformat(timespec="seconds")
+    return {"version": 1, "activeProjectId": project_id,
+            "workspaces": [{"id": workspace_id, "name": "默认工作空间", "projectIds": [project_id]}],
+            "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名项目", "createdAt": now, "updatedAt": now}]}
+
+
+def _migrate_projects():
+    if PROJECT_INDEX_FILE.exists():
+        return
+    index = _default_index()
+    project_id = index["activeProjectId"]
+    target = _project_path(project_id)
+    target.mkdir(parents=True, exist_ok=True)
+    if PROJECT_FILE.exists():
+        shutil.move(str(PROJECT_FILE), str(target / "project.json"))
+    else:
+        (target / "project.json").write_text(json.dumps({"version": 1, "nodes": [], "connections": []}, ensure_ascii=False, indent=2), encoding="utf-8")
+    if ASSET_DIR.exists():
+        shutil.move(str(ASSET_DIR), str(target / "assets"))
+    PROJECT_INDEX_FILE.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _read_index():
+    _migrate_projects()
+    return json.loads(PROJECT_INDEX_FILE.read_text(encoding="utf-8"))
+
+
+def _write_index(index):
+    temporary = PROJECT_INDEX_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(PROJECT_INDEX_FILE)
+
+
 # 跨浏览器实时同步：保存项目时向所有已连接客户端推送快照
 PROJECT_SUBSCRIBERS: set = set()
 
 
-async def broadcast_project(serialized: str, exclude: str | None = None):
+async def broadcast_project(serialized: str, exclude: str | None = None, project_id: str | None = None):
     dead = []
     for queue in list(PROJECT_SUBSCRIBERS):
-        if getattr(queue, "client_id", None) == exclude:
+        if getattr(queue, "client_id", None) == exclude or (project_id and getattr(queue, "project_id", project_id) != project_id):
             continue
         try:
             await queue.put(serialized)
@@ -160,6 +217,7 @@ def raise_for_upstream(response, label):
 
 
 class ImageGenerateRequest(BaseModel):
+    projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     prompt: str = ""
@@ -173,6 +231,7 @@ class ImageGenerateRequest(BaseModel):
         extra = "forbid"
 
 class TextGenerateRequest(BaseModel):
+    projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
@@ -188,6 +247,7 @@ class TranslateOptimizeRequest(BaseModel):
         extra = "forbid"
 
 class ImageToTextRequest(BaseModel):
+    projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     imageUrls: List[str] = Field(min_length=1, max_length=32)
@@ -222,6 +282,22 @@ class AssetSaveRequest(BaseModel):
     dataUrl: str
     kind: str = "input"
     name: str = "image"
+    projectId: Optional[str] = None
+
+class ProjectCreateRequest(BaseModel):
+    workspaceId: str
+    name: str = ""
+
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    workspaceId: Optional[str] = None
+
+class WorkspaceCreateRequest(BaseModel):
+    name: str = "新工作空间"
+
+class WorkspaceUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    projectIds: Optional[List[str]] = None
 
 def project_dict(project: ProjectModel):
     return project.model_dump() if hasattr(project, "model_dump") else project.dict()
@@ -308,10 +384,14 @@ def public_settings(settings):
         result["translationPlatform"] = platform
     return result
 
-def asset_path(kind: str, filename: str):
+def project_assets(project_id):
+    return _project_path(project_id) / "assets"
+
+
+def asset_path(kind: str, filename: str, project_id: Optional[str] = None):
     if kind not in ASSET_TYPES or filename != Path(filename).name:
         raise HTTPException(status_code=400, detail="无效的图片资源路径")
-    return ASSET_DIR / kind / filename
+    return (project_assets(project_id) if project_id else ASSET_DIR) / kind / filename
 
 # 健康检查
 @app.get("/api/health")
@@ -595,7 +675,7 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
         return {"type": "b64", "value": images[0]["b64_json"]}
     raise HTTPException(status_code=502, detail="无法识别 OpenAI 生图返回格式")
 
-def save_base64_image_to_output(value: str):
+def save_base64_image_to_output(value: str, project_id: Optional[str] = None):
     try:
         content = base64.b64decode(value, validate=True)
     except (ValueError, binascii.Error) as error:
@@ -604,15 +684,15 @@ def save_base64_image_to_output(value: str):
         raise HTTPException(status_code=502, detail="OpenAI 返回的图片为空或超过 50MB")
     extension = "jpg" if content.startswith(b"\xff\xd8\xff") else "webp" if content.startswith(b"RIFF") and content[8:12] == b"WEBP" else "png"
     filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"
-    output_dir = ASSET_DIR / "output"
+    output_dir = project_assets(project_id) / "output" if project_id else ASSET_DIR / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / filename).write_bytes(content)
-    return f"/api/assets/output/{filename}"
+    return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
-async def download_image_to_output(url: str, width: int, height: int):
+async def download_image_to_output(url: str, width: int, height: int, project_id: Optional[str] = None):
     """下载图片到本地 output 目录"""
     filename = f"generated_{uuid.uuid4().hex[:10]}.png"
-    output_dir = ASSET_DIR / "output"
+    output_dir = project_assets(project_id) / "output" if project_id else ASSET_DIR / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / filename
     
@@ -622,54 +702,38 @@ async def download_image_to_output(url: str, width: int, height: int):
         raise_for_upstream(response, "生成图片下载失败")
         output_path.write_bytes(response.content)
     
-    return f"/api/assets/output/{filename}"
+    return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
-async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536):
+async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536, project_id: Optional[str] = None):
     """将本地参考图转换为 data URL"""
-    if not ref_url or ref_url.startswith("http://") or ref_url.startswith("https://"):
+    if not ref_url or ref_url.startswith(("http://", "https://")):
         return ref_url
-    
-    # 解析本地路径
-    if ref_url.startswith("/api/assets/"):
+    if ref_url.startswith("/api/projects/"):
         parts = ref_url.split("/")
-        if len(parts) >= 5:
-            kind = parts[3]
-            filename = parts[4]
-            if kind in ASSET_TYPES:
-                path = ASSET_DIR / kind / filename
-                if not path.exists():
-                    return ""
-            else:
-                return ""
-        else:
+        if len(parts) < 7:
             return ""
+        path = asset_path(parts[5], parts[6], parts[3])
+    elif ref_url.startswith("/api/assets/"):
+        parts = ref_url.split("/")
+        if len(parts) < 5:
+            return ""
+        path = asset_path(parts[3], parts[4])
     else:
         return ""
-    
     try:
-        # 读取并可能缩放图片
         from PIL import Image
         from io import BytesIO
-        
         with Image.open(path) as img:
             img.load()
-            width, height = img.size
-            
-            # 限制最长边
-            if max(width, height) > max_size:
+            if max(img.size) > max_size:
                 img.thumbnail((max_size, max_size), Image.LANCZOS)
-            
-            # 转换模式
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGB")
-            
-            # 编码为 JPEG 或 PNG
             buffer = BytesIO()
             format_name = "PNG" if img.mode == "RGBA" else "JPEG"
             img.save(buffer, format=format_name, quality=88 if format_name == "JPEG" else None)
-            encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
             mime = "image/png" if format_name == "PNG" else "image/jpeg"
-            return f"data:{mime};base64,{encoded}"
+            return f"data:{mime};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
     except Exception:
         return ""
 
@@ -859,7 +923,7 @@ async def generate_image_result(request: ImageGenerateRequest):
 
     reference_images = []
     for ref_url in request.referenceImages:
-        data_url = await convert_reference_to_data_url(ref_url)
+        data_url = await convert_reference_to_data_url(ref_url, project_id=request.projectId)
         if data_url:
             reference_images.append(data_url)
 
@@ -869,7 +933,7 @@ async def generate_image_result(request: ImageGenerateRequest):
             openai_image = await request_openai_image(
                 platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images
             )
-            local_url = save_base64_image_to_output(openai_image["value"]) if openai_image["type"] == "b64" else await download_image_to_output(openai_image["value"], request.width, request.height)
+            local_url = save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await download_image_to_output(openai_image["value"], request.width, request.height, request.projectId)
         else:
             size_ratio, resolution = convert_size_to_apimart(request.width, request.height)
             task_id = await submit_apimart_task(
@@ -881,7 +945,7 @@ async def generate_image_result(request: ImageGenerateRequest):
                 reference_images
             )
             remote_url = await poll_apimart_task(platform, task_id)
-            local_url = await download_image_to_output(remote_url, request.width, request.height)
+            local_url = await download_image_to_output(remote_url, request.width, request.height, request.projectId)
 
         results.append({
             "index": index,
@@ -953,7 +1017,7 @@ async def image_to_text(request: ImageToTextRequest):
         original_url = image_url.strip()
         image_url = original_url
         if image_url.startswith("/api/assets/"):
-            image_url = await convert_reference_to_data_url(image_url)
+            image_url = await convert_reference_to_data_url(image_url, project_id=request.projectId)
         elif image_url.startswith("data:"):
             match = re.fullmatch(r"data:(image/[^;,]+);base64,(.+)", image_url, re.DOTALL | re.IGNORECASE)
             if not match:
@@ -1142,6 +1206,123 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
     return {"success": True, **storage_layout()}
 
 
+@app.get("/api/projects")
+async def list_projects():
+    return _read_index()
+
+@app.post("/api/workspaces")
+async def create_workspace(request: WorkspaceCreateRequest):
+    index = _read_index()
+    workspace = {"id": _project_id(), "name": request.name.strip() or "新工作空间", "projectIds": []}
+    index["workspaces"].append(workspace)
+    _write_index(index)
+    return workspace
+
+@app.patch("/api/workspaces/{workspace_id}")
+async def update_workspace(workspace_id: str, request: WorkspaceUpdateRequest):
+    index = _read_index()
+    workspace = next((item for item in index["workspaces"] if item["id"] == workspace_id), None)
+    if not workspace:
+        raise HTTPException(status_code=404, detail="工作空间不存在")
+    if request.name is not None: workspace["name"] = request.name.strip() or workspace["name"]
+    if request.projectIds is not None: workspace["projectIds"] = request.projectIds
+    _write_index(index)
+    return workspace
+
+@app.post("/api/projects")
+async def create_project(request: ProjectCreateRequest):
+    index = _read_index()
+    workspace = next((item for item in index["workspaces"] if item["id"] == request.workspaceId), None)
+    if not workspace: raise HTTPException(status_code=404, detail="工作空间不存在")
+    default_name = f"新建项目 {datetime.now().strftime('%H:%M:%S')}"
+    project = {"id": _project_id(), "workspaceId": workspace["id"], "name": request.name.strip() or default_name, "createdAt": now_iso(), "updatedAt": now_iso()}
+    index["projects"].append(project)
+    workspace["projectIds"].append(project["id"])
+    index["activeProjectId"] = project["id"]
+    _project_path(project["id"]).mkdir(parents=True, exist_ok=True)
+    (_project_path(project["id"]) / "project.json").write_text(json.dumps(project_dict(ProjectModel()), ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_index(index)
+    return project
+
+@app.patch("/api/projects/{project_id}")
+async def update_project(project_id: str, request: ProjectUpdateRequest):
+    index = _read_index()
+    project = next((item for item in index["projects"] if item["id"] == project_id), None)
+    if not project: raise HTTPException(status_code=404, detail="项目不存在")
+    if request.name is not None: project["name"] = request.name.strip() or project["name"]
+    if request.workspaceId and request.workspaceId != project["workspaceId"]:
+        target = next((item for item in index["workspaces"] if item["id"] == request.workspaceId), None)
+        if not target: raise HTTPException(status_code=404, detail="工作空间不存在")
+        old = next(item for item in index["workspaces"] if item["id"] == project["workspaceId"])
+        old["projectIds"] = [item for item in old["projectIds"] if item != project_id]
+        target["projectIds"].append(project_id)
+        project["workspaceId"] = target["id"]
+    project["updatedAt"] = now_iso()
+    _write_index(index)
+    return project
+
+@app.post("/api/projects/{project_id}/activate")
+async def activate_project(project_id: str):
+    index = _read_index()
+    if not any(item["id"] == project_id for item in index["projects"]): raise HTTPException(status_code=404, detail="项目不存在")
+    index["activeProjectId"] = project_id
+    _write_index(index)
+    return index
+
+@app.delete("/api/projects/{project_id}")
+async def delete_project(project_id: str):
+    index = _read_index()
+    if len(index["projects"]) <= 1: raise HTTPException(status_code=400, detail="至少保留一个项目")
+    project = next((item for item in index["projects"] if item["id"] == project_id), None)
+    if not project: raise HTTPException(status_code=404, detail="项目不存在")
+    index["projects"] = [item for item in index["projects"] if item["id"] != project_id]
+    for workspace in index["workspaces"]: workspace["projectIds"] = [item for item in workspace["projectIds"] if item != project_id]
+    if index["activeProjectId"] == project_id: index["activeProjectId"] = index["projects"][0]["id"]
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    source = _project_path(project_id)
+    if source.exists(): shutil.move(str(source), str(TRASH_DIR / f"{now_iso().replace(':', '-')}-{project_id}"))
+    _write_index(index)
+    return {"success": True, "activeProjectId": index["activeProjectId"]}
+
+@app.get("/api/projects/{project_id}")
+async def load_project_by_id(project_id: str):
+    path = _project_path(project_id) / "project.json"
+    if not path.exists(): return project_dict(ProjectModel())
+    return project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
+
+@app.put("/api/projects/{project_id}")
+async def save_project_by_id(project_id: str, project: ProjectModel, request: Request):
+    path = _project_path(project_id) / "project.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = {}
+    if path.exists():
+        try: existing = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError): pass
+    payload = project_dict(project)
+    if existing.get("nodes") and not payload.get("nodes"):
+        raise HTTPException(status_code=409, detail="拒绝用空画布覆盖已有项目")
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+    index = _read_index()
+    item = next((item for item in index["projects"] if item["id"] == project_id), None)
+    if item: item["updatedAt"] = now_iso()
+    _write_index(index)
+    await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), exclude=request.headers.get("X-Client-Id"), project_id=project_id)
+    return {"success": True}
+
+@app.get("/api/projects/{project_id}/assets/{kind}/{filename}")
+async def get_project_asset(project_id: str, kind: str, filename: str):
+    target = asset_path(kind, filename, project_id)
+    if not target.is_file(): raise HTTPException(status_code=404, detail="图片资源不存在")
+    return FileResponse(target)
+
+@app.delete("/api/projects/{project_id}/assets/{kind}/{filename}")
+async def delete_project_asset(project_id: str, kind: str, filename: str):
+    target = asset_path(kind, filename, project_id)
+    if target.is_file(): target.unlink()
+    return {"success": True}
+
 @app.get("/api/settings")
 async def get_settings():
     return public_settings(load_settings())
@@ -1152,56 +1333,33 @@ async def update_settings(settings: ApiSettingsModel):
 
 @app.get("/api/project")
 async def load_project():
-    if not PROJECT_FILE.exists():
-        return project_dict(ProjectModel())
-    try:
-        return project_dict(ProjectModel(**json.loads(PROJECT_FILE.read_text(encoding="utf-8"))))
-    except Exception as error:
-        raise HTTPException(status_code=500, detail=f"项目读取失败：{error}") from error
+    return await load_project_by_id(_read_index()["activeProjectId"])
 
 @app.put("/api/project")
 async def save_project(project: ProjectModel, request: Request):
-    try:
-        PROJECT_FILE.parent.mkdir(parents=True, exist_ok=True)
-        payload = project_dict(project)
-        disk = json.dumps(payload, ensure_ascii=False, indent=2)
-        # SSE 的 data: 字段仅占单行，后续行会被协议丢弃；广播必须用单行紧凑 JSON
-        wire = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
-        temporary = PROJECT_FILE.with_suffix(".tmp")
-        temporary.write_text(disk, encoding="utf-8")
-        temporary.replace(PROJECT_FILE)
-        sender = request.headers.get("X-Client-Id")
-        await broadcast_project(wire, exclude=sender)
-        return {"success": True}
-    except Exception as error:
-        raise HTTPException(status_code=500, detail=f"项目保存失败：{error}") from error
+    return await save_project_by_id(_read_index()["activeProjectId"], project, request)
 
 @app.get("/api/project/stream")
-async def project_stream(request: Request, clientId: str = ""):
+async def project_stream(request: Request, clientId: str = "", projectId: str = ""):
     queue: asyncio.Queue = asyncio.Queue()
     queue.client_id = clientId
+    queue.project_id = projectId
     PROJECT_SUBSCRIBERS.add(queue)
 
     async def event_generator():
         try:
-            if PROJECT_FILE.exists():
-                payload = json.loads(PROJECT_FILE.read_text(encoding='utf-8'))
-                # 同样压缩为单行，避免 SSE 多行 data 被协议截断导致 JSON.parse 失败
-                wire = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
-                yield f"data: {wire}\n\n"
+            active_id = projectId or _read_index()["activeProjectId"]
+            path = _project_path(active_id) / "project.json"
+            if path.exists():
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                yield f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
             while True:
-                if await request.is_disconnected():
-                    break
-                serialized = await queue.get()
-                yield f"data: {serialized}\n\n"
+                if await request.is_disconnected(): break
+                yield f"data: {await queue.get()}\n\n"
         finally:
             PROJECT_SUBSCRIBERS.discard(queue)
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/assets")
@@ -1221,16 +1379,19 @@ async def save_asset(request: AssetSaveRequest):
     extension = IMAGE_MIME_EXTENSIONS[match.group(1).lower()]
     stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(request.name).stem).strip("-")[:40] or request.kind
     filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
-    target = asset_path(request.kind, filename)
+    target = asset_path(request.kind, filename, request.projectId)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(".tmp")
     temporary.write_bytes(content)
     temporary.replace(target)
-    return {"url": f"/api/assets/{request.kind}/{filename}", "filename": filename}
+    url = f"/api/projects/{request.projectId}/assets/{request.kind}/{filename}" if request.projectId else f"/api/assets/{request.kind}/{filename}"
+    return {"url": url, "filename": filename}
 
 @app.get("/api/assets/{kind}/{filename}")
 async def get_asset(kind: str, filename: str):
     target = asset_path(kind, filename)
+    if not target.is_file():
+        target = asset_path(kind, filename, _read_index()["activeProjectId"])
     if not target.is_file():
         raise HTTPException(status_code=404, detail="图片资源不存在")
     return FileResponse(target)
@@ -1238,6 +1399,8 @@ async def get_asset(kind: str, filename: str):
 @app.delete("/api/assets/{kind}/{filename}")
 async def delete_asset(kind: str, filename: str):
     target = asset_path(kind, filename)
+    if not target.is_file():
+        target = asset_path(kind, filename, _read_index()["activeProjectId"])
     if target.is_file():
         target.unlink()
     return {"success": True}

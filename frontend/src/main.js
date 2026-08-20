@@ -69,6 +69,8 @@ const state = {
   imageLightbox: null,
   generationLog: null,
   settingsPanel: null,
+  projectId: null,
+  projectIndex: null,
   generationLogs: [],
   persistAsset: null,
   persistImageUrl: null,
@@ -282,9 +284,22 @@ function applyProject(project, remote = false) {
   updateColorPanel();
 }
 
+async function loadProjectIndex() {
+  const response = await fetch('/api/projects');
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  state.projectIndex = await response.json();
+  const requestedProjectId = new URLSearchParams(location.search).get('projectId');
+  state.projectId = state.projectIndex.projects?.some((item) => item.id === requestedProjectId)
+    ? requestedProjectId
+    : state.projectIndex.activeProjectId || state.projectIndex.projects?.[0]?.id;
+  const current = state.projectIndex.projects?.find((item) => item.id === state.projectId);
+  const label = document.querySelector('.project-name-btn span');
+  if (label && current) label.textContent = current.name;
+}
+
 async function loadProject() {
   try {
-    const response = await fetch('/api/project');
+    const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     applyProject(await response.json());
   } catch (error) {
@@ -305,7 +320,7 @@ async function saveProject(force = false) {
   if (!force && serialized === lastSavedProject) return;
   projectSaveBusy = true;
   try {
-    const response = await fetch('/api/project', {
+    const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID },
       body: serialized,
@@ -324,11 +339,12 @@ async function saveProject(force = false) {
 
 function connectProjectSync() {
   if (projectSyncSource) return;
-  const url = `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}`;
+  const url = `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}&projectId=${encodeURIComponent(state.projectId || '')}`;
   projectSyncSource = new EventSource(url);
   projectSyncSource.onmessage = (event) => {
     try {
       const project = JSON.parse(event.data);
+      if (Array.isArray(project?.nodes) && project.nodes.length === 0 && state.nodeManager?.nodes?.size) return;
       applyProject(project, true);
       lastSavedProject = JSON.stringify(projectSnapshot());
     } catch (error) {
@@ -362,7 +378,7 @@ async function persistAsset(dataUrl, kind = 'input', name = 'image') {
     const response = await fetch('/api/assets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dataUrl, kind, name }),
+      body: JSON.stringify({ dataUrl, kind, name, projectId: state.projectId }),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return (await response.json()).url || null;
@@ -373,7 +389,7 @@ async function persistAsset(dataUrl, kind = 'input', name = 'image') {
 }
 
 async function persistImageUrl(url, kind = 'output') {
-  if (!url || url.startsWith('/api/assets/')) return url;
+  if (!url || url.startsWith('/api/assets/') || url.startsWith('/api/projects/')) return url;
   try {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -387,8 +403,10 @@ async function persistImageUrl(url, kind = 'output') {
 }
 
 function localAssetParts(url) {
-  const match = String(url || '').split(/[?#]/)[0].match(/^\/api\/assets\/(input|output)\/([^/]+)$/);
-  return match ? { kind: match[1], filename: match[2] } : null;
+  const match = String(url || '').split(/[?#]/)[0].match(/^\/api\/projects\/([a-f0-9]{32})\/assets\/(input|output)\/([^/]+)$/);
+  if (match) return { projectId: match[1], kind: match[2], filename: match[3] };
+  const legacy = String(url || '').split(/[?#]/)[0].match(/^\/api\/assets\/(input|output)\/([^/]+)$/);
+  return legacy ? { projectId: state.projectId, kind: legacy[1], filename: legacy[2] } : null;
 }
 
 async function deleteImageEverywhere(image) {
@@ -441,7 +459,8 @@ async function deleteImageEverywhere(image) {
   const asset = localAssetParts(url);
   if (asset) {
     try {
-      const response = await fetch(`/api/assets/${asset.kind}/${encodeURIComponent(asset.filename)}`, { method: 'DELETE' });
+      const assetUrl = asset.projectId ? `/api/projects/${asset.projectId}/assets/${asset.kind}/${encodeURIComponent(asset.filename)}` : `/api/assets/${asset.kind}/${encodeURIComponent(asset.filename)}`;
+      const response = await fetch(assetUrl, { method: 'DELETE' });
       if (!response.ok) console.warn('本地图片删除失败：', response.status);
     } catch (error) {
       console.warn('本地图片删除失败：', error);
@@ -701,7 +720,8 @@ async function init() {
     },
   });
 
-  if (readSetting('loadRecent')) await loadProject();
+  try { await loadProjectIndex(); } catch (error) { console.warn('项目索引恢复失败：', error); }
+  await loadProject();
   resetCanvasHistory();
   startProjectAutosave();
   connectProjectSync();
@@ -1543,22 +1563,79 @@ function handleDocumentPointerUp(e) {
   finishPan(e);
 }
 
-// ===== 事件绑定 =====
+async function openProjectHome() {
+  state.nodeManager?.deselectAll();
+  state.nodeManager?.hideFloatingToolbar();
+  if (projectReady) await saveProject(true);
+  location.href = '/';
+}
+
+function showProjectDeleteConfirmation() {
+  document.querySelector('.project-delete-popover')?.remove();
+  const trigger = document.querySelector('[data-project-action="delete"]');
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const popover = document.createElement('section');
+  popover.className = 'project-delete-popover';
+  popover.style.left = `${Math.min(window.innerWidth - 296, Math.max(8, rect.right - 280))}px`;
+  popover.style.top = `${rect.bottom + 8}px`;
+  popover.setAttribute('role', 'alertdialog');
+  popover.innerHTML = '<h3>删除项目</h3><p>输入输出素材将移动到回收目录，不会立即删除。</p><div class="project-confirm-actions"><button class="danger" data-project-confirm="delete">删除</button><button class="cancel" data-project-confirm="cancel">取消</button></div>';
+  document.body.appendChild(popover);
+}
+
+function newProjectName() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  return `新建项目 ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+
+async function handleProjectMenuAction(action) {
+  const menu = document.getElementById('project-menu');
+  menu?.classList.remove('open');
+  if (!state.projectId) return;
+  if (action === 'home') return openProjectHome();
+  if (action === 'new') {
+    const workspaceId = state.projectIndex?.projects?.find((item) => item.id === state.projectId)?.workspaceId;
+    const response = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspaceId, name: newProjectName() }) });
+    if (!response.ok) return;
+    const project = await response.json();
+    location.href = `/canvas.html?projectId=${encodeURIComponent(project.id)}`;
+  } else if (action === 'rename') {
+    const name = window.prompt('项目名称', document.querySelector('.project-name-btn span')?.textContent || '未命名项目');
+    if (!name?.trim()) return;
+    await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
+    const label = document.querySelector('.project-name-btn span');
+    if (label) label.textContent = name.trim();
+  } else if (action === 'delete') {
+    showProjectDeleteConfirmation();
+  }
+}
+
+
 function bindEvents() {
   const canvas = state.app.canvas;
-
+  document.addEventListener('click', async (e) => {
+    const projectConfirm = e.target.closest?.('[data-project-confirm]')?.dataset.projectConfirm;
+    if (projectConfirm === 'cancel') { e.target.closest('.project-delete-popover')?.remove(); return; }
+    if (projectConfirm === 'delete') {
+      const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, { method: 'DELETE' });
+      if (response.ok) window.location.reload();
+      return;
+    }
+    const projectButton = e.target.closest?.('.project-name-btn');
+    const projectItem = e.target.closest?.('[data-project-action]');
+    const menu = document.getElementById('project-menu');
+    if (projectButton) { e.preventDefault(); e.stopPropagation(); menu?.classList.toggle('open'); return; }
+    if (projectItem) { e.preventDefault(); e.stopPropagation(); handleProjectMenuAction(projectItem.dataset.projectAction); return; }
+    if (menu && !e.target.closest('#project-menu')) menu.classList.remove('open');
+  });
   document.addEventListener('click', (e) => {
     const templateButton = e.target.closest?.('.canvas-text-template');
     if (!templateButton) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const nodeElement = templateButton.closest('.canvas-node');
-    const nodeId = Number(nodeElement?.dataset.nodeId);
-    if (!Number.isFinite(nodeId)) return;
-    state.promptTemplateLibrary.open({
-      target: { nodeId },
-      trigger: templateButton,
-    });
+    e.preventDefault(); e.stopPropagation();
+    const nodeId = Number(templateButton.closest('.canvas-node')?.dataset.nodeId);
+    if (Number.isFinite(nodeId)) state.promptTemplateLibrary.open({ target: { nodeId }, trigger: templateButton });
   });
 
   // 滚轮缩放
