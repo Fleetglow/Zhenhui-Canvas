@@ -1393,6 +1393,8 @@ export class NodeManager {
     const cfg = NODE_CONFIG[node.type] || NODE_CONFIG.text;
     const el = document.createElement('div');
     el.className = `canvas-node canvas-node-${node.type}`;
+    el.classList.toggle('has-image-data', isGenerationNode(node) && Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
+    el.classList.toggle('has-multiple-images', isGenerationNode(node) && node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
     el.dataset.nodeId = String(node.id);
     el.style.left = `${node.x}px`;
     el.style.top = `${node.y}px`;
