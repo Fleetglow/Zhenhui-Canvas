@@ -1096,10 +1096,9 @@ export class NodeManager {
     // 判断节点状态
     const hasImage = !!node.data.image;
     const hasSuccessfulResult = node.data.results?.some((result) => result?.status === 'success' && result?.url);
-    const isGenerating = node.data.status === 'generating';
-    
-    // 空节点或生成中：不显示工具条
-    if ((!hasImage && !hasSuccessfulResult) || isGenerating) {
+
+    // 空节点隐藏；生成中只要已有一张成功图片即可显示工具条
+    if (!hasImage && !hasSuccessfulResult) {
       this.hideFloatingToolbar();
       return;
     }
@@ -2558,13 +2557,16 @@ export class NodeManager {
     data.generationRequest = null;
     data.generationSnapshot = null;
     const resultCount = data.results.length || Math.max(1, Number(data.count) || 1);
-    data.results = Array.from({ length: resultCount }, (_, index) => ({
-      id: `${batchId}-error-${index}`,
-      index,
-      status: 'error',
-      elapsed: data.elapsed,
-      error: message,
-    }));
+    data.results = Array.from({ length: resultCount }, (_, index) => {
+      const existing = data.results[index];
+      return existing?.status === 'success' ? existing : {
+        id: `${batchId}-error-${index}`,
+        index,
+        status: 'error',
+        elapsed: data.elapsed,
+        error: message,
+      };
+    });
     const snapshot = this.getGenerationSnapshot(node, data, createdAt);
     this.state.generationLog?.add({
       ...snapshot,
@@ -2703,6 +2705,9 @@ export class NodeManager {
         throw new Error(await responseErrorMessage(response, `Í¼Æ¬Éú³ÉÇëÇóÊ§°Ü£¨HTTP ${response.status}£©`));
       }
       const payload = await response.json().catch(() => ({}));
+      if (Array.isArray(payload.images) && payload.images.length) {
+        await this.applyGenerationProgress(id, controller, payload.images, batchId, previewIds, snapshot);
+      }
       if (payload.status === 'generating') {
         createJob = false;
         await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -2716,13 +2721,47 @@ export class NodeManager {
     }
   }
 
+  async applyGenerationProgress(id, controller, images, batchId, previewIds, snapshot) {
+    const node = this.nodes.get(id);
+    const data = node && this.ensureGenerationData(node);
+    if (!node || !data || this.generationTimers.get(id)?.controller !== controller) return;
+    let changed = false;
+    for (const image of images) {
+      const index = Number(image.index);
+      if (!Number.isInteger(index) || data.results[index]?.status === 'success') continue;
+      const url = this.state.persistImageUrl ? await this.state.persistImageUrl(image.url, 'output') : image.url;
+      if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
+      data.results[index] = {
+        id: `${batchId}-${index}`,
+        index,
+        status: 'success',
+        elapsed: Math.max(0, Number(image.elapsed) || this.generationElapsed(data)),
+        url,
+        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
+        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
+        receivedAt: Date.now(),
+        meta: snapshot,
+      };
+      changed = true;
+    }
+    if (!changed) return;
+    this.applyGenerationRatio(node);
+    this.refreshGenerationNode(node);
+    this.updateFloatingToolbar();
+    this.syncGenerationResultsToPreviews(node, batchId, previewIds);
+    this.scheduleHistory();
+    void this.state.saveProject?.();
+  }
+
   async finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot) {
     const node = this.nodes.get(id);
     const data = node && this.ensureGenerationData(node);
     if (!node || !data || this.generationTimers.get(id)?.controller !== controller) return;
-    const outputUrls = await Promise.all(payload.images.map(async (image) => (
-      this.state.persistImageUrl ? this.state.persistImageUrl(image.url, 'output') : image.url
-    )));
+    const outputUrls = await Promise.all(payload.images.map(async (image) => {
+      const existing = data.results[Number(image.index)];
+      if (existing?.status === 'success' && existing.url) return existing.url;
+      return this.state.persistImageUrl ? this.state.persistImageUrl(image.url, 'output') : image.url;
+    }));
     if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
 
     const timers = this.generationTimers.get(id);
@@ -2738,17 +2777,21 @@ export class NodeManager {
     data.generationSnapshot = null;
     const createdAt = Date.now();
     data.selectedResultIndex = -1;
-    data.results = payload.images.map((image, index) => ({
-      id: `${id}-${createdAt}-${index}`,
-      index,
-      status: 'success',
-      elapsed: data.elapsed,
-      url: outputUrls[index],
-      width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
-      height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
-      receivedAt: createdAt,
-      meta: snapshot,
-    }));
+    data.results = payload.images.map((image, position) => {
+      const index = Number(image.index);
+      const existing = data.results[index];
+      return existing?.status === 'success' ? existing : {
+        id: `${id}-${createdAt}-${index}`,
+        index,
+        status: 'success',
+        elapsed: Math.max(0, Number(image.elapsed) || data.elapsed),
+        url: outputUrls[position],
+        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
+        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
+        receivedAt: createdAt,
+        meta: snapshot,
+      };
+    });
     [...data.results].reverse().forEach((result) => {
       const log = this.state.generationLog?.add({
         ...snapshot,
@@ -3044,11 +3087,12 @@ export class NodeManager {
     this.updateMultiSelectionBounds();
     const activeId = this.selectedIds.size === 1 ? Array.from(this.selectedIds)[0] : null;
     if (this.openGenerationMenu && Number(this.openGenerationMenu.split(':')[0]) !== activeId) this.closeGenerationMenu();
-    if (this.openGenerationParamsNodeId !== activeId || this.nodes.get(activeId)?.data?.status === 'generating') {
+    const activeNode = this.nodes.get(activeId);
+    const activeHasResult = activeNode?.data?.results?.some((result) => result?.status === 'success' && result.url);
+    if (this.openGenerationParamsNodeId !== activeId || (activeNode?.data?.status === 'generating' && !activeHasResult)) {
       this.openGenerationParamsNodeId = null;
       this.forceOpenGenerationParams = false;
     }
-    const activeNode = this.nodes.get(activeId);
     if (!this.openGenerationParamsNodeId && activeNode && isGenerationNode(activeNode) && !activeNode.data.image && !activeNode.data.results?.some((result) => result?.status === 'success' && result.url)) {
       this.openGenerationParamsNodeId = activeId;
     }
@@ -3063,7 +3107,8 @@ export class NodeManager {
       const isEditing = this.editingTextNodeId === node.id;
       const textParamsOpen = isTextNode && !isEditing && node.id === this.openTextParamsNodeId;
       const shouldShowByDefault = !node.data.image && !node.data.results?.some((result) => result?.status === 'success' && result.url);
-      const generationParamsOpen = isImageGenerationNode && node.id === this.openGenerationParamsNodeId && node.data.status !== 'generating' && (this.forceOpenGenerationParams || shouldShowByDefault);
+      const hasSuccessfulResult = node.data.results?.some((result) => result?.status === 'success' && result.url);
+      const generationParamsOpen = isImageGenerationNode && node.id === this.openGenerationParamsNodeId && (node.data.status !== 'generating' || hasSuccessfulResult) && (this.forceOpenGenerationParams || shouldShowByDefault);
       
       node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || generationParamsOpen)));
       node.container?.classList.toggle('generation-params-open', generationParamsOpen);

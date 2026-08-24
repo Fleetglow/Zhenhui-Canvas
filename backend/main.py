@@ -928,7 +928,7 @@ async def translate_optimize(request: TranslateOptimizeRequest):
 
 
 # 统一图片生成协议
-async def generate_image_result(request: ImageGenerateRequest):
+async def generate_image_result(request: ImageGenerateRequest, on_image=None):
     platform = resolve_image_platform(request, load_settings(SETTINGS_FILE))
     protocol = platform.get("protocol", "openai")
 
@@ -938,8 +938,8 @@ async def generate_image_result(request: ImageGenerateRequest):
         if data_url:
             reference_images.append(data_url)
 
-    results = []
-    for index in range(request.count):
+    async def generate_one(index):
+        started_at = time.monotonic()
         if protocol == "openai":
             openai_image = await request_openai_image(
                 platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images
@@ -958,14 +958,21 @@ async def generate_image_result(request: ImageGenerateRequest):
             remote_url = await poll_apimart_task(platform, task_id)
             local_url = await download_image_to_output(remote_url, request.width, request.height, request.projectId)
 
-        results.append({
+        result = {
             "index": index,
             "url": local_url,
             "width": request.width,
             "height": request.height,
-        })
+            "elapsed": time.monotonic() - started_at,
+        }
+        if on_image: await on_image(result)
+        return result
 
-    return {"success": True, "images": results}
+    completed = await asyncio.gather(*(generate_one(index) for index in range(request.count)), return_exceptions=True)
+    results = [result for result in completed if isinstance(result, dict)]
+    errors = [result for result in completed if isinstance(result, Exception)]
+    if errors: raise errors[0]
+    return {"success": True, "images": sorted(results, key=lambda image: image["index"])}
 
 
 def cleanup_generation_jobs():
@@ -977,7 +984,9 @@ def cleanup_generation_jobs():
 
 async def run_generation_job(job_id: str, request: ImageGenerateRequest):
     try:
-        generation_jobs[job_id].update(await generate_image_result(request))
+        async def add_image(image):
+            generation_jobs[job_id].setdefault("images", []).append(image)
+        generation_jobs[job_id].update(await generate_image_result(request, add_image))
         generation_jobs[job_id]["status"] = "success"
     except Exception as error:
         generation_jobs[job_id].update({
@@ -1005,6 +1014,7 @@ async def create_generation_job(job_id: str, request: ImageGenerateRequest):
             "success": True,
             "jobId": job_id,
             "status": "generating",
+            "images": [],
             "startedAt": time.time(),
         }
         generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request))
