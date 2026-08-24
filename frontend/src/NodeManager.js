@@ -2895,6 +2895,9 @@ export class NodeManager {
   setGenerationOption(id, key, value) {
     const node = this.nodes.get(id);
     if (!node) return;
+    if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
+    this.openGenerationParamsNodeId = id;
+    this.forceOpenGenerationParams = true;
     const data = this.ensureGenerationData(node);
     if (key === 'platformId') {
       const platform = this.platformById(value);
@@ -2937,10 +2940,11 @@ export class NodeManager {
       this.calculateGenerationSize(node);
     }
     this.lastGenerationSettings = this.getGenerationSettings(data);
-    const keepOpen = this.openGenerationMenu === `${id}:resolution`;
-    if (!keepOpen) this.openGenerationMenu = null;
+    const keepOpen = key === 'resolution';
+    this.openGenerationMenu = keepOpen ? `${id}:resolution` : null;
     this.refreshGenerationNode(node);
     this.scheduleHistory();
+    void this.state.saveProject?.(true);
   }
 
   refreshAllNodeVisuals() {
@@ -4007,6 +4011,7 @@ export class NodeManager {
     });
 
     container.querySelectorAll('.generation-param-option, .generation-param-toggle').forEach((button) => {
+      button.addEventListener('pointerdown', (event) => event.stopPropagation());
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
