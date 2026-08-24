@@ -1755,7 +1755,7 @@ export class NodeManager {
     }
   }
 
-  async splitGenerationResult(nodeId, index) {
+  async splitGenerationResult(nodeId, index, position = null) {
     const node = this.nodes.get(nodeId);
     const result = isGenerationNode(node) ? this.ensureGenerationData(node).results[index] : null;
     if (!result?.url) return false;
@@ -1764,21 +1764,50 @@ export class NodeManager {
       url: result.url,
       width: result.width,
       height: result.height,
+      elapsed: result.elapsed,
       meta: result.meta,
-    }, 'split');
+    }, 'split', { position });
+  }
+
+  async splitAllGenerationResults(nodeId) {
+    const node = this.nodes.get(nodeId);
+    const results = isGenerationNode(node)
+      ? this.ensureGenerationData(node).results.filter((result) => result?.url)
+      : [];
+    if (!results.length) return false;
+    const sizes = results.map((result) => this.getIdleGenerationSize(result.width, result.height));
+    const cellWidth = Math.max(...sizes.map((size) => size.width));
+    const cellHeight = Math.max(...sizes.map((size) => size.height));
+    const gap = 32;
+    const start = this.findFreeNodePosition(cellWidth * 2 + gap, cellHeight * 2 + gap);
+    this.state.beginHistoryBatch?.();
+    try {
+      for (const [index, result] of results.entries()) {
+        await this.splitGenerationResult(nodeId, result.index, {
+          x: start.x + (index % 2) * (cellWidth + gap),
+          y: start.y + Math.floor(index / 2) * (cellHeight + gap),
+        });
+      }
+      await this.state.saveProject?.(true);
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
+    }
   }
 
   showGenerationResultMenu(x, y, nodeId, index) {
     this.closeGenerationResultMenu();
     const menu = document.createElement('div');
     menu.className = 'generation-result-context-menu';
-    menu.innerHTML = `<button type="button"><span class="menu-icon"><span class="ui-icon">${this.inlineIcon('split')}</span></span><span>拆分</span></button>`;
+    menu.innerHTML = `<button type="button" data-action="split-one"><span class="menu-icon"><span class="ui-icon">${this.inlineIcon('split')}</span></span><span>拆分</span></button><button type="button" data-action="split-all"><span class="menu-icon"><span class="ui-icon">${this.inlineIcon('split')}</span></span><span>全部拆分</span></button>`;
     menu.style.left = `${Math.min(x, window.innerWidth - 176)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - 52)}px`;
+    menu.style.top = `${Math.min(y, window.innerHeight - 88)}px`;
     menu.addEventListener('click', async (event) => {
-      if (!event.target.closest('button')) return;
+      const button = event.target.closest('button');
+      if (!button) return;
       this.closeGenerationResultMenu();
-      await this.splitGenerationResult(nodeId, index);
+      if (button.dataset.action === 'split-all') await this.splitAllGenerationResults(nodeId);
+      else await this.splitGenerationResult(nodeId, index);
     });
     document.body.appendChild(menu);
     this.generationResultMenu = menu;
@@ -1795,7 +1824,7 @@ export class NodeManager {
     this.generationResultMenu = null;
   }
 
-  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0 } = {}) {
+  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null } = {}) {
     this.state.beginHistoryBatch?.();
     try {
       const rerun = mode === 'rerun';
@@ -1806,7 +1835,7 @@ export class NodeManager {
       const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
-      const position = this.findFreeNodePosition(layoutWidth, layoutHeight);
+      const position = requestedPosition || this.findFreeNodePosition(layoutWidth, layoutHeight);
       const nodeId = this.createNode(IMAGE_GENERATION_TYPE, position.x, position.y);
       const node = this.nodes.get(nodeId);
       if (!node) return false;
@@ -1841,6 +1870,7 @@ export class NodeManager {
           status: 'success',
           width: imageWidth,
           height: imageHeight,
+          elapsed: Math.max(0, Number(image.elapsed) || 0),
           meta,
         }];
       }
