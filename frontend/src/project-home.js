@@ -48,6 +48,20 @@ const openCanvas = async (projectId) => {
   location.href = `/canvas.html?projectId=${encodeURIComponent(projectId)}`;
 };
 
+const orderedWorkspaces = () => index.workspaces
+  .map((item, position) => ({ ...item, order: item.order ?? position }))
+  .sort((a, b) => {
+    const aPinned = a.id === index.defaultWorkspaceId || a.pinned;
+    const bPinned = b.id === index.defaultWorkspaceId || b.pinned;
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    if (aPinned) {
+      if (a.id === index.defaultWorkspaceId) return 1;
+      if (b.id === index.defaultWorkspaceId) return -1;
+      return Number(b.pinnedAt || 0) - Number(a.pinnedAt || 0) || a.order - b.order;
+    }
+    return a.order - b.order;
+  });
+
 async function render() {
   const version = ++renderVersion;
   const current = index.projects.find((project) => project.id === index.activeProjectId);
@@ -56,19 +70,17 @@ async function render() {
   workspaceId = workspace?.id;
 
   const workspaces = document.getElementById('project-home-workspaces');
-  const orderedWorkspaces = index.workspaces
-    .map((item, position) => ({ ...item, order: item.order ?? position }))
-    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || a.order - b.order);
-  workspaces.replaceChildren(...orderedWorkspaces.map((item) => {
+  workspaces.replaceChildren(...orderedWorkspaces().map((item) => {
+    const isDefault = item.id === index.defaultWorkspaceId;
     const row = document.createElement('div');
-    row.className = `project-home-workspace${item.id === workspaceId ? ' active' : ''}`;
+    row.className = `project-home-workspace${item.id === workspaceId ? ' active' : ''}${isDefault ? ' is-default' : ''}`;
     row.dataset.workspaceId = item.id;
     row.dataset.pinned = String(Boolean(item.pinned));
     const folder = document.createElement('span');
     folder.className = 'project-home-workspace-icon';
     folder.innerHTML = icons.folder;
     row.appendChild(folder);
-    if (item.id === editingWorkspaceId) {
+    if (!isDefault && item.id === editingWorkspaceId) {
       const input = document.createElement('input');
       input.className = 'project-home-workspace-name';
       input.value = item.name;
@@ -89,7 +101,8 @@ async function render() {
     more.dataset.action = 'workspace-menu';
     more.setAttribute('aria-label', `${item.name}更多操作`);
     more.innerHTML = icons.more;
-    row.append(count, more);
+    row.append(count);
+    if (!isDefault) row.append(more);
     return row;
   }));
   queueMicrotask(() => {
@@ -158,6 +171,7 @@ function closeOverlays() {
 const closeWorkspaceOverlays = closeOverlays;
 
 function showWorkspaceMenu(trigger, workspace) {
+  if (workspace.id === index.defaultWorkspaceId) return;
   closeWorkspaceOverlays();
   const rect = trigger.getBoundingClientRect();
   const menu = document.createElement('div');
@@ -208,9 +222,7 @@ function showProjectMoveMenu(trigger, project) {
   menu.dataset.projectId = project.id;
   menu.style.left = `${Math.max(8, rect.right - 208)}px`;
   menu.style.top = `${Math.min(innerHeight - 260, Math.max(8, rect.top - 8))}px`;
-  const workspaces = index.workspaces
-    .map((item, position) => ({ ...item, order: item.order ?? position }))
-    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || a.order - b.order);
+  const workspaces = orderedWorkspaces();
   menu.innerHTML = `<div class="project-move-title">移动到</div>${workspaces.map((item) => `<button data-move-workspace-id="${item.id}"${item.id === project.workspaceId ? ' disabled' : ''}>${icons.folder}<span class="project-move-name"></span><span class="project-move-count">${item.projectIds?.length || 0}</span></button>`).join('')}<button class="project-move-new" data-project-action="new-workspace-and-move">${icons['template-add']}<span>新建工作空间</span></button>`;
   menu.querySelectorAll('[data-move-workspace-id]').forEach((button, position) => { button.querySelector('.project-move-name').textContent = workspaces[position].name; });
   document.body.appendChild(menu);

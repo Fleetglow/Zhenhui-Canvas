@@ -109,7 +109,7 @@ def _default_index():
     project_id = _project_id()
     now = datetime.now().isoformat(timespec="seconds")
     return {"version": 1, "activeProjectId": project_id, "defaultWorkspaceId": workspace_id,
-            "workspaces": [{"id": workspace_id, "name": "默认工作空间", "projectIds": [project_id], "order": 0, "createdAt": now}],
+            "workspaces": [{"id": workspace_id, "name": "默认工作空间", "projectIds": [project_id], "order": 0, "createdAt": now, "pinned": True}],
             "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名项目", "createdAt": now, "updatedAt": now}]}
 
 
@@ -139,6 +139,9 @@ def _read_index():
     for order, workspace in enumerate(index.get("workspaces", [])):
         if "order" not in workspace:
             workspace["order"] = order
+            changed = True
+        if workspace["id"] == index.get("defaultWorkspaceId") and workspace.get("pinned") is not True:
+            workspace["pinned"] = True
             changed = True
     if changed: _write_index(index)
     return index
@@ -1245,9 +1248,15 @@ async def update_workspace(workspace_id: str, request: WorkspaceUpdateRequest):
     workspace = next((item for item in index["workspaces"] if item["id"] == workspace_id), None)
     if not workspace:
         raise HTTPException(status_code=404, detail="工作空间不存在")
+    is_default = workspace_id == index.get("defaultWorkspaceId")
+    if is_default and request.name is not None: raise HTTPException(status_code=400, detail="默认工作空间无法重命名")
+    if is_default and request.pinned is not None: raise HTTPException(status_code=400, detail="默认工作空间无法取消置顶")
     if request.name is not None: workspace["name"] = request.name.strip() or workspace["name"]
     if request.projectIds is not None: workspace["projectIds"] = request.projectIds
-    if request.pinned is not None: workspace["pinned"] = request.pinned
+    if request.pinned is not None:
+        workspace["pinned"] = request.pinned
+        if request.pinned: workspace["pinnedAt"] = time.time()
+        else: workspace.pop("pinnedAt", None)
     _write_index(index)
     return workspace
 
