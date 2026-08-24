@@ -9,7 +9,7 @@ import { icons as svgIcons } from './icons.js';
 import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { GenerationLog } from './GenerationLog.js';
-import { SettingsPanel, readSetting } from './SettingsPanel.js';
+import { SettingsPanel, loadGeneralSettings, readSetting } from './SettingsPanel.js';
 import { mergePrompt } from './promptTemplateState.js';
 
 const GRID_SIZE = 24;
@@ -618,6 +618,7 @@ function updateNodeCardRadius(enabled = readSetting('nodeCardRadius')) {
 
 // ===== 初始化 PixiJS =====
 async function init() {
+  await loadGeneralSettings();
   applyStoredTheme();
   updateNodeHoverMotion();
   updateNodeCardRadius();

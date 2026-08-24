@@ -26,15 +26,37 @@ function defaultApiSettings() {
   };
 }
 
+let syncedGeneralSettings;
+
+export async function loadGeneralSettings() {
+  try {
+    const response = await fetch('/api/settings/general');
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!data.initialized) {
+      const migrated = Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => localStorage.getItem(SETTINGS[name][0]) != null).map(([name, [, fallback]]) => [name, readSetting(name) ?? fallback]));
+      if (Object.keys(migrated).length) {
+        syncedGeneralSettings = { ...data.settings, ...migrated };
+        await fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(syncedGeneralSettings) });
+        return;
+      }
+    }
+    syncedGeneralSettings = data.settings || {};
+  } catch {}
+}
+
 export function readSetting(name) {
   const [key, fallback] = SETTINGS[name] || [];
   if (!key) return false;
+  if (syncedGeneralSettings && name in syncedGeneralSettings) return Boolean(syncedGeneralSettings[name]);
   const stored = localStorage.getItem(key);
   return stored == null ? fallback : stored === '1';
 }
 
 function writeSetting(name, value) {
   localStorage.setItem(SETTINGS[name][0], value ? '1' : '0');
+  syncedGeneralSettings = { ...(syncedGeneralSettings || {}), [name]: value };
+  fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(syncedGeneralSettings) }).catch(() => {});
 }
 
 export class SettingsPanel {
@@ -95,6 +117,7 @@ export class SettingsPanel {
       }
     });
     this.render();
+    loadGeneralSettings().then(() => this.render());
     this.loadApiSettings();
     this.loadStorage();
   }
@@ -303,6 +326,9 @@ export class SettingsPanel {
   open(trigger) {
     this.returnFocus = trigger || document.activeElement;
     this.render();
+    loadGeneralSettings().then(() => this.render());
+    this.loadApiSettings();
+    this.loadStorage();
     this.root.classList.add('is-open');
     this.root.querySelector('.settings-close')?.focus();
   }
@@ -1052,11 +1078,11 @@ export class SettingsPanel {
 
   renderData() {
     const busy = this.storageBusy ? 'disabled' : '';
-    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''}><span>项目和素材</span></label>`;
+    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''}><span>全部项目和素材</span></label>`;
     return `<div class="settings-sections settings-storage-sections">
       <section class="settings-cache-card"><h3>数据目录</h3><input value="${escapeHtml(this.storage.dataDir || '正在读取...')}" disabled><div><button data-action="choose-storage-directory" ${busy}>${this.storageAction === 'directory' ? '处理中...' : '更换目录'}</button></div><p>更换目录会迁移全部数据；目标目录必须为空。</p></section>
       <section class="settings-storage-card"><h3>导出数据</h3><div class="settings-storage-options">${options('storageExport')}</div><div><button data-action="export-storage" ${busy}>${this.storageAction === 'export' ? '<i class="settings-inline-spinner"></i>导出中...' : '导出 ZIP'}</button></div></section>
-      <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据。</p></section>
+      <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据；仅支持当前版本导出的多项目数据包。</p></section>
       ${this.storageNotice ? `<p class="settings-storage-notice">${escapeHtml(this.storageNotice)}</p>` : ''}
     </div>`;
   }
@@ -1087,7 +1113,7 @@ export class SettingsPanel {
     const action = this.storageConfirmation?.action;
     if (!action) return '';
     const isImport = action === 'import';
-    return `<section class="settings-storage-popover" role="alertdialog" aria-labelledby="settings-storage-title"><h3 id="settings-storage-title">${isImport ? '导入数据' : '更换数据目录'}</h3><p>${isImport ? '导入会覆盖所选数据，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。'}</p><div><button class="settings-primary-button" data-action="confirm-storage-action">继续</button><button class="settings-outline-button" data-action="cancel-storage-action">取消</button></div></section>`;
+    return `<section class="settings-storage-popover" role="alertdialog" aria-labelledby="settings-storage-title"><h3 id="settings-storage-title">${isImport ? '导入数据' : '更换数据目录'}</h3><p>${isImport ? '导入会覆盖所选配置或全部项目和素材，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。'}</p><div><button class="settings-primary-button" data-action="confirm-storage-action">继续</button><button class="settings-outline-button" data-action="cancel-storage-action">取消</button></div></section>`;
   }
 
   render({ preserveScroll = false } = {}) {

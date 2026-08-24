@@ -130,7 +130,9 @@
 .settings-storage-option { display: inline-flex; align-items: center; gap: 8px; color: var(--Text-Main); font-size: 14px; line-height: 20px; cursor: pointer; }
 .settings-storage-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--Colors-Accent-Accent-9); }
 .settings-storage-notice { margin: 0 !important; color: var(--Text-Second); }
-.settings-about { position: relative; width: 928px; height: 708px; text-align: center; }
+.settings-main > main:has(.settings-about-page) { overflow: hidden; }
+.settings-about-page { width: 100%; height: 100%; min-height: 0; padding: 16px; display: flex; align-items: center; justify-content: center; }
+.settings-about { position: relative; width: min(928px, 100%); height: min(708px, 100%); flex: 0 1 928px; text-align: center; }
 .settings-logo { position: absolute; left: 424px; top: 236px; }
 .settings-logo, .settings-logo svg { width: 80px; height: 80px; display: block; }
 .settings-about h2 { position: absolute; left: 40px; top: 332px; width: 848px; height: 28px; margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }

@@ -5,12 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>甄绘画布 - 项目首页</title>
   <script>if(localStorage.getItem('mace-canvas-theme')==='dark')document.documentElement.dataset.theme='dark'</script>
+  <style>
+    :root { --Custom-modal-backdrop: rgba(248, 250, 252, 0.42); --modal-backdrop: var(--Custom-modal-backdrop); --modal-backdrop-blur: blur(18px); --panel-shadow: 0 8px 32px var(--Colors-Neutral-Neutral-Alpha-3); --font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    [data-theme="dark"] { --Custom-modal-backdrop: rgba(16, 18, 20, 0.42); }
+  </style>
   <link rel="stylesheet" href="/src/design-tokens.css" />
   <link rel="stylesheet" href="/src/design-tokens-dark.css" />
   <link rel="stylesheet" href="/src/design-tokens-radius.css" />
   <link rel="stylesheet" href="/src/project-home.css" />
+  <link rel="stylesheet" href="/src/settings-panel.css" />
+  <link rel="stylesheet" href="/src/model-selector.css" />
 </head>
 <body>
+  <div id="project-home-toolbar" class="project-home-toolbar" aria-label="页面工具">
+    <button class="project-home-toolbar-btn" type="button" title="暗色模式" aria-label="暗色模式" aria-pressed="false" data-action="toggle-theme"><span aria-hidden="true"></span></button>
+    <button class="project-home-toolbar-btn" type="button" title="设置" aria-label="设置" data-action="open-settings"><span aria-hidden="true"></span></button>
+  </div>
   <div id="project-home">
     <aside class="project-home-sidebar">
       <header><h1>工作空间</h1><button type="button" data-action="new-workspace" aria-label="新建工作空间">+</button></header>

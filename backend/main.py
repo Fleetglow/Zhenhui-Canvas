@@ -23,7 +23,7 @@ import uuid
 import uvicorn
 import zipfile
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 APP_CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "ZhenHui Canvas"
@@ -124,14 +124,47 @@ def _migrate_projects():
         shutil.move(str(PROJECT_FILE), str(target / "project.json"))
     else:
         (target / "project.json").write_text(json.dumps({"version": 1, "nodes": [], "connections": []}, ensure_ascii=False, indent=2), encoding="utf-8")
-    if ASSET_DIR.exists():
-        shutil.move(str(ASSET_DIR), str(target / "assets"))
     PROJECT_INDEX_FILE.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _move_project_assets(source):
+    if not source.is_dir():
+        return
+    for kind in ASSET_TYPES:
+        old_kind = source / kind
+        if not old_kind.is_dir():
+            continue
+        target = ASSET_DIR / kind
+        target.mkdir(parents=True, exist_ok=True)
+        for asset in old_kind.iterdir():
+            if not (target / asset.name).exists():
+                shutil.move(str(asset), str(target / asset.name))
+        try:
+            old_kind.rmdir()
+        except OSError:
+            pass
+    try:
+        source.rmdir()
+    except OSError:
+        pass
+
+
+def _migrate_project_assets(index):
+    for project in index.get("projects", []):
+        project_id = project["id"]
+        nested = PROJECTS_DIR / "projects" / project_id
+        target = _project_path(project_id)
+        if (nested / "project.json").is_file() and not (target / "project.json").exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(nested), str(target))
+        _move_project_assets(target / "assets")
+        _move_project_assets(ASSET_DIR / project_id)
 
 
 def _read_index():
     _migrate_projects()
     index = json.loads(PROJECT_INDEX_FILE.read_text(encoding="utf-8"))
+    _migrate_project_assets(index)
     changed = False
     if not index.get("defaultWorkspaceId") and index.get("workspaces"):
         index["defaultWorkspaceId"] = next((item["id"] for item in index["workspaces"] if item["name"] == "默认工作空间"), index["workspaces"][0]["id"])
@@ -273,6 +306,7 @@ class ApiSettingsModel(BaseModel):
     activePlatformId: str = ""
     platforms: List[Dict[str, Any]] = Field(default_factory=list)
     translationPlatform: Optional[Dict[str, Any]] = None
+    generalSettings: Dict[str, bool] = Field(default_factory=dict)
 
 class PlatformValidationDraft(BaseModel):
     baseURL: Optional[str] = None
@@ -316,13 +350,26 @@ class WorkspaceUpdateRequest(BaseModel):
 def project_dict(project: ProjectModel):
     return project.model_dump() if hasattr(project, "model_dump") else project.dict()
 
+GENERAL_SETTINGS = {
+    "loadRecent": True,
+    "preserveConnections": True,
+    "showGenerationTime": True,
+    "wheelZoom": True,
+    "nodeHoverMotion": False,
+    "nodeCardRadius": True,
+    "connectionFlow": True,
+    "xDelete": False,
+    "outputToPreview": False,
+}
+
+
 def default_settings():
     platforms = [
         {"id": "63355", "name": "63355", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
         {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
         {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
     ]
-    return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None}
+    return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(GENERAL_SETTINGS)}
 
 def normalize_settings(payload):
     platforms = []
@@ -355,7 +402,9 @@ def normalize_settings(payload):
         }
     else:
         translation = None
-    return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation}
+    general = payload.get("generalSettings")
+    general = {key: bool(general.get(key, default)) for key, default in GENERAL_SETTINGS.items()} if isinstance(general, dict) else dict(GENERAL_SETTINGS)
+    return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general}
 
 def load_settings(path=SETTINGS_FILE):
     if not path.exists():
@@ -369,6 +418,8 @@ def save_settings(payload, path=SETTINGS_FILE):
     existing = load_settings(path) if path.exists() else {"platforms": []}
     existing_keys = {platform["id"]: platform.get("apiKey", "") for platform in existing.get("platforms", [])}
     incoming = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict() if hasattr(payload, "dict") else payload
+    incoming = dict(incoming)
+    incoming["generalSettings"] = existing.get("generalSettings", dict(GENERAL_SETTINGS))
     normalized = normalize_settings(incoming)
     for platform in normalized["platforms"]:
         if not platform["apiKey"]:
@@ -382,7 +433,7 @@ def save_settings(payload, path=SETTINGS_FILE):
     return normalized
 
 def public_settings(settings):
-    result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "translationPlatform": None}
+    result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "translationPlatform": None, "generalSettings": settings.get("generalSettings", dict(GENERAL_SETTINGS))}
     for item in settings.get("platforms", []):
         platform = {key: value for key, value in item.items() if key != "apiKey"}
         api_key = item.get("apiKey", "")
@@ -399,7 +450,54 @@ def public_settings(settings):
     return result
 
 def project_assets(project_id):
-    return _project_path(project_id) / "assets"
+    _project_path(project_id)
+    return ASSET_DIR
+
+
+def project_asset_refs(project_id):
+    path = _project_path(project_id) / "project.json"
+    if not path.is_file():
+        return set()
+    try:
+        project = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    refs = set()
+
+    def collect(value):
+        if isinstance(value, dict):
+            for item in value.values(): collect(item)
+        elif isinstance(value, list):
+            for item in value: collect(item)
+        elif isinstance(value, str):
+            match = re.match(r"^/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#]+)", value)
+            if match:
+                filename = unquote(match.group(2))
+                if filename == Path(filename).name: refs.add((match.group(1), filename))
+
+    collect(project)
+    return refs
+
+
+def retained_asset_refs(index):
+    refs = set()
+    for project in index.get("projects", []):
+        refs.update(project_asset_refs(project["id"]))
+    return refs
+
+
+def trash_project(project_id, retained_assets):
+    stamp = f"{now_iso().replace(':', '-')}-{project_id}"
+    for kind, filename in project_asset_refs(project_id) - retained_assets:
+        source = ASSET_DIR / kind / filename
+        if source.is_file():
+            target = DATA_DIR / "trash" / "assets" / kind / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+    source = _project_path(project_id)
+    if source.exists():
+        TRASH_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(TRASH_DIR / stamp))
 
 
 def asset_path(kind: str, filename: str, project_id: Optional[str] = None):
@@ -1065,7 +1163,7 @@ def storage_layout():
 
 def archive_paths(include_config: bool, include_project: bool, destination):
     root = "zhenhui-canvas-backup"
-    manifest = {"version": 1, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
+    manifest = {"version": 2, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
     destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
     if include_config:
         if SETTINGS_FILE.exists():
@@ -1073,10 +1171,12 @@ def archive_paths(include_config: bool, include_project: bool, destination):
         else:
             destination.writestr(f"{root}/settings.json", json.dumps(default_settings(), ensure_ascii=False, indent=2))
     if include_project:
-        if PROJECT_FILE.exists():
-            destination.write(PROJECT_FILE, f"{root}/project.json")
-        else:
-            destination.writestr(f"{root}/project.json", json.dumps(project_dict(ProjectModel()), ensure_ascii=False, indent=2))
+        index = _read_index()
+        destination.write(PROJECT_INDEX_FILE, f"{root}/projects.json")
+        for project in index.get("projects", []):
+            source = _project_path(project["id"]) / "project.json"
+            if source.is_file():
+                destination.write(source, f"{root}/projects/{project['id']}/project.json")
         for kind in ASSET_TYPES:
             directory = ASSET_DIR / kind
             if directory.is_dir():
@@ -1193,40 +1293,49 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
             if manifest_name not in names:
                 raise HTTPException(status_code=400, detail="不是有效的 ZhenHui Canvas 数据包")
             manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
-            if int(manifest.get("version", 0)) != 1:
-                raise HTTPException(status_code=400, detail="不支持的数据包版本")
+            if int(manifest.get("version", 0)) != 2:
+                raise HTTPException(status_code=400, detail="只支持多项目数据包")
             required = []
             if includeConfig:
                 required.append(f"{root}settings.json")
             if includeProject:
-                required.append(f"{root}project.json")
+                required.append(f"{root}projects.json")
             if any(item not in names for item in required):
                 raise HTTPException(status_code=400, detail="ZIP 不包含所选数据")
+            if includeProject:
+                imported_index = json.loads(archive.read(f"{root}projects.json").decode("utf-8"))
+                if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
+                    raise HTTPException(status_code=400, detail="项目索引无效")
             create_backup(includeConfig, includeProject)
             if includeConfig:
                 SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
                 SETTINGS_FILE.write_bytes(archive.read(f"{root}settings.json"))
             if includeProject:
-                PROJECT_FILE.parent.mkdir(parents=True, exist_ok=True)
-                PROJECT_FILE.write_bytes(archive.read(f"{root}project.json"))
-                if ASSET_DIR.exists():
-                    shutil.rmtree(ASSET_DIR)
+                shutil.rmtree(PROJECTS_DIR, ignore_errors=True)
+                shutil.rmtree(ASSET_DIR, ignore_errors=True)
+                PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
                 for name in names:
-                    prefix = f"{root}assets/"
-                    if name.startswith(prefix) and name != prefix:
-                        relative = Path(name[len(prefix):])
-                        if len(relative.parts) != 2 or relative.parts[0] not in ASSET_TYPES:
-                            continue
-                        target = ASSET_DIR / relative
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(archive.read(name))
+                    relative = Path(name).relative_to(root)
+                    if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] == "project.json" and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
+                        target = PROJECTS_DIR / relative.relative_to("projects")
+                    elif len(relative.parts) == 3 and relative.parts[0] == "assets" and relative.parts[1] in ASSET_TYPES and relative.parts[2] == Path(relative.parts[2]).name:
+                        target = ASSET_DIR / relative.relative_to("assets")
+                    else:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.read(name))
+                PROJECT_INDEX_FILE.write_bytes(archive.read(f"{root}projects.json"))
     except HTTPException:
         raise
     except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:
         raise HTTPException(status_code=400, detail=f"数据包无效：{error}") from error
     if includeProject:
-        payload = project_dict(ProjectModel(**json.loads(PROJECT_FILE.read_text(encoding="utf-8"))))
-        await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        index = _read_index()
+        for project in index.get("projects", []):
+            path = _project_path(project["id"]) / "project.json"
+            if path.is_file():
+                payload = project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
+                await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), project_id=project["id"])
     return {"success": True, **storage_layout()}
 
 
@@ -1281,10 +1390,9 @@ async def delete_workspace(workspace_id: str, project_action: str = "move"):
             path.mkdir(parents=True, exist_ok=True)
             (path / "project.json").write_text(json.dumps(project_dict(ProjectModel()), ensure_ascii=False, indent=2), encoding="utf-8")
         index["projects"] = remaining
-        TRASH_DIR.mkdir(parents=True, exist_ok=True)
+        retained_assets = retained_asset_refs(index)
         for project_id in project_ids:
-            source = _project_path(project_id)
-            if source.exists(): shutil.move(str(source), str(TRASH_DIR / f"{now_iso().replace(':', '-')}-{project_id}"))
+            trash_project(project_id, retained_assets)
     elif project_ids:
         default["projectIds"].extend(workspace["projectIds"])
         for project in index["projects"]:
@@ -1346,9 +1454,7 @@ async def delete_project(project_id: str):
     index["projects"] = [item for item in index["projects"] if item["id"] != project_id]
     for workspace in index["workspaces"]: workspace["projectIds"] = [item for item in workspace["projectIds"] if item != project_id]
     if index["activeProjectId"] == project_id: index["activeProjectId"] = index["projects"][0]["id"]
-    TRASH_DIR.mkdir(parents=True, exist_ok=True)
-    source = _project_path(project_id)
-    if source.exists(): shutil.move(str(source), str(TRASH_DIR / f"{now_iso().replace(':', '-')}-{project_id}"))
+    trash_project(project_id, retained_asset_refs(index))
     _write_index(index)
     return {"success": True, "activeProjectId": index["activeProjectId"]}
 
@@ -1390,6 +1496,21 @@ async def delete_project_asset(project_id: str, kind: str, filename: str):
     target = asset_path(kind, filename, project_id)
     if target.is_file(): target.unlink()
     return {"success": True}
+
+@app.get("/api/settings/general")
+async def get_general_settings():
+    raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {}
+    return {"settings": load_settings().get("generalSettings", dict(GENERAL_SETTINGS)), "initialized": isinstance(raw.get("generalSettings"), dict)}
+
+@app.put("/api/settings/general")
+async def update_general_settings(settings: Dict[str, bool]):
+    current = load_settings()
+    general = {key: bool(settings.get(key, default)) for key, default in GENERAL_SETTINGS.items()}
+    current["generalSettings"] = general
+    temporary = SETTINGS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(SETTINGS_FILE)
+    return general
 
 @app.get("/api/settings")
 async def get_settings():

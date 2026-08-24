@@ -1,12 +1,39 @@
 import { icons } from './icons.js';
+import { SettingsPanel } from './SettingsPanel.js';
 
 let index;
+let settingsPanel;
 let workspaceId;
 let editingWorkspaceId;
 let editingProjectId;
 let renderVersion = 0;
 
 document.querySelector('[data-action="new-workspace"]').innerHTML = icons['template-add'];
+
+const themedIcon = (name) => String(icons[name] || '').replaceAll('#1C2024', 'currentColor');
+const themeButton = document.querySelector('[data-action="toggle-theme"]');
+const settingsButton = document.querySelector('[data-action="open-settings"]');
+themeButton.querySelector('span').innerHTML = themedIcon('dark-mode');
+settingsButton.querySelector('span').innerHTML = themedIcon('settings');
+
+const updateThemeButton = () => {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  themeButton.setAttribute('aria-pressed', String(dark));
+  themeButton.title = themeButton.ariaLabel = dark ? '亮色模式' : '暗色模式';
+};
+
+const toggleTheme = () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  if (dark) document.documentElement.dataset.theme = 'dark';
+  else delete document.documentElement.dataset.theme;
+  localStorage.setItem('mace-canvas-theme', dark ? 'dark' : 'light');
+  updateThemeButton();
+};
+
+settingsPanel = new SettingsPanel({ icons });
+themeButton.addEventListener('click', toggleTheme);
+settingsButton.addEventListener('click', (event) => settingsPanel.open(event.currentTarget));
+updateThemeButton();
 
 const api = async (url, options) => {
   const response = await fetch(url, options);
@@ -419,6 +446,7 @@ window.addEventListener('storage', (event) => {
   if (event.key !== 'mace-canvas-theme') return;
   if (event.newValue === 'dark') document.documentElement.dataset.theme = 'dark';
   else delete document.documentElement.dataset.theme;
+  updateThemeButton();
 });
 
 refresh().catch(console.error);
