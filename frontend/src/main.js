@@ -1945,6 +1945,36 @@ function bindEvents() {
   });
 
   document.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', toggleTheme);
+
+  // ===== 节点对齐/分布工具栏 =====
+  const layoutToolbar = document.getElementById('layout-toolbar');
+  layoutToolbar?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  layoutToolbar?.addEventListener('click', (e) => {
+    const button = e.target.closest('[data-layout-action]');
+    if (!button) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (state.nodeManager?.applyLayoutAction(button.dataset.layoutAction)) scheduleMinimapRender();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
+    if (isTextEditingTarget(e.target) || isTextEditingTarget(document.activeElement)) return;
+    const action = {
+      KeyA: 'left',
+      KeyD: 'right',
+      KeyW: 'top',
+      KeyS: 'bottom',
+      KeyH: 'center-x',
+      KeyV: 'center-y',
+      KeyQ: 'arrange',
+    }[e.code];
+    if (!action) return;
+    e.preventDefault();
+    if (state.nodeManager?.applyLayoutAction(action)) scheduleMinimapRender();
+  });
   document.querySelector('[data-action="open-generation-log"]')?.addEventListener('click', (event) => {
     state.generationLog?.open(event.currentTarget);
   });

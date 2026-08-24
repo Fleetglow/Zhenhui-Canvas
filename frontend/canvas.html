@@ -297,6 +297,32 @@
     }
     .toolbar-btn:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 
+    /* ========== 选中节点布局工具栏（顶部居中） ========== */
+    #layout-toolbar {
+      position: absolute; top: 16px; left: 50%;
+      display: none; align-items: center; gap: 2px;
+      padding: 4px;
+      transform: translateX(-50%);
+      color: var(--Text-Main);
+      background: var(--Panel-solid);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    #layout-toolbar.is-visible { display: flex; }
+    .layout-toolbar-btn {
+      height: 32px; min-width: 32px;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 0; border: none; background: none; border-radius: 8px;
+      color: inherit; cursor: pointer; transition: background 0.15s;
+      font-family: var(--font); font-size: 13px;
+    }
+    .layout-toolbar-btn.has-text { padding: 0 10px; }
+    .layout-toolbar-btn:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    .layout-toolbar-btn .ui-icon { display: flex; width: 16px; height: 16px; }
+    .layout-toolbar-btn .ui-icon svg { width: 16px; height: 16px; }
+    .layout-toolbar-separator { width: 1px; height: 20px; margin: 0 4px; background: var(--Colors-Neutral-Neutral-Alpha-4); }
+    #layout-toolbar [hidden] { display: none; }
+
 
     /* ========== 画布背景色设置面板 ========== */
     #color-panel {
@@ -2888,6 +2914,22 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- 选中多个节点时的对齐/分布工具栏 -->
+    <div id="layout-toolbar" class="panel" role="toolbar" aria-label="节点布局">
+      <button class="layout-toolbar-btn" type="button" data-layout-action="left" title="左对齐 (Alt+A)" aria-label="左对齐"><span class="ui-icon" data-icon="layout-align-left" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <button class="layout-toolbar-btn" type="button" data-layout-action="center-x" title="水平居中 (Alt+H)" aria-label="水平居中"><span class="ui-icon" data-icon="layout-center-x" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <button class="layout-toolbar-btn" type="button" data-layout-action="right" title="右对齐 (Alt+D)" aria-label="右对齐"><span class="ui-icon" data-icon="layout-align-right" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <span class="layout-toolbar-separator" aria-hidden="true"></span>
+      <button class="layout-toolbar-btn" type="button" data-layout-action="top" title="顶对齐 (Alt+W)" aria-label="顶对齐"><span class="ui-icon" data-icon="layout-align-top" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <button class="layout-toolbar-btn" type="button" data-layout-action="center-y" title="垂直居中 (Alt+V)" aria-label="垂直居中"><span class="ui-icon" data-icon="layout-center-y" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <button class="layout-toolbar-btn" type="button" data-layout-action="bottom" title="底对齐 (Alt+S)" aria-label="底对齐"><span class="ui-icon" data-icon="layout-align-bottom" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <span class="layout-toolbar-separator" data-layout-distribute aria-hidden="true"></span>
+      <button class="layout-toolbar-btn" type="button" data-layout-action="distribute-x" data-layout-distribute title="水平分布" aria-label="水平分布"><span class="ui-icon" data-icon="layout-distribute-x" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <button class="layout-toolbar-btn" type="button" data-layout-action="distribute-y" data-layout-distribute title="垂直分布" aria-label="垂直分布"><span class="ui-icon" data-icon="layout-distribute-y" data-icon-tone="neutral" aria-hidden="true"></span></button>
+      <span class="layout-toolbar-separator" aria-hidden="true"></span>
+      <button class="layout-toolbar-btn has-text" type="button" data-layout-action="arrange" title="整理选中 (Alt+Q)" aria-label="整理选中"><span class="ui-icon" data-icon="layout-arrange" data-icon-tone="neutral" aria-hidden="true"></span><span>整理选中</span></button>
     </div>
 
     <!-- 右侧工具条 Figma #242:2216, h=40, borderRadius=12px -->

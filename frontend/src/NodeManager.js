@@ -252,6 +252,10 @@ const GENERATION_RESOLUTION_LIMITS = {
   '4K': { longSide: 3840, pixelLimit: 8294400 },
 };
 
+const LAYOUT_ARRANGE_COLUMN_GAP = 120;
+const LAYOUT_ARRANGE_ROW_GAP = 60;
+const LAYOUT_ARRANGE_GROUP_GAP = 80;
+
 const PARAM_ICONS = {
   aiEdit: `<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M27.2733 23.3909L31.5733 25.3336L27.2733 27.2749L25.3333 31.5736L23.392 27.2763L19.0933 25.3336L23.392 23.3923L25.3333 19.0936L27.2733 23.3909ZM29.8867 8.66694L11.0587 27.4936C10.6873 27.8655 10.2462 28.1605 9.76076 28.3618C9.27529 28.5631 8.7549 28.6668 8.22933 28.6669H2L2.00133 22.4376C2.00121 21.377 2.42229 20.3598 3.172 19.6096L22 0.780273L29.8867 8.66694ZM8.10267 3.89361L10.992 5.33361L8.10267 6.77094L6.66667 9.65894L5.22933 6.77094L2.34133 5.33361L5.22933 3.89361L6.66667 1.00827L8.10267 3.89361ZM4.66667 26.0003H8.22933C8.40451 26.0001 8.57792 25.9653 8.73967 25.8981C8.90142 25.8308 9.04833 25.7323 9.172 25.6083L11.448 23.3336L7.33333 19.2189L5.05867 21.4936C4.8086 21.7436 4.66808 22.0827 4.668 22.4363L4.66667 26.0003Z" fill="var(--Colors-Neutral-Neutral-Alpha-4)" fill-opacity="1"/></svg>`,
   platform: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.20443 6.84028C4.60149 6.83402 4.90959 7.00855 5.14096 7.1938C5.35155 7.36242 5.56751 7.60143 5.71517 7.74946L6.7806 8.81392L7.43978 9.48188C7.65394 9.69629 7.85804 9.89905 8.03939 10.0786C8.21439 10.2518 8.37491 10.4094 8.50228 10.5366L8.76791 10.811L8.76889 10.812C9.01198 11.09 9.18248 11.4475 9.15658 11.8588C9.13097 12.2635 8.92002 12.6292 8.58627 12.9438L8.58724 12.9448C8.44281 13.0898 8.22928 13.3351 7.79037 13.6909C6.92222 14.3937 4.86332 15.0795 3.03549 13.6713L1.68685 15.02C1.49162 15.215 1.17503 15.215 0.979823 15.02C0.784679 14.8247 0.784762 14.5082 0.979823 14.3129L2.33041 12.9624C1.72061 12.162 1.29555 11.0389 1.64486 9.56587C1.78976 8.93999 2.18401 8.28357 2.69467 7.7729C2.86985 7.59772 3.08607 7.36202 3.30013 7.19185C3.52518 7.01297 3.81887 6.84412 4.19174 6.84028H4.20443ZM4.20443 7.84028C4.14483 7.84034 4.06409 7.86308 3.92318 7.97505C3.76846 8.09803 3.62581 8.25582 3.4017 8.47993C2.99606 8.88559 2.71294 9.38306 2.61849 9.79341L2.61752 9.79634C2.30765 11.1031 2.77575 12.0114 3.36361 12.6381C4.7989 13.9951 6.49334 13.4535 7.16049 12.9135L7.41049 12.7016C7.62573 12.5091 7.74763 12.3709 7.87826 12.2397L7.8851 12.2319L7.89291 12.226C8.10848 12.0259 8.15327 11.8783 8.15853 11.7963C8.16366 11.7154 8.13538 11.6067 8.01596 11.4702C7.95547 11.402 7.70859 11.1571 7.33627 10.7885C6.97456 10.4305 6.51733 9.97665 6.06869 9.51606L5.014 8.46333C4.79715 8.24687 4.6731 8.0999 4.51596 7.97407C4.37931 7.86469 4.29275 7.83839 4.21713 7.84028H4.20443ZM14.3128 0.979931C14.508 0.784599 14.8245 0.784769 15.0199 0.979931C15.2151 1.17505 15.2158 1.49161 15.0208 1.68696L13.6693 3.03853C14.2802 3.84035 14.7106 4.97119 14.3626 6.44478L14.3636 6.44575C14.2187 7.07214 13.8242 7.73048 13.3128 8.24263C13.1379 8.41753 12.9206 8.65342 12.7064 8.82368C12.4812 9.00265 12.1872 9.17076 11.8138 9.17427L11.8148 9.17524C11.8116 9.17532 11.8082 9.17421 11.805 9.17427L11.8021 9.17524C11.4241 9.18154 11.136 9.0414 10.9056 8.86177C10.8375 8.80869 10.7695 8.74556 10.7025 8.6811L10.0169 9.35103C9.81931 9.54351 9.50267 9.53968 9.3099 9.34224C9.11711 9.14468 9.12124 8.82809 9.31869 8.6352L9.9974 7.97114L9.22592 7.19966C8.81161 6.77377 8.38783 6.3541 8.03842 6.00825L7.36264 6.68892C7.16804 6.88464 6.85146 6.88624 6.6556 6.69185C6.45977 6.49715 6.45896 6.17967 6.65365 5.98384L7.33334 5.29927C7.29255 5.25724 7.25726 5.2255 7.23568 5.20063C6.99313 4.92293 6.82324 4.56523 6.84896 4.15474C6.8748 3.74407 7.08995 3.37207 7.43197 3.05415C7.57547 2.90895 7.78937 2.66733 8.21615 2.32173C9.08137 1.62001 11.135 0.920103 12.9642 2.32856L14.3128 0.979931ZM12.637 3.36372C11.2028 2.00658 9.51485 2.55567 8.84603 3.0981C8.45975 3.41088 8.30255 3.59761 8.12631 3.77388L8.11947 3.78071L8.11264 3.78657C7.89668 3.98731 7.85119 4.13524 7.84603 4.21724C7.84224 4.2779 7.85818 4.35385 7.91635 4.44575L7.98959 4.54341L7.99154 4.54536C8.02807 4.58744 8.16153 4.71996 8.38998 4.9477C8.77461 5.32836 9.36362 5.90739 9.93783 6.49751L11.056 7.61567L11.4271 7.97407L11.4173 7.98286C11.4513 8.01492 11.4847 8.04454 11.5208 8.0727C11.6231 8.15243 11.6948 8.1776 11.7894 8.17524H11.8021C11.8616 8.17522 11.943 8.15285 12.0843 8.04048C12.2391 7.91742 12.3811 7.75931 12.6048 7.5356C13.0105 7.12927 13.2939 6.63183 13.389 6.22114V6.21821C13.6987 4.91123 13.2255 3.99129 12.637 3.36372Z" fill="#1C2024"/></svg>`,
@@ -1147,6 +1151,7 @@ export class NodeManager {
   }
 
   updateMultiSelectionBounds() {
+    this.updateLayoutToolbar();
     if (!this.layer) return;
     let bounds = this.layer.querySelector('.canvas-multi-selection-bounds');
     if (this.selectedIds.size < 2) {
@@ -1166,6 +1171,209 @@ export class NodeManager {
     const right = Math.max(...nodes.map((node) => node.x + node.w));
     const bottom = Math.max(...nodes.map((node) => node.y + node.h));
     Object.assign(bounds.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
+  }
+
+  layoutTargets() {
+    return [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+  }
+
+  updateLayoutToolbar() {
+    this.layoutToolbar ||= document.getElementById('layout-toolbar');
+    const toolbar = this.layoutToolbar;
+    if (!toolbar) return;
+    const count = this.layoutTargets().length;
+    toolbar.classList.toggle('is-visible', count >= 2);
+    toolbar.querySelectorAll('[data-layout-distribute]').forEach((el) => { el.hidden = count < 3; });
+  }
+
+  applyLayoutAction(action) {
+    const targets = this.layoutTargets();
+    if (targets.length < 2) return false;
+    if (action.startsWith('distribute') && targets.length < 3) return false;
+
+    const left = Math.min(...targets.map((n) => n.x));
+    const top = Math.min(...targets.map((n) => n.y));
+    const right = Math.max(...targets.map((n) => n.x + n.w));
+    const bottom = Math.max(...targets.map((n) => n.y + n.h));
+    const next = new Map();
+    const put = (node, x, y) => next.set(node.id, { node, x: Math.round(x), y: Math.round(y) });
+
+    if (action === 'left' || action === 'center-x' || action === 'right') {
+      targets.forEach((n) => put(n, action === 'left' ? left : action === 'right' ? right - n.w : (left + right - n.w) / 2, n.y));
+    } else if (action === 'top' || action === 'center-y' || action === 'bottom') {
+      targets.forEach((n) => put(n, n.x, action === 'top' ? top : action === 'bottom' ? bottom - n.h : (top + bottom - n.h) / 2));
+    } else if (action === 'distribute-x' || action === 'distribute-y') {
+      const horizontal = action === 'distribute-x';
+      const ordered = targets.slice().sort((a, b) => (horizontal ? a.x - b.x : a.y - b.y) || a.id - b.id);
+      const size = (n) => (horizontal ? n.w : n.h);
+      const span = horizontal ? right - left : bottom - top;
+      const gap = (span - ordered.reduce((sum, n) => sum + size(n), 0)) / (ordered.length - 1);
+      let cursor = horizontal ? left : top;
+      ordered.forEach((n, index) => {
+        const last = index === ordered.length - 1;
+        if (horizontal) put(n, last ? n.x : cursor, n.y);
+        else put(n, n.x, last ? n.y : cursor);
+        cursor += size(n) + gap;
+      });
+    } else if (action === 'arrange') {
+      this.arrangeSelectedNodes(targets, left, top, next);
+    } else {
+      return false;
+    }
+
+    const changed = [...next.values()].filter((item) => item.x !== Math.round(item.node.x) || item.y !== Math.round(item.node.y));
+    if (!changed.length) return false;
+    changed.forEach(({ node, x, y }) => {
+      node.x = x;
+      node.y = y;
+      if (node.container) {
+        node.container.style.left = `${x}px`;
+        node.container.style.top = `${y}px`;
+      }
+    });
+    this.state.connectionManager?.redraw();
+    this.updateMultiSelectionBounds();
+    this.updateFloatingToolbar();
+    this.requestMinimapRender();
+    this.scheduleHistory();
+    return true;
+  }
+
+  // 有连线关系的节点视为一组：连线组逐组堆叠在上，孤立节点网格摆在下，两者不混排
+  arrangeSelectedNodes(targets, left, top, next) {
+    const ids = new Set(targets.map((n) => n.id));
+    const links = (this.state.connectionManager?.connections || [])
+      .map((c) => ({ from: c.fromNodeId, to: c.toNodeId }))
+      .filter((c) => ids.has(c.from) && ids.has(c.to));
+
+    // 并查集：按无向连通性分组
+    const parent = new Map(targets.map((n) => [n.id, n.id]));
+    const find = (id) => {
+      while (parent.get(id) !== id) {
+        parent.set(id, parent.get(parent.get(id)));
+        id = parent.get(id);
+      }
+      return id;
+    };
+    links.forEach((c) => {
+      const a = find(c.from);
+      const b = find(c.to);
+      if (a !== b) parent.set(a, b);
+    });
+    const groups = new Map();
+    targets.forEach((n) => {
+      const key = find(n.id);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(n);
+    });
+
+    // 连线组在上、孤立节点在下，同类内部保持原始上下顺序
+    const sortKey = (list) => [
+      Math.min(...list.map((n) => n.y)),
+      Math.min(...list.map((n) => n.x)),
+      list[0].id,
+    ];
+    const byOrigin = (a, b) => {
+      const [ay, ax, aid] = sortKey(a);
+      const [by, bx, bid] = sortKey(b);
+      return ay - by || ax - bx || aid - bid;
+    };
+    const all = [...groups.values()];
+    const linked = all.filter((list) => list.length > 1).sort(byOrigin);
+    const isolated = all.filter((list) => list.length === 1).sort(byOrigin).flat();
+
+    // 自动判定组与组原本是横向还是竖向排列，整理后保持同一方向
+    const horizontal = this.groupsArrangedHorizontally(linked);
+    if (horizontal) linked.sort((a, b) => Math.min(...a.map((n) => n.x)) - Math.min(...b.map((n) => n.x)) || a[0].id - b[0].id);
+
+    let cursor = horizontal ? left : top;
+    let linkedBottom = top;
+    linked.forEach((members) => {
+      const box = horizontal
+        ? this.arrangeNodeGroup(members, links, cursor, top, next)
+        : this.arrangeNodeGroup(members, links, left, cursor, next);
+      linkedBottom = Math.max(linkedBottom, (horizontal ? top : cursor) + box.height);
+      cursor += (horizontal ? box.width : box.height) + LAYOUT_ARRANGE_GROUP_GAP;
+    });
+
+    // 孤立节点统一排在所有连线组下方，不与连线组混排；列数按原有排列方向判定
+    if (!isolated.length) return;
+    const isolatedTop = linked.length ? linkedBottom + LAYOUT_ARRANGE_GROUP_GAP : top;
+    const columns = this.isolatedColumnCount(isolated);
+    const columnWidth = Math.max(...isolated.map((n) => n.w)) + LAYOUT_ARRANGE_COLUMN_GAP;
+    const rowHeight = Math.max(...isolated.map((n) => n.h)) + LAYOUT_ARRANGE_ROW_GAP;
+    isolated.forEach((node, index) => {
+      const x = left + (index % columns) * columnWidth;
+      const y = isolatedTop + Math.floor(index / columns) * rowHeight;
+      next.set(node.id, { node, x: Math.round(x), y: Math.round(y) });
+    });
+  }
+
+  // 孤立节点明显竖向分布时排成单列，明显横向时排成单行，否则用近似正方形网格
+  isolatedColumnCount(nodes) {
+    if (nodes.length < 2) return 1;
+    const spread = (values) => Math.max(...values) - Math.min(...values);
+    const x = spread(nodes.map((n) => n.x + n.w / 2));
+    const y = spread(nodes.map((n) => n.y + n.h / 2));
+    if (y > x * 1.5) return 1;
+    if (x > y * 1.5) return nodes.length;
+    return Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
+  }
+
+  // 比较组包围盒中心在横、竖方向上的跨度，判定组间原有排列方向
+  groupsArrangedHorizontally(groups) {
+    if (groups.length < 2) return false;
+    const centers = groups.map((list) => ({
+      x: (Math.min(...list.map((n) => n.x)) + Math.max(...list.map((n) => n.x + n.w))) / 2,
+      y: (Math.min(...list.map((n) => n.y)) + Math.max(...list.map((n) => n.y + n.h))) / 2,
+    }));
+    const spread = (values) => Math.max(...values) - Math.min(...values);
+    return spread(centers.map((c) => c.x)) > spread(centers.map((c) => c.y));
+  }
+
+  // 单组内部排布：入度为 0 的在第一列，逐列向右；返回该组占用尺寸
+  arrangeNodeGroup(members, links, left, top, next) {
+    const ids = new Set(members.map((n) => n.id));
+    const inner = links.filter((c) => ids.has(c.from) && ids.has(c.to));
+    const column = new Map(members.map((n) => [n.id, 0]));
+    if (inner.length) {
+      const indegree = new Map(members.map((n) => [n.id, 0]));
+      inner.forEach((c) => indegree.set(c.to, indegree.get(c.to) + 1));
+      const roots = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
+      const pending = roots.length ? roots : [members[0].id];
+      const visited = new Set(pending);
+      while (pending.length) {
+        const id = pending.shift();
+        inner.filter((c) => c.from === id).forEach((c) => {
+          column.set(c.to, Math.max(column.get(c.to), column.get(id) + 1));
+          if (!visited.has(c.to)) {
+            visited.add(c.to);
+            pending.push(c.to);
+          }
+        });
+      }
+    }
+    const columns = new Map();
+    members.forEach((n) => {
+      const key = column.get(n.id) || 0;
+      if (!columns.has(key)) columns.set(key, []);
+      columns.get(key).push(n);
+    });
+    let x = left;
+    let height = 0;
+    [...columns.keys()].sort((a, b) => a - b).forEach((key) => {
+      const ordered = columns.get(key).slice().sort((a, b) => a.y - b.y || a.id - b.id);
+      let y = top;
+      let width = 0;
+      ordered.forEach((n) => {
+        next.set(n.id, { node: n, x: Math.round(x), y: Math.round(y) });
+        y += n.h + LAYOUT_ARRANGE_ROW_GAP;
+        width = Math.max(width, n.w);
+      });
+      height = Math.max(height, y - LAYOUT_ARRANGE_ROW_GAP - top);
+      x += width + LAYOUT_ARRANGE_COLUMN_GAP;
+    });
+    return { width: x - LAYOUT_ARRANGE_COLUMN_GAP - left, height };
   }
 
   serializeNodes() {
