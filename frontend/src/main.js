@@ -289,15 +289,24 @@ async function loadProjectIndex() {
 }
 
 async function loadProject() {
+  let createdInitialNode = false;
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    applyProject(await response.json());
+    const project = await response.json();
+    applyProject(project);
+    if (new URLSearchParams(location.search).get('new') === '1' && !project.nodes?.length) {
+      const canvas = state.app.canvas.getBoundingClientRect();
+      const nodeId = state.nodeManager.createNode('image-generation', (canvas.width / 2 - state.position.x) / state.scale - DEFAULT_NODE_WIDTH / 2, (canvas.height / 2 - state.position.y) / state.scale - 100);
+      state.nodeManager.selectNode(nodeId);
+      createdInitialNode = true;
+    }
   } catch (error) {
     console.warn('项目恢复失败，将使用空白画布：', error);
   } finally {
     lastSavedProject = JSON.stringify(projectSnapshot());
     projectReady = true;
+    if (createdInitialNode) await saveProject(true);
   }
 }
 
@@ -337,6 +346,7 @@ function connectProjectSync() {
       const project = JSON.parse(event.data);
       if (Array.isArray(project?.nodes) && project.nodes.length === 0 && state.nodeManager?.nodes?.size) return;
       applyProject(project, true);
+      if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
       lastSavedProject = JSON.stringify(projectSnapshot());
     } catch (error) {
       console.warn('项目实时同步应用失败：', error);
@@ -488,15 +498,40 @@ function imageFilesFromTransfer(transfer) {
 }
 
 async function importImageFiles(files, canvasX, canvasY) {
+  const images = (await Promise.all(files.map((file) => state.nodeManager.prepareGenerationImageFile(file, false)))).filter(Boolean);
+  if (!images.length) return false;
   beginCanvasHistoryBatch();
   try {
-    const nodes = files.map((file, index) => ({
-      file,
-      id: createSingleNodeAt('image-generation', canvasX + index * (DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP), canvasY),
-    }));
-    await Promise.all(nodes.map(({ id, file }) => state.nodeManager.setGenerationNodeImageFromFile(id, file)));
+    const columns = Math.ceil(Math.sqrt(images.length));
+    const rows = Math.ceil(images.length / columns);
+    const sizes = images.map((image) => state.nodeManager.getIdleGenerationSize(image.width, image.height));
+    const columnWidths = Array(columns).fill(0);
+    const rowHeights = Array(rows).fill(0);
+    sizes.forEach((size, index) => {
+      columnWidths[index % columns] = Math.max(columnWidths[index % columns], size.width);
+      rowHeights[Math.floor(index / columns)] = Math.max(rowHeights[Math.floor(index / columns)], size.height);
+    });
+    const nodes = [];
+    let y = canvasY - (rowHeights.reduce((sum, height) => sum + height, 0) + IMPORTED_NODE_GAP * (rows - 1)) / 2;
+    for (let row = 0; row < rows; row += 1) {
+      let x = canvasX - (columnWidths.reduce((sum, width) => sum + width, 0) + IMPORTED_NODE_GAP * (columns - 1)) / 2;
+      for (let column = 0; column < columns; column += 1) {
+        const index = row * columns + column;
+        const image = images[index];
+        if (!image) break;
+        const id = createSingleNodeAt('image-generation', x, y);
+        state.nodeManager.setGenerationNodeImage(id, image);
+        nodes.push({ id });
+        x += columnWidths[column] + IMPORTED_NODE_GAP;
+      }
+      y += rowHeights[row] + IMPORTED_NODE_GAP;
+    }
+    state.connectionManager?.redraw();
+    nodes.forEach(({ id }, index) => state.nodeManager.selectNode(id, index > 0));
+    state.focusSelection?.();
     scheduleMinimapRender();
-    return nodes.length > 0;
+    void Promise.all(nodes.map(({ id }, index) => state.nodeManager.persistGenerationImage(id, images[index])));
+    return true;
   } finally {
     endCanvasHistoryBatch();
   }
@@ -1592,7 +1627,7 @@ async function handleProjectMenuAction(action) {
     const response = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspaceId, name: newProjectName() }) });
     if (!response.ok) return;
     const project = await response.json();
-    location.href = `/canvas.html?projectId=${encodeURIComponent(project.id)}`;
+    location.href = `/canvas.html?projectId=${encodeURIComponent(project.id)}&new=1`;
   } else if (action === 'rename') {
     const name = window.prompt('项目名称', document.querySelector('.project-name-btn span')?.textContent || '未命名项目');
     if (!name?.trim()) return;
@@ -1696,16 +1731,18 @@ function bindEvents() {
   });
 
   document.addEventListener('dragover', (event) => {
-    if (!isCanvasPointerTarget(event.target) || ![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
     event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    if (isCanvasPointerTarget(event.target) && event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
   });
 
   document.addEventListener('drop', async (event) => {
-    if (!isCanvasPointerTarget(event.target)) return;
-    const files = imageFilesFromTransfer(event.dataTransfer);
     if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
     event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const blocked = event.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu');
+    if (blocked || event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
+    const files = imageFilesFromTransfer(event.dataTransfer);
     if (!files.length) return;
     const point = getCanvasPointFromEvent(event);
     await importImageFiles(files, point.wx, point.wy);

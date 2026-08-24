@@ -1989,12 +1989,32 @@ export class NodeManager {
     });
   }
 
-  async setGenerationNodeImageFromFile(id, file, replaceResults = false) {
+  async prepareGenerationImageFile(file, persist = true) {
     const dataUrl = await this.readImageFile(file);
-    if (!dataUrl) return false;
-    const imageUrl = await this.state.persistAsset?.(dataUrl, 'input', file.name) || dataUrl;
+    if (!dataUrl) return null;
+    const dimensions = await new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+      image.onerror = () => resolve({ width: 0, height: 0 });
+      image.src = dataUrl;
+    });
+    const url = persist ? await this.state.persistAsset?.(dataUrl, 'input', file.name) || dataUrl : dataUrl;
+    return { url, dataUrl, name: file.name, ...dimensions };
+  }
+
+  async persistGenerationImage(id, image) {
+    if (!image?.dataUrl) return;
+    const url = await this.state.persistAsset?.(image.dataUrl, 'input', image.name) || image.url;
     const node = this.nodes.get(id);
-    if (!node || !isGenerationNode(node)) return false;
+    if (!node || node.data?.image !== image.url) return;
+    node.data.image = url;
+    this.refreshGenerationNode(node);
+    await this.state.saveProject?.();
+  }
+
+  setGenerationNodeImage(id, image, replaceResults = false) {
+    const node = this.nodes.get(id);
+    if (!node || !isGenerationNode(node) || !image?.url) return false;
     const data = this.ensureGenerationData(node);
     if (replaceResults) {
       data.status = 'idle';
@@ -2003,11 +2023,21 @@ export class NodeManager {
       data.error = '';
       data.elapsed = 0;
     }
-    data.image = imageUrl;
-    await this.applyIdleImageRatio(node, imageUrl);
+    data.image = image.url;
+    const size = this.getIdleGenerationSize(image.width, image.height, node.w);
+    data.idleImageRatio = size.ratio;
+    data.idleImageWidth = image.width;
+    data.idleImageHeight = image.height;
+    node.w = size.width;
+    node.h = size.height;
     this.refreshGenerationNode(node);
     this.scheduleHistory();
     return true;
+  }
+
+  async setGenerationNodeImageFromFile(id, file, replaceResults = false) {
+    const image = await this.prepareGenerationImageFile(file);
+    return this.setGenerationNodeImage(id, image, replaceResults);
   }
 
   ensureGenerationData(node) {

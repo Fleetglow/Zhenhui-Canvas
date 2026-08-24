@@ -70,9 +70,9 @@ const recentCanvasImages = (project, projectId) => {
   return candidates.sort((a, b) => b.time - a.time).filter(({ url }) => !seen.has(url) && seen.add(url)).slice(0, 4).map(({ url }) => projectAssetUrl(url, projectId));
 };
 
-const openCanvas = async (projectId) => {
+const openCanvas = async (projectId, isNew = false) => {
   await api(`/api/projects/${projectId}/activate`, { method: 'POST' });
-  location.href = `/canvas.html?projectId=${encodeURIComponent(projectId)}`;
+  location.href = `/canvas.html?projectId=${encodeURIComponent(projectId)}${isNew ? '&new=1' : ''}`;
 };
 
 const orderedWorkspaces = () => index.workspaces
@@ -393,7 +393,7 @@ document.addEventListener('click', async (event) => {
   }
   if (action === 'new-project') {
     const project = await api('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspaceId, name: newProjectName() }) });
-    return openCanvas(project.id);
+    return openCanvas(project.id, true);
   }
   if (action === 'project-menu') {
     event.stopPropagation();
