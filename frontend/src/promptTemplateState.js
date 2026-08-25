@@ -41,9 +41,10 @@ export function restorePromptTemplateState(payload) {
     .map((template) => ({
       id: String(template.id),
       name: String(template.name).trim(),
-      groupId: groupIds.has(String(template.groupId)) ? String(template.groupId) : DEFAULT_GROUP_ID,
+      groupId: groupIds.has(String(template.groupId)) ? String(template.groupId) : uniqueGroups[0].id,
       content: String(template.content).trim(),
       image: String(template.image || ''),
+      updatedAt: Number(template.updatedAt) || 0,
     }));
   const nextId = (items, prefix) => Math.max(99, ...items.map((item) => Number(String(item.id).match(new RegExp(`^${prefix}-(\\d+)$`))?.[1]) || 0)) + 1;
   return {
@@ -78,11 +79,12 @@ function ensureUniqueGroupName(state, name, exceptId = null) {
 
 export function filterTemplates(state, { groupId = 'all', query = '' } = {}) {
   const normalized = String(query).trim().toLocaleLowerCase('zh-CN');
+  const groupOrder = new Map(state.groups.map((group) => [group.id, group.order]));
   return state.templates.filter((template) => {
     const inGroup = groupId === 'all' || template.groupId === groupId;
     const searchable = `${template.name}\n${template.content}`.toLocaleLowerCase('zh-CN');
     return inGroup && (!normalized || searchable.includes(normalized));
-  });
+  }).sort((a, b) => (groupOrder.get(a.groupId) ?? Infinity) - (groupOrder.get(b.groupId) ?? Infinity) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
 }
 
 export function validateTemplateInput(input) {
@@ -108,6 +110,7 @@ export function saveTemplate(state, input) {
     groupId: input.groupId,
     content: input.content.trim(),
     image: String(input.image ?? ''),
+    updatedAt: Date.now(),
   };
 
   if (input.id) {
@@ -165,9 +168,7 @@ export function renameGroup(state, groupId, name) {
 export function reorderGroups(state, orderedIds) {
   const available = new Map(state.groups.map((group) => [group.id, group]));
   const uniqueIds = [...new Set(orderedIds)].filter((id) => available.has(id) && id !== DEFAULT_GROUP_ID);
-  const missingIds = state.groups
-    .map((group) => group.id)
-    .filter((id) => id !== DEFAULT_GROUP_ID && !uniqueIds.includes(id));
+  const missingIds = state.groups.map((group) => group.id).filter((id) => id !== DEFAULT_GROUP_ID && !uniqueIds.includes(id));
   const finalIds = [DEFAULT_GROUP_ID, ...uniqueIds, ...missingIds];
   state.groups = finalIds.map((id, order) => ({ ...available.get(id), order }));
   return finalIds;
@@ -176,7 +177,9 @@ export function reorderGroups(state, orderedIds) {
 export function deleteGroup(state, groupId, strategy) {
   const group = requireGroup(state, groupId);
   if (group.isDefault) throw new Error('默认分组不可删除');
+  if (state.groups.length <= 1) throw new Error('至少保留一个分组');
   const templateIds = state.templates.filter((template) => template.groupId === groupId);
+  const targetGroupId = state.groups.find((item) => item.id !== groupId)?.id;
 
   if (templateIds.length && !['delete-templates', 'move-to-default'].includes(strategy)) {
     throw new Error('请选择分组内模板的处理方式');
@@ -186,7 +189,7 @@ export function deleteGroup(state, groupId, strategy) {
     state.templates = state.templates.filter((template) => template.groupId !== groupId);
   } else if (strategy === 'move-to-default') {
     state.templates.forEach((template) => {
-      if (template.groupId === groupId) template.groupId = DEFAULT_GROUP_ID;
+      if (template.groupId === groupId) template.groupId = targetGroupId;
     });
   }
 

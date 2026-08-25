@@ -1,5 +1,5 @@
 import { icons } from './icons.js';
-import { SettingsPanel } from './SettingsPanel.js';
+import { SettingsPanel, connectGeneralSettingsSync } from './SettingsPanel.js';
 
 let index;
 let settingsPanel;
@@ -31,6 +31,7 @@ const toggleTheme = () => {
 };
 
 settingsPanel = new SettingsPanel({ icons });
+connectGeneralSettingsSync((settings) => settingsPanel.applyGeneralSettings(settings));
 themeButton.addEventListener('click', toggleTheme);
 settingsButton.addEventListener('click', (event) => settingsPanel.open(event.currentTarget));
 updateThemeButton();

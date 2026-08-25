@@ -392,7 +392,7 @@ export class PromptTemplateLibrary {
     }
     return {
       name: '',
-      groupId: this.ui.groupId === 'all' ? DEFAULT_GROUP_ID : this.ui.groupId,
+      groupId: this.ui.groupId === 'all' ? this.state.groups[0]?.id : this.ui.groupId,
       content: '',
       image: '',
     };
@@ -685,7 +685,7 @@ export class PromptTemplateLibrary {
             ${editing ? `
               <button class="prompt-inline-icon" type="submit" form="${renameFormId}" data-action="confirm-edit-group" aria-label="确认编辑分组" title="确认">${this.icon('check')}</button>
               <button class="prompt-inline-icon" type="button" data-action="cancel-edit-group" aria-label="取消编辑分组" title="取消">${this.icon('cancel')}</button>
-              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${group.id}" aria-label="删除分组" title="删除">${this.icon('delete')}</button>
+              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${group.id}" aria-label="删除分组" title="删除" ${group.isDefault ? 'disabled' : ''}>${this.icon('delete')}</button>
             ` : `
               <button class="prompt-inline-icon" type="button" data-action="edit-group" data-group-id="${group.id}" aria-label="编辑分组" title="编辑" ${group.isDefault ? 'disabled' : ''}>${this.icon('edit')}</button>
               <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${group.id}" aria-label="删除分组" title="删除" ${group.isDefault ? 'disabled' : ''}>${this.icon('delete')}</button>
@@ -726,6 +726,7 @@ export class PromptTemplateLibrary {
       `;
     }
     const group = this.state.groups.find((item) => item.id === confirmation.groupId);
+    const targetGroup = this.state.groups.find((item) => item.id !== confirmation.groupId);
     const count = this.state.templates.filter((template) => template.groupId === confirmation.groupId).length;
     const strategy = confirmation.strategy || (count ? 'delete-templates' : 'delete-empty');
     return `
@@ -741,7 +742,7 @@ export class PromptTemplateLibrary {
             <label class="prompt-delete-option">
               <input class="prompt-radio-input" type="radio" name="delete-group-strategy" data-role="delete-group-strategy" value="move-to-default"${strategy === 'move-to-default' ? ' checked' : ''} />
               <span class="prompt-radio-control" aria-hidden="true"></span>
-              <span>仅删除分组，模板移动到“默认”分组</span>
+              <span>仅删除分组，模板移动到“${escapeHtml(targetGroup?.name || '')}”分组</span>
             </label>
           </fieldset>
         ` : '<p>删除后无法恢复。</p>'}
@@ -1032,6 +1033,7 @@ export class PromptTemplateLibrary {
   }
 
   requestDeleteGroup(groupId, trigger) {
+    if (this.state.groups.length <= 1) return this.showNotice('至少保留一个分组');
     const count = this.state.templates.filter((template) => template.groupId === groupId).length;
     this.ui.confirmation = {
       type: 'delete-group',
@@ -1044,7 +1046,11 @@ export class PromptTemplateLibrary {
   confirmDeleteGroup(strategy = this.ui.confirmation?.strategy) {
     const groupId = this.ui.confirmation?.groupId;
     if (!groupId) return;
-    deleteGroup(this.state, groupId, strategy === 'delete-empty' ? undefined : strategy);
+    try {
+      deleteGroup(this.state, groupId, strategy === 'delete-empty' ? undefined : strategy);
+    } catch (error) {
+      return this.showNotice(error.message);
+    }
     this.persistState();
     if (this.ui.groupId === groupId) this.ui.groupId = 'all';
     if (this.ui.editingGroupId === groupId) this.ui.editingGroupId = null;
@@ -1052,7 +1058,7 @@ export class PromptTemplateLibrary {
     const notice = strategy === 'delete-templates'
       ? '分组及模板已删除'
       : strategy === 'move-to-default'
-        ? '模板已移入默认分组'
+        ? '模板已移入其他分组'
         : '分组已删除';
     this.showNotice(notice);
   }

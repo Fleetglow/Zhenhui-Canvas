@@ -27,6 +27,26 @@ function defaultApiSettings() {
 }
 
 let syncedGeneralSettings;
+const GENERAL_SETTINGS_CLIENT_ID = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
+
+export function applyGeneralSettings(settings) {
+  syncedGeneralSettings = settings || {};
+  Object.entries(SETTINGS).forEach(([name, [key]]) => {
+    if (name in syncedGeneralSettings) localStorage.setItem(key, syncedGeneralSettings[name] ? '1' : '0');
+  });
+}
+
+export function connectGeneralSettingsSync(onChange) {
+  const source = new EventSource(`/api/settings/general/stream?clientId=${encodeURIComponent(GENERAL_SETTINGS_CLIENT_ID)}`);
+  source.onmessage = (event) => {
+    try {
+      const settings = JSON.parse(event.data);
+      applyGeneralSettings(settings);
+      onChange?.(settings);
+    } catch {}
+  };
+  return source;
+}
 
 export async function loadGeneralSettings() {
   try {
@@ -36,12 +56,12 @@ export async function loadGeneralSettings() {
     if (!data.initialized) {
       const migrated = Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => localStorage.getItem(SETTINGS[name][0]) != null).map(([name, [, fallback]]) => [name, readSetting(name) ?? fallback]));
       if (Object.keys(migrated).length) {
-        syncedGeneralSettings = { ...data.settings, ...migrated };
-        await fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(syncedGeneralSettings) });
+        applyGeneralSettings({ ...data.settings, ...migrated });
+        await fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID }, body: JSON.stringify(syncedGeneralSettings) });
         return;
       }
     }
-    syncedGeneralSettings = data.settings || {};
+    applyGeneralSettings(data.settings);
   } catch {}
 }
 
@@ -56,7 +76,7 @@ export function readSetting(name) {
 function writeSetting(name, value) {
   localStorage.setItem(SETTINGS[name][0], value ? '1' : '0');
   syncedGeneralSettings = { ...(syncedGeneralSettings || {}), [name]: value };
-  fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(syncedGeneralSettings) }).catch(() => {});
+  fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID }, body: JSON.stringify(syncedGeneralSettings) }).catch(() => {});
 }
 
 export class SettingsPanel {
@@ -120,6 +140,12 @@ export class SettingsPanel {
     loadGeneralSettings().then(() => this.render());
     this.loadApiSettings();
     this.loadStorage();
+  }
+
+  applyGeneralSettings(settings) {
+    applyGeneralSettings(settings);
+    Object.entries(settings || {}).forEach(([name, value]) => this.onChange?.(name, Boolean(value)));
+    this.render();
   }
 
   icon(name) {

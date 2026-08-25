@@ -20,7 +20,7 @@
 
 ZhenHui Canvas 当前支持多工作空间、多项目和独立项目首页：
 
-- `/`：纯项目首页，只加载 `project-home.js`，不初始化 PixiJS、NodeManager、画布自动保存或 SSE。
+- `/`：纯项目首页，只加载 `project-home.js`，不初始化 PixiJS、NodeManager、画布自动保存或项目 SSE；仍连接通用设置 SSE。
 - `/canvas.html?projectId=<项目ID>`：独立画布页面，只加载指定项目。
 - 项目首页支持工作空间新增、重命名、置顶、项目拖动迁移、项目新增/重命名/移动/删除和亮暗主题同步。
 - 默认工作空间是系统工作空间：固定属于置顶组，但用户手动置顶的其他工作空间可以排在它上方；默认工作空间不显示“更多”，不可重命名、取消置顶或删除。
@@ -178,7 +178,7 @@ tests/test_image_generation_contract.py
 - 项目删除时递归读取其快照中的本地素材 URL，仅将不被剩余项目引用的 `assets/input|output/` 文件移动到对应的 `trash/assets/input|output/`；共享素材留在根目录。
 - 旧单项目 `project.json` 会自动迁移到默认工作空间下的新项目目录，原 `assets/input|output/` 保持在根 `assets/`。
 - 后端拒绝用空节点快照覆盖已有非空项目，避免客户端空画布覆盖磁盘数据。
-- SSE 按 `projectId` 隔离广播；项目首页不建立 SSE 连接。
+- 项目 SSE 按 `projectId` 隔离广播；通用设置使用独立 SSE 广播至画布与项目首页。
 
 
 - 更换目录使用系统选择文件夹窗口；确认后迁移完整数据，目标目录必须为空，旧目录保留。迁移失败会清理目标目录已复制内容并继续使用原目录。
@@ -230,7 +230,7 @@ tests/test_image_generation_contract.py
 
 翻译优化 Tab 使用独立的单个平台配置：平台可编辑但不可删除，只配置文本模型；首个文本模型是翻译和优化的默认模型，设为默认会将模型移至首位。该平台与生成 Tab、普通文本节点完全隔离；默认模型为空时提示检查翻译优化配置，不自动回退。
 
-通用设置保存在 `settings.json` 的 `generalSettings` 字段，通过 `/api/settings/general` 读取和保存；项目首页与画布会读取同一份服务端设置。首次发现服务端尚未初始化时，会从当前浏览器旧的 localStorage 设置迁移一次。
+通用设置保存在 `settings.json` 的 `generalSettings` 字段，通过 `/api/settings/general` 读取和保存；项目首页与画布会读取同一份服务端设置。`GET /api/settings/general/stream` 会向所有已打开页面实时广播变更，发送方通过 `X-Client-Id` 排除自身回声。首次发现服务端尚未初始化时，会从当前浏览器旧的 localStorage 设置迁移一次。
 
 
 基础信息卡参考 Infinite-Canvas：
@@ -388,7 +388,7 @@ POST /api/image-to-text
 - 失败日志使用浅红虚线错误面板；点击失败原因可复制完整错误。生成节点错误复制按钮点击后显示已复制提示 1.5 秒并变为绿色，自动恢复原样。
 - 图片预览和日志卡片的“彻底删除”均使用提示词模板库同款页面内确认气泡。确认后同步删除日志记录、预览/生成节点图片引用及匹配的 `assets/output/` 本地文件；取消不修改数据。关联优先使用 `logId/logOutputId/sourceResultId`，旧数据兼容 URL 匹配。
 - 项目每秒比较快照，仅变化时写入 `projects/<projectId>/project.json`。
-- 提示词模板、分组、排序位于数据根目录的全局 `templates/prompt-templates.json`，模板图片位于 `templates/assets/`，所有项目共用且不占用根 `assets/`。默认模板库只有不可删除的“默认”空分组，不提供内置模板或预置分组。首次读取时，旧项目快照中的 `promptTemplates` 会优先迁移活动项目的一份到全局文件并从全部项目快照移除；旧根目录模板文件和被模板引用的 `assets/input/` 图片会迁移到 `templates/`。
+- 提示词模板、分组、排序位于数据根目录的全局 `templates/prompt-templates.json`，模板图片位于 `templates/assets/`，所有项目共用且不占用根 `assets/`。默认模板库只有一个空“默认”分组，不提供内置模板或预置分组；默认分组固定首位，不可编辑、删除或拖动，其他分组可编辑、删除和拖动排序。模板先按分组排序，同组内按最近修改时间倒序。首次读取时，旧项目快照中的 `promptTemplates` 会优先迁移活动项目的一份到全局文件并从全部项目快照移除；旧根目录模板文件和被模板引用的 `assets/input/` 图片会迁移到 `templates/`。
 - 模板图片先保存到 `assets/input/`，项目文件只保存 `/api/projects/<projectId>/assets/input/...` URL；取消未保存模板可能留下孤儿图片，当前不自动清理。
 - 多图生成中的任务和占位会原样持久化；刷新后恢复节点与连线并继续轮询后台任务。已有部分成功结果时，恢复后继续显示成功图片和工具条，不再把已完成图片隐藏。
 - 默认数据目录为系统“文档/ZhenHui Canvas”；当前目录路径由 `%AppData%/ZhenHui Canvas/data-location.json` 保存。首次发现旧 `.mace/` 且默认目录不存在时自动迁移全部数据，旧目录保留。

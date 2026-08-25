@@ -9,7 +9,7 @@ import { icons as svgIcons } from './icons.js';
 import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { GenerationLog } from './GenerationLog.js';
-import { SettingsPanel, loadGeneralSettings, readSetting } from './SettingsPanel.js';
+import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
 import { mergePrompt } from './promptTemplateState.js';
 
 const GRID_SIZE = 24;
@@ -682,6 +682,7 @@ function updateNodeHoverMotion(enabled = readSetting('nodeHoverMotion')) {
 
 function updateNodeCardRadius(enabled = readSetting('nodeCardRadius')) {
   document.documentElement.classList.toggle('node-card-radius-disabled', !enabled);
+  state.nodeManager?.refreshAllNodeVisuals();
 }
 
 // ===== 初始化 PixiJS =====
@@ -787,6 +788,7 @@ async function init() {
   resetCanvasHistory();
   startProjectAutosave();
   connectProjectSync();
+  connectGeneralSettingsSync((settings) => state.settingsPanel?.applyGeneralSettings(settings));
 
   // 绘制网格
   drawGrid();

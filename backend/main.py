@@ -194,6 +194,21 @@ def _write_index(index):
 
 # 跨浏览器实时同步：保存项目时向所有已连接客户端推送快照
 PROJECT_SUBSCRIBERS: set = set()
+GENERAL_SETTINGS_SUBSCRIBERS: set = set()
+
+
+async def broadcast_general_settings(settings, exclude: str | None = None):
+    serialized = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
+    dead = []
+    for queue in list(GENERAL_SETTINGS_SUBSCRIBERS):
+        if getattr(queue, "client_id", None) == exclude:
+            continue
+        try:
+            await queue.put(serialized)
+        except Exception:
+            dead.append(queue)
+    for queue in dead:
+        GENERAL_SETTINGS_SUBSCRIBERS.discard(queue)
 
 
 async def broadcast_project(serialized: str, exclude: str | None = None, project_id: str | None = None):
@@ -1645,14 +1660,32 @@ async def get_general_settings():
     return {"settings": load_settings().get("generalSettings", dict(GENERAL_SETTINGS)), "initialized": isinstance(raw.get("generalSettings"), dict)}
 
 @app.put("/api/settings/general")
-async def update_general_settings(settings: Dict[str, bool]):
+async def update_general_settings(settings: Dict[str, bool], request: Request):
     current = load_settings()
     general = {key: bool(settings.get(key, default)) for key, default in GENERAL_SETTINGS.items()}
     current["generalSettings"] = general
     temporary = SETTINGS_FILE.with_suffix(".tmp")
     temporary.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(SETTINGS_FILE)
+    await broadcast_general_settings(general, request.headers.get("X-Client-Id"))
     return general
+
+
+@app.get("/api/settings/general/stream")
+async def general_settings_stream(request: Request, clientId: str = ""):
+    queue = asyncio.Queue()
+    queue.client_id = clientId
+    GENERAL_SETTINGS_SUBSCRIBERS.add(queue)
+
+    async def event_generator():
+        try:
+            yield f"data: {json.dumps(load_settings().get('generalSettings', dict(GENERAL_SETTINGS)), ensure_ascii=False, separators=(',', ':'))}\n\n"
+            while not await request.is_disconnected():
+                yield f"data: {await queue.get()}\n\n"
+        finally:
+            GENERAL_SETTINGS_SUBSCRIBERS.discard(queue)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 @app.get("/api/settings")
 async def get_settings():
