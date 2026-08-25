@@ -296,6 +296,8 @@ async function saveWorkspaceName(input) {
   await refresh();
 }
 
+let workspaceClickTime = 0;
+
 document.addEventListener('click', async (event) => {
   const workspace = event.target.closest('[data-workspace-id]');
   const card = event.target.closest('[data-project-id]');
@@ -379,7 +381,24 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (!event.target.closest('.workspace-action-menu,.workspace-delete-popover,.project-action-menu,.project-move-menu,.project-delete-popover')) closeOverlays();
-  if (workspace && !event.target.matches('.project-home-workspace-name')) { workspaceId = workspace.dataset.workspaceId; return render(); }
+  if (workspace && !event.target.matches('.project-home-workspace-name')) {
+    const workspaceLabel = event.target.closest('.project-home-workspace-label');
+    const targetWorkspace = index.workspaces.find((item) => item.id === workspace.dataset.workspaceId);
+    const isDefault = targetWorkspace?.id === index.defaultWorkspaceId;
+    if (workspaceLabel && !isDefault) {
+      const now = Date.now();
+      if (now - workspaceClickTime < 400) {
+        editingWorkspaceId = workspace.dataset.workspaceId;
+        workspaceId = workspace.dataset.workspaceId;
+        workspaceClickTime = 0;
+        return render();
+      } else {
+        workspaceClickTime = now;
+      }
+    }
+    workspaceId = workspace.dataset.workspaceId;
+    return render();
+  }
   if (action === 'new-workspace') {
     const workspace = await api('/api/workspaces', {
       method: 'POST',

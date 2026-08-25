@@ -1644,30 +1644,39 @@ function startEditProjectName() {
   input.value = currentName;
   display.replaceWith(input);
   input.focus();
-  input.select();
+  input.setSelectionRange(input.value.length, input.value.length);
   let isFinishing = false;
   const finishEdit = async (shouldSave = true) => {
     if (isFinishing) return;
     isFinishing = true;
     const newName = input.value.trim();
-    const newDisplay = document.createElement('span');
-    newDisplay.className = 'project-name-display';
-    newDisplay.textContent = currentName;
-    input.replaceWith(newDisplay);
     if (shouldSave && newName && newName !== currentName) {
       const success = await renameProject(newName);
-      if (success) {
-        newDisplay.textContent = newName;
-      } else {
-        newDisplay.textContent = currentName;
-      }
+      const newDisplay = document.createElement('span');
+      newDisplay.className = 'project-name-display';
+      newDisplay.textContent = success ? newName : currentName;
+      input.replaceWith(newDisplay);
+    } else {
+      const newDisplay = document.createElement('span');
+      newDisplay.className = 'project-name-display';
+      newDisplay.textContent = currentName;
+      input.replaceWith(newDisplay);
+    }
+    document.removeEventListener('pointerdown', outsideClickHandler, true);
+  };
+  const outsideClickHandler = (e) => {
+    if (!e.target.closest('.project-name-input') && !e.target.closest('.project-name-panel')) {
+      e.stopPropagation();
+      finishEdit(true);
     }
   };
-  input.addEventListener('blur', () => finishEdit(true));
+  setTimeout(() => {
+    document.addEventListener('pointerdown', outsideClickHandler, true);
+  }, 100);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      input.blur();
+      finishEdit(true);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       finishEdit(false);
@@ -1680,6 +1689,10 @@ function bindEvents() {
   const canvas = state.app.canvas;
   let projectNameClickTime = 0;
   document.addEventListener('click', async (e) => {
+    // 如果点击的是项目名称输入框，不做任何处理，让 blur 事件正常触发
+    if (e.target.closest?.('.project-name-input')) {
+      return;
+    }
     const backButton = e.target.closest?.('.project-back-btn');
     if (backButton) {
       e.preventDefault();
