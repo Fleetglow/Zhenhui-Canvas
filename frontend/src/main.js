@@ -71,6 +71,7 @@ const state = {
   settingsPanel: null,
   projectId: null,
   projectIndex: null,
+  projectRevision: 0,
   generationLogs: [],
   persistAsset: null,
   persistImageUrl: null,
@@ -110,7 +111,7 @@ const state = {
   knifeSvg: null,
 };
 
-const PROJECT_SAVE_INTERVAL = 1000;
+const PROJECT_SAVE_DELAY = 800;
 const CANVAS_HISTORY_LIMIT = 30;
 let projectReady = false;
 let projectSaveBusy = false;
@@ -245,6 +246,7 @@ const CLIENT_ID = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now(
 function projectSnapshot() {
   return {
     version: 1,
+    revision: state.projectRevision,
     nodes: state.nodeManager?.serializeNodes() || [],
     connections: state.connectionManager?.serializeConnections() || [],
     viewport: { x: state.position.x, y: state.position.y, scale: state.scale },
@@ -255,6 +257,7 @@ function projectSnapshot() {
 }
 
 function applyProject(project, remote = false) {
+  state.projectRevision = Number(project?.revision) || 0;
   state.canvasBgLight = project?.canvasBackground?.light || null;
   state.canvasBgDark = project?.canvasBackground?.dark || null;
   if (!remote) {
@@ -328,7 +331,7 @@ async function loadProject() {
 }
 
 async function saveProject(force = false) {
-  if (!projectReady || (!force && (projectSaveBusy || Date.now() < projectRetryAt))) return;
+  if (!projectReady || projectRetryAt === Infinity || (!force && (projectSaveBusy || Date.now() < projectRetryAt))) return;
   if (projectSaveBusy) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     return saveProject(force);
@@ -343,8 +346,15 @@ async function saveProject(force = false) {
       body: serialized,
       keepalive: force,
     });
+    if (response.status === 409) {
+      projectRetryAt = Infinity;
+      console.warn('项目保存冲突：请重新加载后再保存本地修改');
+      window.alert('项目已在其他浏览器更新。为避免覆盖远端内容，已停止本页自动保存；请重新加载后继续编辑。');
+      return;
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    lastSavedProject = serialized;
+    state.projectRevision = Number((await response.json()).revision) || state.projectRevision;
+    lastSavedProject = JSON.stringify(projectSnapshot());
     projectRetryAt = 0;
   } catch (error) {
     projectRetryAt = Date.now() + 5000;
@@ -375,10 +385,13 @@ function connectProjectSync() {
   };
 }
 
+function scheduleProjectSave() {
+  clearTimeout(projectSaveTimer);
+  projectSaveTimer = setTimeout(() => saveProject(), PROJECT_SAVE_DELAY);
+}
+
 function startProjectAutosave() {
-  clearInterval(projectSaveTimer);
-  // ponytail: compare one JSON snapshot instead of wiring save hooks through every interaction path.
-  projectSaveTimer = setInterval(() => saveProject(), PROJECT_SAVE_INTERVAL);
+  clearTimeout(projectSaveTimer);
   window.addEventListener('pagehide', () => saveProject(true));
 }
 
@@ -735,7 +748,7 @@ async function init() {
   state.focusSelection = focusSelection;
   state.persistAsset = persistAsset;
   state.persistImageUrl = persistImageUrl;
-  state.saveProject = saveProject;
+  state.saveProject = (force = false) => force ? saveProject(true) : scheduleProjectSave();
   state.scheduleHistoryCapture = scheduleCanvasHistory;
   state.beginHistoryBatch = beginCanvasHistoryBatch;
   state.endHistoryBatch = endCanvasHistoryBatch;

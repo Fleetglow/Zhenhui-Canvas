@@ -58,6 +58,7 @@ export class GenerationLog {
     this.sequence = 0;
     this.dragSelection = null;
     this.ignoreCardClick = false;
+    this.renderLimit = 100;
     this.root = document.createElement('div');
     this.root.className = 'gl-root';
     document.body.appendChild(this.root);
@@ -293,7 +294,7 @@ export class GenerationLog {
           <button class="gl-icon-button gl-close" type="button" data-action="close" aria-label="关闭">${this.icon('template-close')}</button>
         </header>
         ${this.renderBatchActions()}
-        <div class="gl-grid">${this.logs.length ? this.logs.map((log) => this.renderCard(log)).join('') : '<div class="gl-empty">暂无生成记录</div>'}</div>
+        <div class="gl-grid">${this.logs.length ? `${this.logs.slice(0, this.renderLimit).map((log) => this.renderCard(log)).join('')}<div class="gl-load-more"${this.renderLimit < this.logs.length ? '' : ' hidden'}></div>` : '<div class="gl-empty">暂无生成记录</div>'}</div>
       </section>
       ${this.renderDeleteConfirmation()}
     `;
@@ -301,7 +302,18 @@ export class GenerationLog {
     if (grid) {
       grid.scrollTop = scrollTop;
       grid.scrollLeft = scrollLeft;
+      grid.addEventListener('scroll', () => {
+        if (grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 240) this.loadMoreLogs(grid);
+      });
     }
+  }
+
+  loadMoreLogs(grid) {
+    if (this.renderLimit >= this.logs.length) return;
+    const start = this.renderLimit;
+    this.renderLimit = Math.min(this.logs.length, start + 100);
+    grid.querySelector('.gl-load-more')?.remove();
+    grid.insertAdjacentHTML('beforeend', `${this.logs.slice(start, this.renderLimit).map((log) => this.renderCard(log)).join('')}<div class="gl-load-more"${this.renderLimit < this.logs.length ? '' : ' hidden'}></div>`);
   }
 
   getConfirmationAnchor(trigger, width = 280, estimatedHeight = 170) {

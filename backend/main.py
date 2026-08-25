@@ -338,6 +338,7 @@ class PlatformValidationDraft(BaseModel):
 
 class ProjectModel(BaseModel):
     version: int = 1
+    revision: int = 0
     nodes: List[Dict[str, Any]] = Field(default_factory=list)
     connections: List[Dict[str, Any]] = Field(default_factory=list)
     viewport: Dict[str, Any] = Field(default_factory=lambda: {"x": 0, "y": 0, "scale": 1})
@@ -1254,6 +1255,16 @@ def _write_prompt_templates(payload):
         raise HTTPException(status_code=400, detail="模板库数据无效")
     TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
     PROMPT_TEMPLATES_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    refs = {
+        match.group(1) for template in payload.get("templates", []) if isinstance(template, dict)
+        if (match := re.match(r"^/api/templates/assets/([^/?#]+)", str(template.get("image") or "")))
+        and match.group(1) == Path(match.group(1)).name
+    }
+    for asset in TEMPLATE_ASSET_DIR.glob("*"):
+        if asset.is_file() and asset.name not in refs:
+            target = TEMPLATES_DIR / "trash" / "assets" / asset.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(asset), str(target))
 
 
 def storage_layout():
@@ -1432,9 +1443,11 @@ async def export_storage(includeConfig: bool = True, includeProject: bool = True
 async def import_storage(request: Request, includeConfig: bool = True, includeProject: bool = True):
     if not includeConfig and not includeProject:
         raise HTTPException(status_code=400, detail="至少选择一项导入数据")
-    content = await request.body()
+    source = DATA_DIR / f".import-{uuid.uuid4().hex}.zip"
     try:
-        source = io.BytesIO(content)
+        with source.open("wb") as target:
+            async for chunk in request.stream():
+                target.write(chunk)
         with zipfile.ZipFile(source) as archive:
             names = {zip_member_path(name).as_posix() for name in archive.namelist()}
             root = "zhenhui-canvas-backup/"
@@ -1486,6 +1499,8 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
         raise
     except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:
         raise HTTPException(status_code=400, detail=f"数据包无效：{error}") from error
+    finally:
+        source.unlink(missing_ok=True)
     if includeProject:
         index = _read_index()
         for project in index.get("projects", []):
@@ -1632,6 +1647,9 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
     payload = project_dict(project)
     if existing.get("nodes") and not payload.get("nodes"):
         raise HTTPException(status_code=409, detail="拒绝用空画布覆盖已有项目")
+    if int(payload.get("revision", 0)) != int(existing.get("revision", 0)):
+        raise HTTPException(status_code=409, detail="项目已在其他浏览器更新，请重新加载后再保存")
+    payload["revision"] = int(existing.get("revision", 0)) + 1
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
@@ -1640,7 +1658,7 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
     if item: item["updatedAt"] = now_iso()
     _write_index(index)
     await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), exclude=request.headers.get("X-Client-Id"), project_id=project_id)
-    return {"success": True}
+    return {"success": True, "revision": payload["revision"]}
 
 @app.get("/api/projects/{project_id}/assets/{kind}/{filename}")
 async def get_project_asset(project_id: str, kind: str, filename: str):

@@ -62,6 +62,7 @@ export class PromptTemplateLibrary {
     this.draggedGroupId = null;
     this.pendingCategoryId = null;
     this.noticeTimer = null;
+    this.persistQueue = Promise.resolve();
     this.root = document.createElement('div');
     this.root.className = 'prompt-template-modal-root';
     document.body.appendChild(this.root);
@@ -92,7 +93,11 @@ export class PromptTemplateLibrary {
   }
 
   persistState() {
-    Promise.resolve(this.onPersistState?.(this.serializeState())).catch((error) => console.warn('模板库保存失败：', error));
+    const snapshot = this.serializeState();
+    this.persistQueue = this.persistQueue
+      .catch(() => {})
+      .then(() => this.onPersistState?.(snapshot))
+      .catch((error) => console.warn('模板库保存失败：', error));
   }
 
   restoreState(payload) {
