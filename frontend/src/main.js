@@ -363,6 +363,7 @@ function connectProjectSync() {
       const project = JSON.parse(event.data);
       if (Array.isArray(project?.nodes) && project.nodes.length === 0 && state.nodeManager?.nodes?.size) return;
       applyProject(project, true);
+      resetCanvasHistory();
       if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
       lastSavedProject = JSON.stringify(projectSnapshot());
     } catch (error) {
