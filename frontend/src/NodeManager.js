@@ -286,7 +286,7 @@ export class NodeManager {
         return;
       }
       const button = event.target.closest('[data-translation-action], .canvas-text-tools .canvas-icon-action');
-      if (!button) return;
+      if (!button || button.disabled) return;
       event.preventDefault();
       event.stopPropagation();
       this.runTranslationOptimization(button);
@@ -2733,8 +2733,8 @@ export class NodeManager {
               ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
             </div>
             <div class="generation-param-utilities">
-              <button class="generation-param-icon-button" type="button" data-translation-action="translate" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
-              <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
+              <button class="generation-param-icon-button" type="button" data-translation-action="translate" aria-label="翻译" title="翻译"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('translate')}</button>
+              <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('optimize')}</button>
               <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"><span>${this.inlineIcon('play')}</span></button>
             </div>
           </div>

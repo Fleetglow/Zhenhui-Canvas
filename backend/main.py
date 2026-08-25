@@ -51,12 +51,15 @@ ASSET_DIR = DATA_DIR / "assets"
 BACKUP_DIR = DATA_DIR / "backups"
 PROJECTS_DIR = DATA_DIR / "projects"
 PROJECT_INDEX_FILE = DATA_DIR / "projects.json"
+TEMPLATES_DIR = DATA_DIR / "templates"
+PROMPT_TEMPLATES_FILE = TEMPLATES_DIR / "prompt-templates.json"
+TEMPLATE_ASSET_DIR = TEMPLATES_DIR / "assets"
 TRASH_DIR = DATA_DIR / "trash" / "projects"
 ASSET_TYPES = {"input", "output"}
 
 
 def set_data_dir(path: Path, persist=True):
-    global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR, PROJECTS_DIR, PROJECT_INDEX_FILE, TRASH_DIR
+    global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR, PROJECTS_DIR, PROJECT_INDEX_FILE, TEMPLATES_DIR, PROMPT_TEMPLATES_FILE, TEMPLATE_ASSET_DIR, TRASH_DIR
     DATA_DIR = path.expanduser().resolve()
     PROJECT_FILE = DATA_DIR / "project.json"
     SETTINGS_FILE = DATA_DIR / "settings.json"
@@ -64,6 +67,9 @@ def set_data_dir(path: Path, persist=True):
     BACKUP_DIR = DATA_DIR / "backups"
     PROJECTS_DIR = DATA_DIR / "projects"
     PROJECT_INDEX_FILE = DATA_DIR / "projects.json"
+    TEMPLATES_DIR = DATA_DIR / "templates"
+    PROMPT_TEMPLATES_FILE = TEMPLATES_DIR / "prompt-templates.json"
+    TEMPLATE_ASSET_DIR = TEMPLATES_DIR / "assets"
     TRASH_DIR = DATA_DIR / "trash" / "projects"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if persist:
@@ -323,7 +329,6 @@ class ProjectModel(BaseModel):
     theme: str = "light"
     canvasBackground: Dict[str, Any] = Field(default_factory=lambda: {"light": None, "dark": None})
     generationLogs: List[Dict[str, Any]] = Field(default_factory=list)
-    promptTemplates: Optional[Dict[str, Any]] = None
 
 class AssetSaveRequest(BaseModel):
     dataUrl: str
@@ -479,8 +484,21 @@ def project_asset_refs(project_id):
     return refs
 
 
-def retained_asset_refs(index):
+def prompt_template_asset_refs():
+    payload = _read_prompt_templates() or {}
     refs = set()
+    for template in payload.get("templates", []):
+        image = template.get("image") if isinstance(template, dict) else ""
+        match = re.match(r"^/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#]+)", str(image))
+        if match:
+            filename = unquote(match.group(2))
+            if filename == Path(filename).name:
+                refs.add((match.group(1), filename))
+    return refs
+
+
+def retained_asset_refs(index):
+    refs = prompt_template_asset_refs()
     for project in index.get("projects", []):
         refs.update(project_asset_refs(project["id"]))
     return refs
@@ -1157,6 +1175,72 @@ async def image_to_text(request: ImageToTextRequest):
         image_urls.append(image_url)
     return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
 
+def _migrate_prompt_template_assets(payload):
+    changed = False
+    for template in payload.get("templates", []) if isinstance(payload, dict) else []:
+        if not isinstance(template, dict):
+            continue
+        image = str(template.get("image") or "")
+        match = re.match(r"^/api/(?:projects/[a-f0-9]{32}/)?assets/input/([^/?#]+)", image)
+        if not match:
+            continue
+        filename = unquote(match.group(1))
+        if filename != Path(filename).name:
+            continue
+        source = ASSET_DIR / "input" / filename
+        target = TEMPLATE_ASSET_DIR / filename
+        if source.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+        if target.is_file():
+            template["image"] = f"/api/templates/assets/{filename}"
+            changed = True
+    return changed
+
+
+def _read_prompt_templates():
+    legacy_file = DATA_DIR / "prompt-templates.json"
+    if not PROMPT_TEMPLATES_FILE.exists() and legacy_file.is_file():
+        TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(legacy_file), str(PROMPT_TEMPLATES_FILE))
+    payload = None
+    if PROMPT_TEMPLATES_FILE.is_file():
+        try:
+            candidate = json.loads(PROMPT_TEMPLATES_FILE.read_text(encoding="utf-8"))
+            if isinstance(candidate, dict):
+                payload = candidate
+        except (OSError, ValueError):
+            pass
+    index = _read_index()
+    source_id = index.get("activeProjectId")
+    projects = sorted(index.get("projects", []), key=lambda item: item["id"] != source_id)
+    for project in projects:
+        path = _project_path(project["id"]) / "project.json"
+        if not path.is_file():
+            continue
+        try:
+            project_payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        templates = project_payload.pop("promptTemplates", None)
+        if payload is None and isinstance(templates, dict):
+            payload = templates
+        if templates is not None:
+            path.write_text(json.dumps(project_dict(ProjectModel(**project_payload)), ensure_ascii=False, indent=2), encoding="utf-8")
+    if payload is not None and _migrate_prompt_template_assets(payload):
+        _write_prompt_templates(payload)
+    elif payload is not None and not PROMPT_TEMPLATES_FILE.exists():
+        _write_prompt_templates(payload)
+    return payload
+
+
+def _write_prompt_templates(payload):
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="模板库数据无效")
+    TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+    PROMPT_TEMPLATES_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def storage_layout():
     return {"dataDir": str(DATA_DIR), "defaultDataDir": str(DEFAULT_DATA_DIR)}
 
@@ -1171,6 +1255,15 @@ def archive_paths(include_config: bool, include_project: bool, destination):
         else:
             destination.writestr(f"{root}/settings.json", json.dumps(default_settings(), ensure_ascii=False, indent=2))
     if include_project:
+        templates = _read_prompt_templates()
+        if templates is not None:
+            destination.write(PROMPT_TEMPLATES_FILE, f"{root}/templates/prompt-templates.json")
+        else:
+            destination.writestr(f"{root}/templates/prompt-templates.json", "{}")
+        if TEMPLATE_ASSET_DIR.is_dir():
+            for file in TEMPLATE_ASSET_DIR.iterdir():
+                if file.is_file():
+                    destination.write(file, f"{root}/templates/assets/{file.name}")
         index = _read_index()
         destination.write(PROJECT_INDEX_FILE, f"{root}/projects.json")
         for project in index.get("projects", []):
@@ -1207,6 +1300,47 @@ def zip_member_path(name: str):
 @app.get("/api/storage")
 async def get_storage():
     return storage_layout()
+
+
+@app.get("/api/prompt-templates")
+async def get_prompt_templates():
+    return _read_prompt_templates()
+
+
+@app.put("/api/prompt-templates")
+async def put_prompt_templates(request: Request):
+    _write_prompt_templates(await request.json())
+    return {"success": True}
+
+
+@app.post("/api/templates/assets")
+async def save_template_asset(request: AssetSaveRequest):
+    match = re.fullmatch(r"data:([^;,]+);base64,(.+)", request.dataUrl, re.DOTALL)
+    if not match or match.group(1).lower() not in IMAGE_MIME_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="不支持的图片格式")
+    try:
+        content = base64.b64decode(match.group(2), validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise HTTPException(status_code=400, detail="图片数据无效") from error
+    if not content or len(content) > MAX_ASSET_BYTES:
+        raise HTTPException(status_code=400, detail="图片为空或超过 50MB")
+    extension = IMAGE_MIME_EXTENSIONS[match.group(1).lower()]
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(request.name).stem).strip("-")[:40] or "template"
+    filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
+    TEMPLATE_ASSET_DIR.mkdir(parents=True, exist_ok=True)
+    target = TEMPLATE_ASSET_DIR / filename
+    target.write_bytes(content)
+    return {"url": f"/api/templates/assets/{filename}", "filename": filename}
+
+
+@app.get("/api/templates/assets/{filename}")
+async def get_template_asset(filename: str):
+    if filename != Path(filename).name:
+        raise HTTPException(status_code=404, detail="图片资源不存在")
+    target = TEMPLATE_ASSET_DIR / filename
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="图片资源不存在")
+    return FileResponse(target)
 
 
 @app.post("/api/storage/choose-directory")
@@ -1299,7 +1433,7 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
             if includeConfig:
                 required.append(f"{root}settings.json")
             if includeProject:
-                required.append(f"{root}projects.json")
+                required.extend([f"{root}projects.json", f"{root}templates/prompt-templates.json"])
             if any(item not in names for item in required):
                 raise HTTPException(status_code=400, detail="ZIP 不包含所选数据")
             if includeProject:
@@ -1325,6 +1459,14 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(archive.read(name))
                 PROJECT_INDEX_FILE.write_bytes(archive.read(f"{root}projects.json"))
+                shutil.rmtree(TEMPLATES_DIR, ignore_errors=True)
+                TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+                for name in names:
+                    relative = Path(name).relative_to(root)
+                    if relative == Path("templates/prompt-templates.json") or (len(relative.parts) == 3 and relative.parts[:2] == ("templates", "assets") and relative.parts[2] == Path(relative.parts[2]).name):
+                        target = DATA_DIR / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(archive.read(name))
     except HTTPException:
         raise
     except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:

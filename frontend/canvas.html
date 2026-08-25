@@ -2011,8 +2011,8 @@
       padding-bottom: 16px;
       overflow: auto;
       outline: none;
-      color: var(--Text-Main);
-      font-size: 13px;
+      color: var(--Text-Sub);
+      font-size: 14px;
       line-height: 20px;
       white-space: pre-wrap;
       word-break: break-word;
@@ -2120,6 +2120,13 @@
     }
     .generation-param-icon-button:hover {
       background: var(--Colors-Neutral-Neutral-Alpha-3);
+    }
+    .generation-param-icon-button:disabled {
+      color: var(--Text-Disable);
+      cursor: not-allowed;
+    }
+    .generation-param-icon-button:disabled:hover {
+      background: transparent;
     }
     .generation-param-icon-button svg {
       width: 16px;

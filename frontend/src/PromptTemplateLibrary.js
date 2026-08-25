@@ -27,10 +27,11 @@ function escapeHtml(value) {
 }
 
 export class PromptTemplateLibrary {
-  constructor({ icons, onApplyPrompt, onPersistImage = null }) {
+  constructor({ icons, onApplyPrompt, onPersistImage = null, onPersistState = null }) {
     this.icons = icons;
     this.onApplyPrompt = onApplyPrompt;
     this.onPersistImage = onPersistImage;
+    this.onPersistState = onPersistState;
     try {
       this.storage = window.localStorage;
     } catch {
@@ -88,6 +89,10 @@ export class PromptTemplateLibrary {
 
   serializeState() {
     return JSON.parse(JSON.stringify(this.state));
+  }
+
+  persistState() {
+    Promise.resolve(this.onPersistState?.(this.serializeState())).catch((error) => console.warn('模板库保存失败：', error));
   }
 
   restoreState(payload) {
@@ -954,6 +959,7 @@ export class PromptTemplateLibrary {
       if (Object.keys(this.ui.formErrors).length) return this.render();
       if (this.ui.mode === 'edit') input.id = this.ui.editingTemplateId;
       const saved = saveTemplate(this.state, input);
+      this.persistState();
       this.ui.selectedTemplateId = saved.id;
       this.ui.mode = 'detail';
       this.showNotice(this.ui.editingTemplateId ? '模板已更新' : '模板已新增');
@@ -962,6 +968,7 @@ export class PromptTemplateLibrary {
     } else if (form.matches('[data-role="add-group-form"]')) {
       try {
         const group = addGroup(this.state, data.get('name'));
+        this.persistState();
         this.pendingCategoryId = group.id;
         this.showNotice('分组已新增');
       } catch (error) {
@@ -972,6 +979,7 @@ export class PromptTemplateLibrary {
       try {
         const row = form.closest('[data-group-id]');
         renameGroup(this.state, row.dataset.groupId, data.get('name'));
+        this.persistState();
         this.ui.editingGroupId = null;
         this.showNotice('分组已更新');
       } catch (error) {
@@ -1018,6 +1026,7 @@ export class PromptTemplateLibrary {
     const templateId = this.ui.confirmation?.templateId;
     if (!templateId) return;
     deleteTemplate(this.state, templateId);
+    this.persistState();
     this.ui.confirmation = null;
     this.showNotice('模板已删除');
   }
@@ -1036,6 +1045,7 @@ export class PromptTemplateLibrary {
     const groupId = this.ui.confirmation?.groupId;
     if (!groupId) return;
     deleteGroup(this.state, groupId, strategy === 'delete-empty' ? undefined : strategy);
+    this.persistState();
     if (this.ui.groupId === groupId) this.ui.groupId = 'all';
     if (this.ui.editingGroupId === groupId) this.ui.editingGroupId = null;
     this.ui.confirmation = null;
@@ -1136,6 +1146,7 @@ export class PromptTemplateLibrary {
     ordered.splice(sourceIndex, 1);
     ordered.splice(targetIndex, 0, this.draggedGroupId);
     reorderGroups(this.state, ordered);
+    this.persistState();
     this.handleDragEnd();
     this.render();
   }

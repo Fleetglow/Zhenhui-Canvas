@@ -137,7 +137,7 @@ frontend/src/image-annotation-editor.css
 
 frontend/src/PromptTemplateLibrary.js
 frontend/src/promptTemplateState.js
-  提示词模板库交互、状态恢复和项目序列化
+  提示词模板库交互与全局状态恢复
 
 frontend/src/settings-panel.css
 frontend/src/model-selector.css
@@ -165,15 +165,16 @@ tests/test_image_generation_contract.py
   当前数据目录定位及其他应用级小配置
 
 我的文档/ZhenHui Canvas/
-  默认数据目录：`projects.json`、`settings.json`、`projects/<projectId>/project.json`、`assets/{input,output}/`、`trash/projects/`、`trash/assets/` 和 `backups/`
+  默认数据目录：`projects.json`、`settings.json`、`projects/<projectId>/project.json`、`assets/{input,output}/`、`templates/prompt-templates.json`、`templates/assets/`、`trash/projects/`、`trash/assets/` 和 `backups/`
 
 ### 3.1 数据保存
 
 多项目数据保存规则：
 
 - `projects.json` 保存工作空间、项目元数据、活动项目、默认工作空间和排序状态。
-- `projects/<projectId>/project.json` 只保存对应项目的节点、连线、视口、生成日志和模板状态。
+- `projects/<projectId>/project.json` 只保存对应项目的节点、连线、视口和生成日志。
 - `assets/input/` 与 `assets/output/` 保存全部项目的素材，方便从统一目录查找图片。
+- `templates/prompt-templates.json` 保存全局提示词模板、分组和排序；`templates/assets/` 保存模板图片。
 - 项目删除时递归读取其快照中的本地素材 URL，仅将不被剩余项目引用的 `assets/input|output/` 文件移动到对应的 `trash/assets/input|output/`；共享素材留在根目录。
 - 旧单项目 `project.json` 会自动迁移到默认工作空间下的新项目目录，原 `assets/input|output/` 保持在根 `assets/`。
 - 后端拒绝用空节点快照覆盖已有非空项目，避免客户端空画布覆盖磁盘数据。
@@ -181,8 +182,8 @@ tests/test_image_generation_contract.py
 
 
 - 更换目录使用系统选择文件夹窗口；确认后迁移完整数据，目标目录必须为空，旧目录保留。迁移失败会清理目标目录已复制内容并继续使用原目录。
-- ZIP 导出使用 `zhenhui-canvas-backup/manifest.json` 标记格式版本 `2`。勾选“全部项目和素材”时，数据包包含 `projects.json`、每个 `projects/<projectId>/project.json` 以及根 `assets/input|output/`；回收站不进入常规备份。
-- 导入只接受当前导出的多项目数据包。选择“全部项目和素材”会覆盖项目索引、全部项目快照和根素材目录，不合并；导入前会在 `backups/` 创建同范围 ZIP 备份并最多保留最近 `3` 份，完成后向各项目页面广播新快照。
+- ZIP 导出使用 `zhenhui-canvas-backup/manifest.json` 标记格式版本 `2`。勾选“全部项目和素材”时，数据包包含 `projects.json`、`templates/prompt-templates.json`、`templates/assets/`、每个 `projects/<projectId>/project.json` 以及根 `assets/input|output/`；回收站不进入常规备份。
+- 导入只接受当前导出的多项目数据包。选择“全部项目和素材”会覆盖项目索引、全局模板目录、全部项目快照和根素材目录，不合并；导入前会在 `backups/` 创建同范围 ZIP 备份并最多保留最近 `3` 份，完成后向各项目页面广播新快照。
 - 导入配置仍包含 API Key；仅勾选配置时不修改项目和素材。清除数据功能已取消。
 - 更换目录和导入覆盖均使用设置页内确认气泡；导入/导出执行时对应按钮显示 loading。
 
@@ -387,7 +388,7 @@ POST /api/image-to-text
 - 失败日志使用浅红虚线错误面板；点击失败原因可复制完整错误。生成节点错误复制按钮点击后显示已复制提示 1.5 秒并变为绿色，自动恢复原样。
 - 图片预览和日志卡片的“彻底删除”均使用提示词模板库同款页面内确认气泡。确认后同步删除日志记录、预览/生成节点图片引用及匹配的 `assets/output/` 本地文件；取消不修改数据。关联优先使用 `logId/logOutputId/sourceResultId`，旧数据兼容 URL 匹配。
 - 项目每秒比较快照，仅变化时写入 `projects/<projectId>/project.json`。
-- 提示词模板、分组、排序和图片 URL 位于项目快照的 `promptTemplates`；旧项目缺少该字段时恢复内置模板。
+- 提示词模板、分组、排序位于数据根目录的全局 `templates/prompt-templates.json`，模板图片位于 `templates/assets/`，所有项目共用且不占用根 `assets/`。默认模板库只有不可删除的“默认”空分组，不提供内置模板或预置分组。首次读取时，旧项目快照中的 `promptTemplates` 会优先迁移活动项目的一份到全局文件并从全部项目快照移除；旧根目录模板文件和被模板引用的 `assets/input/` 图片会迁移到 `templates/`。
 - 模板图片先保存到 `assets/input/`，项目文件只保存 `/api/projects/<projectId>/assets/input/...` URL；取消未保存模板可能留下孤儿图片，当前不自动清理。
 - 多图生成中的任务和占位会原样持久化；刷新后恢复节点与连线并继续轮询后台任务。已有部分成功结果时，恢复后继续显示成功图片和工具条，不再把已完成图片隐藏。
 - 默认数据目录为系统“文档/ZhenHui Canvas”；当前目录路径由 `%AppData%/ZhenHui Canvas/data-location.json` 保存。首次发现旧 `.mace/` 且默认目录不存在时自动迁移全部数据，旧目录保留。

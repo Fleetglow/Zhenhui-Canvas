@@ -251,7 +251,6 @@ function projectSnapshot() {
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
     generationLogs: state.generationLogs,
-    promptTemplates: state.promptTemplateLibrary?.serializeState() || null,
   };
 }
 
@@ -264,7 +263,6 @@ function applyProject(project, remote = false) {
     state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
   }
   state.generationLogs.splice(0, state.generationLogs.length, ...JSON.parse(JSON.stringify(project?.generationLogs || [])));
-  state.promptTemplateLibrary?.restoreState(project?.promptTemplates);
   state.nodeManager.refreshTheme();
   state.nodeManager.restoreNodes(project?.nodes || []);
   state.connectionManager.restoreConnections(project?.connections || []);
@@ -286,6 +284,25 @@ async function loadProjectIndex() {
   const current = state.projectIndex.projects?.find((item) => item.id === state.projectId);
   const label = document.querySelector('.project-name-display');
   if (label && current) label.textContent = current.name;
+}
+
+async function loadPromptTemplates() {
+  try {
+    const response = await fetch('/api/prompt-templates');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    state.promptTemplateLibrary?.restoreState(await response.json());
+  } catch (error) {
+    console.warn('模板库恢复失败，将使用内置模板：', error);
+  }
+}
+
+async function savePromptTemplates(payload) {
+  const response = await fetch('/api/prompt-templates', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
 }
 
 async function loadProject() {
@@ -385,6 +402,22 @@ async function persistAsset(dataUrl, kind = 'input', name = 'image') {
     return (await response.json()).url || null;
   } catch (error) {
     console.warn('图片资源保存失败：', error);
+    return null;
+  }
+}
+
+async function persistTemplateImage(dataUrl, _kind = 'input', name = 'template-image') {
+  if (!dataUrl?.startsWith('data:image/')) return dataUrl || null;
+  try {
+    const response = await fetch('/api/templates/assets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataUrl, name }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()).url || null;
+  } catch (error) {
+    console.warn('模板图片保存失败：', error);
     return null;
   }
 }
@@ -729,7 +762,8 @@ async function init() {
   });
   state.promptTemplateLibrary = new PromptTemplateLibrary({
     icons: svgIcons,
-    onPersistImage: persistAsset,
+    onPersistImage: persistTemplateImage,
+    onPersistState: savePromptTemplates,
     onApplyPrompt: ({ nodeId, content, mode }) => {
       const current = state.nodeManager.getNodeText(nodeId);
       return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode));
@@ -748,6 +782,7 @@ async function init() {
   });
 
   try { await loadProjectIndex(); } catch (error) { console.warn('项目索引恢复失败：', error); }
+  await loadPromptTemplates();
   await loadProject();
   resetCanvasHistory();
   startProjectAutosave();

@@ -6,41 +6,11 @@ function characterCount(value) {
   return Array.from(value).length;
 }
 
-function createInitialTemplates() {
-  const rows = [
-    ['template-default', '通用提示词', DEFAULT_GROUP_ID, '请清晰描述目标、限制条件和期望输出。'],
-    ['template-view', '多机位九宫格', 'group-view', '使用多个互补机位展示同一主体。'],
-    ['template-storyboard-1', '三段式分镜', 'group-storyboard', '按开场、发展、结尾拆分画面。'],
-    ['template-storyboard-2', '动作连续分镜', 'group-storyboard', '保持人物动作和空间关系连续。'],
-    ['template-storyboard-3', '情绪递进分镜', 'group-storyboard', '让情绪逐镜递进并在末镜收束。'],
-    ...Array.from({ length: 6 }, (_, index) => [
-      `template-character-${index + 1}`,
-      `角色模板 ${index + 1}`,
-      'group-character',
-      `描述角色外观、姿态与情绪 ${index + 1}。`,
-    ]),
-    ['template-product-1', '产品主视觉', 'group-product', '突出产品主体、材质和核心卖点。'],
-    ['template-product-2', '产品场景图', 'group-product', '将产品置于真实使用场景中。'],
-    ['template-light', '柔和侧光', 'group-light', '使用柔和侧光塑造层次和体积。'],
-    ['template-mine-1', '我的模板 1', 'group-mine', '自定义提示词示例一。'],
-    ['template-mine-2', '我的模板 2', 'group-mine', '自定义提示词示例二。'],
-  ];
-  return rows.map(([id, name, groupId, content]) => ({ id, name, groupId, content }));
-}
-
 export function createPromptTemplateState() {
   return {
     version: 1,
-    groups: [
-      { id: DEFAULT_GROUP_ID, name: '默认', isDefault: true, order: 0 },
-      { id: 'group-view', name: '视角', isDefault: false, order: 1 },
-      { id: 'group-storyboard', name: '分镜', isDefault: false, order: 2 },
-      { id: 'group-character', name: '角色', isDefault: false, order: 3 },
-      { id: 'group-product', name: '产品', isDefault: false, order: 4 },
-      { id: 'group-light', name: '光影', isDefault: false, order: 5 },
-      { id: 'group-mine', name: '我的', isDefault: false, order: 6 },
-    ],
-    templates: createInitialTemplates(),
+    groups: [{ id: DEFAULT_GROUP_ID, name: '默认', isDefault: true, order: 0 }],
+    templates: [],
     nextTemplateId: 100,
     nextGroupId: 100,
   };
