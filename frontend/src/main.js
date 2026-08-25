@@ -1119,16 +1119,6 @@ function toggleSnap() {
   updateMapButtons();
 }
 
-function openShortcuts() {
-  const modal = document.getElementById('shortcuts-modal');
-  if (modal) modal.classList.add('open');
-}
-
-function closeShortcuts() {
-  const modal = document.getElementById('shortcuts-modal');
-  if (modal) modal.classList.remove('open');
-}
-
 function resetViewTo100() {
   const rect = state.app.canvas.getBoundingClientRect();
   const cx = rect.width / 2;
@@ -1634,6 +1624,13 @@ async function renameProject(newName) {
   }
 }
 
+function toggleCanvasUi() {
+  const collapsed = document.body.classList.toggle('canvas-ui-collapsed');
+  const logo = document.querySelector('.logo-icon');
+  logo?.setAttribute('title', collapsed ? '显示界面控件' : '隐藏界面控件');
+  logo?.setAttribute('aria-label', collapsed ? '显示界面控件' : '隐藏界面控件');
+}
+
 function startEditProjectName() {
   const display = document.querySelector('.project-name-display');
   if (!display) return;
@@ -1688,8 +1685,22 @@ function startEditProjectName() {
 function bindEvents() {
   const canvas = state.app.canvas;
   let projectNameClickTime = 0;
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'Backslash') {
+      e.preventDefault();
+      toggleCanvasUi();
+    }
+  });
+
   document.addEventListener('click', async (e) => {
-    // 如果点击的是项目名称输入框，不做任何处理，让 blur 事件正常触发
+    const logo = e.target.closest?.('.logo-icon');
+    if (logo) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleCanvasUi();
+      return;
+    }
+    // 如果点击的是项目名称输入框，不做任何处理，让编辑状态保持
     if (e.target.closest?.('.project-name-input')) {
       return;
     }
@@ -2132,19 +2143,14 @@ function bindEvents() {
   document.querySelector('[data-action="toggle-map"]')?.addEventListener('click', toggleMinimap);
   document.querySelector('[data-action="toggle-grid"]')?.addEventListener('click', toggleGrid);
   document.querySelector('[data-action="toggle-snap"]')?.addEventListener('click', toggleSnap);
-  document.querySelector('[data-action="shortcuts"]')?.addEventListener('click', openShortcuts);
   document.querySelector('[data-action="toggle-mode"]')?.addEventListener('click', toggleInteractionMode);
   document.getElementById('zoom-display')?.addEventListener('click', resetViewTo100);
   updateMapButtons();
 
-  // 快捷键弹窗关闭
-  document.querySelector('#shortcuts-modal .shortcuts-close')?.addEventListener('click', closeShortcuts);
-  document.querySelector('#shortcuts-modal .shortcuts-overlay')?.addEventListener('click', closeShortcuts);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       state.connectionManager?.cancelDrawConnection();
       closeContextMenu();
-      closeShortcuts();
       closeColorPanel();
       return;
     }

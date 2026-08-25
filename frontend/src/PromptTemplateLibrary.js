@@ -598,12 +598,14 @@ export class PromptTemplateLibrary {
     const imagePreview = values.image
       ? `<span class="prompt-template-image-preview"><img src="${escapeHtml(values.image)}" alt="模板图片预览" /></span>`
       : `<span class="prompt-image-empty-icon" aria-hidden="true">+</span><span>上传图片</span>`;
+    const group = this.state.groups.find((item) => item.id === values.groupId) || this.state.groups[0];
+    const groupOptions = this.state.groups.map((item) => `<button class="prompt-template-group-option${item.id === group?.id ? ' is-selected' : ''}" type="button" data-action="select-template-group" data-group-id="${item.id}"><span>${escapeHtml(item.name)}</span><span class="prompt-template-group-dot${item.id === group?.id ? ' is-visible' : ''}"></span></button>`).join('');
     return `
       <form class="prompt-template-form" data-role="template-form">
         <div class="prompt-template-form-grid">
           <div class="prompt-template-fields">
             <label>模板名称<input name="name" value="${escapeHtml(values.name)}" maxlength="${MAX_TEMPLATE_NAME_LENGTH}" placeholder="请输入模板名称" />${error('name')}</label>
-            <label>所属分组<select name="groupId">${this.state.groups.map((group) => `<option value="${group.id}"${group.id === values.groupId ? ' selected' : ''}>${escapeHtml(group.name)}</option>`).join('')}</select>${error('groupId')}</label>
+            <label>所属分组<div class="prompt-template-group-select"><input type="hidden" name="groupId" value="${escapeHtml(group?.id || '')}" /><button class="prompt-template-group-trigger" type="button" data-action="toggle-template-group" aria-expanded="false"><span>${escapeHtml(group?.name || '未分组')}</span><span class="prompt-template-group-chevron" aria-hidden="true"></span></button><div class="prompt-template-group-menu" hidden>${groupOptions}</div></div>${error('groupId')}</label>
           </div>
           <fieldset class="prompt-template-image-field${this.ui.imageDragging ? ' is-dragging' : ''}" data-role="template-image-dropzone">
             <legend>上传图片（选填）</legend>
@@ -811,6 +813,13 @@ export class PromptTemplateLibrary {
       this.ui.confirmation = null;
       if (!button) return this.render();
     }
+    const insideGroupSelect = event.target.closest('.prompt-template-group-select');
+    if (!insideGroupSelect) {
+      this.root.querySelectorAll('.prompt-template-group-menu:not([hidden])').forEach((menu) => {
+        menu.hidden = true;
+        menu.parentElement.querySelector('.prompt-template-group-trigger')?.setAttribute('aria-expanded', 'false');
+      });
+    }
     if (!button || button.disabled) return;
     const { action } = button.dataset;
     if (action === 'close-library') return this.close();
@@ -859,6 +868,27 @@ export class PromptTemplateLibrary {
       this.ui.imageLoading = false;
       this.ui.imageError = '';
       this.ui.imageDragging = false;
+    } else if (action === 'toggle-template-group') {
+      const trigger = button;
+      const menu = trigger.parentElement.querySelector('.prompt-template-group-menu');
+      const open = menu.hidden;
+      menu.hidden = !open;
+      trigger.setAttribute('aria-expanded', String(open));
+      return;
+    } else if (action === 'select-template-group') {
+      const select = button.closest('.prompt-template-group-select');
+      const input = select.querySelector('input[name="groupId"]');
+      const trigger = select.querySelector('.prompt-template-group-trigger');
+      input.value = button.dataset.groupId;
+      trigger.querySelector('span').textContent = button.querySelector('span').textContent;
+      select.querySelectorAll('.prompt-template-group-option').forEach((option) => {
+        const selected = option === button;
+        option.classList.toggle('is-selected', selected);
+        option.querySelector('.prompt-template-group-dot')?.classList.toggle('is-visible', selected);
+      });
+      select.querySelector('.prompt-template-group-menu').hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      return;
     } else if (action === 'choose-template-image') {
       this.root.querySelector('[data-role="template-image-input"]')?.click();
       return;

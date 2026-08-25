@@ -112,9 +112,20 @@
       width: 28px; height: 28px;
       display: flex; align-items: center; justify-content: center;
       flex-shrink: 0;
+      padding: 0;
+      border: 0;
+      border-radius: var(--Radius-8);
       background: none;
+      cursor: pointer;
+      transition: background 0.15s;
     }
+    .logo-icon:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
     .logo-icon .ui-icon { width: 28px; height: 28px; opacity: 1; }
+    .canvas-ui-collapsed .project-name-panel,
+    .canvas-ui-collapsed #toolbar,
+    .canvas-ui-collapsed #map-controls {
+      display: none;
+    }
     .project-name-panel {
       height: 40px;
       padding: 4px;
@@ -239,66 +250,6 @@
       cursor: pointer; user-select: none;
     }
     #zoom-display:hover { color: var(--Text-Second); }
-
-    /* ========== 快捷键弹窗 ========== */
-    #shortcuts-modal {
-      position: fixed; inset: 0; z-index: 100;
-      display: none; align-items: center; justify-content: center;
-    }
-    #shortcuts-modal.open { display: flex; }
-    #shortcuts-modal .shortcuts-overlay {
-      position: absolute; inset: 0;
-      background: var(--Colors-Neutral-Neutral-Alpha-2);
-      -webkit-backdrop-filter: blur(18px);
-      backdrop-filter: blur(18px);
-    }
-    #shortcuts-modal .shortcuts-dialog {
-      position: relative;
-      width: 420px; max-width: 90vw;
-      background: var(--Panel-default, rgba(255, 255, 255, 0.8));
-      border-radius: 12px;
-      box-shadow: var(--panel-shadow, 0 8px 32px rgba(0, 5, 9, 0.12));
-      padding: 24px;
-      color: var(--Text-Main);
-      font-family: var(--font);
-    }
-    #shortcuts-modal .shortcuts-header {
-      display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 16px;
-    }
-    #shortcuts-modal .shortcuts-title {
-      font-size: 16px; font-weight: 600;
-    }
-    #shortcuts-modal .shortcuts-close {
-      width: 28px; height: 28px;
-      display: flex; align-items: center; justify-content: center;
-      border: none; background: none; border-radius: 9999px;
-      cursor: pointer; color: var(--Text-Second);
-      font-size: 20px; line-height: 1;
-    }
-    #shortcuts-modal .shortcuts-close:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
-    #shortcuts-modal .shortcuts-list {
-      display: flex; flex-direction: column; gap: 8px;
-    }
-    #shortcuts-modal .shortcut-row {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 6px 0;
-      font-size: 13px;
-    }
-    #shortcuts-modal .shortcut-name { color: var(--Text-Main); }
-    #shortcuts-modal .shortcut-keys {
-      display: flex; gap: 4px;
-      color: var(--Text-Second);
-    }
-    #shortcuts-modal kbd {
-      display: inline-block;
-      padding: 2px 8px;
-      background: var(--Colors-Neutral-Neutral-Alpha-3);
-      border-radius: 4px;
-      font-family: var(--font);
-      font-size: 13px;
-      color: var(--Text-Main);
-    }
 
     /* ========== 右侧工具条 (Figma #242:2216, x=1783 in 1903w → right:12px) ========== */
     #toolbar {
@@ -2823,9 +2774,9 @@
 
     <!-- 项目控件（左上） Figma #179:16 -->
     <div id="project-controls">
-      <div class="logo-icon">
-        <span class="ui-icon" data-icon="logo" data-icon-tone="preserve" role="img" aria-label="Logo"></span>
-      </div>
+      <button class="logo-icon" type="button" title="隐藏界面控件" aria-label="隐藏界面控件">
+        <span class="ui-icon" data-icon="logo" data-icon-tone="preserve" role="img" aria-hidden="true"></span>
+      </button>
       <div class="project-name-panel panel">
         <button class="project-back-btn" title="返回项目首页">
           <span class="ui-icon" data-icon="arrow-left" data-icon-tone="neutral"></span>
@@ -2855,75 +2806,7 @@
       <button class="icon-btn" title="吸附" data-action="toggle-snap">
         <span class="ui-icon" data-icon="snap" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>
-      <button class="icon-btn" title="快捷键" data-action="shortcuts">
-        <span class="ui-icon" data-icon="keyboard" data-icon-tone="neutral" aria-hidden="true"></span>
-      </button>
         <span id="zoom-display">100%</span>
-      </div>
-    </div>
-
-    <!-- 快捷键弹窗 -->
-    <div id="shortcuts-modal" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
-      <div class="shortcuts-overlay"></div>
-      <div class="shortcuts-dialog">
-        <div class="shortcuts-header">
-          <div class="shortcuts-title" id="shortcuts-title">快捷键</div>
-          <button class="shortcuts-close" type="button" aria-label="关闭">×</button>
-        </div>
-        <div class="shortcuts-list">
-          <div class="shortcut-row">
-            <span class="shortcut-name">抓手模式</span>
-            <span class="shortcut-keys"><kbd>H</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">选择模式</span>
-            <span class="shortcut-keys"><kbd>V</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">撤销</span>
-            <span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>Z</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">反撤销</span>
-            <span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>Y</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">平移画布</span>
-            <span class="shortcut-keys"><kbd>空格</kbd><kbd>拖动</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">缩放画布</span>
-            <span class="shortcut-keys"><kbd>滚轮</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">重置视图到 100%</span>
-            <span class="shortcut-keys"><kbd>点击缩放百分比</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">聚焦选中节点</span>
-            <span class="shortcut-keys"><kbd>F</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">框选节点</span>
-            <span class="shortcut-keys"><kbd>拖动空白处</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">多选节点</span>
-            <span class="shortcut-keys"><kbd>Shift</kbd><kbd>点击</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">全选节点</span>
-            <span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>A</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">删除选中节点</span>
-            <span class="shortcut-keys"><kbd>Delete</kbd></span>
-          </div>
-          <div class="shortcut-row">
-            <span class="shortcut-name">关闭弹窗</span>
-            <span class="shortcut-keys"><kbd>Esc</kbd></span>
-          </div>
-        </div>
       </div>
     </div>
 

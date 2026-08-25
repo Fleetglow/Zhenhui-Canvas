@@ -204,6 +204,30 @@
 .prompt-group-rename input { border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-2); color: var(--Text-Main); font: inherit; outline: none; }
 .prompt-template-form input,
 .prompt-template-form select { height: 40px; padding: 0 12px; }
+.prompt-template-group-select { position: relative; }
+.prompt-template-group-trigger {
+  width: 100%; height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8);
+  background: var(--Colors-Neutral-Neutral-2); color: var(--Text-Main); font: inherit; text-align: left; cursor: pointer;
+}
+.prompt-template-group-trigger:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.prompt-template-group-chevron { width: 8px; height: 8px; flex: 0 0 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg) translateY(-2px); }
+.prompt-template-group-menu {
+  position: absolute; left: 0; top: calc(100% + 8px); z-index: 40; width: max-content; min-width: 100%; max-width: 220px;
+  max-height: 180px; overflow-x: hidden; overflow-y: auto; padding: 8px;
+  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12);
+  background: var(--Panel-solid); box-shadow: var(--panel-shadow);
+}
+.prompt-template-group-option {
+  width: 100%; height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 12px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main);
+  font: 13px/20px var(--font); white-space: nowrap; text-align: left; cursor: pointer;
+}
+.prompt-template-group-option:hover,
+.prompt-template-group-option.is-selected { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.prompt-template-group-option.is-selected { border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); font-weight: 600; }
+.prompt-template-group-dot { width: 4px; height: 4px; flex: 0 0 4px; border-radius: var(--Radius-9999); background: var(--Text-Main); visibility: hidden; }
+.prompt-template-group-dot.is-visible { visibility: visible; }
 .prompt-template-content-field { flex: 1; min-height: 0; }
 .prompt-template-form textarea { flex: 1; min-height: 140px; padding: 12px; resize: none; }
 .prompt-template-form-actions { flex: 0 0 auto; }
