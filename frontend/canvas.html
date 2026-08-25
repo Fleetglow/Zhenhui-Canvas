@@ -120,12 +120,24 @@
       padding: 4px;
       display: flex;
       align-items: center;
+      gap: 4px;
       justify-content: center;
     }
-    .project-name-btn {
+    .project-back-btn {
+      width: 32px; height: 32px;
       display: flex; align-items: center; justify-content: center;
-      height: 100%;
-      gap: calc(var(--Spacing-8) * 1px);
+      padding: 0; border: 0;
+      background: transparent;
+      border-radius: var(--Radius-8);
+      color: var(--Text-Main);
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .project-back-btn:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    .project-back-btn .ui-icon { width: 16px; height: 16px; }
+    .project-name-display {
+      height: 32px;
+      display: flex; align-items: center; justify-content: center;
       padding: 0 calc(var(--Spacing-8) * 1px);
       border: 0;
       background: transparent;
@@ -133,20 +145,26 @@
       font-size: calc(var(--Typography-Font-size-14) * 1px);
       line-height: calc(var(--Typography-Line-height-20) * 1px);
       color: var(--Text-Main); font-family: var(--font);
-      cursor: pointer; transition: background 0.15s;
+      cursor: default;
+      transition: background 0.15s;
+      user-select: none;
     }
-    .project-name-btn:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
-    #project-menu {
-      position: absolute; top: 40px; left: 0; z-index: 90; width: 152px; padding: 4px;
-      display: none; flex-direction: column; background: var(--Panel-solid); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
-      border-radius: 12px; box-shadow: var(--panel-shadow); backdrop-filter: blur(20px);
+    .project-name-display:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    .project-name-input {
+      height: 32px;
+      padding: 0 calc(var(--Spacing-8) * 1px);
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-7);
+      background: var(--Panel-default);
+      border-radius: var(--Radius-8);
+      font-size: calc(var(--Typography-Font-size-14) * 1px);
+      line-height: calc(var(--Typography-Line-height-20) * 1px);
+      color: var(--Text-Main); font-family: var(--font);
+      outline: none;
     }
-    #project-menu.open { display: flex; }
-    .project-menu-item { height: 36px; display: flex; align-items: center; gap: 4px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--Text-Main); font: 400 13px/20px var(--font); text-align: left; cursor: pointer; }
-    .project-menu-item:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
-    .project-menu-separator { height: 4px; margin: 0 12px; border-top: 1px solid var(--Colors-Neutral-Neutral-Alpha-3); }
-    .project-menu-item .ui-icon { width: 16px; height: 16px; }
-    .project-menu-item [data-icon="template-add"] svg [fill] { fill: currentColor !important; }
+    .project-name-input:focus {
+      border-color: var(--Colors-Accent-Accent-9);
+      box-shadow: 0 0 0 1px var(--Colors-Accent-Accent-9);
+    }
     .project-delete-popover { position: fixed; z-index: 100; width: 280px; padding: 16px; background: var(--Panel-solid); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: 12px; box-shadow: var(--panel-shadow); color: var(--Text-Main); font-family: var(--font); }
     .project-delete-popover h3 { margin: 0 0 8px; font-size: 14px; }
     .project-delete-popover p { margin: 0 0 16px; font-size: 13px; color: var(--Text-Second); }
@@ -2809,18 +2827,11 @@
         <span class="ui-icon" data-icon="logo" data-icon-tone="preserve" role="img" aria-label="Logo"></span>
       </div>
       <div class="project-name-panel panel">
-        <button class="project-name-btn">
-          <span>未命名项目</span>
-          <span class="ui-icon" data-icon="arrow-down" data-icon-tone="neutral" aria-hidden="true"></span>
+        <button class="project-back-btn" title="返回项目首页">
+          <span class="ui-icon" data-icon="template-back" data-icon-tone="neutral"></span>
         </button>
-      <div id="project-menu" role="menu">
-        <button class="project-menu-item" data-project-action="home"><span class="ui-icon" data-icon="template-back" data-icon-tone="neutral"></span><span>回到项目首页</span></button>
-        <div class="project-menu-separator"></div>
-        <button class="project-menu-item" data-project-action="new"><span class="ui-icon" data-icon="template-add" data-icon-tone="neutral"></span><span>新建项目</span></button>
-        <button class="project-menu-item" data-project-action="rename"><span class="ui-icon" data-icon="template-edit" data-icon-tone="neutral"></span><span>重命名</span></button>
-        <button class="project-menu-item" data-project-action="delete"><span class="ui-icon" data-icon="template-delete" data-icon-tone="neutral"></span><span>删除</span></button>
+        <span class="project-name-display">未命名项目</span>
       </div>
-    </div>
     </div>
 
     <div id="map-controls">

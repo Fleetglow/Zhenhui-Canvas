@@ -284,7 +284,7 @@ async function loadProjectIndex() {
     ? requestedProjectId
     : state.projectIndex.activeProjectId || state.projectIndex.projects?.[0]?.id;
   const current = state.projectIndex.projects?.find((item) => item.id === state.projectId);
-  const label = document.querySelector('.project-name-btn span');
+  const label = document.querySelector('.project-name-display');
   if (label && current) label.textContent = current.name;
 }
 
@@ -1617,45 +1617,85 @@ function newProjectName() {
   return `新建项目 ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 }
 
-async function handleProjectMenuAction(action) {
-  const menu = document.getElementById('project-menu');
-  menu?.classList.remove('open');
-  if (!state.projectId) return;
-  if (action === 'home') return openProjectHome();
-  if (action === 'new') {
-    const workspaceId = state.projectIndex?.projects?.find((item) => item.id === state.projectId)?.workspaceId;
-    const response = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspaceId, name: newProjectName() }) });
-    if (!response.ok) return;
-    const project = await response.json();
-    location.href = `/canvas.html?projectId=${encodeURIComponent(project.id)}&new=1`;
-  } else if (action === 'rename') {
-    const name = window.prompt('项目名称', document.querySelector('.project-name-btn span')?.textContent || '未命名项目');
-    if (!name?.trim()) return;
-    await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
-    const label = document.querySelector('.project-name-btn span');
-    if (label) label.textContent = name.trim();
-  } else if (action === 'delete') {
-    showProjectDeleteConfirmation();
+async function renameProject(newName) {
+  if (!state.projectId || !newName?.trim()) return false;
+  try {
+    await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: newName.trim() })
+    });
+    const label = document.querySelector('.project-name-display');
+    if (label) label.textContent = newName.trim();
+    return true;
+  } catch (error) {
+    console.error('重命名失败', error);
+    return false;
   }
+}
+
+function startEditProjectName() {
+  const display = document.querySelector('.project-name-display');
+  if (!display) return;
+  const currentName = display.textContent;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'project-name-input';
+  input.value = currentName;
+  display.replaceWith(input);
+  input.focus();
+  input.select();
+  const finishEdit = async () => {
+    const newName = input.value.trim();
+    const newDisplay = document.createElement('span');
+    newDisplay.className = 'project-name-display';
+    newDisplay.textContent = currentName;
+    input.replaceWith(newDisplay);
+    if (newName && newName !== currentName) {
+      const success = await renameProject(newName);
+      if (!success) newDisplay.textContent = currentName;
+    }
+  };
+  input.addEventListener('blur', finishEdit);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      input.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      const newDisplay = document.createElement('span');
+      newDisplay.className = 'project-name-display';
+      newDisplay.textContent = currentName;
+      input.replaceWith(newDisplay);
+    }
+  });
 }
 
 
 function bindEvents() {
   const canvas = state.app.canvas;
+  let projectNameClickTime = 0;
   document.addEventListener('click', async (e) => {
-    const projectConfirm = e.target.closest?.('[data-project-confirm]')?.dataset.projectConfirm;
-    if (projectConfirm === 'cancel') { e.target.closest('.project-delete-popover')?.remove(); return; }
-    if (projectConfirm === 'delete') {
-      const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, { method: 'DELETE' });
-      if (response.ok) window.location.reload();
+    const backButton = e.target.closest?.('.project-back-btn');
+    if (backButton) {
+      e.preventDefault();
+      e.stopPropagation();
+      openProjectHome();
       return;
     }
-    const projectButton = e.target.closest?.('.project-name-btn');
-    const projectItem = e.target.closest?.('[data-project-action]');
-    const menu = document.getElementById('project-menu');
-    if (projectButton) { e.preventDefault(); e.stopPropagation(); menu?.classList.toggle('open'); return; }
-    if (projectItem) { e.preventDefault(); e.stopPropagation(); handleProjectMenuAction(projectItem.dataset.projectAction); return; }
-    if (menu && !e.target.closest('#project-menu')) menu.classList.remove('open');
+    const nameDisplay = e.target.closest?.('.project-name-display');
+    if (nameDisplay && !nameDisplay.parentElement.querySelector('.project-name-input')) {
+      const now = Date.now();
+      if (now - projectNameClickTime < 400) {
+        e.preventDefault();
+        e.stopPropagation();
+        startEditProjectName();
+        projectNameClickTime = 0;
+      } else {
+        projectNameClickTime = now;
+      }
+      return;
+    }
   });
   document.addEventListener('click', (e) => {
     const templateButton = e.target.closest?.('.canvas-text-template');
