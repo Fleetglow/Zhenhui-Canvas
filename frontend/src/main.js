@@ -1645,28 +1645,32 @@ function startEditProjectName() {
   display.replaceWith(input);
   input.focus();
   input.select();
-  const finishEdit = async () => {
+  let isFinishing = false;
+  const finishEdit = async (shouldSave = true) => {
+    if (isFinishing) return;
+    isFinishing = true;
     const newName = input.value.trim();
     const newDisplay = document.createElement('span');
     newDisplay.className = 'project-name-display';
     newDisplay.textContent = currentName;
     input.replaceWith(newDisplay);
-    if (newName && newName !== currentName) {
+    if (shouldSave && newName && newName !== currentName) {
       const success = await renameProject(newName);
-      if (!success) newDisplay.textContent = currentName;
+      if (success) {
+        newDisplay.textContent = newName;
+      } else {
+        newDisplay.textContent = currentName;
+      }
     }
   };
-  input.addEventListener('blur', finishEdit);
+  input.addEventListener('blur', () => finishEdit(true));
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       input.blur();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      const newDisplay = document.createElement('span');
-      newDisplay.className = 'project-name-display';
-      newDisplay.textContent = currentName;
-      input.replaceWith(newDisplay);
+      finishEdit(false);
     }
   });
 }
