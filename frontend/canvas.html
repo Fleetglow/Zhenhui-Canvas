@@ -788,10 +788,12 @@
     .node-hover-motion-disabled .canvas-node.hover:not(.selected) .canvas-node-card {
       transform: none;
     }
-    .canvas-node.has-image-data:not(.selected) .canvas-node-card {
+    .canvas-node.has-image-data:not(.selected) .canvas-node-card,
+    .canvas-node:has(.generation-multi-grid):not(.selected) .canvas-node-card {
       border-color: transparent;
     }
-    .canvas-node.has-multiple-images .canvas-node-card::before {
+    .canvas-node.has-multiple-images .canvas-node-card::before,
+    .canvas-node:has(.generation-multi-grid) .canvas-node-card::before {
       background: transparent;
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
@@ -1654,14 +1656,14 @@
       position: absolute;
       inset: 0;
       box-sizing: border-box;
-      border: 1px solid transparent;
+      border: 0;
       border-radius: inherit;
       pointer-events: none;
       z-index: 1;
       transition: border-color 0.15s;
     }
     .generation-multi-grid .generation-result-tile:hover::after {
-      border-color: transparent;
+      border: 0;
     }
     .generation-multi-grid .generation-result-tile.is-selected::after,
     .generation-multi-grid .generation-result-tile.is-selected:hover::after {
@@ -1701,6 +1703,7 @@
     }
     .generation-tile-error {
       padding: 16px;
+      background: var(--Panel-default);
       color: var(--Colors-Semantic-Error-10);
       font-size: calc(var(--Typography-Font-size-12) * 1px);
       line-height: calc(var(--Typography-Line-height-16) * 1px);
@@ -1709,12 +1712,12 @@
     }
     .generation-error-content {
       display: inline;
-      user-select: text;
-      cursor: text;
+      user-select: none;
+      pointer-events: none;
       white-space: pre-wrap;
     }
     .generation-error-text {
-      user-select: text;
+      user-select: none;
     }
     .generation-error-copy {
       width: 24px;
@@ -1730,6 +1733,7 @@
       background: transparent;
       color: currentColor;
       cursor: pointer;
+      pointer-events: auto;
     }
     .generation-error-copy:hover {
       background: var(--Colors-Semantic-Error-Alpha-3);
