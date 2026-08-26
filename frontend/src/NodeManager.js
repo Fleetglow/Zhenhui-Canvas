@@ -3387,6 +3387,15 @@ export class NodeManager {
           list.innerHTML = this.renderGenerationInputs(node);
         });
       }
+      if (isImageGenerationNode) {
+        const hasConnectedText = this.hasConnectedTextInput(node);
+        const editor = node.container?.querySelector('.generation-prompt-editor');
+        editor?.setAttribute('contenteditable', String(!hasConnectedText));
+        editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');
+        node.container?.querySelectorAll('.generation-param-utilities [data-translation-action]').forEach((button) => {
+          button.disabled = hasConnectedText || button.classList.contains('is-loading');
+        });
+      }
       if (isTextNode) {
         const limitError = node.container?.querySelector('.text-node-image-limit-error');
         if (limitError) limitError.hidden = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value).length <= 32;
