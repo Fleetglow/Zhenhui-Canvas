@@ -165,7 +165,7 @@ const NODE_H = 200;
 const GENERATION_MIN_LONG_SIDE = 200;
 const GENERATION_MIN_SHORT_SIDE = 160;
 const GENERATION_MULTI_COLUMNS = 2;
-const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 32;
+const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 8;
 const PREVIEW_COLUMNS = 4;
 const PREVIEW_MIN_COLUMNS = 2;
 const PREVIEW_TILE_SIZE = 180;
@@ -2393,7 +2393,7 @@ export class NodeManager {
     if (resultCount > 1) {
       const tileWidth = (width - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
       const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
-      return 24 + rows * (tileWidth / ratio) + (rows - 1) * 8;
+      return rows * (tileWidth / ratio) + (rows - 1) * 8;
     }
     return width / ratio;
   }
