@@ -44,6 +44,10 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
+function escapeHtmlWithBreaks(value) {
+  return escapeHtml(value).replace(/\n/g, '<br>');
+}
+
 function cloneSerializable(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -1629,7 +1633,7 @@ export class NodeManager {
       return `
         <div class="canvas-node-content canvas-text-node-content">
           <div class="canvas-text-wrapper">
-            <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${escapeHtml(node.data.text)}</div>
+            <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${escapeHtmlWithBreaks(node.data.text)}</div>
           </div>
           <div class="canvas-text-toolbar">
             <button class="canvas-text-action canvas-text-template" type="button" aria-label="模板库" title="模板库">
@@ -1646,7 +1650,7 @@ export class NodeManager {
             <div class="generation-input-list text-node-input-list">${this.renderGenerationInputs(node)}</div>
             <div class="text-node-run-error text-node-image-limit-error" ${imageInputCount > 32 ? '' : 'hidden'}>图片描述最多支持 32 张图片</div>
             <div class="text-node-prompt-box" style="height:${node.data.promptHeight || 116}px">
-              <div class="text-node-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="输入给LLM的提示词，运行后会写入上方提示词">${escapeHtml(node.data.prompt)}</div>
+              <div class="text-node-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="输入给LLM的提示词，运行后会写入上方提示词">${escapeHtmlWithBreaks(node.data.prompt)}</div>
               <button class="text-node-prompt-resize" type="button" aria-label="调整文本域高度"></button>
             </div>
             ${node.data.textError ? `<div class="text-node-run-error">${escapeHtml(node.data.textError)}</div>` : ''}
@@ -2728,7 +2732,7 @@ export class NodeManager {
         <div class="generation-node-params-panel">
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
           <div class="generation-prompt-box" style="height:${data.promptHeight || 151}px">
-            <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtml(data.prompt)}</div>
+            <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtmlWithBreaks(data.prompt)}</div>
             <button class="generation-prompt-resize" type="button" aria-label="调整提示词高度"></button>
           </div>
           <div class="generation-params-footer">
@@ -3008,7 +3012,7 @@ export class NodeManager {
       if (!Number.isInteger(index) || data.results[index]?.status === 'success') continue;
       const url = this.state.persistImageUrl ? await this.state.persistImageUrl(image.url, 'output') : image.url;
       if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
-      data.results[index] = {
+      const result = {
         id: `${batchId}-${index}`,
         index,
         status: 'success',
@@ -3019,6 +3023,16 @@ export class NodeManager {
         receivedAt: Date.now(),
         meta: snapshot,
       };
+      data.results[index] = result;
+      // 立即添加到日志
+      const log = this.state.generationLog?.add({
+        ...snapshot,
+        batchId,
+        resultIndex: result.index,
+        resultCount: data.results.length,
+        outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
+      });
+      if (log) result.logId = log.id;
       changed = true;
     }
     if (!changed) return;
@@ -3070,6 +3084,8 @@ export class NodeManager {
       };
     });
     [...data.results].reverse().forEach((result) => {
+      // 只为还没有 logId 的结果添加日志
+      if (result.logId) return;
       const log = this.state.generationLog?.add({
         ...snapshot,
         batchId,
@@ -3150,6 +3166,21 @@ export class NodeManager {
         this.calculateGenerationSize(node);
       }
       previewIds = this.prepareGenerationPreviewTargets(node);
+      // 在开始新生成任务前，将之前已完成的结果添加到日志
+      const previousSuccessResults = (data.results || []).filter((result) => result?.status === 'success' && result.url && !result.logId);
+      if (previousSuccessResults.length > 0) {
+        const oldSnapshot = this.getGenerationSnapshot(node, data, Date.now());
+        previousSuccessResults.forEach((result) => {
+          const log = this.state.generationLog?.add({
+            ...oldSnapshot,
+            batchId: data.generationBatchId || `${id}-${Date.now()}`,
+            resultIndex: result.index,
+            resultCount: data.results.length,
+            outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
+          });
+          if (log) result.logId = log.id;
+        });
+      }
       data.status = 'generating';
       data.elapsed = 0;
       const snapshot = this.getGenerationSnapshot(node, data, Date.now());
@@ -3760,7 +3791,7 @@ export class NodeManager {
     if (node?.container) {
       const editor = node.container.querySelector('.canvas-text-editor');
       if (editor) {
-        node.data.text = editor.textContent;
+        node.data.text = editor.innerText || editor.textContent;
         editor.contentEditable = 'false';
         editor.classList.toggle('is-empty', !editor.textContent.trim());
       }
@@ -3782,7 +3813,7 @@ export class NodeManager {
     node.data.text = text;
     const editor = node.container.querySelector('.canvas-text-editor');
     if (editor) {
-      editor.textContent = text;
+      editor.innerHTML = escapeHtmlWithBreaks(text);
       editor.classList.toggle('is-empty', !text.trim());
     }
     this.scheduleHistory();
@@ -3800,7 +3831,7 @@ export class NodeManager {
     node.data.prompt = prompt;
     const editor = node.container.querySelector('.text-node-prompt-editor, .generation-prompt-editor');
     if (editor) {
-      editor.textContent = prompt;
+      editor.innerHTML = escapeHtmlWithBreaks(prompt);
       editor.classList.toggle('is-empty', !prompt.trim());
     }
     this.scheduleHistory();
@@ -4098,14 +4129,16 @@ export class NodeManager {
 
     textEditor?.addEventListener('input', () => {
       const node = this.nodes.get(id);
-      if (node) node.data.text = textEditor.textContent;
+      if (node) {
+        node.data.text = textEditor.innerText || textEditor.textContent;
+      }
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.scheduleHistory(400);
     });
 
     promptEditor?.addEventListener('input', () => {
       const node = this.nodes.get(id);
-      if (node) node.data.prompt = promptEditor.textContent;
+      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
       this.scheduleHistory(400);
     });
@@ -4129,7 +4162,7 @@ export class NodeManager {
         selection.addRange(range);
       }
       const node = this.nodes.get(id);
-      if (node) node.data.prompt = promptEditor.textContent;
+      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
       this.scheduleHistory(400);
     });
@@ -4153,7 +4186,7 @@ export class NodeManager {
         selection.addRange(range);
       }
       const node = this.nodes.get(id);
-      if (node) node.data.prompt = generationPromptEditor.textContent;
+      if (node) node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
       this.scheduleHistory(400);
     });
@@ -4168,7 +4201,7 @@ export class NodeManager {
         node.data.prompt = '';
         generationPromptEditor.textContent = '';
       } else if (node) {
-        node.data.prompt = generationPromptEditor.textContent;
+        node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
       }
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
       this.scheduleHistory(400);
