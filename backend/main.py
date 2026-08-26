@@ -1647,8 +1647,7 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
     payload = project_dict(project)
     if existing.get("nodes") and not payload.get("nodes"):
         raise HTTPException(status_code=409, detail="拒绝用空画布覆盖已有项目")
-    if int(payload.get("revision", 0)) != int(existing.get("revision", 0)):
-        raise HTTPException(status_code=409, detail="项目已在其他浏览器更新，请重新加载后再保存")
+    # ponytail: 单用户本地应用采用最后写入生效，避免旧页面版本号阻塞后续自动保存。
     payload["revision"] = int(existing.get("revision", 0)) + 1
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

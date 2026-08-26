@@ -161,6 +161,15 @@
       user-select: none;
     }
     .project-name-display:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    .project-save-status {
+      width: 6px;
+      height: 6px;
+      margin: 0 calc(var(--Spacing-8) * 1px) 0 2px;
+      border-radius: 50%;
+      background: var(--Colors-Semantic-Error-9);
+      flex: 0 0 auto;
+    }
+    .project-save-status.is-saved { background: var(--Colors-Semantic-Success-9); }
     .project-name-input {
       height: 32px;
       padding: 0 calc(var(--Spacing-8) * 1px);
@@ -2789,6 +2798,7 @@
           <span class="ui-icon" data-icon="arrow-left" data-icon-tone="neutral"></span>
         </button>
         <span class="project-name-display">未命名项目</span>
+        <span class="project-save-status" role="status" aria-label="未保存" title="未保存"></span>
       </div>
     </div>
 

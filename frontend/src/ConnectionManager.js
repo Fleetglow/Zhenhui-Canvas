@@ -268,7 +268,10 @@ export class ConnectionManager {
     this.state.nodeManager?.updateParamPanels();
     const target = this.state.nodeManager?.nodes?.get(toNodeId);
     if (target?.type === 'image-generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
-    if (captureHistory) this.state.scheduleHistoryCapture?.();
+    if (captureHistory) {
+      this.state.scheduleHistoryCapture?.();
+      this.state.saveProject?.();
+    }
     return true;
   }
 
@@ -381,6 +384,7 @@ export class ConnectionManager {
     // 切割模式下不自动捕获历史（由切割函数统一管理）
     if (!this.state.isKnifeCutting) {
       this.state.scheduleHistoryCapture?.();
+      this.state.saveProject?.();
     }
     return true;
   }

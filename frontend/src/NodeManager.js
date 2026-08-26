@@ -3670,6 +3670,7 @@ export class NodeManager {
 
   scheduleHistory(delay = 0) {
     this.state.scheduleHistoryCapture?.(delay);
+    this.state.saveProject?.();
   }
 
   requestMinimapRender() {

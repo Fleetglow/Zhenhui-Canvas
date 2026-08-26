@@ -127,6 +127,15 @@ const canvasHistoryPendingActions = [];
 const canvasUndoStack = [];
 const canvasRedoStack = [];
 
+function setProjectSaveStatus(saved) {
+  const dot = document.querySelector('.project-save-status');
+  if (!dot) return;
+  const label = saved ? '已保存' : '未保存';
+  dot.classList.toggle('is-saved', saved);
+  dot.setAttribute('aria-label', label);
+  dot.title = label;
+}
+
 function canvasHistorySnapshot() {
   return JSON.stringify({
     nodes: state.nodeManager?.serializeNodes() || [],
@@ -326,6 +335,7 @@ async function loadProject() {
   } finally {
     lastSavedProject = JSON.stringify(projectSnapshot());
     projectReady = true;
+    setProjectSaveStatus(true);
     if (createdInitialNode) await saveProject(true);
   }
 }
@@ -337,27 +347,27 @@ async function saveProject(force = false) {
     return saveProject(force);
   }
   const serialized = JSON.stringify(projectSnapshot());
-  if (!force && serialized === lastSavedProject) return;
+  if (!force && serialized === lastSavedProject) {
+    setProjectSaveStatus(true);
+    return;
+  }
+  setProjectSaveStatus(false);
   projectSaveBusy = true;
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID },
       body: serialized,
-      keepalive: force,
+      keepalive: force && new Blob([serialized]).size <= 60 * 1024,
     });
-    if (response.status === 409) {
-      projectRetryAt = Infinity;
-      console.warn('项目保存冲突：请重新加载后再保存本地修改');
-      window.alert('项目已在其他浏览器更新。为避免覆盖远端内容，已停止本页自动保存；请重新加载后继续编辑。');
-      return;
-    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     state.projectRevision = Number((await response.json()).revision) || state.projectRevision;
     lastSavedProject = JSON.stringify(projectSnapshot());
     projectRetryAt = 0;
+    setProjectSaveStatus(true);
   } catch (error) {
     projectRetryAt = Date.now() + 5000;
+    setProjectSaveStatus(false);
     console.warn('项目自动保存失败：', error);
   } finally {
     projectSaveBusy = false;
@@ -376,6 +386,7 @@ function connectProjectSync() {
       resetCanvasHistory();
       if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
       lastSavedProject = JSON.stringify(projectSnapshot());
+      setProjectSaveStatus(true);
     } catch (error) {
       console.warn('项目实时同步应用失败：', error);
     }
@@ -387,6 +398,7 @@ function connectProjectSync() {
 
 function scheduleProjectSave() {
   clearTimeout(projectSaveTimer);
+  setProjectSaveStatus(false);
   projectSaveTimer = setTimeout(() => saveProject(), PROJECT_SAVE_DELAY);
 }
 
