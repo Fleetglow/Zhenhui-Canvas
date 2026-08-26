@@ -294,7 +294,9 @@
 
 @media (max-width: 720px) {
   .prompt-template-body { padding-inline: 12px; }
-  .prompt-template-grid { grid-template-columns: 1fr; padding: 10px; }
+  .prompt-template-grid { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); padding: 10px; }
+  .prompt-template-grid-image { aspect-ratio: unset; height: 150px; }
+  .prompt-template-grid-card.is-new .prompt-template-grid-new-image { aspect-ratio: unset; height: 150px; }
   .prompt-template-workspace { grid-template-columns: 140px minmax(0, 1fr); padding: 10px; }
   .prompt-template-list-item,
   .prompt-new-template { width: 124px; }
