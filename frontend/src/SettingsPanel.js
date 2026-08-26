@@ -522,7 +522,7 @@ export class SettingsPanel {
       if (!platform) return;
       platform[key].splice(Number(target.dataset.modelIndex), 1);
       this.notifyApiSettingsChange(true);
-      this.render();
+      this.render({ preserveScroll: true });
     }
   }
 
@@ -607,6 +607,7 @@ export class SettingsPanel {
     this.deleteConfirmation = null;
     this.notifyApiSettingsChange(true);
     this.render({ preserveScroll: true });
+    await this.saveApiSettings();
   }
 
   async fetchModels(button) {
