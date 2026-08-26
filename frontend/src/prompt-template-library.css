@@ -74,11 +74,11 @@
 .prompt-template-view-toggle { width: 36px; height: 36px; flex: 0 0 36px; padding: 0; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-default); color: var(--Text-Main); cursor: pointer; display: grid; place-items: center; }
 .prompt-template-view-toggle:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 .prompt-template-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 170px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; padding: 16px; overflow: hidden; background: var(--Panel-default); border-radius: var(--Radius-8); }
-.prompt-template-grid { flex: 1; min-height: 0; padding: 16px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); grid-auto-rows: 200px; align-content: start; gap: 16px; background: var(--Panel-default); border-radius: var(--Radius-8); }
-.prompt-template-grid-card { width: 100%; min-width: 0; height: 200px; padding: 0; overflow: hidden; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
+.prompt-template-grid { flex: 1; min-height: 0; padding: 16px; overflow-y: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-content: start; gap: 16px; background: var(--Panel-default); border-radius: var(--Radius-8); }
+.prompt-template-grid-card { width: 100%; min-width: 0; min-height: 200px; padding: 0; overflow: hidden; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
 .prompt-template-grid-card:hover,
 .prompt-template-grid-card:focus-within { background: var(--Colors-Neutral-Neutral-Alpha-3); box-shadow: 0 0 0 6px var(--Colors-Neutral-Neutral-Alpha-3); }
-.prompt-template-grid-image { position: relative; width: 100%; height: 150px; flex: 0 0 150px; overflow: hidden; border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-3); display: block; }
+.prompt-template-grid-image { position: relative; width: 100%; aspect-ratio: 4 / 3; flex: 0 0 auto; box-sizing: border-box; overflow: hidden; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-3); display: block; }
 .prompt-template-grid-image img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .prompt-template-grid-placeholder { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: var(--Colors-Neutral-Neutral-Alpha-7); }
 .prompt-template-grid-placeholder .prompt-template-icon { width: 16px; height: 16px; }
@@ -99,7 +99,7 @@
 .prompt-template-grid-card:focus-within .prompt-template-grid-copy { display: none; }
 .prompt-template-grid-card:hover .prompt-template-grid-actions,
 .prompt-template-grid-card:focus-within .prompt-template-grid-actions { display: flex; }
-.prompt-template-grid-card.is-new .prompt-template-grid-new-image { width: 100%; height: 150px; flex: 0 0 150px; box-sizing: border-box; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); display: grid; place-items: center; }
+.prompt-template-grid-card.is-new .prompt-template-grid-new-image { width: 100%; aspect-ratio: 4 / 3; flex: 0 0 auto; box-sizing: border-box; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); display: grid; place-items: center; }
 .prompt-template-grid-card.is-new > strong { font-size: 14px; line-height: 20px; }
 .prompt-template-grid-page { flex: 1; min-height: 0; padding: 16px; display: flex; flex-direction: row; gap: 16px; background: var(--Panel-default); border-radius: var(--Radius-8); }
 .prompt-template-back-button { align-self: flex-start; padding: 0 12px; height: 36px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); font-size: 14px; cursor: pointer; display: flex; align-items: center; gap: 4px; }
@@ -294,7 +294,7 @@
 
 @media (max-width: 720px) {
   .prompt-template-body { padding-inline: 12px; }
-  .prompt-template-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); padding: 10px; }
+  .prompt-template-grid { grid-template-columns: 1fr; padding: 10px; }
   .prompt-template-workspace { grid-template-columns: 140px minmax(0, 1fr); padding: 10px; }
   .prompt-template-list-item,
   .prompt-new-template { width: 124px; }
