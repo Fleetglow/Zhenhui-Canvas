@@ -253,7 +253,9 @@ app.add_middleware(
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(_request: Request, _error: RequestValidationError):
-    return JSONResponse(status_code=422, content={"detail": "请求参数无效"})
+    # 临时打印详细错误
+    print(f"Validation error: {_error.errors()}")
+    return JSONResponse(status_code=422, content={"detail": "请求参数无效", "errors": _error.errors()})
 
 
 def upstream_error_message(payload, fallback="上游服务未返回具体错误"):
@@ -302,6 +304,7 @@ class TextGenerateRequest(BaseModel):
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
+    imageUrls: Optional[List[str]] = None
 
     class Config:
         extra = "forbid"
@@ -318,7 +321,7 @@ class ImageToTextRequest(BaseModel):
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     imageUrls: List[str] = Field(min_length=1, max_length=32)
-    prompt: str = "请按图片顺序分别描述每张图片。每张图片单独输出一段，段落之间空一行；不要把多张图片合并成一段，不要输出共同总结。只输出这些段落，不加标题、编号或解释。"
+    prompt: str = "你必须用中文回答。请按图片顺序分别描述每张图片，详细描述图片的主体、风格、构图、色彩、光影和氛围，生成适合 AI 生图的提示词。每张图片单独输出一段，段落之间空一行；不要把多张图片合并成一段，不要输出共同总结。只输出中文段落，不加标题、编号或解释。"
 
     class Config:
         extra = "forbid"
@@ -1044,7 +1047,33 @@ async def test_platform_connection(platform_id: str, draft: Optional[PlatformVal
 @app.post("/api/generate/text")
 async def generate_text(request: TextGenerateRequest):
     platform = resolve_text_platform(request, load_settings(SETTINGS_FILE))
-    return {"success": True, "text": await request_openai_text(platform, request.model, request.prompt)}
+    if request.imageUrls:
+        # 转换本地图片 URL 为 data URL
+        image_urls = []
+        for index, image_url in enumerate(request.imageUrls, start=1):
+            original_url = image_url.strip()
+            if original_url.startswith(("/api/assets/", "/api/projects/")):
+                image_url = await convert_reference_to_data_url(original_url, project_id=request.projectId)
+            elif original_url.startswith("data:"):
+                match = re.fullmatch(r"data:(image/[^;,]+);base64,(.+)", original_url, re.DOTALL | re.IGNORECASE)
+                if not match:
+                    image_url = ""
+                else:
+                    try:
+                        if len(base64.b64decode(match.group(2), validate=True)) > MAX_ASSET_BYTES:
+                            image_url = ""
+                    except (ValueError, binascii.Error):
+                        image_url = ""
+            elif not original_url.startswith(("http://", "https://")):
+                image_url = ""
+            else:
+                image_url = original_url
+            if not image_url:
+                raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 50MB")
+            image_urls.append(image_url)
+        return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
+    else:
+        return {"success": True, "text": await request_openai_text(platform, request.model, request.prompt)}
 
 
 def strip_prompt_layout_directives(text: str) -> str:
@@ -1172,7 +1201,7 @@ async def image_to_text(request: ImageToTextRequest):
     for index, image_url in enumerate(request.imageUrls, start=1):
         original_url = image_url.strip()
         image_url = original_url
-        if image_url.startswith("/api/assets/"):
+        if image_url.startswith(("/api/assets/", "/api/projects/")):
             image_url = await convert_reference_to_data_url(image_url, project_id=request.projectId)
         elif image_url.startswith("data:"):
             match = re.fullmatch(r"data:(image/[^;,]+);base64,(.+)", image_url, re.DOTALL | re.IGNORECASE)

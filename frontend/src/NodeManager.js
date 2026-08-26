@@ -2533,7 +2533,11 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!node || node.type !== 'text') return;
     if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
+    const willOpen = this.openTextParamsNodeId !== id;
     this.openTextParamsNodeId = this.openTextParamsNodeId === id ? null : id;
+    if (willOpen && node.data.textError) {
+      node.data.textError = '';
+    }
     this.closeTextMenu();
     this.updateParamPanels();
   }
@@ -2867,6 +2871,7 @@ export class NodeManager {
     const userPrompt = String(node.data.prompt || '').trim();
     const prompt = this.getGenerationPrompt(node).trim();
     const useImageToText = hasImageInput && !userPrompt;
+    const actionLabel = useImageToText ? '图片描述' : '文本生成';
     const endpoint = useImageToText ? '/api/image-to-text' : '/api/generate/text';
     const controller = new AbortController();
     this.textGenerationControllers.set(id, controller);
@@ -2906,6 +2911,7 @@ export class NodeManager {
               platformId: node.data.platformId,
               model: node.data.model,
               prompt,
+              ...(hasImageInput ? { imageUrls: imageInputs.map((input) => input.value) } : {}),
             }),
       });
       if (!response.ok) throw new Error(await responseErrorMessage(response, `${actionLabel}请求失败（HTTP ${response.status}）`));
@@ -3373,7 +3379,7 @@ export class NodeManager {
       const isTextNode = node.type === 'text';
       const isImageGenerationNode = isGenerationNode(node);
       const isEditing = this.editingTextNodeId === node.id;
-      const textParamsOpen = isTextNode && !isEditing && node.id === this.openTextParamsNodeId;
+      const textParamsOpen = isTextNode && node.id === this.openTextParamsNodeId;
       const shouldShowByDefault = !node.data.image && !node.data.results?.some((result) => result?.status === 'success' && result.url);
       const hasSuccessfulResult = node.data.results?.some((result) => result?.status === 'success' && result.url);
       const generationParamsOpen = isImageGenerationNode && node.id === this.openGenerationParamsNodeId && (node.data.status !== 'generating' || hasSuccessfulResult) && (this.forceOpenGenerationParams || shouldShowByDefault);
@@ -4083,6 +4089,30 @@ export class NodeManager {
     });
 
     promptEditor?.addEventListener('input', () => {
+      const node = this.nodes.get(id);
+      if (node) node.data.prompt = promptEditor.textContent;
+      promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
+      this.scheduleHistory(400);
+    });
+
+    promptEditor?.addEventListener('paste', (event) => {
+      if (promptEditor.contentEditable !== 'true') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      if (!document.execCommand('insertText', false, text)) {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount) return;
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
       const node = this.nodes.get(id);
       if (node) node.data.prompt = promptEditor.textContent;
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
