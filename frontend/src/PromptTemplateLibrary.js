@@ -593,8 +593,8 @@ export class PromptTemplateLibrary {
           </div>
         </div>
         <div class="prompt-template-content-actions">
-          <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="append" data-tooltip="追加到文本节点">${this.icon('append')}追加</button>
-          <button class="prompt-primary-button primary-bubble-effect prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本节点内容">${this.icon('replace')}替换</button>
+          <button class="prompt-secondary-button prompt-tooltip" type="button" data-action="apply-template" data-mode="append" data-tooltip="追加到文本">${this.icon('append')}追加</button>
+          <button class="prompt-primary-button primary-bubble-effect prompt-tooltip" type="button" data-action="apply-template" data-mode="replace" data-tooltip="替换文本内容">${this.icon('replace')}替换</button>
         </div>
       </article>
     `;

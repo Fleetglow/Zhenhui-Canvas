@@ -2739,6 +2739,7 @@ export class NodeManager {
               ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
             </div>
             <div class="generation-param-utilities">
+              <button class="generation-param-icon-button" type="button" data-action="open-prompt-library" aria-label="提示词模板库" title="提示词模板库"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('template')}</button>
               <button class="generation-param-icon-button" type="button" data-translation-action="translate" aria-label="翻译" title="翻译"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('translate')}</button>
               <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('optimize')}</button>
               <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"><span>${this.inlineIcon('play')}</span></button>
@@ -3625,12 +3626,24 @@ export class NodeManager {
     let newH;
     if (ratio) {
       newW = Math.max(minW, nodeW + (pointerX - px));
+      if (this.state.snapEnabled) {
+        const grid = this.state.gridSize;
+        newW = Math.round(newW / grid) * grid;
+        newW = Math.max(minW, newW);
+      }
       newH = this.resizing.hasOutputLayout
         ? this.getGenerationHeight(node, newW, ratio, this.resizing)
         : newW / ratio;
     } else {
       newW = Math.max(minW, nodeW + (pointerX - px));
       newH = Math.max(isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minH || NODE_H), nodeH + (pointerY - py));
+      if (this.state.snapEnabled) {
+        const grid = this.state.gridSize;
+        newW = Math.round(newW / grid) * grid;
+        newH = Math.round(newH / grid) * grid;
+        newW = Math.max(minW, newW);
+        newH = Math.max(isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minH || NODE_H), newH);
+      }
       if (isGeneration && Math.max(newW, newH) < GENERATION_MIN_LONG_SIDE) {
         const scale = GENERATION_MIN_LONG_SIDE / Math.max(newW, newH);
         newW *= scale;

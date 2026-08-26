@@ -792,8 +792,15 @@ async function init() {
     onPersistImage: persistTemplateImage,
     onPersistState: savePromptTemplates,
     onApplyPrompt: ({ nodeId, content, mode }) => {
-      const current = state.nodeManager.getNodeText(nodeId);
-      return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode));
+      const node = state.nodeManager.nodes.get(Number(nodeId));
+      if (!node) return false;
+      if (node.type === 'image-generation') {
+        const current = state.nodeManager.getNodePrompt(nodeId);
+        return state.nodeManager.setNodePrompt(nodeId, mergePrompt(current, content, mode));
+      } else {
+        const current = state.nodeManager.getNodeText(nodeId);
+        return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode));
+      }
     },
   });
 
@@ -1789,7 +1796,7 @@ function bindEvents() {
     }
   });
   document.addEventListener('click', (e) => {
-    const templateButton = e.target.closest?.('.canvas-text-template');
+    const templateButton = e.target.closest?.('.canvas-text-template, [data-action="open-prompt-library"]');
     if (!templateButton) return;
     e.preventDefault(); e.stopPropagation();
     const nodeId = Number(templateButton.closest('.canvas-node')?.dataset.nodeId);
