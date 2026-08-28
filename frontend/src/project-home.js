@@ -472,7 +472,7 @@ window.addEventListener('storage', (event) => {
 async function start() {
   await loadGeneralSettings();
   index = await api('/api/projects');
-  if (readSetting('loadRecent') && index.activeProjectId) return openCanvas(index.activeProjectId);
+  if (readSetting('loadRecent') && index.activeProjectId && new URLSearchParams(location.search).get('home') !== '1') return openCanvas(index.activeProjectId);
   await render();
   document.documentElement.removeAttribute('data-startup-pending');
 }

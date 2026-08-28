@@ -1003,7 +1003,7 @@ export class ImageAnnotationEditor {
       const canvas = document.createElement('canvas');
       canvas.width = this.baseCanvas.width;
       canvas.height = this.baseCanvas.height;
-      const context = canvas.getContext('2d');
+      const context = canvas.getContext('2d', { alpha: true });
       if (this.mode === 'local-redraw') {
         context.fillStyle = '#000000';
         context.fillRect(0, 0, canvas.width, canvas.height);
@@ -1034,6 +1034,8 @@ export class ImageAnnotationEditor {
         const height = Math.max(1, Math.round(crop.height));
         canvas.width = width;
         canvas.height = height;
+        context.clearRect(0, 0, width, height);
+        context.globalCompositeOperation = 'copy';
         context.drawImage(this.baseCanvas, x, y, width, height, 0, 0, width, height);
       } else {
         context.drawImage(this.baseCanvas, 0, 0);

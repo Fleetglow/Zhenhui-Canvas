@@ -1658,7 +1658,7 @@ async function openProjectHome() {
   state.nodeManager?.deselectAll();
   state.nodeManager?.hideFloatingToolbar();
   if (projectReady) await saveProject(true);
-  location.href = '/';
+  location.href = '/?home=1';
 }
 
 function showProjectDeleteConfirmation() {
