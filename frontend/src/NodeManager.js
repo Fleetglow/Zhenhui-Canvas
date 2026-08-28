@@ -3950,20 +3950,9 @@ export class NodeManager {
       event.stopPropagation();
       const text = event.clipboardData?.getData('text/plain') || '';
       if (!text) return;
-      if (!document.execCommand('insertText', false, text)) {
-        const selection = window.getSelection();
-        if (!selection?.rangeCount) return;
-        const range = selection.getRangeAt(0);
-        range.deleteContents();
-        const textNode = document.createTextNode(text);
-        range.insertNode(textNode);
-        range.setStartAfter(textNode);
-        range.collapse(true);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
+      document.execCommand('insertHTML', false, escapeHtmlWithBreaks(text));
       const node = this.nodes.get(id);
-      if (node) node.data.text = textEditor.textContent;
+      if (node) node.data.text = textEditor.innerText || textEditor.textContent;
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.scheduleHistory(400);
     });
