@@ -48,6 +48,20 @@ function escapeHtmlWithBreaks(value) {
   return escapeHtml(value).replace(/\n/g, '<br>');
 }
 
+function renderTextTokens(value) {
+  return escapeHtml(value)
+    .replace(/\{\{(?=[^{}\n]*\S)([^{}\n]+)\}\}/g, '<mark class="canvas-variable-token">$1</mark>')
+    .replace(/\n/g, '<br>');
+}
+
+function textEditorValue(editor) {
+  const copy = editor.cloneNode(true);
+  copy.querySelectorAll('.canvas-variable-token').forEach((token) => token.replaceWith(`{{${token.textContent}}}`));
+  copy.querySelectorAll('br').forEach((item) => item.replaceWith('\n'));
+  copy.querySelectorAll('div, p').forEach((item) => item.before('\n'));
+  return (copy.textContent || '').replace(/^\n|\n$/g, '');
+}
+
 function cloneSerializable(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -1634,7 +1648,7 @@ export class NodeManager {
       return `
         <div class="canvas-node-content canvas-text-node-content">
           <div class="canvas-text-wrapper">
-            <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${escapeHtmlWithBreaks(node.data.text)}</div>
+            <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${renderTextTokens(node.data.text)}</div>
           </div>
           <div class="canvas-text-toolbar">
             <button class="canvas-text-action canvas-text-template" type="button" aria-label="模板库" title="模板库">
@@ -3795,8 +3809,9 @@ export class NodeManager {
     if (node?.container) {
       const editor = node.container.querySelector('.canvas-text-editor');
       if (editor) {
-        node.data.text = editor.innerText || editor.textContent;
+        node.data.text = textEditorValue(editor);
         editor.contentEditable = 'false';
+        editor.innerHTML = renderTextTokens(node.data.text);
         editor.classList.toggle('is-empty', !editor.textContent.trim());
       }
       node.container.classList.remove('text-editing');
@@ -3817,7 +3832,7 @@ export class NodeManager {
     node.data.text = text;
     const editor = node.container.querySelector('.canvas-text-editor');
     if (editor) {
-      editor.innerHTML = escapeHtmlWithBreaks(text);
+      editor.innerHTML = renderTextTokens(text);
       editor.classList.toggle('is-empty', !text.trim());
     }
     this.scheduleHistory();
@@ -3939,6 +3954,17 @@ export class NodeManager {
       connectionManager.finishDrawConnection(id);
     });
 
+    textEditor?.addEventListener('copy', (event) => {
+      const selection = window.getSelection();
+      if (!selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      if (!textEditor.contains(range.commonAncestorContainer)) return;
+      const copy = document.createElement('div');
+      copy.append(range.cloneContents());
+      event.preventDefault();
+      event.clipboardData?.setData('text/plain', textEditorValue(copy));
+    });
+
     textEditor?.addEventListener('dblclick', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -3950,9 +3976,9 @@ export class NodeManager {
       event.stopPropagation();
       const text = event.clipboardData?.getData('text/plain') || '';
       if (!text) return;
-      document.execCommand('insertHTML', false, escapeHtmlWithBreaks(text));
+      document.execCommand('insertHTML', false, renderTextTokens(text));
       const node = this.nodes.get(id);
-      if (node) node.data.text = textEditor.innerText || textEditor.textContent;
+      if (node) node.data.text = textEditorValue(textEditor);
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.scheduleHistory(400);
     });
@@ -4120,10 +4146,41 @@ export class NodeManager {
       else image.addEventListener('load', updateResolution, { once: true });
     });
 
+    textEditor?.addEventListener('keydown', (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'b') return;
+      const selection = window.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range || range.collapsed || !textEditor.contains(range.commonAncestorContainer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const tokens = [...textEditor.querySelectorAll('.canvas-variable-token')]
+        .filter((item) => range.intersectsNode(item));
+      if (tokens.length === 1 && range.toString() === tokens[0].textContent) {
+        const text = tokens[0].textContent;
+        const textNode = document.createTextNode(text);
+        tokens[0].replaceWith(textNode);
+        range.selectNode(textNode);
+      } else {
+        const text = range.toString();
+        if (!text || text.includes('\n')) return;
+        const mark = document.createElement('mark');
+        mark.className = 'canvas-variable-token';
+        mark.textContent = text;
+        range.deleteContents();
+        range.insertNode(mark);
+        range.selectNode(mark);
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const node = this.nodes.get(id);
+      if (node) node.data.text = textEditorValue(textEditor);
+      this.scheduleHistory(400);
+    });
+
     textEditor?.addEventListener('input', () => {
       const node = this.nodes.get(id);
       if (node) {
-        node.data.text = textEditor.innerText || textEditor.textContent;
+        node.data.text = textEditorValue(textEditor);
       }
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.scheduleHistory(400);
