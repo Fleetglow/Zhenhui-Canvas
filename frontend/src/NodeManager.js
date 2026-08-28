@@ -990,6 +990,7 @@ export class NodeManager {
           this.applyImageGenerationSettings(node, image?.meta);
           this.refreshGenerationNode(node);
           this.openGenerationParams(nodeId);
+          this.hideFloatingToolbar();
           break;
         }
         case 'map': {
@@ -3291,7 +3292,7 @@ export class NodeManager {
       this.calculateGenerationSize(node);
     }
     this.lastGenerationSettings = this.getGenerationSettings(data);
-    const keepOpen = key === 'resolution';
+    const keepOpen = ['quality', 'resolution', 'ratio', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'alignTo16'].includes(key);
     this.openGenerationMenu = keepOpen ? `${id}:resolution` : null;
     this.refreshGenerationNode(node);
     this.scheduleHistory();

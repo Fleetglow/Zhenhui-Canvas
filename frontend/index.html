@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-startup-pending>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>甄绘画布 - 项目首页</title>
   <script>if(localStorage.getItem('mace-canvas-theme')==='dark')document.documentElement.dataset.theme='dark'</script>
   <style>
+    [data-startup-pending] body { visibility: hidden; }
     :root { --Custom-modal-backdrop: rgba(248, 250, 252, 0.42); --modal-backdrop: var(--Custom-modal-backdrop); --modal-backdrop-blur: blur(18px); --panel-shadow: 0 8px 32px var(--Colors-Neutral-Neutral-Alpha-3); --font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
     [data-theme="dark"] { --Custom-modal-backdrop: rgba(16, 18, 20, 0.42); }
   </style>

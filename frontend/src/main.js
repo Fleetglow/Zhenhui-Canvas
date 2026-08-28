@@ -714,6 +714,10 @@ function updateNodeCardRadius(enabled = readSetting('nodeCardRadius')) {
 // ===== 初始化 PixiJS =====
 async function init() {
   await loadGeneralSettings();
+  if (!readSetting('loadRecent') && !new URLSearchParams(location.search).get('projectId')) {
+    location.replace('/');
+    return;
+  }
   applyStoredTheme();
   updateNodeHoverMotion();
   updateNodeCardRadius();

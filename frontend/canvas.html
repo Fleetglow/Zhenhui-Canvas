@@ -870,6 +870,9 @@
     }
 
 
+    .canvas-node:has(.generation-param-menu) {
+      z-index: 100;
+    }
     .canvas-node:has(.generation-param-menu) .canvas-gen-node-content {
       z-index: 4;
     }
@@ -2215,7 +2218,7 @@
       border-radius: var(--Radius-8);
       background: var(--Panel-solid);
       box-shadow: var(--panel-shadow);
-      z-index: 40;
+      z-index: 101;
     }
     .generation-param-menu-resolution {
       width: 368px;

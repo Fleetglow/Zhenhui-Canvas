@@ -668,7 +668,7 @@ def convert_size_to_apimart(width: int, height: int):
         resolution = "1k"
     return best_ratio[2], resolution
 
-async def submit_apimart_task(platform, model: str, prompt: str, size_ratio: str, resolution: str, reference_images: List[str]):
+async def submit_apimart_task(platform, model: str, prompt: str, width: int, height: int, resolution: str, reference_images: List[str]):
     """提交 APIMart 异步生成任务"""
     base_url = platform["baseURL"].rstrip("/")
     api_key = platform["apiKey"]
@@ -683,7 +683,7 @@ async def submit_apimart_task(platform, model: str, prompt: str, size_ratio: str
         "model": model,
         "prompt": prompt,
         "n": 1,
-        "size": size_ratio,
+        "size": f"{width}x{height}",
         "resolution": resolution,
         "official_fallback": False,
     }
@@ -1110,13 +1110,14 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None):
             )
             local_url = save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await download_image_to_output(openai_image["value"], request.width, request.height, request.projectId)
         else:
-            size_ratio, resolution = convert_size_to_apimart(request.width, request.height)
+            _, apimart_resolution = convert_size_to_apimart(request.width, request.height)
             task_id = await submit_apimart_task(
                 platform,
                 request.model,
                 request.prompt,
-                size_ratio,
-                resolution,
+                request.width,
+                request.height,
+                apimart_resolution,
                 reference_images
             )
             remote_url = await poll_apimart_task(platform, task_id)

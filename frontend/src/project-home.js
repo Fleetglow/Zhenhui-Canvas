@@ -1,5 +1,5 @@
 import { icons } from './icons.js';
-import { SettingsPanel, connectGeneralSettingsSync } from './SettingsPanel.js';
+import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
 
 let index;
 let settingsPanel;
@@ -469,4 +469,15 @@ window.addEventListener('storage', (event) => {
   updateThemeButton();
 });
 
-refresh().catch(console.error);
+async function start() {
+  await loadGeneralSettings();
+  index = await api('/api/projects');
+  if (readSetting('loadRecent') && index.activeProjectId) return openCanvas(index.activeProjectId);
+  await render();
+  document.documentElement.removeAttribute('data-startup-pending');
+}
+
+start().catch((error) => {
+  document.documentElement.removeAttribute('data-startup-pending');
+  console.error(error);
+});
