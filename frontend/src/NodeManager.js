@@ -2406,9 +2406,9 @@ export class NodeManager {
   getGenerationHeight(node, width, ratio, layout) {
     const resultCount = this.getGenerationLayoutCount(node);
     if (resultCount > 1) {
-      const tileWidth = (width - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
+      const tileWidth = (width - 2 - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
       const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
-      return rows * (tileWidth / ratio) + (rows - 1) * 8;
+      return 2 + rows * (tileWidth / ratio) + (rows - 1) * 8;
     }
     return width / ratio;
   }
