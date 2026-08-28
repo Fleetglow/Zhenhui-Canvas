@@ -1801,7 +1801,7 @@ function bindEvents() {
   });
   document.addEventListener('click', (e) => {
     const templateButton = e.target.closest?.('.canvas-text-template, [data-action="open-prompt-library"]');
-    if (!templateButton) return;
+    if (!templateButton || templateButton.disabled) return;
     e.preventDefault(); e.stopPropagation();
     const nodeId = Number(templateButton.closest('.canvas-node')?.dataset.nodeId);
     if (Number.isFinite(nodeId)) state.promptTemplateLibrary.open({ target: { nodeId }, trigger: templateButton });
