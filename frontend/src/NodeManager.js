@@ -2877,7 +2877,10 @@ export class NodeManager {
     const imageInputs = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value);
     const hasImageInput = imageInputs.length > 0;
     const userPrompt = String(node.data.prompt || '').trim();
-    const prompt = this.getGenerationPrompt(node).trim();
+    const inputText = this.getGenerationInputs(node)
+      .filter((input) => input.kind === 'text')
+      .map((input) => input.value);
+    const prompt = [...inputText, userPrompt].filter((value) => String(value || '').trim()).join('\n\n');
     const useImageToText = hasImageInput && !userPrompt;
     const actionLabel = useImageToText ? '图片描述' : '文本生成';
     const endpoint = useImageToText ? '/api/image-to-text' : '/api/generate/text';
