@@ -469,8 +469,12 @@ export class NodeManager {
     } catch (error) {
       this.showTranslationConfigNotice(button, error?.message || '翻译优化请求失败');
     } finally {
-      actionButtons.forEach((item) => { item.disabled = false; });
-      button.classList.remove("is-loading");
+      const currentNode = this.nodes.get(id);
+      const currentActionButtons = currentNode?.container
+        ? [...currentNode.container.querySelectorAll(`[data-translation-action]`)]
+        : [];
+      currentActionButtons.forEach((item) => { item.disabled = false; });
+      currentNode?.container?.querySelector(`[data-translation-action="${action}"]`)?.classList.remove('is-loading');
     }
   }
 
@@ -2772,11 +2776,43 @@ export class NodeManager {
   refreshNode(node) {
     if (!node?.container) return;
     const selected = this.selectedIds.has(node.id);
+    const oldContainer = node.container;
+    const transientButtons = [...oldContainer.querySelectorAll('[data-translation-action]')].map((button) => ({
+      action: button.dataset.translationAction,
+      loading: button.classList.contains('is-loading'),
+      disabled: button.disabled,
+    }));
+    const oldTextRunButton = oldContainer.querySelector('.text-node-run-btn');
+    const textRunState = oldTextRunButton && {
+      loading: oldTextRunButton.classList.contains('is-loading'),
+      stopReady: oldTextRunButton.hasAttribute('data-stop-ready'),
+      busy: oldTextRunButton.getAttribute('aria-busy'),
+      label: oldTextRunButton.getAttribute('aria-label'),
+    };
     const fresh = this.createNodeElement(node);
     fresh.classList.toggle('selected', selected);
     fresh.classList.toggle('params-open', selected && this.selectedIds.size === 1);
     node.container.replaceWith(fresh);
     node.container = fresh;
+    transientButtons.forEach(({ action, loading, disabled }) => {
+      const button = fresh.querySelector(`[data-translation-action="${action}"]`);
+      if (!button) return;
+      button.classList.toggle('is-loading', loading);
+      button.disabled = disabled;
+    });
+    const textRunButton = fresh.querySelector('.text-node-run-btn');
+    if (textRunButton && textRunState) {
+      const showStop = textRunState.stopReady && fresh.matches(':hover');
+      textRunButton.classList.toggle('is-loading', textRunState.loading);
+      textRunButton.classList.toggle('is-stop', showStop);
+      textRunButton.innerHTML = showStop
+        ? `<span>${this.inlineIcon('stop')}</span>`
+        : '<span class="text-node-loading-icon" aria-hidden="true"></span>';
+      textRunButton.disabled = false;
+      if (textRunState.stopReady) textRunButton.setAttribute('data-stop-ready', 'true');
+      if (textRunState.busy) textRunButton.setAttribute('aria-busy', textRunState.busy);
+      textRunButton.setAttribute('aria-label', showStop ? '停止' : textRunState.loading ? '取消' : '运行');
+    }
     this.updateParamPanels();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
@@ -2916,6 +2952,8 @@ export class NodeManager {
         if (this.textGenerationControllers.get(id) !== controller) return;
         const currentButton = this.nodes.get(id)?.container?.querySelector('.text-node-run-btn');
         if (!currentButton) return;
+        currentButton.setAttribute('data-stop-ready', 'true');
+        if (!currentButton.matches(':hover')) return;
         currentButton.classList.add('is-stop');
         currentButton.innerHTML = `<span>${this.inlineIcon('stop')}</span>`;
         currentButton.setAttribute('aria-label', '停止');
@@ -2960,6 +2998,7 @@ export class NodeManager {
         currentButton.classList.remove('is-loading', 'is-stop');
         currentButton.innerHTML = `<span>${this.inlineIcon('play')}</span>`;
         currentButton.disabled = false;
+        currentButton.removeAttribute('data-stop-ready');
         currentButton.removeAttribute('aria-busy');
         currentButton.setAttribute('aria-label', '运行');
       }
@@ -4435,6 +4474,22 @@ export class NodeManager {
         event.stopPropagation();
         this.setTextOption(id, button.dataset.textKey, button.dataset.textValue);
       });
+    });
+
+    container.querySelector('.text-node-run-btn')?.addEventListener('mouseenter', (event) => {
+      const button = event.currentTarget;
+      if (!button.classList.contains('is-loading') || !button.hasAttribute('data-stop-ready') || !this.textGenerationControllers.has(id)) return;
+      button.classList.add('is-stop');
+      button.innerHTML = `<span>${this.inlineIcon('stop')}</span>`;
+      button.setAttribute('aria-label', '停止');
+    });
+
+    container.querySelector('.text-node-run-btn')?.addEventListener('mouseleave', (event) => {
+      const button = event.currentTarget;
+      if (!button.classList.contains('is-loading') || !button.classList.contains('is-stop')) return;
+      button.classList.remove('is-stop');
+      button.innerHTML = '<span class="text-node-loading-icon" aria-hidden="true"></span>';
+      button.setAttribute('aria-label', '取消');
     });
 
     container.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
