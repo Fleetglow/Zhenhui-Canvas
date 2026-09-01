@@ -1119,6 +1119,10 @@ export class NodeManager {
       this.hideFloatingToolbar();
       return;
     }
+    if (this.openGenerationParamsNodeId === node.id && this.forceOpenGenerationParams) {
+      this.hideFloatingToolbar();
+      return;
+    }
     
     // 判断节点状态
     const hasImage = !!node.data.image;
