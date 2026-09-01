@@ -138,7 +138,6 @@ export class GenerationLog {
       }
     }
     this.selectedLogIds.clear();
-    this.batchMode = false;
     this.render();
   }
 
