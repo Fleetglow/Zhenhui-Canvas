@@ -897,8 +897,9 @@ export class NodeManager {
     
     // 创建所有可能的按钮（用 data-button-type 标记）
     const allButtons = [
-      { action: 'edit', icon: 'annotation', title: '编辑', types: ['uploaded', 'generated'] },
+      { action: 'send-to-agent', icon: 'generate', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'] },
       null,
+      { action: 'edit', icon: 'annotation', title: '编辑', types: ['uploaded', 'generated'] },
       { action: 'generate', icon: 'generate', title: '生成', types: ['uploaded'] },
       { action: 'regenerate', icon: 'generate', title: '重新生成', types: ['generated'] },
       { action: 'map', icon: 'img2img', title: '用做参考图', types: ['uploaded', 'generated'] },
@@ -994,6 +995,9 @@ export class NodeManager {
       this.closeFloatingEditMenu();
       
       switch (action) {
+        case 'send-to-agent':
+          this.state.agentPanel?.attachNodes([...this.selectedIds]);
+          break;
         case 'crop':
         case 'annotation':
         case 'local-redraw':
@@ -1101,67 +1105,41 @@ export class NodeManager {
 
   updateFloatingToolbar() {
     if (!this.floatingToolbar) return;
+    if (this.state.isPanning || !this.selectedIds.size) {
+      this.hideFloatingToolbar();
+      return;
+    }
 
-    // 平移时由 CSS 隐藏，结束后再统一计算位置
-    if (this.state.isPanning) {
+    const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+    if (!selected.length) return this.hideFloatingToolbar();
+    const node = selected.length === 1 ? selected[0] : null;
+    if (node && isGenerationNode(node) && this.openGenerationParamsNodeId === node.id && this.forceOpenGenerationParams) {
       this.hideFloatingToolbar();
       return;
     }
-    
-    // 只有单选且为生成节点时才显示
-    if (this.selectedIds.size !== 1 || !this.selectedId) {
-      this.hideFloatingToolbar();
-      return;
-    }
-    
-    const node = this.nodes.get(this.selectedId);
-    if (!node || !isGenerationNode(node)) {
-      this.hideFloatingToolbar();
-      return;
-    }
-    if (this.openGenerationParamsNodeId === node.id && this.forceOpenGenerationParams) {
-      this.hideFloatingToolbar();
-      return;
-    }
-    
-    // 判断节点状态
-    const hasImage = !!node.data.image;
-    const hasSuccessfulResult = node.data.results?.some((result) => result?.status === 'success' && result?.url);
 
-    // 空节点隐藏；生成中只要已有一张成功图片即可显示工具条
-    if (!hasImage && !hasSuccessfulResult) {
-      this.hideFloatingToolbar();
-      return;
+    let buttonType = 'multiple';
+    if (node?.type === 'text') buttonType = 'text';
+    else if (node?.type === 'preview') buttonType = 'preview';
+    else if (node && isGenerationNode(node)) {
+      const hasImage = Boolean(node.data.image);
+      const hasResult = node.data.results?.some((result) => result?.status === 'success' && result.url);
+      buttonType = hasResult ? 'generated' : hasImage ? 'uploaded' : 'empty';
     }
-    
-    // 根据状态显示/隐藏不同的按钮
-    const buttonType = hasSuccessfulResult ? 'generated' : 'uploaded';
-    const buttons = this.floatingToolbar.querySelectorAll('.floating-toolbar-btn');
-    buttons.forEach((button) => {
-      const types = button.dataset.buttonTypes.split(',');
-      button.style.display = types.includes(buttonType) ? '' : 'none';
+    this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
+      button.style.display = button.dataset.buttonTypes.split(',').includes(buttonType) ? '' : 'none';
     });
-    
-    // 计算位置：将节点的画布坐标转换为屏幕坐标
-    // 先显示工具条，然后在下一帧计算位置（避免 offsetWidth 为 0）
+    this.floatingToolbar.querySelectorAll('.floating-toolbar-separator').forEach((separator) => {
+      separator.style.display = ['uploaded', 'generated'].includes(buttonType) ? '' : 'none';
+    });
+
+    const left = Math.min(...selected.map((item) => item.x));
+    const top = Math.min(...selected.map((item) => item.y));
+    const right = Math.max(...selected.map((item) => item.x + item.w));
     this.floatingToolbar.classList.add('is-visible');
-    
     requestAnimationFrame(() => {
-      const toolbarWidth = this.floatingToolbar.offsetWidth;
-      const toolbarHeight = this.floatingToolbar.offsetHeight;
-      
-      // 节点的画布坐标
-      const nodeCanvasX = node.x;
-      const nodeCanvasY = node.y;
-      
-      // 转换为屏幕坐标（考虑画布的平移和缩放）
-      const screenX = nodeCanvasX * this.state.scale + this.state.position.x;
-      const screenY = nodeCanvasY * this.state.scale + this.state.position.y;
-      
-      // 工具条位置：节点上方 10px，水平居中
-      const x = screenX + (node.w * this.state.scale) / 2 - toolbarWidth / 2;
-      const y = screenY - toolbarHeight - 10;
-      
+      const x = (left + right) / 2 * this.state.scale + this.state.position.x - this.floatingToolbar.offsetWidth / 2;
+      const y = top * this.state.scale + this.state.position.y - this.floatingToolbar.offsetHeight - 10;
       this.floatingToolbar.style.left = `${x}px`;
       this.floatingToolbar.style.top = `${y}px`;
     });
@@ -2880,6 +2858,31 @@ export class NodeManager {
     this.generationTimers.delete(id);
   }
 
+  async stopGeneration(id) {
+    const node = this.nodes.get(Number(id));
+    if (!node) return false;
+    if (node.type === 'text') return this.clearTextGeneration(node.id);
+    if (!isGenerationNode(node)) return false;
+    const data = this.ensureGenerationData(node);
+    const jobId = data.generationJobId;
+    this.clearGenerationTimer(node.id);
+    if (jobId) {
+      try { await fetch(`/api/generate/image/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); } catch {}
+    }
+    data.results = (data.results || []).filter((result) => result?.status === 'success');
+    data.status = data.results.length ? 'success' : 'idle';
+    data.error = '';
+    data.generationJobId = '';
+    data.generationStartedAt = 0;
+    data.generationRequest = null;
+    data.generationSnapshot = null;
+    this.applyGenerationRatio(node);
+    this.refreshGenerationNode(node);
+    this.scheduleHistory();
+    void this.state.saveProject?.(true);
+    return true;
+  }
+
   recordGenerationFailure(node, data, batchId, startedAt, error) {
     const message = localizeGenerationError(error?.message || String(error || '上游生图接口错误，请重试'));
     const createdAt = Date.now();
@@ -3491,9 +3494,12 @@ export class NodeManager {
       if (isImageGenerationNode) {
         const hasConnectedText = this.hasConnectedTextInput(node);
         const editor = node.container?.querySelector('.generation-prompt-editor');
+        if (hasConnectedText && node.data.prompt) node.data.prompt = '';
+        editor?.classList.toggle('is-empty', hasConnectedText || !node.data.prompt?.trim());
+        if (hasConnectedText && editor) editor.innerHTML = '';
         editor?.setAttribute('contenteditable', String(!hasConnectedText));
         editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');
-        node.container?.querySelectorAll('.generation-param-utilities [data-translation-action]').forEach((button) => {
+        node.container?.querySelectorAll('.generation-param-utilities [data-translation-action], .generation-param-utilities [data-action="open-prompt-library"]').forEach((button) => {
           button.disabled = hasConnectedText || button.classList.contains('is-loading');
         });
       }

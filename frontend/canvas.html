@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/src/model-selector.css" />
   <link rel="stylesheet" href="/src/knife-cut.css" />
   <link rel="stylesheet" href="/src/image-annotation-editor.css" />
+  <link rel="stylesheet" href="/src/agent-panel.css" />
   <style>
     /* ========== 全局重置 & Design Tokens ========== */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2863,6 +2864,9 @@
 
     <!-- 右侧工具条 Figma #242:2216, h=40, borderRadius=12px -->
     <div id="toolbar" class="panel">
+      <button class="toolbar-btn" title="Agent" aria-label="打开 Agent" data-action="toggle-agent">
+        <span class="ui-icon" data-icon="generate" data-icon-tone="neutral" aria-hidden="true"></span>
+      </button>
       <button class="toolbar-btn" title="生成日志" data-action="open-generation-log">
         <span class="ui-icon" data-icon="generation-log" data-icon-tone="neutral" aria-hidden="true"></span>
       </button>

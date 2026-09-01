@@ -11,6 +11,7 @@ import { ImageLightbox } from './ImageLightbox.js';
 import { GenerationLog } from './GenerationLog.js';
 import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
 import { mergePrompt } from './promptTemplateState.js';
+import { AgentPanel } from './AgentPanel.js';
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
@@ -69,6 +70,9 @@ const state = {
   imageLightbox: null,
   generationLog: null,
   settingsPanel: null,
+  agentPanel: null,
+  agentSessions: [],
+  activeAgentSessionId: '',
   projectId: null,
   projectIndex: null,
   projectRevision: 0,
@@ -262,6 +266,8 @@ function projectSnapshot() {
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
     generationLogs: state.generationLogs,
+    agentSessions: state.agentSessions,
+    activeAgentSessionId: state.activeAgentSessionId,
   };
 }
 
@@ -275,10 +281,12 @@ function applyProject(project, remote = false) {
     state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
   }
   state.generationLogs.splice(0, state.generationLogs.length, ...JSON.parse(JSON.stringify(project?.generationLogs || [])));
+  state.agentPanel?.loadProject(project?.agentSessions || [], project?.activeAgentSessionId || '');
   state.nodeManager.refreshTheme();
   state.nodeManager.restoreNodes(project?.nodes || []);
   state.connectionManager.restoreConnections(project?.connections || []);
   state.nodeManager.resumeGenerations();
+  state.agentPanel?.resumeTasks();
   updateThemeButton();
   applyThemeToCanvas();
   updateTransform();
@@ -808,9 +816,13 @@ async function init() {
     },
   });
 
+  state.agentPanel = new AgentPanel(state, svgIcons);
   state.settingsPanel = new SettingsPanel({
     icons: svgIcons,
-    onApiSettingsChange: (settings) => state.nodeManager?.updateApiSettings(settings),
+    onApiSettingsChange: (settings) => {
+      state.nodeManager?.updateApiSettings(settings);
+      state.agentPanel?.updateApiSettings(settings);
+    },
     onChange: (name, enabled) => {
       if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
       if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);

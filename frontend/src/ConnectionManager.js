@@ -265,8 +265,10 @@ export class ConnectionManager {
     const conn = { fromNodeId, toNodeId };
     this.connections.push(conn);
     this.redrawConnection(conn);
-    this.state.nodeManager?.updateParamPanels();
     const target = this.state.nodeManager?.nodes?.get(toNodeId);
+    const source = this.state.nodeManager?.nodes?.get(fromNodeId);
+    if (target?.type === 'image-generation' && source?.type === 'text') target.data.prompt = '';
+    this.state.nodeManager?.updateParamPanels();
     if (target?.type === 'image-generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
     if (captureHistory) {
       this.state.scheduleHistoryCapture?.();

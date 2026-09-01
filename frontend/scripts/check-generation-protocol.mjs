@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', '..', 'backend', 'main.py'), 'utf8');
 const frontendSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
+const connectionSource = readFileSync(join(here, '..', 'src', 'ConnectionManager.js'), 'utf8');
 assert.match(source, /def upstream_error_message\(payload, fallback="上游服务未返回具体错误"\)[\s\S]*?detail[\s\S]*?error[\s\S]*?message/);
 assert.match(source, /def raise_for_upstream\(response, label\)[\s\S]*?response\.json\(\)[\s\S]*?response\.text[\s\S]*?HTTPException\(status_code=502[\s\S]*?reason/);
 assert.match(source, /request_openai_image[\s\S]*?raise_for_upstream\(response, "OpenAI 图片生成失败"\)/);
@@ -67,5 +68,8 @@ assert.match(frontendSource, /const platforms = this\.platformsForKind\('image'\
 assert.match(resolveAutomaticRatio, /return resolveAutomaticRatio\(this\.getGenerationPrompt\(node\), images\)/);
 assert.doesNotMatch(resolveAutomaticRatio, /automaticRatioWidth|automaticRatioHeight|calculateGenerationSize/);
 assert.match(restoreNodes, /Array\.from\(this\.generationTimers\.keys\(\)\)\.forEach\(\(id\) => this\.clearGenerationTimer\(id\)\)/);
+
+assert.match(frontendSource, /const hasConnectedText = this\.hasConnectedTextInput\(node\)[\s\S]*?当前提示词已由上游节点提供[\s\S]*?generation-param-utilities \[data-translation-action\], \.generation-param-utilities \[data-action="open-prompt-library"\]/);
+assert.match(connectionSource, /target\?\.type === 'image-generation' && source\?\.type === 'text'[\s\S]*?target\.data\.prompt = ''/);
 
 console.log('image generation frontend protocol is wired without provider credentials');

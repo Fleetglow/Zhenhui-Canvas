@@ -23,6 +23,7 @@ import uuid
 import uvicorn
 import zipfile
 from datetime import datetime
+from contextlib import asynccontextmanager
 from urllib.parse import unquote, urlparse
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -238,9 +239,18 @@ POLL_INTERVAL = 5
 INITIAL_POLL_DELAY = 10
 
 # 创建 FastAPI 应用
-app = FastAPI(title="Mace Canvas API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app):
+    await restore_generation_jobs()
+    await restore_agent_chat_jobs()
+    yield
+
+
+app = FastAPI(title="Mace Canvas API", version="0.1.0", lifespan=lifespan)
 generation_jobs: Dict[str, Dict[str, Any]] = {}
 generation_tasks: Dict[str, asyncio.Task] = {}
+agent_chat_jobs: Dict[str, Dict[str, Any]] = {}
+agent_chat_tasks: Dict[str, asyncio.Task] = {}
 
 # 仅允许本机开发前端访问
 app.add_middleware(
@@ -326,6 +336,29 @@ class ImageToTextRequest(BaseModel):
     class Config:
         extra = "forbid"
 
+class AgentChatRequest(BaseModel):
+    projectId: str
+    platformId: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    imagePlatformId: str = ""
+    imageModel: str = ""
+    message: str = Field(min_length=1, max_length=20000)
+    history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
+    attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
+
+    class Config:
+        extra = "forbid"
+
+class AgentSettingsModel(BaseModel):
+    mode: str = Field(default="ask", pattern="^(ask|auto)$")
+    textPlatformId: str = ""
+    textModel: str = ""
+    imagePlatformId: str = ""
+    imageModel: str = ""
+
+    class Config:
+        extra = "forbid"
+
 class ApiSettingsModel(BaseModel):
     activePlatformId: str = ""
     platforms: List[Dict[str, Any]] = Field(default_factory=list)
@@ -348,6 +381,8 @@ class ProjectModel(BaseModel):
     theme: str = "light"
     canvasBackground: Dict[str, Any] = Field(default_factory=lambda: {"light": None, "dark": None})
     generationLogs: List[Dict[str, Any]] = Field(default_factory=list)
+    agentSessions: List[Dict[str, Any]] = Field(default_factory=list)
+    activeAgentSessionId: str = ""
 
 class AssetSaveRequest(BaseModel):
     dataUrl: str
@@ -393,7 +428,7 @@ def default_settings():
         {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
         {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
     ]
-    return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(GENERAL_SETTINGS)}
+    return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(GENERAL_SETTINGS), "agentSettings": {"mode": "ask", "textPlatformId": "", "textModel": "", "imagePlatformId": "", "imageModel": ""}}
 
 def normalize_settings(payload):
     platforms = []
@@ -428,7 +463,15 @@ def normalize_settings(payload):
         translation = None
     general = payload.get("generalSettings")
     general = {key: bool(general.get(key, default)) for key, default in GENERAL_SETTINGS.items()} if isinstance(general, dict) else dict(GENERAL_SETTINGS)
-    return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general}
+    agent = payload.get("agentSettings") if isinstance(payload.get("agentSettings"), dict) else {}
+    agent = {
+        "mode": "auto" if agent.get("mode") == "auto" else "ask",
+        "textPlatformId": str(agent.get("textPlatformId") or ""),
+        "textModel": str(agent.get("textModel") or ""),
+        "imagePlatformId": str(agent.get("imagePlatformId") or ""),
+        "imageModel": str(agent.get("imageModel") or ""),
+    }
+    return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general, "agentSettings": agent}
 
 def load_settings(path=SETTINGS_FILE):
     if not path.exists():
@@ -444,6 +487,7 @@ def save_settings(payload, path=SETTINGS_FILE):
     incoming = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict() if hasattr(payload, "dict") else payload
     incoming = dict(incoming)
     incoming["generalSettings"] = existing.get("generalSettings", dict(GENERAL_SETTINGS))
+    incoming["agentSettings"] = existing.get("agentSettings", {})
     normalized = normalize_settings(incoming)
     for platform in normalized["platforms"]:
         if not platform["apiKey"]:
@@ -457,7 +501,7 @@ def save_settings(payload, path=SETTINGS_FILE):
     return normalized
 
 def public_settings(settings):
-    result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "translationPlatform": None, "generalSettings": settings.get("generalSettings", dict(GENERAL_SETTINGS))}
+    result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "translationPlatform": None, "generalSettings": settings.get("generalSettings", dict(GENERAL_SETTINGS)), "agentSettings": settings.get("agentSettings", {})}
     for item in settings.get("platforms", []):
         platform = {key: value for key, value in item.items() if key != "apiKey"}
         api_key = item.get("apiKey", "")
@@ -647,6 +691,125 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
     except (httpx.HTTPError, ValueError):
         raise HTTPException(status_code=502, detail="图像理解服务响应无效")
     return extract_chat_content(raw)
+
+
+AGENT_TOOLS = {
+    "create_node": "创建文本、图片生成或预览节点。args: ref,type,text,prompt,params",
+    "update_node": "修改已附加或本轮创建的节点。args: nodeId,patch",
+    "duplicate_nodes": "复制节点。args: nodeIds",
+    "delete_nodes": "删除节点。args: nodeIds",
+    "move_nodes": "移动节点。args: nodeIds,x,y 或 dx,dy",
+    "resize_node": "调整节点尺寸。args: nodeId,width,height",
+    "connect_nodes": "创建连线。args: fromNodeId,toNodeId",
+    "disconnect_nodes": "删除连线。args: fromNodeId,toNodeId",
+    "layout_nodes": "布局节点。args: nodeIds,action(left/right/top/bottom/center-x/center-y/distribute-x/distribute-y/arrange)",
+    "focus_nodes": "聚焦节点。args: nodeIds",
+    "run_text_generation": "运行文本节点。args: nodeId",
+    "run_image_generation": "运行图片生成节点并等待完成。args: nodeId",
+    "stop_generation": "停止节点生成。args: nodeId",
+    "retry_generation": "重试节点生成。args: nodeId",
+}
+
+AGENT_SYSTEM_PROMPT = """你是甄绘画布 Agent，帮助用户创作并代替用户操作当前画布。
+你只能看到用户消息和用户主动附加到对话的节点，绝不能假装看到了其他画布内容。
+只返回一个合法 JSON 对象，不要 Markdown、代码围栏或额外文字：
+{"reply":"给用户的中文回复","operations":[{"tool":"工具名","args":{}}]}
+operations 可为空。只使用下面列出的工具。现有节点只能引用附件中的 nodeId；本轮新节点用 create_node 的 ref（例如 n1），后续 nodeId 可写 "$n1"。
+模型选择由界面控制，不要根据用户文字切换模型。用户明确说“生成/画出来”才运行图片生成；只说准备提示词时不要运行。
+默认创建新的图片节点；只有用户明确要求使用已附加的当前节点生成时才复用。触发图片生成时，reply 必须展示最终使用的提示词。
+未给图片参数时根据创作需求推断比例、分辨率、质量和数量。图片 params 可设置 count(1-4)、quality(自动/低/中/高)、resolution(1K/2K/4K)、ratio(自动或常见比例)、customWidth、customHeight、fitImage、alignTo16。明确生成 2 或 4 张时使用一个节点的 count；其他多个方案创建多个节点，每个 count=1。
+普通文本创作默认在回复中给出；用户要求放到画布、拆分或创建节点时才创建文本节点。
+不明确的低风险细节可合理补全；删除、覆盖或目标不明确时先在 reply 中追问并返回空 operations。
+工具：\n""" + "\n".join(f"- {name}: {description}" for name, description in AGENT_TOOLS.items())
+
+
+def parse_agent_payload(content: str):
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        if start < 0:
+            raise HTTPException(status_code=502, detail="Agent 未返回有效 JSON")
+        try:
+            payload, _ = json.JSONDecoder().raw_decode(text[start:])
+        except ValueError as error:
+            raise HTTPException(status_code=502, detail="Agent 未返回有效 JSON") from error
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail="Agent 响应格式无效")
+    reply = str(payload.get("reply") or "").strip()
+    operations = payload.get("operations") if isinstance(payload.get("operations"), list) else []
+    clean = []
+    for item in operations[:60]:
+        if not isinstance(item, dict) or item.get("tool") not in AGENT_TOOLS or not isinstance(item.get("args", {}), dict):
+            continue
+        clean.append({"tool": item["tool"], "args": item.get("args", {})})
+    return {"reply": reply or ("已准备好画布操作。" if clean else "请补充你的创作需求。"), "operations": clean}
+
+
+async def request_openai_agent(platform, request: AgentChatRequest):
+    base_url = platform["baseURL"].rstrip("/")
+    url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
+    system = f"{AGENT_SYSTEM_PROMPT}\n当前界面图片模型：{request.imagePlatformId or '未选择'} / {request.imageModel or '未选择'}。"
+    messages = [{"role": "system", "content": system}]
+    for item in request.history[-24:]:
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if role in {"user", "assistant"} and content:
+            messages.append({"role": role, "content": content[:12000]})
+
+    summaries = []
+    image_urls = []
+    for attachment in request.attachments:
+        summaries.append({
+            "nodeId": attachment.get("nodeId"),
+            "type": attachment.get("type"),
+            "text": str(attachment.get("text") or "")[:12000],
+            "prompt": str(attachment.get("prompt") or "")[:12000],
+            "params": attachment.get("params") if isinstance(attachment.get("params"), dict) else {},
+            "connections": attachment.get("connections") if isinstance(attachment.get("connections"), list) else [],
+        })
+        for image_url in attachment.get("imageUrls", []) if isinstance(attachment.get("imageUrls"), list) else []:
+            if len(image_urls) >= 16:
+                break
+            original = str(image_url or "").strip()
+            if original.startswith(("/api/assets/", "/api/projects/")):
+                original = await convert_reference_to_data_url(original, project_id=request.projectId)
+            if original.startswith(("data:image/", "http://", "https://")):
+                image_urls.append(original)
+
+    user_text = request.message.strip()
+    if summaries:
+        user_text += "\n\n用户主动附加的节点（这是你唯一可引用的画布上下文）：\n" + json.dumps(summaries, ensure_ascii=False)
+    if image_urls:
+        content = [{"type": "text", "text": user_text}]
+        content.extend({"type": "image_url", "image_url": {"url": image_url}} for image_url in image_urls)
+    else:
+        content = user_text
+    messages.append({"role": "user", "content": content})
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
+            response = await client.post(url, headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}, json={"model": request.model, "messages": messages})
+        if image_urls and response.status_code in {400, 404}:
+            try:
+                error_text = json.dumps(response.json(), ensure_ascii=False).lower()
+            except ValueError:
+                error_text = response.text.lower()
+            if any(keyword in error_text for keyword in ("image", "vision", "multimodal", "modality", "图片", "视觉")):
+                raise HTTPException(status_code=400, detail="当前 Agent 文本模型不支持图片输入，请在右下角更换视觉模型")
+        raise_for_upstream(response, "Agent 请求失败")
+        return parse_agent_payload(extract_chat_content(response.json()))
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="Agent 请求超时")
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="无法连接到 Agent 文本模型")
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(status_code=502, detail="Agent 服务响应无效")
+
 
 def convert_size_to_apimart(width: int, height: int):
     """将像素尺寸转换为 APIMart 比例+分辨率格式"""
@@ -1076,6 +1239,147 @@ async def generate_text(request: TextGenerateRequest):
         return {"success": True, "text": await request_openai_text(platform, request.model, request.prompt)}
 
 
+def agent_chat_job_store(project_id: str):
+    return _project_path(project_id) / "agent-chat-tasks.json"
+
+
+def read_agent_chat_job_store(project_id: str):
+    path = agent_chat_job_store(project_id)
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_agent_chat_job_store(project_id: str, jobs: Dict[str, Any]):
+    path = agent_chat_job_store(project_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+def persist_agent_chat_job(job_id: str):
+    job = agent_chat_jobs.get(job_id)
+    project_id = str(job.get("projectId") or "") if job else ""
+    if not job or not project_id:
+        return
+    store = read_agent_chat_job_store(project_id)
+    cutoff = time.time() - GENERATION_JOB_TTL
+    store = {key: value for key, value in store.items() if value.get("status") == "generating" or value.get("completedAt", cutoff) >= cutoff}
+    store[job_id] = job
+    write_agent_chat_job_store(project_id, store)
+
+
+def load_agent_chat_job(job_id: str):
+    if job_id in agent_chat_jobs:
+        return agent_chat_jobs[job_id]
+    if not PROJECTS_DIR.is_dir():
+        return None
+    for path in PROJECTS_DIR.glob("*/agent-chat-tasks.json"):
+        project_id = path.parent.name
+        store = read_agent_chat_job_store(project_id)
+        if isinstance(store.get(job_id), dict):
+            agent_chat_jobs[job_id] = store[job_id]
+            return agent_chat_jobs[job_id]
+    return None
+
+
+def public_agent_chat_job(job):
+    return {key: value for key, value in job.items() if key not in {"request", "projectId"}}
+
+
+async def run_agent_chat_job(job_id: str, request: AgentChatRequest):
+    try:
+        text_request = TextGenerateRequest(projectId=request.projectId, platformId=request.platformId, model=request.model, prompt=request.message)
+        platform = resolve_text_platform(text_request, load_settings(SETTINGS_FILE))
+        agent_chat_jobs[job_id]["result"] = await request_openai_agent(platform, request)
+        agent_chat_jobs[job_id]["status"] = "success"
+    except asyncio.CancelledError:
+        if agent_chat_jobs[job_id].get("status") == "cancelled":
+            agent_chat_jobs[job_id].update({"error": "任务已取消", "completedAt": time.time()})
+        else:
+            agent_chat_jobs[job_id]["interruptedAt"] = time.time()
+        raise
+    except Exception as error:
+        agent_chat_jobs[job_id].update({
+            "status": "error",
+            "error": str(error.detail if isinstance(error, HTTPException) else error),
+        })
+    finally:
+        if agent_chat_jobs[job_id].get("status") != "generating":
+            agent_chat_jobs[job_id]["completedAt"] = time.time()
+        persist_agent_chat_job(job_id)
+        agent_chat_tasks.pop(job_id, None)
+
+
+async def restore_agent_chat_jobs():
+    if not PROJECTS_DIR.is_dir():
+        return
+    for path in PROJECTS_DIR.glob("*/agent-chat-tasks.json"):
+        project_id = path.parent.name
+        for job_id, job in read_agent_chat_job_store(project_id).items():
+            if not isinstance(job, dict) or job.get("status") != "generating":
+                continue
+            agent_chat_jobs[job_id] = job
+            job.update({
+                "status": "interrupted",
+                "error": "后端已重启，未完成的 Agent 任务不会自动重新执行，请手动重试",
+                "completedAt": time.time(),
+            })
+            persist_agent_chat_job(job_id)
+
+
+@app.post("/api/agent/chat/jobs/{job_id}")
+async def create_agent_chat_job(job_id: str, request: AgentChatRequest):
+    if not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", job_id):
+        raise HTTPException(status_code=400, detail="无效的 Agent 任务 ID")
+    job = load_agent_chat_job(job_id)
+    if not job:
+        payload = request.model_dump() if hasattr(request, "model_dump") else request.dict()
+        agent_chat_jobs[job_id] = {
+            "jobId": job_id,
+            "projectId": request.projectId,
+            "status": "generating",
+            "request": payload,
+            "startedAt": time.time(),
+        }
+        persist_agent_chat_job(job_id)
+        agent_chat_tasks[job_id] = asyncio.create_task(run_agent_chat_job(job_id, request))
+    return public_agent_chat_job(agent_chat_jobs[job_id])
+
+
+@app.get("/api/agent/chat/jobs/{job_id}")
+async def get_agent_chat_job(job_id: str):
+    job = load_agent_chat_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Agent 任务不存在")
+    return public_agent_chat_job(job)
+
+
+@app.delete("/api/agent/chat/jobs/{job_id}")
+async def cancel_agent_chat_job(job_id: str):
+    job = load_agent_chat_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Agent 任务不存在")
+    job.update({"status": "cancelled", "error": "任务已取消", "completedAt": time.time()})
+    task = agent_chat_tasks.get(job_id)
+    if task:
+        task.cancel()
+    persist_agent_chat_job(job_id)
+    return public_agent_chat_job(job)
+
+
+@app.post("/api/agent/chat")
+async def agent_chat(request: AgentChatRequest):
+    text_request = TextGenerateRequest(projectId=request.projectId, platformId=request.platformId, model=request.model, prompt=request.message)
+    platform = resolve_text_platform(text_request, load_settings(SETTINGS_FILE))
+    return await request_openai_agent(platform, request)
+
+
 def strip_prompt_layout_directives(text: str) -> str:
     return re.sub(r"[^，。；;]*(?:比例|横版|竖版|横向|纵向|构图)[^，。；;]*[，。；;]?", "", text).strip()
 
@@ -1092,7 +1396,7 @@ async def translate_optimize(request: TranslateOptimizeRequest):
 
 
 # 统一图片生成协议
-async def generate_image_result(request: ImageGenerateRequest, on_image=None):
+async def generate_image_result(request: ImageGenerateRequest, on_image=None, on_task=None, resume_tasks=None, completed_images=None):
     platform = resolve_image_platform(request, load_settings(SETTINGS_FILE))
     protocol = platform.get("protocol", "openai")
 
@@ -1103,6 +1407,9 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None):
             reference_images.append(data_url)
 
     async def generate_one(index):
+        existing = (completed_images or {}).get(index)
+        if existing:
+            return existing
         started_at = time.monotonic()
         if protocol == "openai":
             openai_image = await request_openai_image(
@@ -1111,15 +1418,18 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None):
             local_url = save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await download_image_to_output(openai_image["value"], request.width, request.height, request.projectId)
         else:
             _, apimart_resolution = convert_size_to_apimart(request.width, request.height)
-            task_id = await submit_apimart_task(
-                platform,
-                request.model,
-                request.prompt,
-                request.width,
-                request.height,
-                apimart_resolution,
-                reference_images
-            )
+            task_id = (resume_tasks or {}).get(str(index)) or (resume_tasks or {}).get(index)
+            if not task_id:
+                task_id = await submit_apimart_task(
+                    platform,
+                    request.model,
+                    request.prompt,
+                    request.width,
+                    request.height,
+                    apimart_resolution,
+                    reference_images
+                )
+                if on_task: await on_task(index, task_id)
             remote_url = await poll_apimart_task(platform, task_id)
             local_url = await download_image_to_output(remote_url, request.width, request.height, request.projectId)
 
@@ -1140,6 +1450,57 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None):
     return {"success": True, "images": sorted(results, key=lambda image: image["index"])}
 
 
+def generation_job_store(project_id: str):
+    return _project_path(project_id) / "agent-tasks.json"
+
+
+def read_generation_job_store(project_id: str):
+    path = generation_job_store(project_id)
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_generation_job_store(project_id: str, jobs: Dict[str, Any]):
+    path = generation_job_store(project_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+def persist_generation_job(job_id: str):
+    job = generation_jobs.get(job_id)
+    project_id = str(job.get("projectId") or "") if job else ""
+    if not job or not project_id:
+        return
+    store = read_generation_job_store(project_id)
+    store[job_id] = job
+    write_generation_job_store(project_id, store)
+
+
+def load_generation_job(job_id: str):
+    if job_id in generation_jobs:
+        return generation_jobs[job_id]
+    if not PROJECTS_DIR.is_dir():
+        return None
+    for path in PROJECTS_DIR.glob("*/agent-tasks.json"):
+        project_id = path.parent.name
+        store = read_generation_job_store(project_id)
+        if isinstance(store.get(job_id), dict):
+            generation_jobs[job_id] = store[job_id]
+            return generation_jobs[job_id]
+    return None
+
+
+def public_generation_job(job):
+    return {key: value for key, value in job.items() if key not in {"request", "upstreamTasks", "projectId"}}
+
+
 def cleanup_generation_jobs():
     cutoff = time.time() - GENERATION_JOB_TTL
     expired = [job_id for job_id, job in generation_jobs.items() if job.get("completedAt", float("inf")) < cutoff]
@@ -1147,12 +1508,28 @@ def cleanup_generation_jobs():
         generation_jobs.pop(job_id, None)
 
 
-async def run_generation_job(job_id: str, request: ImageGenerateRequest):
+async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_tasks=None):
     try:
+        async def add_task(index, task_id):
+            generation_jobs[job_id].setdefault("upstreamTasks", {})[str(index)] = task_id
+            persist_generation_job(job_id)
+
         async def add_image(image):
-            generation_jobs[job_id].setdefault("images", []).append(image)
-        generation_jobs[job_id].update(await generate_image_result(request, add_image))
+            images = generation_jobs[job_id].setdefault("images", [])
+            images[:] = [item for item in images if number_or_none(item.get("index")) != number_or_none(image.get("index"))]
+            images.append(image)
+            persist_generation_job(job_id)
+
+        existing = {int(image["index"]): image for image in generation_jobs[job_id].get("images", []) if isinstance(image, dict) and str(image.get("index", "")).isdigit()}
+        result = await generate_image_result(request, add_image, add_task, resume_tasks, existing)
+        generation_jobs[job_id].update(result)
         generation_jobs[job_id]["status"] = "success"
+    except asyncio.CancelledError:
+        if generation_jobs[job_id].get("status") == "cancelled":
+            generation_jobs[job_id].update({"success": False, "error": "任务已取消", "completedAt": time.time()})
+        else:
+            generation_jobs[job_id]["interruptedAt"] = time.time()
+        raise
     except Exception as error:
         generation_jobs[job_id].update({
             "success": False,
@@ -1160,8 +1537,37 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest):
             "error": str(error.detail if isinstance(error, HTTPException) else error),
         })
     finally:
-        generation_jobs[job_id]["completedAt"] = time.time()
+        if generation_jobs[job_id].get("status") != "generating":
+            generation_jobs[job_id]["completedAt"] = time.time()
+        persist_generation_job(job_id)
         generation_tasks.pop(job_id, None)
+
+
+def number_or_none(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+async def restore_generation_jobs():
+    if not PROJECTS_DIR.is_dir():
+        return
+    for path in PROJECTS_DIR.glob("*/agent-tasks.json"):
+        project_id = path.parent.name
+        for job_id, job in read_generation_job_store(project_id).items():
+            if not isinstance(job, dict) or job.get("status") != "generating" or not isinstance(job.get("request"), dict):
+                continue
+            generation_jobs[job_id] = job
+            try:
+                request = ImageGenerateRequest(**job["request"])
+                platform = resolve_image_platform(request, load_settings(SETTINGS_FILE))
+                if platform.get("protocol", "openai") != "apimart":
+                    raise ValueError("当前同步生图协议无法在后端重启后续接")
+                generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request, job.get("upstreamTasks", {})))
+            except Exception as error:
+                job.update({"success": False, "status": "error", "error": str(error), "completedAt": time.time()})
+                persist_generation_job(job_id)
 
 
 @app.post("/api/generate/image")
@@ -1174,25 +1580,44 @@ async def create_generation_job(job_id: str, request: ImageGenerateRequest):
     if not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", job_id):
         raise HTTPException(status_code=400, detail="无效的生成任务 ID")
     cleanup_generation_jobs()
-    if job_id not in generation_jobs:
+    job = load_generation_job(job_id)
+    if not job:
+        payload = request.model_dump() if hasattr(request, "model_dump") else request.dict()
         generation_jobs[job_id] = {
             "success": True,
             "jobId": job_id,
+            "projectId": request.projectId,
             "status": "generating",
             "images": [],
+            "upstreamTasks": {},
+            "request": payload,
             "startedAt": time.time(),
         }
+        persist_generation_job(job_id)
         generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request))
-    return generation_jobs[job_id]
+    return public_generation_job(generation_jobs[job_id])
 
 
 @app.get("/api/generate/image/jobs/{job_id}")
 async def get_generation_job(job_id: str):
     cleanup_generation_jobs()
-    job = generation_jobs.get(job_id)
+    job = load_generation_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="生成任务不存在")
-    return job
+    return public_generation_job(job)
+
+
+@app.delete("/api/generate/image/jobs/{job_id}")
+async def cancel_generation_job(job_id: str):
+    job = load_generation_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="生成任务不存在")
+    task = generation_tasks.get(job_id)
+    if task:
+        task.cancel()
+    job.update({"success": False, "status": "cancelled", "error": "任务已取消", "completedAt": time.time()})
+    persist_generation_job(job_id)
+    return public_generation_job(job)
 
 # 图片理解：使用配置平台的 OpenAI 兼容视觉模型
 @app.post("/api/image-to-text")
@@ -1741,6 +2166,19 @@ async def get_settings():
 @app.put("/api/settings")
 async def update_settings(settings: ApiSettingsModel):
     return public_settings(save_settings(settings))
+
+@app.get("/api/settings/agent")
+async def get_agent_settings():
+    return load_settings().get("agentSettings", {})
+
+@app.put("/api/settings/agent")
+async def update_agent_settings(settings: AgentSettingsModel):
+    current = load_settings()
+    current["agentSettings"] = settings.model_dump() if hasattr(settings, "model_dump") else settings.dict()
+    temporary = SETTINGS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(SETTINGS_FILE)
+    return current["agentSettings"]
 
 @app.get("/api/project")
 async def load_project():
