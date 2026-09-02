@@ -741,11 +741,15 @@ async function init() {
     width: container.clientWidth,
     height: container.clientHeight,
     backgroundColor: canvasColors.background.color,
+    backgroundAlpha: 0,
     antialias: true,
     resolution: window.devicePixelRatio || 1,
     autoDensity: true,
   });
+  const canvasBackgroundCss = cssVar('--Background-Canvas', '#F3F5F8');
+  container.style.backgroundColor = canvasBackgroundCss;
   container.appendChild(state.app.canvas);
+  state.app.canvas.style.backgroundColor = canvasBackgroundCss;
   state.app.canvas.style.position = 'absolute';
   state.app.canvas.style.top = '0';
   state.app.canvas.style.left = '0';
@@ -770,6 +774,7 @@ async function init() {
 
   // 初始化管理器
   state.focusSelection = focusSelection;
+  state.resizeCanvas = resizeCanvas;
   state.persistAsset = persistAsset;
   state.persistImageUrl = persistImageUrl;
   state.saveProject = (force = false) => force ? saveProject(true) : scheduleProjectSave();
@@ -1403,6 +1408,24 @@ function centerViewportOnWorldPoint(point) {
 }
 
 // ===== 更新变换 =====
+let canvasResizeFrame = 0;
+function resizeCanvas() {
+  if (!state.app || canvasResizeFrame) return;
+  canvasResizeFrame = requestAnimationFrame(() => {
+    canvasResizeFrame = 0;
+    const container = document.getElementById('canvas-container');
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    const background = getCurrentCanvasBg() || cssVar('--Background-Canvas', '#F3F5F8');
+    container.style.backgroundColor = background;
+    state.app.canvas.style.backgroundColor = background;
+    if (state.app.screen.width !== width || state.app.screen.height !== height) state.app.renderer.resize(width, height);
+    drawGrid();
+    state.app.render();
+    scheduleMinimapRender();
+  });
+}
+
 function updateTransform() {
   state.world.position.set(state.position.x, state.position.y);
   state.world.scale.set(state.scale);
@@ -2248,13 +2271,11 @@ function bindEvents() {
     }
   });
 
-  // 窗口 resize
-  window.addEventListener('resize', () => {
-    const container = document.getElementById('canvas-container');
-    state.app.renderer.resize(container.clientWidth, container.clientHeight);
-    drawGrid();
-    scheduleMinimapRender();
-  });
+  // 画布栏尺寸变化：合并到单帧，立即恢复当前背景，避免 Pixi resize 暴露黑色 backing buffer。
+  const container = document.getElementById('canvas-container');
+  const resizeObserver = new ResizeObserver(() => resizeCanvas());
+  resizeObserver.observe(container);
+  window.addEventListener('resize', resizeCanvas);
 
   // ===== 小地图点击/拖动平移 =====
   const minimapContent = document.getElementById('minimap-content');

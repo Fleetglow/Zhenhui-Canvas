@@ -172,7 +172,7 @@ export class AgentPanel {
         <div class="agent-model-group"><span>文本</span><div><select class="agent-text-platform" aria-label="Agent 文本平台"></select><select class="agent-text-model" aria-label="Agent 文本模型"></select></div></div>
         <div class="agent-model-group"><span>图片</span><div><select class="agent-image-platform" aria-label="Agent 图片平台"></select><select class="agent-image-model" aria-label="Agent 图片模型"></select></div></div>
       </section>`;
-    document.getElementById("ui-overlay")?.appendChild(root);
+    document.getElementById("app-shell")?.appendChild(root);
     this.root = root;
     this.messagesEl = root.querySelector(".agent-messages");
     this.attachmentsEl = root.querySelector(".agent-attachments");
@@ -309,16 +309,7 @@ export class AgentPanel {
   }
 
   syncCanvasLayout() {
-    document.documentElement.style.setProperty(
-      "--agent-panel-space",
-      `${this.root.hidden ? 0 : this.panelWidth + 16}px`,
-    );
-    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
-    clearTimeout(this.layoutResizeTimer);
-    this.layoutResizeTimer = setTimeout(
-      () => window.dispatchEvent(new Event("resize")),
-      200,
-    );
+    this.state.resizeCanvas?.();
   }
 
   startResize(event) {

@@ -80,15 +80,24 @@
       pointer-events: auto !important;
     }
 
-    /* ========== 画布层（PixiJS） ========== */
+    /* ========== 页面分栏与画布层（PixiJS） ========== */
+    #app-shell {
+      position: fixed; inset: 0;
+      display: flex; overflow: hidden;
+    }
+    #canvas-workspace {
+      position: relative;
+      flex: 1 1 auto; min-width: 0; height: 100%;
+      overflow: hidden;
+    }
     #canvas-container {
-      position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;
+      position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1;
     }
     #canvas-container canvas { display: block; cursor: grab; }
 
     /* ========== UI 覆盖层 ========== */
     #ui-overlay {
-      position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
+      position: absolute; inset: 0; width: 100%; height: 100%; z-index: 10;
       pointer-events: none;
     }
     #ui-overlay > * { pointer-events: auto; }
@@ -2812,11 +2821,13 @@
   </style>
 </head>
 <body>
-  <!-- 画布层：PixiJS 渲染 -->
-  <div id="canvas-container"></div>
+  <div id="app-shell">
+    <section id="canvas-workspace" aria-label="画布工作区">
+      <!-- 画布层：PixiJS 渲染 -->
+      <div id="canvas-container"></div>
 
-  <!-- UI 覆盖层 -->
-  <div id="ui-overlay">
+      <!-- UI 覆盖层 -->
+      <div id="ui-overlay">
     <div id="connection-control-layer" class="node-html-overlay connection-control-layer"></div>
     <div id="node-layer" class="node-html-overlay"></div>
 
@@ -2936,6 +2947,8 @@
       </button>
     </div>
 
+      </div>
+    </section>
   </div>
 
   <!-- PixiJS v8 -->

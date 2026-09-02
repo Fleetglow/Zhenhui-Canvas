@@ -13,9 +13,12 @@ const backend = readFileSync(
   "utf8",
 );
 
-assert.match(html, /data-action="toggle-agent"[\s\S]*?agent-icon-agent/);
+assert.match(html, /id="app-shell"[\s\S]*?id="canvas-workspace"[\s\S]*?data-action="toggle-agent"[\s\S]*?agent-icon-agent/);
+assert.match(frontend, /getElementById\(["']app-shell["']\)\?\.appendChild\(root\)/);
 assert.match(main, /agentSessions[\s\S]*?activeAgentSessionId/);
 assert.match(main, /new AgentPanel\(state, svgIcons\)/);
+assert.match(main, /function resizeCanvas\(\)[\s\S]*?backgroundColor[\s\S]*?renderer\.resize[\s\S]*?state\.app\.render\(\)/);
+assert.match(main, /new ResizeObserver\(\(\) => resizeCanvas\(\)\)/);
 assert.match(
   nodes,
   /send-to-agent[\s\S]*?attachNodes\(\[\.\.\.this\.selectedIds\]\)/,
