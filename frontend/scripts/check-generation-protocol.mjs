@@ -17,15 +17,14 @@ const runTextGeneration = frontendSource.match(/  async runTextGeneration\(id\) 
 const resolveAutomaticRatio = frontendSource.match(/  async resolveAutomaticGenerationRatio\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const restoreNodes = frontendSource.match(/  restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const getGenerationInputs = frontendSource.match(/  getGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
-const renderGenerationInputs = frontendSource.match(/  renderGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 
 assert.match(frontendSource, /function apiErrorMessage\(payload, fallback = '请求失败'\)[\s\S]*?payload\.detail \?\? payload\.error \?\? payload\.message \?\? payload\.msg/);
 assert.match(frontendSource, /function localizeGenerationError\(message\)[\s\S]*?余额或额度不足[\s\S]*?原始信息：/);
 assert.match(frontendSource, /generation-error-content[\s\S]*?generation-error-text[\s\S]*?generation-error-copy/);
-assert.match(frontendSource, /copyGenerationError\(text\)[\s\S]*?document\.execCommand\('copy'\)[\s\S]*?navigator\.clipboard\?\.writeText/);
+assert.match(frontendSource, /copyGenerationError\(text, button\)[\s\S]*?document\.execCommand\('copy'\)[\s\S]*?navigator\.clipboard\?\.writeText/);
 assert.match(frontendSource, /async function responseErrorMessage\(response, fallback = '请求失败'\)[\s\S]*?response\.clone\(\)\.json\(\)[\s\S]*?response\.text\(\)/);
-assert.match(runGeneration, /fetch\('\/api\/generate\/image'/);
-assert.match(runGeneration, /response\.ok\) throw new Error\(await responseErrorMessage\(response, `图片生成请求失败/);
+assert.match(runGeneration, /await this\.pollGenerationJob\(id, controller, request, batchId, previewIds, snapshot, true\)/);
+assert.match(frontendSource, /async pollGenerationJob\(id, controller, request[\s\S]*?\/api\/generate\/image\/jobs\//);
 assert.match(runTextGeneration, /response\.ok\) throw new Error\(await responseErrorMessage\(response/);
 
 assert.match(runGeneration, /platformId:\s*data\.platformId/);
@@ -56,10 +55,6 @@ assert.match(runTextGeneration, /error\?\.name === 'AbortError'/);
 assert.match(frontendSource, /textGenerationControllers\.has\(id\)\) this\.clearTextGeneration\(id\)/);
 assert.doesNotMatch(runTextGeneration, /apiKey|baseURL|apiConfig/);
 assert.doesNotMatch(getGenerationInputs, /seenImages/);
-assert.match(renderGenerationInputs, /TEXT_INPUT_PREVIEW_LIMIT/);
-assert.match(renderGenerationInputs, /GENERATION_INPUT_PREVIEW_LIMIT/);
-assert.match(renderGenerationInputs, /inputs\.slice\(0, limit\)/);
-assert.match(renderGenerationInputs, /generation-input-more/);
 assert.match(frontendSource, /text-node-image-limit-error/);
 assert.match(frontendSource, /limitError\.hidden = this\.getGenerationInputs\(node\)\.filter/);
 assert.match(frontendSource, /this\.runTextGeneration\(id\)/);

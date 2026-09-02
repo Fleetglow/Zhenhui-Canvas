@@ -342,6 +342,8 @@ class AgentChatRequest(BaseModel):
     model: str = Field(min_length=1)
     imagePlatformId: str = ""
     imageModel: str = ""
+    autoModel: bool = True
+    fallbackTextModels: List[Dict[str, str]] = Field(default_factory=list, max_length=32)
     message: str = Field(min_length=1, max_length=20000)
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
     attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
@@ -355,6 +357,7 @@ class AgentSettingsModel(BaseModel):
     textModel: str = ""
     imagePlatformId: str = ""
     imageModel: str = ""
+    autoModel: bool = True
 
     class Config:
         extra = "forbid"
@@ -428,7 +431,7 @@ def default_settings():
         {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
         {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
     ]
-    return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(GENERAL_SETTINGS), "agentSettings": {"mode": "ask", "textPlatformId": "", "textModel": "", "imagePlatformId": "", "imageModel": ""}}
+    return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(GENERAL_SETTINGS), "agentSettings": {"mode": "ask", "textPlatformId": "", "textModel": "", "imagePlatformId": "", "imageModel": "", "autoModel": True}}
 
 def normalize_settings(payload):
     platforms = []
@@ -470,6 +473,7 @@ def normalize_settings(payload):
         "textModel": str(agent.get("textModel") or ""),
         "imagePlatformId": str(agent.get("imagePlatformId") or ""),
         "imageModel": str(agent.get("imageModel") or ""),
+        "autoModel": bool(agent.get("autoModel", True)),
     }
     return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general, "agentSettings": agent}
 
@@ -1292,11 +1296,34 @@ def public_agent_chat_job(job):
     return {key: value for key, value in job.items() if key not in {"request", "projectId"}}
 
 
+async def request_agent_with_fallback(request: AgentChatRequest):
+    candidates = [{"platformId": request.platformId, "model": request.model}]
+    if request.autoModel:
+        candidates.extend(request.fallbackTextModels)
+    seen = set()
+    last_error = None
+    for candidate in candidates:
+        platform_id = str(candidate.get("platformId") or "")
+        model = str(candidate.get("model") or "")
+        if not platform_id or not model or (platform_id, model) in seen:
+            continue
+        seen.add((platform_id, model))
+        try:
+            text_request = TextGenerateRequest(projectId=request.projectId, platformId=platform_id, model=model, prompt=request.message)
+            platform = resolve_text_platform(text_request, load_settings(SETTINGS_FILE))
+            attempt = request.model_copy(update={"platformId": platform_id, "model": model}) if hasattr(request, "model_copy") else request.copy(update={"platformId": platform_id, "model": model})
+            result = await request_openai_agent(platform, attempt)
+            return {**result, "model": {"platformId": platform_id, "model": model}}
+        except HTTPException as error:
+            last_error = error
+    if last_error:
+        raise last_error
+    raise HTTPException(status_code=400, detail="没有可用的 Agent 文本模型")
+
+
 async def run_agent_chat_job(job_id: str, request: AgentChatRequest):
     try:
-        text_request = TextGenerateRequest(projectId=request.projectId, platformId=request.platformId, model=request.model, prompt=request.message)
-        platform = resolve_text_platform(text_request, load_settings(SETTINGS_FILE))
-        agent_chat_jobs[job_id]["result"] = await request_openai_agent(platform, request)
+        agent_chat_jobs[job_id]["result"] = await request_agent_with_fallback(request)
         agent_chat_jobs[job_id]["status"] = "success"
     except asyncio.CancelledError:
         if agent_chat_jobs[job_id].get("status") == "cancelled":
@@ -1375,9 +1402,7 @@ async def cancel_agent_chat_job(job_id: str):
 
 @app.post("/api/agent/chat")
 async def agent_chat(request: AgentChatRequest):
-    text_request = TextGenerateRequest(projectId=request.projectId, platformId=request.platformId, model=request.model, prompt=request.message)
-    platform = resolve_text_platform(text_request, load_settings(SETTINGS_FILE))
-    return await request_openai_agent(platform, request)
+    return await request_agent_with_fallback(request)
 
 
 def strip_prompt_layout_directives(text: str) -> str:
