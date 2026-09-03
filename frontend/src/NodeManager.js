@@ -2065,6 +2065,7 @@ export class NodeManager {
     try {
       const rerun = mode === 'rerun';
       const split = mode === 'split';
+      const savedResult = split || mode === 'send' || mode === 'img2img';
       const meta = image.meta || {};
       const measured = await this.measureImageSize(image.url, naturalWidth || image.width, naturalHeight || image.height);
       const requestWidth = Number(meta.request?.customWidth);
@@ -2083,7 +2084,7 @@ export class NodeManager {
         'request.width': requestWidth,
         'request.height': requestHeight,
       });
-      const useRequestSize = split && ((requestWidth > 1 && requestHeight > 1) || (storedWidth > 1 && storedHeight > 1));
+      const useRequestSize = savedResult && ((requestWidth > 1 && requestHeight > 1) || (storedWidth > 1 && storedHeight > 1));
       const imageWidth = Math.max(1, useRequestSize ? (requestWidth || storedWidth) : (measured.width || storedWidth || Number(naturalWidth) || 1));
       const imageHeight = Math.max(1, useRequestSize ? (requestHeight || storedHeight) : (measured.height || storedHeight || Number(naturalHeight) || 1));
       const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
@@ -2095,12 +2096,7 @@ export class NodeManager {
       const node = this.nodes.get(nodeId);
       if (!node) return false;
       const data = this.ensureGenerationData(node);
-      if (rerun) {
-        Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
-        this.reconcilePlatformData(data, 'image');
-        data.prompt = meta.prompt || '';
-        data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
-      } else if (split) {
+      if (rerun || savedResult) {
         Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
         this.reconcilePlatformData(data, 'image');
         data.prompt = meta.prompt || '';
@@ -2115,7 +2111,7 @@ export class NodeManager {
       }
       data.status = 'idle';
       data.results = [];
-      if (split) {
+      if (savedResult) {
         data.status = 'success';
         data.results = [{
           ...image,
@@ -2136,11 +2132,16 @@ export class NodeManager {
       let selectedId = nodeId;
       if (mode === 'img2img') {
         selectedId = this.createNode(IMAGE_GENERATION_TYPE, position.x + node.w + 80, position.y);
+        const target = this.nodes.get(selectedId);
+        if (target) {
+          this.applyImageGenerationSettings(target, meta);
+          this.calculateGenerationSize(target);
+          this.refreshGenerationNode(target);
+        }
         this.state.connectionManager?.createConnection(nodeId, selectedId);
       }
       this.selectNode(selectedId);
-      // 拖拽图片到画布不要移动视图，保持原本视图
-      // this.state.focusSelection?.();
+      if (mode === 'send') this.state.focusSelection?.();
       return nodeId;
     } finally {
       this.state.endHistoryBatch?.();

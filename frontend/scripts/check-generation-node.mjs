@@ -17,6 +17,10 @@ assert.match(source, /updateParamPanels\(\)[\s\S]*?generationParamsOpen[\s\S]*?n
 assert.match(source, /case 'generate':[\s\S]*?openGenerationParams\(nodeId\)/);
 assert.match(source, /case 'regenerate':[\s\S]*?applyImageGenerationSettings[\s\S]*?openGenerationParams\(nodeId\)/);
 assert.match(source, /case 'map':[\s\S]*?addGenerationReference[\s\S]*?openGenerationParams\(nodeId\)/);
+assert.match(source, /const savedResult = split \|\| mode === 'send' \|\| mode === 'img2img';[\s\S]*?if \(rerun \|\| savedResult\)/);
+assert.match(source, /if \(savedResult\) \{[\s\S]*?data\.status = 'success';[\s\S]*?meta,/);
+assert.match(source, /if \(mode === 'img2img'\) \{[\s\S]*?this\.applyImageGenerationSettings\(target, meta\)/);
+assert.match(source, /this\.selectNode\(selectedId\);[\s\S]*?if \(mode === 'send'\) this\.state\.focusSelection\?\.\(\)/);
 assert.match(source, /normalizeCopiedGeneration\(snapshot\)[\s\S]*?status: 'idle'[\s\S]*?generationJobId: ''/);
 assert.match(source, /copySelectedNodes\(\)[\s\S]*?normalizeCopiedGeneration/);
 assert.match(source, /localReferences[\s\S]*?getGenerationInputs\(node\)/);
