@@ -636,7 +636,15 @@ def extract_chat_content(raw):
         content = "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
     if not isinstance(content, str) or not content.strip():
         raise HTTPException(status_code=502, detail="文本生成接口没有返回有效内容")
-    return content.strip()
+    # 提取 thinking 内容（OpenAI reasoning 模型）
+    thinking = None
+    if "<thinking>" in content and "</thinking>" in content:
+        import re
+        match = re.search(r"<thinking>\s*(.*?)\s*</thinking>", content, re.DOTALL)
+        if match:
+            thinking = match.group(1).strip()
+            content = re.sub(r"<thinking>.*?</thinking>\s*", "", content, flags=re.DOTALL).strip()
+    return {"content": content.strip(), "thinking": thinking}
 
 
 async def request_openai_text(platform, model: str, prompt: str, system_prompt: str = ""):
@@ -659,7 +667,8 @@ async def request_openai_text(platform, model: str, prompt: str, system_prompt: 
         raise HTTPException(status_code=504, detail="文本生成超时")
     except httpx.ConnectError:
         raise HTTPException(status_code=503, detail="无法连接到文本生成服务")
-    return extract_chat_content(raw)
+    result = extract_chat_content(raw)
+    return result["content"] if isinstance(result, dict) else result
 
 
 async def request_openai_vision(platform, model: str, image_urls: List[str], prompt: str):
@@ -694,7 +703,8 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
         raise HTTPException(status_code=503, detail="无法连接到图像理解服务")
     except (httpx.HTTPError, ValueError):
         raise HTTPException(status_code=502, detail="图像理解服务响应无效")
-    return extract_chat_content(raw)
+    result = extract_chat_content(raw)
+    return result["content"] if isinstance(result, dict) else result
 
 
 AGENT_TOOLS = {
@@ -805,7 +815,11 @@ async def request_openai_agent(platform, request: AgentChatRequest):
             if any(keyword in error_text for keyword in ("image", "vision", "multimodal", "modality", "图片", "视觉")):
                 raise HTTPException(status_code=400, detail="当前 Agent 文本模型不支持图片输入，请在右下角更换视觉模型")
         raise_for_upstream(response, "Agent 请求失败")
-        return parse_agent_payload(extract_chat_content(response.json()))
+        extracted = extract_chat_content(response.json())
+        parsed = parse_agent_payload(extracted["content"] if isinstance(extracted, dict) else extracted)
+        if isinstance(extracted, dict) and extracted.get("thinking"):
+            parsed["thinking"] = extracted["thinking"]
+        return parsed
     except HTTPException:
         raise
     except httpx.TimeoutException:

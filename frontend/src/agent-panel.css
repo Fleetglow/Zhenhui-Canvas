@@ -351,6 +351,31 @@ html {
   align-items: center;
   gap: 8px;
 }
+.agent-message-thinking-content {
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: var(--Radius-6);
+  background: var(--Colors-Neutral-Neutral-Alpha-3);
+  font-size: 13px;
+}
+.agent-message-thinking-content summary {
+  cursor: pointer;
+  color: var(--Text-Second);
+  font-weight: 500;
+  user-select: none;
+}
+.agent-message-thinking-content summary:hover {
+  color: var(--Text-First);
+}
+.agent-thinking-text {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+  color: var(--Text-Second);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+}
 .agent-message-status i {
   width: 10px;
   height: 10px;

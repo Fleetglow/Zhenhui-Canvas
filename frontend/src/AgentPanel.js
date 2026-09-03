@@ -1182,6 +1182,7 @@ export class AgentPanel {
       Date.now() - Number(assistant.createdAt || Date.now()),
     );
     assistant.usedModel = payload.model || null;
+    assistant.thinking = payload.thinking || null;
     assistant.status = "responding";
     this.render();
     await this.revealMessage(
@@ -2270,6 +2271,17 @@ export class AgentPanel {
           thought.className = "agent-thinking-complete";
           thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${message.usedModel.model}` : ""}`;
           item.appendChild(thought);
+        }
+        if (message.thinking) {
+          const thinkingEl = document.createElement("details");
+          thinkingEl.className = "agent-message-thinking-content";
+          const summary = document.createElement("summary");
+          summary.textContent = "思考过程";
+          const content = document.createElement("div");
+          content.className = "agent-thinking-text";
+          content.textContent = message.thinking;
+          thinkingEl.append(summary, content);
+          item.appendChild(thinkingEl);
         }
         if (message.content) {
           const content = document.createElement("div");
