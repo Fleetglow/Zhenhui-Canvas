@@ -2460,7 +2460,7 @@ export class NodeManager {
     const ratio = this.getGenerationDisplayRatio(node);
     const targetWidth = isMulti
       ? this.getGenerationMultiMinWidth(node, ratio)
-      : this.getGenerationSingleMinWidth(ratio);
+      : Math.max(this.getGenerationSingleMinWidth(ratio), Number(data.generationDisplayWidth) || 0);
     node.w = targetWidth;
     node.h = this.getGenerationHeight(node, targetWidth, ratio);
     if (node.container) {
@@ -3299,6 +3299,7 @@ export class NodeManager {
           if (log) result.logId = log.id;
         });
       }
+      data.generationDisplayWidth = 0;
       data.status = 'generating';
       data.elapsed = 0;
       const snapshot = this.getGenerationSnapshot(node, data, Date.now());
@@ -3809,6 +3810,7 @@ export class NodeManager {
     }
     node.w = newW;
     node.h = newH;
+    if (isGeneration && node.data.status === 'generating' && this.getGenerationLayoutCount(node) === 1) node.data.generationDisplayWidth = newW;
     if (isPreviewNode(node)) {
       node.data.columns = Math.max(PREVIEW_MIN_COLUMNS, Math.floor((newW - PREVIEW_PADDING * 2 + PREVIEW_GAP) / (PREVIEW_TILE_SIZE + PREVIEW_GAP)));
       node.container.querySelector('.preview-columns-value').textContent = String(node.data.columns);
