@@ -2457,7 +2457,7 @@ export class NodeManager {
     if (!node || !isGenerationNode(node)) return;
     const data = this.ensureGenerationData(node);
     const isMulti = this.getGenerationLayoutCount(node) > 1;
-    const ratio = isMulti ? this.getGenerationRatio(node) : this.getGenerationDisplayRatio(node);
+    const ratio = this.getGenerationDisplayRatio(node);
     const targetWidth = isMulti
       ? this.getGenerationMultiMinWidth(node, ratio)
       : this.getGenerationSingleMinWidth(ratio);
@@ -2775,7 +2775,7 @@ export class NodeManager {
       if (savedIndex !== selectedIndex) {
       }
       // 不修改 data.selectedResultIndex，只用于渲染
-      const aspectRatio = this.getGenerationRatio(node);
+      const aspectRatio = this.getGenerationDisplayRatio(node);
       stage = `<div class="generation-multi-grid" style="--tile-aspect-ratio:${aspectRatio}">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index, index === selectedIndex)).join('')}</div>`;
     } else {
       stage = `<div class="generation-single-state">${this.renderGenerationTile(data.results[0], data.status, data.elapsed, 0)}</div>`;

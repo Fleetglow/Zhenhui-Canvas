@@ -183,7 +183,7 @@ assert.match(source, /generation-idle-shell[\s\S]*?双击可上传素材，可�
 assert.match(source, /generation-single-state/);
 assert.match(source, /generation-time-badge/);
 assert.match(source, /generation-multi-grid/);
-assert.match(source, /else if \(data\.results\.length > 1\)[\s\S]*?generation-multi-grid[\s\S]*?renderGenerationTile\(result, data\.status, data\.elapsed, index\)/);
+assert.match(source, /else if \(data\.results\.length > 1\)[\s\S]*?const aspectRatio = this\.getGenerationDisplayRatio\(node\)[\s\S]*?generation-multi-grid[\s\S]*?renderGenerationTile\(result, data\.status, data\.elapsed, index\)/);
 assert.match(source, /generation-tile-generating[\s\S]*?generation-tile-success[\s\S]*?generation-tile-error/);
 assert.match(source, /openGenerationResult\(nodeId, resultIndex, trigger\)[\s\S]*?compare:\s*false/);
 assert.match(source, /lastGenerationResultPointerDown[\s\S]*?generation-result-tile\.generation-tile-success\[data-result-index\][\s\S]*?isDoubleClick[\s\S]*?openGenerationResult/);
@@ -200,7 +200,7 @@ assert.match(source, /getGenerationSingleMinWidth\(ratio\)[\s\S]*?return this\.g
 assert.match(source, /getGenerationLayoutCount\(node\)[\s\S]*?node\.data\.results\?\.length \|\| Math\.max\(1, Number\(node\.data\.count\) \|\| 1\)/);
 assert.match(source, /getGenerationMultiMinWidth\(node, ratio\)[\s\S]*?const minShortSide = rows > 1 \? 320 : GENERATION_MIN_SHORT_SIDE[\s\S]*?widthForHeight\(minShortSide\)[\s\S]*?widthForHeight\(GENERATION_MIN_LONG_SIDE\)/);
 assert.match(source, /getGenerationHeight\(node, width, ratio, layout\)[\s\S]*?return 24 \+ rows \* \(tileWidth \/ ratio\)[\s\S]*?return width \/ ratio/);
-assert.match(source, /const targetWidth = this\.getGenerationLayoutCount\(node\) > 1[\s\S]*?this\.getGenerationMultiMinWidth\(node, ratio\)[\s\S]*?: this\.getGenerationSingleMinWidth\(ratio\)/);
+assert.match(source, /const isMulti = this\.getGenerationLayoutCount\(node\) > 1;[\s\S]*?const ratio = this\.getGenerationDisplayRatio\(node\);[\s\S]*?const targetWidth = isMulti[\s\S]*?this\.getGenerationMultiMinWidth\(node, ratio\)[\s\S]*?: this\.getGenerationSingleMinWidth\(ratio\)/);
 assert.doesNotMatch(source, /Math\.max\(node\.data\.results\?\.length \|\| 0, Number\(node\.data\.count\) \|\| 1\)/);
 assert.match(htmlSource, /\.generation-idle-shell\s*\{[\s\S]*?padding:\s*16px/);
 assert.match(htmlSource, /\.generation-idle-inner\s*\{[\s\S]*?border:\s*1px dashed[\s\S]*?padding:\s*24px/);
