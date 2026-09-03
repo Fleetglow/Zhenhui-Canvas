@@ -495,12 +495,20 @@ export class AgentPanel {
             message.executionEndedAt = Date.now();
             if (errors.length) message.content += `\n\n${errors.join("；")}`;
             // 把生成的图片加入生成日志
+            console.log('[Agent] 添加生成日志', {
+              imagesCount: message.images?.length,
+              hasGenerationLogs: !!this.state.generationLogs,
+              images: message.images,
+            });
             if (message.images?.length && this.state.generationLogs) {
               message.images.forEach((image) => {
-                if (image.logId) return; // 已有日志，跳过
+                if (image.logId) {
+                  console.log('[Agent] 跳过已有日志的图片', image.id);
+                  return;
+                }
                 const logId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
                 image.logId = logId;
-                this.state.generationLogs.unshift({
+                const logEntry = {
                   id: logId,
                   createdAt: image.receivedAt || Date.now(),
                   status: 'success',
@@ -512,8 +520,11 @@ export class AgentPanel {
                     elapsed: image.elapsed || 0,
                   }],
                   ...(image.meta || {}),
-                });
+                };
+                console.log('[Agent] 添加日志条目', logEntry);
+                this.state.generationLogs.unshift(logEntry);
               });
+              console.log('[Agent] 生成日志数量', this.state.generationLogs.length);
             }
           })
           .catch((error) => {
@@ -527,6 +538,8 @@ export class AgentPanel {
             session.updatedAt = Date.now();
             this.persist();
             this.render();
+            // 保存项目以持久化生成日志
+            void this.state.saveProject?.(true);
           });
       }
     }
@@ -1433,6 +1446,38 @@ export class AgentPanel {
         images: message.images?.length || 0,
       };
       message.status = stopped ? "stopped" : "complete";
+      message.executionEndedAt = Date.now();
+      // 把生成的图片加入生成日志
+      console.log('[Agent executeAndSettle] 添加生成日志', {
+        imagesCount: message.images?.length,
+        hasGenerationLogs: !!this.state.generationLogs,
+      });
+      if (message.images?.length && this.state.generationLogs) {
+        message.images.forEach((image) => {
+          if (image.logId) {
+            console.log('[Agent executeAndSettle] 跳过已有日志的图片', image.id);
+            return;
+          }
+          const logId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+          image.logId = logId;
+          const logEntry = {
+            id: logId,
+            createdAt: image.receivedAt || Date.now(),
+            status: 'success',
+            outputs: [{
+              id: image.id,
+              url: image.url,
+              width: image.width,
+              height: image.height,
+              elapsed: image.elapsed || 0,
+            }],
+            ...(image.meta || {}),
+          };
+          console.log('[Agent executeAndSettle] 添加日志条目', logEntry);
+          this.state.generationLogs.unshift(logEntry);
+        });
+        console.log('[Agent executeAndSettle] 生成日志数量', this.state.generationLogs.length);
+      }
     } finally {
       delete message.currentOperation;
       delete message.currentOperationIndex;
@@ -2299,12 +2344,6 @@ export class AgentPanel {
           thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${message.usedModel.model}` : ""}`;
           item.appendChild(thought);
         }
-        if (message.modelFallback) {
-          const fallback = document.createElement("div");
-          fallback.className = "agent-model-fallback";
-          fallback.textContent = `已自动切换到备用模型：${message.modelFallback.actual.model}（偏好模型 ${message.modelFallback.preferred.model} 不可用）`;
-          item.appendChild(fallback);
-        }
         if (message.thinking) {
           const thinkingEl = document.createElement("details");
           thinkingEl.className = "agent-message-thinking-content";
@@ -2415,9 +2454,24 @@ export class AgentPanel {
                 ? "任务已完成（部分失败）"
                 : "已完成任务";
           if (elapsed) summary.textContent += ` · ${elapsed}s`;
-          const detail = document.createElement("p");
-          detail.textContent = `${success} 项成功${failed ? `，${failed} 项失败` : ""}${images ? `，生成 ${images} 张图片` : ""}`;
-          completion.append(summary, detail);
+          const details = [];
+          details.push(`${success} 项成功${failed ? `，${failed} 项失败` : ""}${images ? `，生成 ${images} 张图片` : ""}`);
+          if (message.modelFallback) {
+            details.push(`已自动切换到备用模型：${message.modelFallback.actual.model}（偏好模型 ${message.modelFallback.preferred.model} 不可用）`);
+          }
+          if (failed && message.content) {
+            const errorMatch = message.content.match(/\n\n([^\n]+失败[^\n]*)/g);
+            if (errorMatch) {
+              details.push(`失败原因：${errorMatch.map(e => e.trim()).join("；")}`);
+            }
+          }
+          details.forEach((text, index) => {
+            const p = document.createElement("p");
+            p.textContent = text;
+            if (index > 0) p.className = "agent-completion-detail";
+            completion.appendChild(p);
+          });
+          completion.insertBefore(summary, completion.firstChild);
           item.appendChild(completion);
         }
         if (status && liveStatus) {

@@ -339,10 +339,12 @@ export class GenerationLog {
   }
 
   renderCard(log) {
-    const output = log.outputs?.[0];
+    // 兼容旧数据：Agent 早期使用了 images 字段
+    const outputs = log.outputs || log.images || [];
+    const output = outputs[0];
     const failed = log.status === 'failed';
     const media = output
-      ? `<button class="gl-media" type="button" data-action="open-image" data-log-id="${escapeHtml(log.id)}" data-output-id="${escapeHtml(output.id)}"><img src="${escapeHtml(output.url)}" alt="生成结果">${log.outputs.length > 1 ? `<span class="gl-count">${log.outputs.length} 张</span>` : ''}</button>`
+      ? `<button class="gl-media" type="button" data-action="open-image" data-log-id="${escapeHtml(log.id)}" data-output-id="${escapeHtml(output.id)}"><img src="${escapeHtml(output.url)}" alt="生成结果">${outputs.length > 1 ? `<span class="gl-count">${outputs.length} 张</span>` : ''}</button>`
       : `<div class="gl-media gl-placeholder ${failed ? 'is-failed' : ''}"${failed ? ` data-action="copy-log-error" data-error="${escapeHtml(log.error || '')}" title="点击复制失败原因"` : ''}>${failed ? '' : this.icon('template-image')}<span class="gl-placeholder-text">${escapeHtml(log.error || '暂无结果')}</span>${failed ? '<span class="gl-copy-feedback" aria-live="polite"></span>' : ''}</div>`;
     return `
       <article class="gl-card ${failed ? 'is-failed' : ''}${this.selectedLogIds.has(log.id) ? ' is-selected' : ''}" data-log-id="${escapeHtml(log.id)}">
@@ -359,7 +361,7 @@ export class GenerationLog {
             <button class="gl-delete" type="button" data-action="delete-log" data-log-id="${escapeHtml(log.id)}" aria-label="彻底删除" title="彻底删除">${this.icon('template-delete')}</button>
           </div>
           <div class="gl-footer">
-            <div class="gl-subline"><time>${formatDate(log.createdAt)}</time><span>输出 ${log.outputs.length}</span></div>
+            <div class="gl-subline"><time>${formatDate(log.createdAt)}</time><span>输出 ${outputs.length}</span></div>
             <p class="gl-error" title="${escapeHtml(log.error || '')}"${log.error ? '' : ' hidden'}>${escapeHtml(log.error || '')}</p>
             <p class="gl-prompt" title="${escapeHtml(log.prompt || '无提示词')}">${escapeHtml(log.prompt || '无提示词')}</p>
           </div>
@@ -454,7 +456,9 @@ export class GenerationLog {
         runMs: item.runMs,
         run: item.run,
       };
-      return item.outputs.map((output) => ({
+      // 兼容旧数据：Agent 早期使用了 images 字段
+      const outputs = item.outputs || item.images || [];
+      return outputs.map((output) => ({
         ...output,
         logId: item.id,
         logOutputId: output.id,

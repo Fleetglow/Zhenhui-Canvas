@@ -413,6 +413,12 @@ html {
   margin-top: 5px;
   color: var(--Text-Second);
 }
+.agent-completion-detail {
+  padding-top: 5px;
+  border-top: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+  color: var(--Colors-Warning-11) !important;
+  font-size: 11px;
+}
 .agent-message-completion.is-stopped {
   color: var(--Text-Second);
 }
