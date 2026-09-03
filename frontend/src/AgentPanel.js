@@ -208,6 +208,13 @@ export class AgentPanel {
       )
         this.closeSessionMenu();
     });
+    // 点击 Agent 面板外部时让输入框失焦
+    document.addEventListener("pointerdown", (event) => {
+      if (this.input === document.activeElement &&
+          !event.target.closest("#agent-panel")) {
+        this.input.blur();
+      }
+    });
     this.root.addEventListener("click", (event) => this.handleClick(event));
     this.root.addEventListener("pointerenter", (event) => {
       const chip = event.target.closest(
