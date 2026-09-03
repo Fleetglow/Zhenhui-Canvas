@@ -346,6 +346,15 @@ html {
   font-size: 12px;
   line-height: 20px;
 }
+.agent-model-fallback {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: var(--Radius-6);
+  background: var(--Colors-Warning-3);
+  color: var(--Colors-Warning-11);
+  font-size: 12px;
+  line-height: 1.4;
+}
 .agent-message-status {
   display: inline-flex;
   align-items: center;

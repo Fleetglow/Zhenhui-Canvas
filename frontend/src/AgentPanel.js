@@ -1196,6 +1196,20 @@ export class AgentPanel {
     );
     assistant.usedModel = payload.model || null;
     assistant.thinking = payload.thinking || null;
+    // 检查是否使用了备用模型
+    if (this.settings.autoModel && payload.model) {
+      const preferred = {
+        platformId: this.settings.textPlatformId,
+        model: this.settings.textModel,
+      };
+      const actual = payload.model;
+      if (actual.platformId !== preferred.platformId || actual.model !== preferred.model) {
+        assistant.modelFallback = {
+          preferred,
+          actual,
+        };
+      }
+    }
     assistant.status = "responding";
     this.render();
     await this.revealMessage(
@@ -2284,6 +2298,12 @@ export class AgentPanel {
           thought.className = "agent-thinking-complete";
           thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${message.usedModel.model}` : ""}`;
           item.appendChild(thought);
+        }
+        if (message.modelFallback) {
+          const fallback = document.createElement("div");
+          fallback.className = "agent-model-fallback";
+          fallback.textContent = `已自动切换到备用模型：${message.modelFallback.actual.model}（偏好模型 ${message.modelFallback.preferred.model} 不可用）`;
+          item.appendChild(fallback);
         }
         if (message.thinking) {
           const thinkingEl = document.createElement("details");
