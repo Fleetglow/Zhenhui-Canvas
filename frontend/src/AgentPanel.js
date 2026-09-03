@@ -703,8 +703,15 @@ export class AgentPanel {
     this.renderModels();
     // 如果之前加载设置时平台列表还没有，现在有了，重新校验一次
     if (settings.platforms?.length && !this.settings.textPlatformId && !this.settings.imagePlatformId) {
+      console.log('[Agent] 平台列表已加载，重新加载Agent设置');
       void this.loadSettings();
     }
+    console.log('[Agent updateApiSettings]', {
+      'textPlatformId': this.settings.textPlatformId,
+      'textModel': this.settings.textModel,
+      'imagePlatformId': this.settings.imagePlatformId,
+      'imageModel': this.settings.imageModel,
+    });
   }
 
   modelOptions(kind) {
@@ -1010,6 +1017,12 @@ export class AgentPanel {
     if (!content || this.isBusy()) return;
     if (!this.settings.textPlatformId || !this.settings.textModel)
       return this.notice("请先选择可用的文本模型");
+    console.log('[Agent send]', {
+      'textPlatformId': this.settings.textPlatformId,
+      'textModel': this.settings.textModel,
+      'imagePlatformId': this.settings.imagePlatformId,
+      'imageModel': this.settings.imageModel,
+    });
     const session = this.commitDraftSession();
     if (!session) return;
     const attachments = clone(this.draftAttachments);
