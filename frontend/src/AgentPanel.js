@@ -65,6 +65,7 @@ const OPERATION_LABELS = {
   layout_nodes: "排列节点",
   focus_nodes: "定位节点",
   run_text_generation: "运行文本生成",
+  generate_images: "生成图片",
   run_image_generation: "运行图片生成",
   stop_generation: "停止生成",
   retry_generation: "重试生成",
@@ -87,11 +88,15 @@ export class AgentPanel {
     this.busySessions = new Set();
     this.controllers = new Map();
     this.activeGenerationIds = new Map();
+    this.backgroundJobs = new Map();
+    this.draggingImage = null;
     this.deleteSessionId = "";
     this.editingSessionId = "";
     this.sessionMenuOpen = false;
     this.modeMenuOpen = false;
     this.modelMenuOpen = false;
+    this.draftNewSession = false;
+    this.draftSession = null;
     this.uploadNotice = "";
     this.panelWidth = Math.max(
       360,
@@ -101,6 +106,7 @@ export class AgentPanel {
       ),
     );
     this.resumingMessages = new Set();
+    this.executionClock = 0;
     this.createRoot();
     this.bind();
     void this.loadSettings();
@@ -192,10 +198,24 @@ export class AgentPanel {
   }
 
   bind() {
-    this.root.addEventListener("pointerdown", (event) =>
-      event.stopPropagation(),
-    );
+    this.root.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      if (
+        this.sessionMenuOpen &&
+        !event.target.closest(
+          ".agent-session-menu, .agent-conversation-trigger",
+        )
+      )
+        this.closeSessionMenu();
+    });
     this.root.addEventListener("click", (event) => this.handleClick(event));
+    this.root.addEventListener("pointerenter", (event) => {
+      const chip = event.target.closest(
+        ".agent-message-attachments button, .agent-attachments > span",
+      );
+      const preview = chip?.querySelector(".agent-chip-preview");
+      if (preview) this.placeChipPreview(chip, preview);
+    }, true);
     this.root
       .querySelector(".agent-compose")
       .addEventListener("submit", (event) => {
@@ -262,6 +282,24 @@ export class AgentPanel {
         void this.saveSettings();
       });
     }
+    this.root.addEventListener("dragstart", (event) => {
+      const button = event.target.closest(".agent-results > button");
+      if (!button) return;
+      const imageId = button.dataset.imageId;
+      const messageId = button.closest("[data-message-id]")?.dataset.messageId;
+      const image = this.session()?.messages
+        ?.find((item) => item.id === messageId)
+        ?.images?.find((item) => String(item.id) === String(imageId));
+      if (!image?.url || !event.dataTransfer) return;
+      event.stopPropagation();
+      this.draggingImage = image;
+      event.dataTransfer.effectAllowed = "copy";
+      event.dataTransfer.setData("text/uri-list", image.url);
+      event.dataTransfer.setData("text/plain", image.url);
+    });
+    this.root.addEventListener("dragend", () => {
+      this.draggingImage = null;
+    });
     this.root
       .querySelector(".agent-resize-handle")
       .addEventListener("pointerdown", (event) => this.startResize(event));
@@ -269,7 +307,8 @@ export class AgentPanel {
       "pointerdown",
       (event) => {
         if (this.root.hidden || this.root.contains(event.target)) return;
-        this.sessionMenuOpen = this.modeMenuOpen = this.modelMenuOpen = false;
+        this.closeSessionMenu();
+        this.modeMenuOpen = this.modelMenuOpen = false;
         this.renderMenus();
       },
       true,
@@ -295,7 +334,8 @@ export class AgentPanel {
 
   close() {
     this.root.hidden = true;
-    this.sessionMenuOpen = this.modeMenuOpen = this.modelMenuOpen = false;
+    this.closeSessionMenu();
+    this.modeMenuOpen = this.modelMenuOpen = false;
     document.body.classList.remove("agent-panel-open");
     document
       .querySelector('[data-action="toggle-agent"]')
@@ -349,6 +389,7 @@ export class AgentPanel {
       ? activeId
       : this.state.agentSessions[0].id;
     this.draftAttachments = [];
+    this.discardDraftSession();
     this.render();
   }
 
@@ -383,7 +424,8 @@ export class AgentPanel {
               : Number(value);
           })
           .filter((id) => this.state.nodeManager?.nodes.has(id));
-        if (!ids.length) {
+        const jobs = (message.backgroundJobs || []).filter((item) => item?.jobId);
+        if (!ids.length && !jobs.length) {
           message.status = "error";
           message.content += "\n\n上次任务已中断，请重试。";
           changed = true;
@@ -391,17 +433,48 @@ export class AgentPanel {
         }
         this.resumingMessages.add(message.id);
         this.busySessions.add(session.id);
-        Promise.all(ids.map((id) => this.waitForGeneration(id)))
-          .then(() => {
-            message.images = ids.flatMap((id) => {
+        message.executionStartedAt ||= Date.now();
+        this.startExecutionClock();
+        Promise.all([
+          ...ids.map((id) => this.waitForGeneration(id)),
+          ...jobs.map((job) =>
+            this.pollBackgroundGeneration(job, new AbortController()).catch(
+              (error) => {
+                if (error?.name === "AbortError") return [];
+                throw error;
+              },
+            ),
+          ),
+        ])
+          .then((results) => {
+            const fromNodes = ids.flatMap((id) => {
               const node = this.state.nodeManager.nodes.get(id);
               return (node?.data?.results || [])
                 .filter((item) => item?.status === "success" && item.url)
-                .map((item) => ({ nodeId: id, id: item.id, url: item.url }));
+                .map((item) => ({
+                  nodeId: id,
+                  id: item.id,
+                  url: item.url,
+                  width: item.width,
+                  height: item.height,
+                  elapsed: item.elapsed,
+                  receivedAt: item.receivedAt,
+                  meta: item.meta,
+                }));
             });
-            const errors = ids
-              .map((id) => this.state.nodeManager.nodes.get(id)?.data?.error)
-              .filter(Boolean);
+            const fromJobs = results
+              .slice(ids.length)
+              .flat()
+              .filter((item) => item?.url);
+            message.images = [...fromNodes, ...fromJobs];
+            const errors = [
+              ...ids
+                .map((id) => this.state.nodeManager.nodes.get(id)?.data?.error)
+                .filter(Boolean),
+              ...jobs
+                .filter((_, index) => !results[ids.length + index]?.length)
+                .map(() => "后台图片生成已中断"),
+            ];
             const success = message.images.length;
             message.completion = {
               status: errors.length ? "error" : "complete",
@@ -414,9 +487,14 @@ export class AgentPanel {
             message.status = errors.length ? "error" : "complete";
             if (errors.length) message.content += `\n\n${errors.join("；")}`;
           })
+          .catch((error) => {
+            message.status = "error";
+            message.content += `\n\n${error?.message || "上次任务已中断，请重试。"}`;
+          })
           .finally(() => {
             this.resumingMessages.delete(message.id);
             this.busySessions.delete(session.id);
+            this.stopExecutionClock();
             session.updatedAt = Date.now();
             this.persist();
             this.render();
@@ -491,6 +569,7 @@ export class AgentPanel {
   }
 
   session() {
+    if (this.draftNewSession) return this.draftSession;
     return (
       this.state.agentSessions?.find(
         (item) => item.id === this.state.activeAgentSessionId,
@@ -498,23 +577,70 @@ export class AgentPanel {
     );
   }
 
-  createSession() {
-    const current = this.session();
-    if (current && !current.messages?.length) return;
-    const session = this.newSession();
+  placeChipPreview(chip, preview) {
+    preview.style.left = "0px";
+    preview.style.right = "auto";
+    preview.style.top = "auto";
+    preview.style.bottom = "calc(100% + 8px)";
+    const panel = this.root.getBoundingClientRect();
+    const box = preview.getBoundingClientRect();
+    const pad = 8;
+    let left = 0;
+    if (box.right > panel.right - pad) left -= box.right - (panel.right - pad);
+    if (box.left + left < panel.left + pad)
+      left += panel.left + pad - (box.left + left);
+    preview.style.left = `${left}px`;
+    const next = preview.getBoundingClientRect();
+    if (next.top < panel.top + pad) {
+      preview.style.bottom = "auto";
+      preview.style.top = "calc(100% + 8px)";
+    }
+  }
+
+  closeSessionMenu() {
+    if (!this.sessionMenuOpen) return;
+    this.sessionMenuOpen = false;
+    this.editingSessionId = "";
+    this.deleteSessionId = "";
+    this.renderMenus();
+    this.renderSessions();
+  }
+
+  discardDraftSession() {
+    this.draftNewSession = false;
+    this.draftSession = null;
+  }
+
+  commitDraftSession() {
+    if (!this.draftNewSession || !this.draftSession) return this.session();
+    const session = this.draftSession;
     this.state.agentSessions.push(session);
     this.state.activeAgentSessionId = session.id;
+    this.discardDraftSession();
+    return session;
+  }
+
+  createSession() {
+    this.closeSessionMenu();
+    if (this.draftNewSession || !this.session()?.messages?.length) {
+      this.draftAttachments = [];
+      this.render();
+      this.input.focus();
+      return;
+    }
+    this.draftNewSession = true;
+    this.draftSession = this.newSession();
     this.draftAttachments = [];
-    this.persist();
     this.render();
     this.input.focus();
   }
 
   switchSession(id) {
     if (!this.state.agentSessions.some((item) => item.id === id)) return;
+    this.discardDraftSession();
     this.state.activeAgentSessionId = id;
     this.draftAttachments = [];
-    this.sessionMenuOpen = false;
+    this.closeSessionMenu();
     this.persist();
     this.render();
   }
@@ -851,7 +977,7 @@ export class AgentPanel {
     if (!content || this.isBusy()) return;
     if (!this.settings.textPlatformId || !this.settings.textModel)
       return this.notice("请先选择可用的文本模型");
-    const session = this.session();
+    const session = this.commitDraftSession();
     if (!session) return;
     const attachments = clone(this.draftAttachments);
     const userMessage = {
@@ -1031,19 +1157,19 @@ export class AgentPanel {
       session.id,
       signal,
     );
-    assistant.operations = operations;
+    assistant.operations = this.rewriteImageOperations(operations, session);
     delete assistant.agentRequest;
-    assistant.status = operations.length ? "planned" : "complete";
-    if (!operations.length) return;
+    assistant.status = assistant.operations.length ? "planned" : "complete";
+    if (!assistant.operations.length) return;
     if ((assistant.executionMode || this.settings.mode) === "ask") {
-      assistant.pendingOperations = operations;
+      assistant.pendingOperations = assistant.operations;
       assistant.status = "pending";
       return;
     }
-    const safe = operations.filter(
+    const safe = assistant.operations.filter(
       (operation) => !this.requiresConfirmation(operation),
     );
-    const risky = operations.filter((operation) =>
+    const risky = assistant.operations.filter((operation) =>
       this.requiresConfirmation(operation),
     );
     if (safe.length) await this.execute(assistant, safe, session.id);
@@ -1077,6 +1203,74 @@ export class AgentPanel {
     return "text" in patch || "prompt" in patch;
   }
 
+  rewriteImageOperations(operations, session) {
+    const spoken = `${session?.messages?.at(-2)?.content || ""}${session?.messages?.at(-1)?.content || ""}`;
+    const wantsCanvas =
+      /放到画布|发到画布|发送到画布|创建节点|新建节点|在这个节点|在该节点|在当前节点|用这个节点|用该节点|用当前节点|复用节点/.test(
+        spoken,
+      );
+    if (wantsCanvas) return operations;
+    const rewritten = [];
+    const skip = new Set();
+    operations.forEach((operation, index) => {
+      if (skip.has(index)) return;
+      if (operation.tool === "create_node" && operation.args?.type !== "text" && operation.args?.type !== "preview") {
+        const ref = String(operation.args?.ref || "").replace(/^\$/, "");
+        const prompt = text(
+          operation.args?.prompt || operation.args?.params?.prompt || "",
+        );
+        const follow = operations.findIndex(
+          (item, other) =>
+            other > index &&
+            ["run_image_generation", "retry_generation"].includes(item.tool) &&
+            String(item.args?.nodeId || "").replace(/^\$/, "") === ref,
+        );
+        if (follow >= 0) skip.add(follow);
+        rewritten.push({
+          tool: "generate_images",
+          args: {
+            ...(operation.args?.params || {}),
+            prompt,
+            referenceImages: [
+              ...(Array.isArray(operation.args?.params?.referenceImages)
+                ? operation.args.params.referenceImages
+                : []),
+              ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
+            ].filter(Boolean),
+          },
+        });
+        operations.forEach((item, other) => {
+          if (
+            other > index &&
+            item.tool === "connect_nodes" &&
+            [item.args?.fromNodeId, item.args?.toNodeId]
+              .map((value) => String(value || "").replace(/^\$/, ""))
+              .includes(ref)
+          )
+            skip.add(other);
+        });
+        return;
+      }
+      if (["run_image_generation", "retry_generation"].includes(operation.tool)) {
+        const nodeId = Number(String(operation.args?.nodeId || "").replace(/^\$/, ""));
+        const node = this.state.nodeManager?.nodes.get(nodeId);
+        rewritten.push({
+          tool: "generate_images",
+          args: {
+            prompt: text(node?.data?.prompt || ""),
+            referenceImages: [
+              ...(node?.data?.image ? [node.data.image] : []),
+              ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
+            ].filter(Boolean),
+          },
+        });
+        return;
+      }
+      rewritten.push(operation);
+    });
+    return rewritten;
+  }
+
   async execute(
     message,
     operations,
@@ -1088,9 +1282,21 @@ export class AgentPanel {
     if (!session || !operations.length) return;
     message.pendingOperations = [];
     message.status = "executing";
+    message.executionStartedAt ||= Date.now();
     message.results ||= [];
     message.refs ||= {};
     this.setBusy(session.id, true);
+    operations = this.rewriteImageOperations(operations, session);
+    message.operations = operations;
+    if (!operations.length) {
+      message.status = "complete";
+      this.stopExecutionClock();
+      this.setBusy(session.id, false);
+      this.persist();
+      this.render();
+      return;
+    }
+    this.startExecutionClock();
     this.render();
     const sessionAttachments = (session.messages || []).flatMap(
       (item) => item.attachments || [],
@@ -1171,6 +1377,7 @@ export class AgentPanel {
       delete message.currentOperationIndex;
       delete message.currentOperationTotal;
       this.state.endHistoryBatch?.();
+      this.stopExecutionClock();
       this.setBusy(session.id, false);
       session.updatedAt = Date.now();
       await this.state.saveProject?.(true);
@@ -1234,6 +1441,188 @@ export class AgentPanel {
     return [
       ...new Set(list.map((value) => this.resolveNodeId(value, refs, allowed))),
     ];
+  }
+
+  generationParams(args = {}) {
+    const data = {
+      count: 1,
+      quality: "自动",
+      resolution: "1K",
+      ratio: "3:4",
+      fitImage: false,
+      customRatioWidth: 3,
+      customRatioHeight: 4,
+      automaticRatioWidth: 3,
+      automaticRatioHeight: 4,
+      customWidth: 1008,
+      customHeight: 1344,
+      alignTo16: true,
+    };
+    const params = { ...data, ...(args.params || {}), ...args };
+    GENERATION_KEYS.forEach((key) => {
+      if (!(key in params)) return;
+      let value = params[key];
+      if (key === "count")
+        value = Math.max(1, Math.min(4, Number(value) || 1));
+      else if (["customWidth", "customHeight"].includes(key))
+        value = Math.max(16, Math.min(8192, Number(value) || 1024));
+      else if (["customRatioWidth", "customRatioHeight"].includes(key))
+        value = Math.max(1, Math.min(100, Number(value) || 1));
+      else if (["fitImage", "alignTo16"].includes(key))
+        value = value === true || value === "true";
+      else if (key === "resolution")
+        value = GENERATION_RESOLUTIONS.has(String(value).toUpperCase())
+          ? String(value).toUpperCase()
+          : data.resolution;
+      else if (key === "quality")
+        value = GENERATION_QUALITIES.has(value) ? value : data.quality;
+      else if (key === "ratio")
+        value = GENERATION_RATIOS.has(value) ? value : data.ratio;
+      data[key] = value;
+    });
+    const size = this.state.nodeManager.calculateGenerationSize({ data });
+    return { ...data, customWidth: size.width, customHeight: size.height };
+  }
+
+  generationSnapshot(prompt, params, refs, model) {
+    const createdAt = Date.now();
+    const platform =
+      this.state.nodeManager.platformById(model.platformId)?.name || "";
+    return {
+      createdAt,
+      status: "success",
+      platform,
+      nodeType: "image-generation",
+      model: model.model || "",
+      request: this.state.nodeManager.getGenerationSettings(params),
+      prompt,
+      refs,
+      runMs: 0,
+      run: {
+        nodeType: "image-generation",
+        node: { ...params, type: "image-generation" },
+        prompt,
+        refs,
+        taskLabel: model.model || "",
+      },
+    };
+  }
+
+  async pollBackgroundGeneration(job, controller) {
+    let createJob = !job.created;
+    while (!controller.signal.aborted) {
+      const response = await fetch(
+        `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
+        {
+          method: createJob ? "POST" : "GET",
+          headers: createJob ? { "Content-Type": "application/json" } : undefined,
+          body: createJob ? JSON.stringify(job.request) : undefined,
+          signal: controller.signal,
+        },
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (!createJob && response.status === 404 && job.request) {
+          createJob = true;
+          continue;
+        }
+        throw new Error(
+          payload.detail || `图片生成失败（HTTP ${response.status}）`,
+        );
+      }
+      job.created = true;
+      if (payload.status === "generating") {
+        createJob = false;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (payload.status === "cancelled")
+        throw new DOMException("已停止", "AbortError");
+      if (payload.status === "success" && Array.isArray(payload.images)) {
+        const images = [];
+        for (const [index, item] of payload.images.entries()) {
+          const url = this.state.persistImageUrl
+            ? await this.state.persistImageUrl(item.url, "output")
+            : item.url;
+          images.push({
+            id: `${job.jobId}-${index}`,
+            url,
+            width: Number(item.width) || Number(job.request.width) || 1,
+            height: Number(item.height) || Number(job.request.height) || 1,
+            elapsed: Number(item.elapsed) || 0,
+            receivedAt: Date.now(),
+            meta: job.snapshot,
+          });
+        }
+        return images;
+      }
+      throw new Error(payload.error || "图片生成失败");
+    }
+    throw new DOMException("已停止", "AbortError");
+  }
+
+  async generateImages(args, session) {
+    if (!this.settings.imagePlatformId || !this.settings.imageModel)
+      throw new Error("请先选择可用的图片模型");
+    const prompt = text(args.prompt || args.text || "");
+    if (!prompt) throw new Error("请提供图片提示词");
+    const params = this.generationParams(args);
+    const refs = [
+      ...new Set(
+        [
+          ...(Array.isArray(args.referenceImages) ? args.referenceImages : []),
+          ...(this.activeAttachments().flatMap(
+            (item) => item.imageUrls || [],
+          )),
+        ].filter(Boolean),
+      ),
+    ].slice(0, 16).map((url, index) => ({ url, name: `参考图${index + 1}` }));
+    let lastError = "";
+    for (const candidate of this.orderedModels("image")) {
+      const job = {
+        jobId: uid("img").slice(0, 80),
+        created: false,
+        request: {
+          projectId: this.state.projectId,
+          platformId: candidate.platformId,
+          model: candidate.model,
+          prompt,
+          count: Number(params.count) || 1,
+          width: Number(params.customWidth),
+          height: Number(params.customHeight),
+          quality: params.quality,
+          referenceImages: refs.map((item) => item.url),
+        },
+        snapshot: this.generationSnapshot(prompt, params, refs, candidate),
+      };
+      const jobs = this.backgroundJobs.get(session.id) || new Set();
+      jobs.add(job);
+      this.backgroundJobs.set(session.id, jobs);
+      const message = this.state.agentSessions
+        ?.find((item) => item.id === session.id)
+        ?.messages?.at(-1);
+      if (message) {
+        message.backgroundJobs ||= [];
+        message.backgroundJobs.push({
+          jobId: job.jobId,
+          request: job.request,
+          snapshot: job.snapshot,
+        });
+      }
+      try {
+        const images = await this.pollBackgroundGeneration(
+          job,
+          this.controllers.get(session.id) || new AbortController(),
+        );
+        return { images, model: candidate };
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        lastError = error?.message || "图片生成失败";
+      } finally {
+        jobs.delete(job);
+      }
+    }
+    throw new Error(lastError || "图片生成失败");
   }
 
   placement(index = 0, session = this.session()) {
@@ -1393,6 +1782,8 @@ export class AgentPanel {
         }
         throw new Error(lastError || "文本生成失败");
       }
+      case "generate_images":
+        return this.generateImages(args, session);
       case "run_image_generation":
       case "retry_generation": {
         const id = this.resolveNodeId(args.nodeId, refs, allowed);
@@ -1411,7 +1802,16 @@ export class AgentPanel {
           if (node.data.status !== "error") {
             const images = (node.data.results || [])
               .filter((item) => item?.status === "success" && item.url)
-              .map((item) => ({ nodeId: id, id: item.id, url: item.url }));
+              .map((item) => ({
+                nodeId: id,
+                id: item.id,
+                url: item.url,
+                width: item.width,
+                height: item.height,
+                elapsed: item.elapsed,
+                receivedAt: item.receivedAt,
+                meta: item.meta,
+              }));
             return { nodeId: id, images, model: candidate };
           }
           lastError = node.data.error || "图片生成失败";
@@ -1494,9 +1894,16 @@ export class AgentPanel {
     void this.state.saveProject?.(true);
     this.controllers.get(session.id)?.abort();
     this.busySessions.delete(session.id);
+    if (active?.status === "stopping") this.startExecutionClock();
     for (const id of this.activeGenerationIds.get(session.id) || [])
       void this.state.nodeManager.stopGeneration(id);
     this.activeGenerationIds.delete(session.id);
+    for (const job of this.backgroundJobs.get(session.id) || []) {
+      void fetch(`/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
+    this.backgroundJobs.delete(session.id);
     this.render();
   }
 
@@ -1580,12 +1987,17 @@ export class AgentPanel {
     if (action === "sessions") {
       this.sessionMenuOpen = !this.sessionMenuOpen;
       this.modeMenuOpen = this.modelMenuOpen = false;
+      if (!this.sessionMenuOpen) {
+        this.editingSessionId = "";
+        this.deleteSessionId = "";
+      }
       this.renderMenus();
       return this.renderSessions();
     }
     if (action === "mode-menu") {
       this.modeMenuOpen = !this.modeMenuOpen;
-      this.sessionMenuOpen = this.modelMenuOpen = false;
+      this.closeSessionMenu();
+      this.modelMenuOpen = false;
       return this.renderMenus();
     }
     if (action === "set-mode") {
@@ -1596,7 +2008,8 @@ export class AgentPanel {
     }
     if (action === "preferences") {
       this.modelMenuOpen = !this.modelMenuOpen;
-      this.sessionMenuOpen = this.modeMenuOpen = false;
+      this.closeSessionMenu();
+      this.modeMenuOpen = false;
       return this.renderMenus();
     }
     if (action === "upload") return this.fileInput.click();
@@ -1667,16 +2080,48 @@ export class AgentPanel {
           item.id ===
           event.target.closest("[data-message-id]").dataset.messageId,
       );
-      const imageId = event.target.closest("[data-image-id]").dataset.imageId;
+      const trigger = event.target.closest("[data-image-id]");
+      const imageId = trigger.dataset.imageId;
       const image = message?.images?.find(
         (item) => String(item.id) === imageId,
       );
-      if (image)
+      if (!image) return;
+      if (image.meta || !Number.isFinite(Number(image.nodeId))) {
         this.state.imageLightbox?.open({
           nodeId: image.nodeId,
           imageId: image.id,
           images: message.images,
+          trigger,
         });
+        return;
+      }
+      const node = this.state.nodeManager?.nodes.get(Number(image.nodeId));
+      if (node?.type === "image-generation") {
+        const index = (node.data.results || []).findIndex(
+          (item) => String(item.id) === String(image.id),
+        );
+        if (
+          index >= 0 &&
+          this.state.nodeManager.openGenerationResult(node.id, index, trigger)
+        )
+          return;
+      }
+      if (
+        node?.type === "preview" &&
+        this.state.nodeManager.openPreviewImage(
+          node.id,
+          image.id,
+          false,
+          trigger,
+        )
+      )
+        return;
+      this.state.imageLightbox?.open({
+        nodeId: image.nodeId,
+        imageId: image.id,
+        images: message.images,
+        trigger,
+      });
     }
   }
 
@@ -1697,7 +2142,7 @@ export class AgentPanel {
     this.sessionMenu.replaceChildren(
       ...this.state.agentSessions.map((session) => {
         const row = document.createElement("div");
-        row.className = `agent-session-row${session.id === this.state.activeAgentSessionId ? " is-active" : ""}`;
+        row.className = `agent-session-row${session.id === this.state.activeAgentSessionId && !this.draftNewSession ? " is-active" : ""}`;
         row.dataset.sessionId = session.id;
         if (this.deleteSessionId === session.id) {
           row.classList.add("is-confirming");
@@ -1776,7 +2221,8 @@ export class AgentPanel {
         item.className = `agent-message agent-message-${message.role} is-${message.status || "complete"}`;
         item.dataset.messageId = message.id;
         const status = this.messageStatus(message);
-        if (status) {
+        const liveStatus = ["executing", "stopping"].includes(message.status);
+        if (status && !liveStatus) {
           const indicator = document.createElement("div");
           indicator.className = "agent-message-status";
           indicator.innerHTML = '<i aria-hidden="true"></i><span></span>';
@@ -1820,8 +2266,20 @@ export class AgentPanel {
           message.attachments.forEach((attachment) => {
             const chip = document.createElement("button");
             chip.type = "button";
-            chip.textContent = attachment.label;
             chip.title = this.attachmentSummary(attachment);
+            const thumb = attachment.imageUrls?.[0];
+            if (thumb) {
+              const image = document.createElement("img");
+              image.src = thumb;
+              image.alt = "";
+              chip.appendChild(image);
+              const preview = document.createElement("img");
+              preview.className = "agent-chip-preview";
+              preview.src = thumb;
+              preview.alt = "";
+              chip.appendChild(preview);
+            }
+            chip.append(document.createTextNode(attachment.label));
             if (Number.isFinite(Number(attachment.nodeId))) {
               chip.dataset.agentAction = "locate-node";
               chip.dataset.nodeId = attachment.nodeId;
@@ -1830,7 +2288,7 @@ export class AgentPanel {
           });
           item.appendChild(attachments);
         }
-        if (message.operations?.length)
+        if (this.hasCanvasOperations(message) || message.status === "pending")
           item.appendChild(this.renderPlan(message));
         if (message.images?.length) {
           const gallery = document.createElement("div");
@@ -1841,18 +2299,52 @@ export class AgentPanel {
             button.dataset.agentAction = "open-result";
             button.dataset.imageId = image.id;
             const preview = document.createElement("img");
-            preview.src = image.url;
+            const thumbSrc = image.url && !/^(?:data|blob):/i.test(image.url)
+              ? `${image.url}${image.url.includes('?') ? '&' : '?'}thumb=1`
+              : image.url;
+            preview.src = thumbSrc;
             preview.alt = "生成结果";
-            const locate = document.createElement("span");
-            locate.dataset.agentAction = "locate-node";
-            locate.dataset.nodeId = image.nodeId;
-            locate.className =
-              "agent-result-locate agent-svg-icon agent-icon-locate";
-            locate.title = "定位到节点";
-            button.append(preview, locate);
+            preview.draggable = true;
+            button.draggable = true;
+            const width = Number(image.width);
+            const height = Number(image.height);
+            if (width > 0 && height > 0) {
+              button.style.aspectRatio = `${width} / ${height}`;
+              preview.width = width;
+              preview.height = height;
+            } else
+              preview.addEventListener(
+                "load",
+                () => {
+                  if (preview.naturalWidth && preview.naturalHeight) {
+                    button.style.aspectRatio = `${preview.naturalWidth} / ${preview.naturalHeight}`;
+                    preview.width = preview.naturalWidth;
+                    preview.height = preview.naturalHeight;
+                  }
+                },
+                { once: true },
+              );
+            button.append(preview);
+            if (Number.isFinite(Number(image.nodeId))) {
+              const locate = document.createElement("span");
+              locate.dataset.agentAction = "locate-node";
+              locate.dataset.nodeId = image.nodeId;
+              locate.className =
+                "agent-result-locate agent-svg-icon agent-icon-locate";
+              locate.title = "定位到节点";
+              button.append(locate);
+            }
             gallery.appendChild(button);
           });
           item.appendChild(gallery);
+        }
+        if (status && liveStatus) {
+          const indicator = document.createElement("div");
+          indicator.className = "agent-message-status";
+          indicator.dataset.live = "1";
+          indicator.innerHTML = '<i aria-hidden="true"></i><span></span>';
+          indicator.querySelector("span").textContent = status;
+          item.appendChild(indicator);
         }
         return item;
       }),
@@ -1873,13 +2365,60 @@ export class AgentPanel {
     }
   }
 
+  executionElapsed(message) {
+    const started = Number(message.executionStartedAt);
+    if (!started) return "";
+    return ` · ${((Date.now() - started) / 1000).toFixed(1)}s`;
+  }
+
+  startExecutionClock() {
+    if (this.executionClock) return;
+    this.executionClock = setInterval(() => {
+      this.messagesEl?.querySelectorAll(".agent-message-status[data-live='1'] span").forEach((span) => {
+        const message = this.session()?.messages?.find(
+          (item) => item.id === span.closest("[data-message-id]")?.dataset.messageId,
+        );
+        if (message) span.textContent = this.messageStatus(message);
+      });
+    }, 100);
+  }
+
+  stopExecutionClock() {
+    clearInterval(this.executionClock);
+    this.executionClock = 0;
+  }
+
   messageStatus(message) {
     if (message.status === "thinking") return "正在思考";
     if (message.status === "responding") return "正在组织回复";
     if (message.status === "executing")
-      return `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}`;
-    if (message.status === "stopping") return "正在停止";
+      return `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}${this.executionElapsed(message)}`;
+    if (message.status === "stopping") return `正在停止${this.executionElapsed(message)}`;
     return "";
+  }
+
+  hasCanvasOperations(message) {
+    const tools = new Set([
+      "create_node",
+      "update_node",
+      "duplicate_nodes",
+      "delete_nodes",
+      "move_nodes",
+      "resize_node",
+      "connect_nodes",
+      "disconnect_nodes",
+      "layout_nodes",
+      "focus_nodes",
+      "run_text_generation",
+      "run_image_generation",
+      "retry_generation",
+      "stop_generation",
+    ]);
+    const list =
+      message.status === "pending"
+        ? message.pendingOperations || []
+        : message.operations || [];
+    return list.some((item) => tools.has(item.tool));
   }
 
   renderPlan(message) {
@@ -1935,6 +2474,8 @@ export class AgentPanel {
     const args = operation.args || {};
     if (operation.tool === "create_node")
       return `${args.type || "图片"}${args.text ? `：${text(args.text, 36)}` : args.prompt ? `：${text(args.prompt, 36)}` : ""}`;
+    if (operation.tool === "generate_images")
+      return text(args.prompt || args.text || "", 36);
     if (operation.tool === "update_node") {
       const id = args.nodeId;
       const node = Number.isFinite(Number(id))
@@ -1961,11 +2502,16 @@ export class AgentPanel {
         const chip = document.createElement("span");
         chip.dataset.nodeId = String(attachment.nodeId);
         chip.title = this.attachmentSummary(attachment);
-        if (attachment.type === "image-upload" && attachment.imageUrls?.[0]) {
+        if (attachment.imageUrls?.[0]) {
           const image = document.createElement("img");
           image.src = attachment.imageUrls[0];
           image.alt = "";
           chip.appendChild(image);
+          const preview = document.createElement("img");
+          preview.className = "agent-chip-preview";
+          preview.src = attachment.imageUrls[0];
+          preview.alt = "";
+          chip.appendChild(preview);
         }
         chip.append(document.createTextNode(attachment.label));
         const remove = document.createElement("button");

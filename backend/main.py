@@ -709,7 +709,8 @@ AGENT_TOOLS = {
     "layout_nodes": "布局节点。args: nodeIds,action(left/right/top/bottom/center-x/center-y/distribute-x/distribute-y/arrange)",
     "focus_nodes": "聚焦节点。args: nodeIds",
     "run_text_generation": "运行文本节点。args: nodeId",
-    "run_image_generation": "运行图片生成节点并等待完成。args: nodeId",
+    "generate_images": "后台生成图片，不创建画布节点，结果只出现在对话里。args: prompt,count,quality,resolution,ratio,customWidth,customHeight,referenceImages",
+    "run_image_generation": "在已有图片节点上运行生成。args: nodeId",
     "stop_generation": "停止节点生成。args: nodeId",
     "retry_generation": "重试节点生成。args: nodeId",
 }
@@ -720,8 +721,8 @@ AGENT_SYSTEM_PROMPT = """你是甄绘画布 Agent，帮助用户创作并代替�
 {"reply":"给用户的中文回复","operations":[{"tool":"工具名","args":{}}]}
 operations 可为空。只使用下面列出的工具。现有节点只能引用附件中的 nodeId；本轮新节点用 create_node 的 ref（例如 n1），后续 nodeId 可写 "$n1"。
 模型选择由界面控制，不要根据用户文字切换模型。用户明确说“生成/画出来”才运行图片生成；只说准备提示词时不要运行。
-默认创建新的图片节点；只有用户明确要求使用已附加的当前节点生成时才复用。触发图片生成时，reply 必须展示最终使用的提示词。
-未给图片参数时根据创作需求推断比例、分辨率、质量和数量。图片 params 可设置 count(1-4)、quality(自动/低/中/高)、resolution(1K/2K/4K)、ratio(自动或常见比例)、customWidth、customHeight、fitImage、alignTo16。明确生成 2 或 4 张时使用一个节点的 count；其他多个方案创建多个节点，每个 count=1。
+默认使用 generate_images 在后台生成，不要创建画布节点，不要连线，也不要发送到画布。用户把节点发到对话里，只表示把它当作参考或上下文，并不等于要求在画布上生成。只有用户明确说放到画布、创建节点、或在这个节点上生成时，才使用 create_node / connect_nodes / run_image_generation。触发图片生成时，reply 必须展示最终使用的提示词。
+未给图片参数时根据创作需求推断比例、分辨率、质量和数量。generate_images 与节点 params 可设置 count(1-4)、quality(自动/低/中/高)、resolution(1K/2K/4K)、ratio(自动或常见比例)、customWidth、customHeight、fitImage、alignTo16、referenceImages。一次 generate_images 的 count 为 1-4；多个不同方案可多次调用。
 普通文本创作默认在回复中给出；用户要求放到画布、拆分或创建节点时才创建文本节点。
 不明确的低风险细节可合理补全；删除、覆盖或目标不明确时先在 reply 中追问并返回空 operations。
 工具：\n""" + "\n".join(f"- {name}: {description}" for name, description in AGENT_TOOLS.items())

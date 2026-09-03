@@ -37,6 +37,7 @@ for (const tool of [
   "layout_nodes",
   "focus_nodes",
   "run_text_generation",
+  "generate_images",
   "run_image_generation",
   "stop_generation",
   "retry_generation",
@@ -54,6 +55,28 @@ assert.match(
 );
 assert.match(frontend, /addLocalImages\(files\)[\s\S]*?persistAsset/);
 assert.match(frontend, /startResize\(event\)[\s\S]*?zhenhui-agent-panel-width/);
+assert.match(
+  frontend,
+  /agent-session-menu, \.agent-conversation-trigger[\s\S]*?closeSessionMenu\(\)/,
+);
+assert.match(
+  frontend,
+  /createSession\(\)[\s\S]*?draftNewSession = true[\s\S]*?commitDraftSession\(\)/,
+);
+assert.match(
+  frontend,
+  /openGenerationResult[\s\S]*?openPreviewImage/,
+);
+assert.match(frontend, /generateImages\(args, session\)/);
+assert.match(frontend, /rewriteImageOperations\(operations, session\)/);
+assert.match(frontend, /executionStartedAt[\s\S]*?正在执行/);
+assert.match(frontend, /hasCanvasOperations\(message\)/);
+assert.match(frontend, /agent-chip-preview/);
+assert.match(frontend, /button.style.aspectRatio/);
+assert.match(backend, /generate_images[\s\S]*?不要创建画布节点/);
+assert.match(main, /draggingImage[\s\S]*?createPreviewDerivedNode\(agentImage, agentImage.meta \? 'split' : 'send'/);
+assert.match(nodes, /measureImageSize\(image\.url/);
+assert.match(nodes, /mode === 'split'/);
 assert.match(frontend, /fallbackTextModels[\s\S]*?orderedModels\(["']image["']\)/);
 assert.match(frontend, /resumeAgentChatTask[\s\S]*?applyAgentPayload/);
 assert.match(

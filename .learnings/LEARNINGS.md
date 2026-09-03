@@ -21,3 +21,26 @@ Pi 会话不能把 `C:\Users\Administrator\.claude\CLAUDE.md` 说成 Pi 的记�
 - Related Files: C:\Users\Administrator\.claude\CLAUDE.md, C:\Users\Administrator\.omp\agent\config.yml, C:\Users\Administrator\.omp\agent\sessions\
 
 ---
+
+## [LRN-20260828-002] correction
+
+**Logged**: 2026-08-28
+**Priority**: high
+**Status**: pending
+**Area**: frontend
+
+### Summary
+多图节点描边被图片压住时，先验证节点高度计算，不以叠层描边掩盖问题。
+
+### Details
+多图网格的图片尺寸根据节点外宽计算，但实际网格位于带 1px 边框的卡片内容区。卡片内宽比节点宽少 2px，双列图片按更窄宽度产生的行高与节点高度公式不一致，可能使图片溢出并覆盖底部边框。
+
+### Suggested Action
+高度公式应以卡片内容宽度计算网格高度，并将上下边框高度计回节点总高度。
+
+### Metadata
+- Source: user_feedback
+- Related Files: frontend/src/NodeManager.js, frontend/canvas.html
+- Tags: image-node, grid, sizing, overflow
+
+---

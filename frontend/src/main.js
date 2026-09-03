@@ -1851,6 +1851,7 @@ function bindEvents() {
 
   // 阻止所有图片的 Alt + 左键保存行为
   document.addEventListener('dragstart', (e) => {
+    if (e.target.closest?.('.agent-results')) return;
     if (e.target.tagName === 'IMG') {
       e.preventDefault();
       return false;
@@ -1862,11 +1863,11 @@ function bindEvents() {
     mutations.forEach((mutation) => {
       mutation.addedNodes.forEach((node) => {
         if (node.nodeType === 1) {
-          if (node.tagName === 'IMG') {
+          if (node.tagName === 'IMG' && !node.closest?.('.agent-results')) {
             node.draggable = false;
           }
           node.querySelectorAll?.('img').forEach((img) => {
-            img.draggable = false;
+            if (!img.closest('.agent-results')) img.draggable = false;
           });
         }
       });
@@ -1876,7 +1877,7 @@ function bindEvents() {
 
   // 初始化已存在的图片
   document.querySelectorAll('img').forEach((img) => {
-    img.draggable = false;
+    if (!img.closest('.agent-results')) img.draggable = false;
   });
 
   document.addEventListener('copy', (event) => {
@@ -1908,20 +1909,31 @@ function bindEvents() {
   });
 
   document.addEventListener('dragover', (event) => {
-    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    const types = [...(event.dataTransfer?.types || [])];
+    if (!types.includes('Files') && !state.agentPanel?.draggingImage) return;
     event.preventDefault();
     if (isCanvasPointerTarget(event.target) && event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
   });
 
   document.addEventListener('drop', async (event) => {
-    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    const agentImage = state.agentPanel?.draggingImage;
+    if (![...(event.dataTransfer?.types || [])].includes('Files') && !agentImage) return;
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    const blocked = event.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu');
+    const blocked = event.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu, #agent-panel');
     if (blocked || event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
+    const point = getCanvasPointFromEvent(event);
+    if (agentImage?.url) {
+      state.agentPanel.draggingImage = null;
+      await state.nodeManager.createPreviewDerivedNode(agentImage, agentImage.meta ? 'split' : 'send', {
+        naturalWidth: Number(agentImage.width) || 0,
+        naturalHeight: Number(agentImage.height) || 0,
+        position: { x: point.wx, y: point.wy },
+      });
+      return;
+    }
     const files = imageFilesFromTransfer(event.dataTransfer);
     if (!files.length) return;
-    const point = getCanvasPointFromEvent(event);
     await importImageFiles(files, point.wx, point.wy);
   });
 
@@ -2669,6 +2681,7 @@ init().then(() => {
   });
 
   document.addEventListener('dragstart', (e) => {
+    if (e.target.closest?.('.agent-results')) return;
     if (e.target.tagName === 'IMG') {
       e.preventDefault();
     }
@@ -2677,7 +2690,7 @@ init().then(() => {
   // 给所有现有和未来的图片添加 draggable=false
   const protectImages = () => {
     document.querySelectorAll('img').forEach(img => {
-      img.draggable = false;
+      if (!img.closest('.agent-results')) img.draggable = false;
     });
   };
   protectImages();

@@ -36,6 +36,11 @@ function numberToken(value) {
   return parseFloat(value) || 0;
 }
 
+function canvasImageSrc(url) {
+  if (!url || /^(?:data|blob):/i.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}canvas=1`;
+}
+
 function escapeHtml(value) {
   return String(value || '')
     .replace(/&/g, '&amp;')
@@ -2037,15 +2042,52 @@ export class NodeManager {
     this.generationResultMenu = null;
   }
 
+  measureImageSize(url, fallbackWidth = 0, fallbackHeight = 0) {
+    const fallback = {
+      width: Math.max(0, Number(fallbackWidth) || 0),
+      height: Math.max(0, Number(fallbackHeight) || 0),
+    };
+    if (!url) return Promise.resolve(fallback);
+    const cleanUrl = url.split('?')[0];
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve({
+        width: image.naturalWidth || fallback.width,
+        height: image.naturalHeight || fallback.height,
+      });
+      image.onerror = () => resolve(fallback);
+      image.src = cleanUrl;
+    });
+  }
+
   async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null } = {}) {
     this.state.beginHistoryBatch?.();
     try {
       const rerun = mode === 'rerun';
       const split = mode === 'split';
       const meta = image.meta || {};
-      const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
-      const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
+      const measured = await this.measureImageSize(image.url, naturalWidth || image.width, naturalHeight || image.height);
+      const requestWidth = Number(meta.request?.customWidth);
+      const requestHeight = Number(meta.request?.customHeight);
+      const storedWidth = Number(image.width);
+      const storedHeight = Number(image.height);
+      console.log('[createPreviewDerivedNode]', {
+        mode,
+        url: image.url,
+        'image.width': image.width,
+        'image.height': image.height,
+        naturalWidth,
+        naturalHeight,
+        'measured.width': measured.width,
+        'measured.height': measured.height,
+        'request.width': requestWidth,
+        'request.height': requestHeight,
+      });
+      const useRequestSize = split && ((requestWidth > 1 && requestHeight > 1) || (storedWidth > 1 && storedHeight > 1));
+      const imageWidth = Math.max(1, useRequestSize ? (requestWidth || storedWidth) : (measured.width || storedWidth || Number(naturalWidth) || 1));
+      const imageHeight = Math.max(1, useRequestSize ? (requestHeight || storedHeight) : (measured.height || storedHeight || Number(naturalHeight) || 1));
       const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
+      console.log('[getIdleGenerationSize input]', { imageWidth, imageHeight, 'result': imageSize });
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
       const position = requestedPosition || this.findFreeNodePosition(layoutWidth, layoutHeight);
@@ -2063,8 +2105,6 @@ export class NodeManager {
         this.reconcilePlatformData(data, 'image');
         data.prompt = meta.prompt || '';
         data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
-        node.w = imageSize.width;
-        node.h = imageSize.height;
       } else {
         data.image = image.url;
         data.idleImageWidth = imageWidth;
@@ -2081,11 +2121,15 @@ export class NodeManager {
           ...image,
           id: image.id || `split-${Date.now()}`,
           status: 'success',
+          url: image.url,
           width: imageWidth,
           height: imageHeight,
           elapsed: Math.max(0, Number(image.elapsed) || 0),
           meta,
         }];
+        // split 模式也需要设置节点尺寸
+        node.w = imageSize.width;
+        node.h = imageSize.height;
       }
       this.refreshGenerationNode(node);
 
@@ -2171,6 +2215,15 @@ export class NodeManager {
   getIdleGenerationSize(imageWidth, imageHeight, currentWidth = NODE_W) {
     const ratio = Math.max(1, Number(imageWidth)) / Math.max(1, Number(imageHeight));
     const width = Math.max(this.getGenerationImageMinWidth(ratio), Number(currentWidth) || NODE_W);
+    console.log('[getIdleGenerationSize]', {
+      imageWidth,
+      imageHeight,
+      ratio,
+      currentWidth,
+      'minWidth': this.getGenerationImageMinWidth(ratio),
+      'result.width': width,
+      'result.height': width / ratio,
+    });
     return { width, height: width / ratio, ratio };
   }
 
@@ -2693,7 +2746,7 @@ export class NodeManager {
       const width = Number(result?.width) || 0;
       const height = Number(result?.height) || 0;
       const resolution = width && height ? `${width} × ${height}` : '';
-      const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果" draggable="false" data-result-index="${index}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">` : '<span class="generation-result-placeholder"></span>';
+      const image = result?.url ? `<img src="${escapeHtml(canvasImageSrc(result.url))}" alt="生成结果" draggable="false" data-result-index="${index}"${width && height ? ` width="${width}" height="${height}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">` : '<span class="generation-result-placeholder"></span>';
       return `<div class="generation-result-tile generation-tile-success${selected ? ' is-selected' : ''}" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
     }
       return `<div class="generation-result-tile generation-tile-error">${badge}<span class="generation-error-content"><span class="generation-error-text">${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span><button class="generation-error-copy" type="button" data-error-text="${escapeHtml(result?.error || '上游生图接口错误，请重试')}" aria-label="复制失败原因" title="复制失败原因">${this.inlineIcon('template-copy')}</button></span></div>`;
@@ -2709,7 +2762,7 @@ export class NodeManager {
       const hasImage = Boolean(data.image);
       const idleResolution = data.idleImageWidth && data.idleImageHeight ? `${data.idleImageWidth} × ${data.idleImageHeight}` : '';
       stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
-        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(data.image)}" alt="上传图片" draggable="false" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
+        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(canvasImageSrc(data.image))}" alt="上传图片" draggable="false"${data.idleImageWidth && data.idleImageHeight ? ` width="${data.idleImageWidth}" height="${data.idleImageHeight}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
         : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
@@ -4652,6 +4705,7 @@ export class NodeManager {
                 width: Number(idleData.idleImageWidth) || 1,
                 height: Number(idleData.idleImageHeight) || 1,
                 elapsed: 0,
+                meta: idleData.idleMeta || null,
               }],
               compare: false,
               trigger: e.currentTarget,
