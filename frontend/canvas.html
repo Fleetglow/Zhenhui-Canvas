@@ -816,7 +816,8 @@
     .canvas-node:has(.generation-multi-grid):not(.selected) .canvas-node-card {
       border-color: transparent;
     }
-    .canvas-node.has-image-data .canvas-node-card::before {
+    .canvas-node.has-image-data .canvas-node-card::before,
+    .canvas-node:has(.generation-multi-grid) .canvas-node-card::before {
       background: transparent;
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
