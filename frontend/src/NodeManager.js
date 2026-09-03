@@ -2992,7 +2992,7 @@ export class NodeManager {
       .filter((input) => input.kind === 'text')
       .map((input) => input.value);
     const prompt = [...inputText, userPrompt].filter((value) => String(value || '').trim()).join('\n\n');
-    const useImageToText = hasImageInput && !userPrompt;
+    const useImageToText = hasImageInput && !prompt;
     const actionLabel = useImageToText ? '图片描述' : '文本生成';
     const endpoint = useImageToText ? '/api/image-to-text' : '/api/generate/text';
     const controller = new AbortController();

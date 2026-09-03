@@ -41,7 +41,7 @@ assert.match(runGeneration, /const automaticRatio = await this\.resolveAutomatic
 assert.match(runGeneration, /controller\?\.signal\.aborted[\s\S]*?generationTimers\.get\(id\)\?\.controller !== controller[\s\S]*?!this\.nodes\.has\(id\)/);
 assert.doesNotMatch(runGeneration, /apiKey|baseURL|apiConfig/);
 assert.match(runTextGeneration, /const imageInputs = this\.getGenerationInputs\(node\)\.filter\(\(input\) => input\.kind === 'image' && input\.value\)/);
-assert.match(runTextGeneration, /const useImageToText = hasImageInput && !userPrompt/);
+assert.match(runTextGeneration, /const useImageToText = hasImageInput && !prompt/);
 assert.match(runTextGeneration, /const endpoint = useImageToText \? '\/api\/image-to-text' : '\/api\/generate\/text'/);
 assert.match(runTextGeneration, /imageUrls: imageInputs\.map\(\(input\) => input\.value\)/);
 assert.match(runTextGeneration, /if \(useImageToText && imageInputs\.length > 32\) throw new Error\('图片描述最多支持 32 张图片'\)/);
