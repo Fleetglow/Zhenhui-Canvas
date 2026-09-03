@@ -701,6 +701,10 @@ export class AgentPanel {
     this.apiSettings = clone(settings);
     this.reconcileModels();
     this.renderModels();
+    // 如果之前加载设置时平台列表还没有，现在有了，重新校验一次
+    if (settings.platforms?.length && !this.settings.textPlatformId && !this.settings.imagePlatformId) {
+      void this.loadSettings();
+    }
   }
 
   modelOptions(kind) {
