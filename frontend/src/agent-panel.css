@@ -517,6 +517,7 @@ html {
   border-radius: var(--Radius-8);
   background: var(--Colors-Neutral-Neutral-Alpha-3);
   cursor: pointer;
+  outline: none;
 }
 .agent-results img {
   max-width: 100%;

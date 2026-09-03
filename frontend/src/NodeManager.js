@@ -2139,7 +2139,8 @@ export class NodeManager {
         this.state.connectionManager?.createConnection(nodeId, selectedId);
       }
       this.selectNode(selectedId);
-      this.state.focusSelection?.();
+      // 拖拽图片到画布不要移动视图，保持原本视图
+      // this.state.focusSelection?.();
       return nodeId;
     } finally {
       this.state.endHistoryBatch?.();
@@ -3439,6 +3440,10 @@ export class NodeManager {
     this.updateParamPanels();
     this.updateFloatingToolbar();
     this.requestMinimapRender();
+    // 选中节点时让 Agent 输入框失焦
+    if (this.state.agentPanel?.input === document.activeElement) {
+      this.state.agentPanel.input.blur();
+    }
   }
 
   toggleNodeSelection(id) {

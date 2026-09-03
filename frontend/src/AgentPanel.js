@@ -492,6 +492,7 @@ export class AgentPanel {
               images: success,
             };
             message.status = errors.length ? "error" : "complete";
+            message.executionEndedAt = Date.now();
             if (errors.length) message.content += `\n\n${errors.join("；")}`;
             // 把生成的图片加入生成日志
             if (message.images?.length && this.state.generationLogs) {
@@ -2266,22 +2267,6 @@ export class AgentPanel {
           thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${message.usedModel.model}` : ""}`;
           item.appendChild(thought);
         }
-        if (message.completion) {
-          const completion = document.createElement("details");
-          completion.className = `agent-message-completion is-${message.completion.status}`;
-          const { success = 0, failed = 0, images = 0 } = message.completion;
-          const summary = document.createElement("summary");
-          summary.textContent =
-            message.completion.status === "stopped"
-              ? "任务已停止"
-              : failed
-                ? "任务已完成（部分失败）"
-                : "已完成任务";
-          const detail = document.createElement("p");
-          detail.textContent = `${success} 项成功${failed ? `，${failed} 项失败` : ""}${images ? `，生成 ${images} 张图片` : ""}`;
-          completion.append(summary, detail);
-          item.appendChild(completion);
-        }
         if (message.content) {
           const content = document.createElement("div");
           content.className = "agent-message-content";
@@ -2365,6 +2350,26 @@ export class AgentPanel {
             gallery.appendChild(button);
           });
           item.appendChild(gallery);
+        }
+        if (message.completion) {
+          const completion = document.createElement("details");
+          completion.className = `agent-message-completion is-${message.completion.status}`;
+          const { success = 0, failed = 0, images = 0 } = message.completion;
+          const elapsed = message.executionStartedAt && message.executionEndedAt
+            ? ((message.executionEndedAt - message.executionStartedAt) / 1000).toFixed(1)
+            : null;
+          const summary = document.createElement("summary");
+          summary.textContent =
+            message.completion.status === "stopped"
+              ? "任务已停止"
+              : failed
+                ? "任务已完成（部分失败）"
+                : "已完成任务";
+          if (elapsed) summary.textContent += ` · ${elapsed}s`;
+          const detail = document.createElement("p");
+          detail.textContent = `${success} 项成功${failed ? `，${failed} 项失败` : ""}${images ? `，生成 ${images} 张图片` : ""}`;
+          completion.append(summary, detail);
+          item.appendChild(completion);
         }
         if (status && liveStatus) {
           const indicator = document.createElement("div");
