@@ -1017,7 +1017,6 @@ export class NodeManager {
           this.applyImageGenerationSettings(node, image?.meta);
           this.refreshGenerationNode(node);
           this.openGenerationParams(nodeId);
-          this.hideFloatingToolbar();
           break;
         }
         case 'map': {
@@ -1118,7 +1117,7 @@ export class NodeManager {
     const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
     if (!selected.length) return this.hideFloatingToolbar();
     const node = selected.length === 1 ? selected[0] : null;
-    if (node && isGenerationNode(node) && this.openGenerationParamsNodeId === node.id && this.forceOpenGenerationParams) {
+    if (node && this.openGenerationMenu === `${node.id}:resolution`) {
       this.hideFloatingToolbar();
       return;
     }
@@ -3348,6 +3347,7 @@ export class NodeManager {
     this.openGenerationMenu = null;
     this.layer?.querySelectorAll('.generation-param-menu').forEach((menu) => menu.remove());
     this.layer?.querySelectorAll('.generation-param-trigger[aria-expanded="true"]').forEach((trigger) => trigger.setAttribute('aria-expanded', 'false'));
+    this.updateFloatingToolbar();
   }
 
   toggleGenerationMenu(id, menu) {
