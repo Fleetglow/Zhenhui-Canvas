@@ -208,13 +208,12 @@ export class AgentPanel {
       )
         this.closeSessionMenu();
     });
-    // 点击 Agent 面板外部时让输入框失焦
+    // 点击输入框以外的任何位置时让输入框失焦
     document.addEventListener("pointerdown", (event) => {
-      if (this.input === document.activeElement &&
-          !event.target.closest("#agent-panel")) {
+      if (this.input === document.activeElement && event.target !== this.input) {
         this.input.blur();
       }
-    });
+    }, true);
     this.root.addEventListener("click", (event) => this.handleClick(event));
     this.root.addEventListener("pointerenter", (event) => {
       const chip = event.target.closest(
