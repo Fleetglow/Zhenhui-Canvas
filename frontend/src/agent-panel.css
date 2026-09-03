@@ -652,7 +652,7 @@ html {
   cursor: default;
 }
 .agent-send.is-stop {
-  background: var(--Colors-Semantic-Error-9);
+  /* 保持原色，不用红色 */
 }
 .agent-stop-glyph {
   width: 9px;

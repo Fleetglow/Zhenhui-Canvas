@@ -486,6 +486,27 @@ export class AgentPanel {
             };
             message.status = errors.length ? "error" : "complete";
             if (errors.length) message.content += `\n\n${errors.join("；")}`;
+            // 把生成的图片加入生成日志
+            if (message.images?.length && this.state.generationLogs) {
+              message.images.forEach((image) => {
+                if (image.logId) return; // 已有日志，跳过
+                const logId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+                image.logId = logId;
+                this.state.generationLogs.unshift({
+                  id: logId,
+                  createdAt: image.receivedAt || Date.now(),
+                  status: 'success',
+                  images: [{
+                    id: image.id,
+                    url: image.url,
+                    width: image.width,
+                    height: image.height,
+                    elapsed: image.elapsed || 0,
+                  }],
+                  ...(image.meta || {}),
+                });
+              });
+            }
           })
           .catch((error) => {
             message.status = "error";
@@ -2531,7 +2552,7 @@ export class AgentPanel {
   renderComposer() {
     const busy = this.isBusy();
     const pending = this.hasPendingPlan();
-    this.input.disabled = busy || pending;
+    this.input.disabled = pending;
     this.sendButton.disabled = pending;
     this.sendButton.classList.toggle("is-stop", busy);
     this.sendButton.setAttribute(

@@ -1940,6 +1940,10 @@ function bindEvents() {
   // 中键/右键平移（用 pointerdown 判断按键）
   canvas.addEventListener('pointerdown', (e) => {
     if (state.isPanning) return;
+    // 点击画布时让 Agent 输入框失焦
+    if (state.agentPanel?.input === document.activeElement) {
+      state.agentPanel.input.blur();
+    }
     if (e.button === 1) {
       beginPan(e);
       return;
