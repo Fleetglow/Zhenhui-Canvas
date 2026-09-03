@@ -48,6 +48,7 @@ assert.match(runTextGeneration, /if \(useImageToText && imageInputs\.length > 32
 assert.match(runTextGeneration, /prompt/);
 assert.match(runTextGeneration, /this\.textGenerationTimers\.set\(id, setTimeout\([\s\S]*?15000\)/);
 assert.match(runTextGeneration, /currentButton\.classList\.add\('is-stop'\)/);
+assert.match(frontendSource, /const textRunState = oldTextRunButton &&[\s\S]*?if \(textRunButton && textRunState\?\.loading && this\.textGenerationControllers\.has\(node\.id\)\)/);
 assert.match(frontendSource, /stop:\s*`<svg/);
 assert.match(runTextGeneration, /const controller = new AbortController\(\)/);
 assert.match(runTextGeneration, /signal: controller\.signal/);

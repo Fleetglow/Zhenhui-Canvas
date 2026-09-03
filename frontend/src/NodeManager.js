@@ -2837,7 +2837,7 @@ export class NodeManager {
       button.disabled = disabled;
     });
     const textRunButton = fresh.querySelector('.text-node-run-btn');
-    if (textRunButton && textRunState) {
+    if (textRunButton && textRunState?.loading && this.textGenerationControllers.has(node.id)) {
       const showStop = textRunState.stopReady && fresh.matches(':hover');
       textRunButton.classList.toggle('is-loading', textRunState.loading);
       textRunButton.classList.toggle('is-stop', showStop);
