@@ -79,5 +79,7 @@ Desktop.ini
 
 # Pi agent artifacts
 .pi-subagents/
+.learnings/
+.codegraph/
 # Project data and runtime
 .mace/logs/
