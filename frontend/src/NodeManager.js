@@ -1134,6 +1134,11 @@ export class NodeManager {
     else if (node && isGenerationNode(node)) {
       const hasImage = Boolean(node.data.image);
       const hasResult = node.data.results?.some((result) => result?.status === 'success' && result.url);
+      // 生成中且没有任何完成的图片时不显示工具条
+      if (node.data.status === 'generating' && !hasResult) {
+        this.hideFloatingToolbar();
+        return;
+      }
       buttonType = hasResult ? 'generated' : hasImage ? 'uploaded' : 'empty';
     }
     this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
