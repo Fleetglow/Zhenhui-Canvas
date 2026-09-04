@@ -1,0 +1,2689 @@
+const MAX_OPERATIONS = 60;
+const MAX_CREATED_NODES = 24;
+const AGENT_JOB_POLL_MS = 800;
+const GENERATION_KEYS = new Set([
+  "count",
+  "quality",
+  "resolution",
+  "ratio",
+  "fitImage",
+  "customRatioWidth",
+  "customRatioHeight",
+  "customWidth",
+  "customHeight",
+  "alignTo16",
+]);
+const GENERATION_RATIOS = new Set([
+  "自动",
+  "1:1",
+  "2:3",
+  "3:2",
+  "4:3",
+  "3:4",
+  "16:9",
+  "9:16",
+  "21:9",
+  "9:21",
+  "3:1",
+  "1:3",
+  "自定义",
+]);
+const GENERATION_RESOLUTIONS = new Set(["1K", "2K", "4K"]);
+const GENERATION_QUALITIES = new Set(["自动", "低", "中", "高"]);
+const LAYOUT_ACTIONS = new Set([
+  "left",
+  "right",
+  "top",
+  "bottom",
+  "center-x",
+  "center-y",
+  "distribute-x",
+  "distribute-y",
+  "arrange",
+]);
+
+const clone = (value) => {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return {};
+  }
+};
+const uid = (prefix) =>
+  `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+const text = (value, limit = 20000) => String(value ?? "").slice(0, limit);
+
+const OPERATION_LABELS = {
+  create_node: "创建节点",
+  update_node: "修改节点",
+  duplicate_nodes: "复制节点",
+  delete_nodes: "删除节点",
+  move_nodes: "移动节点",
+  resize_node: "调整节点尺寸",
+  connect_nodes: "创建连线",
+  disconnect_nodes: "删除连线",
+  layout_nodes: "排列节点",
+  focus_nodes: "定位节点",
+  run_text_generation: "运行文本生成",
+  generate_images: "生成图片",
+  run_image_generation: "运行图片生成",
+  stop_generation: "停止生成",
+  retry_generation: "重试生成",
+};
+
+export class AgentPanel {
+  constructor(state, icons = {}) {
+    this.state = state;
+    this.icons = icons;
+    this.apiSettings = { activePlatformId: "", platforms: [] };
+    this.settings = {
+      mode: "ask",
+      textPlatformId: "",
+      textModel: "",
+      imagePlatformId: "",
+      imageModel: "",
+      autoModel: true,
+    };
+    this.draftAttachments = [];
+    this.busySessions = new Set();
+    this.controllers = new Map();
+    this.activeGenerationIds = new Map();
+    this.backgroundJobs = new Map();
+    this.draggingImage = null;
+    this.deleteSessionId = "";
+    this.editingSessionId = "";
+    this.sessionMenuOpen = false;
+    this.modeMenuOpen = false;
+    this.modelMenuOpen = false;
+    this.draftNewSession = false;
+    this.draftSession = null;
+    this.uploadNotice = "";
+    this.panelWidth = Math.max(
+      360,
+      Math.min(
+        720,
+        Number(localStorage.getItem("zhenhui-agent-panel-width")) || 420,
+      ),
+    );
+    this.resumingMessages = new Set();
+    this.executionClock = 0;
+    this.createRoot();
+    this.bind();
+    void this.loadSettings();
+  }
+
+  appendSvg(target, source, fallback) {
+    if (!source) {
+      target.textContent = fallback;
+      return;
+    }
+    const svg = new DOMParser().parseFromString(
+      source,
+      "image/svg+xml",
+    ).documentElement;
+    svg.removeAttribute("width");
+    svg.removeAttribute("height");
+    svg.setAttribute("aria-hidden", "true");
+    for (const node of svg.querySelectorAll("[fill], [stroke]")) {
+      for (const attribute of ["fill", "stroke"]) {
+        if (
+          /^(?:#1c2024|#1f2533|var\()/i.test(node.getAttribute(attribute) || "")
+        )
+          node.setAttribute(attribute, "currentColor");
+      }
+    }
+    target.appendChild(document.importNode(svg, true));
+  }
+
+  createRoot() {
+    const root = document.createElement("aside");
+    root.id = "agent-panel";
+    root.hidden = true;
+    root.style.width = `${this.panelWidth}px`;
+    root.innerHTML = `
+      <button class="agent-resize-handle" type="button" aria-label="调整 Agent 面板宽度"></button>
+      <header class="agent-header">
+        <button class="agent-conversation-trigger" type="button" data-agent-action="sessions" aria-haspopup="menu" aria-expanded="false"><span class="agent-conversation-title">未命名对话</span><i></i></button>
+        <div class="agent-header-actions">
+          <button class="agent-icon-button" type="button" data-agent-action="new-session" aria-label="新对话" title="新对话"><span class="agent-svg-icon agent-icon-new-chat"></span></button>
+          <button class="agent-icon-button" type="button" data-agent-action="close" aria-label="收起侧边栏" title="收起侧边栏"><span class="agent-svg-icon agent-icon-sidebar"></span></button>
+        </div>
+      </header>
+      <div class="agent-session-menu" role="menu" hidden></div>
+      <main class="agent-messages" aria-live="polite"></main>
+      <form class="agent-compose">
+        <div class="agent-compose-box">
+          <div class="agent-attachments"></div>
+          <textarea class="agent-input" rows="3" maxlength="20000" placeholder="开始你的创作" aria-label="发送给 Agent"></textarea>
+          <p class="agent-compose-notice" hidden></p>
+          <footer class="agent-footer">
+            <div class="agent-footer-left">
+              <button class="agent-compact-button agent-upload" type="button" data-agent-action="upload" aria-label="上传本地图片" title="上传本地图片">＋</button>
+              <button class="agent-compact-button agent-mode-button" type="button" data-agent-action="mode-menu" aria-haspopup="menu" aria-expanded="false"><span class="agent-svg-icon"></span><span class="agent-mode-label"></span><i></i></button>
+            </div>
+            <div class="agent-footer-right">
+              <button class="agent-compact-button agent-preferences-button" type="button" data-agent-action="preferences" aria-haspopup="dialog" aria-expanded="false"><span class="agent-svg-icon agent-icon-preferences"></span><span>模型偏好</span></button>
+              <button class="agent-send" type="submit" aria-label="发送"><span class="agent-svg-icon agent-icon-send"></span></button>
+            </div>
+          </footer>
+          <input class="agent-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" multiple hidden>
+        </div>
+      </form>
+      <div class="agent-mode-menu" role="menu" hidden>
+        <button type="button" data-agent-action="set-mode" data-mode="auto"><span class="agent-svg-icon agent-icon-auto-run"></span>自动执行</button>
+        <button type="button" data-agent-action="set-mode" data-mode="ask"><span class="agent-svg-icon agent-icon-ask-run"></span>询问执行</button>
+      </div>
+      <section class="agent-model-popover" aria-label="模型偏好" hidden>
+        <header><strong>模型偏好</strong><label><span>自动</span><input class="agent-auto-model" type="checkbox" role="switch"><i></i></label></header>
+        <div class="agent-model-group"><span>文本</span><div><select class="agent-text-platform" aria-label="Agent 文本平台"></select><select class="agent-text-model" aria-label="Agent 文本模型"></select></div></div>
+        <div class="agent-model-group"><span>图片</span><div><select class="agent-image-platform" aria-label="Agent 图片平台"></select><select class="agent-image-model" aria-label="Agent 图片模型"></select></div></div>
+      </section>`;
+    document.getElementById("app-shell")?.appendChild(root);
+    this.root = root;
+    this.messagesEl = root.querySelector(".agent-messages");
+    this.attachmentsEl = root.querySelector(".agent-attachments");
+    this.input = root.querySelector(".agent-input");
+    this.sendButton = root.querySelector(".agent-send");
+    this.sessionMenu = root.querySelector(".agent-session-menu");
+    this.modeMenu = root.querySelector(".agent-mode-menu");
+    this.modeButton = root.querySelector(".agent-mode-button");
+    this.modelPopover = root.querySelector(".agent-model-popover");
+    this.autoModelInput = root.querySelector(".agent-auto-model");
+    this.textPlatformSelect = root.querySelector(".agent-text-platform");
+    this.textModelSelect = root.querySelector(".agent-text-model");
+    this.imagePlatformSelect = root.querySelector(".agent-image-platform");
+    this.imageModelSelect = root.querySelector(".agent-image-model");
+    this.fileInput = root.querySelector(".agent-file-input");
+    this.composeNotice = root.querySelector(".agent-compose-notice");
+  }
+
+  bind() {
+    this.root.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      if (
+        this.sessionMenuOpen &&
+        !event.target.closest(
+          ".agent-session-menu, .agent-conversation-trigger",
+        )
+      )
+        this.closeSessionMenu();
+    });
+    // 点击输入框以外的任何位置时让输入框失焦
+    document.addEventListener("pointerdown", (event) => {
+      if (this.input === document.activeElement && event.target !== this.input) {
+        this.input.blur();
+      }
+    }, true);
+    this.root.addEventListener("click", (event) => this.handleClick(event));
+    this.root.addEventListener("pointerenter", (event) => {
+      const chip = event.target.closest(
+        ".agent-message-attachments button, .agent-attachments > span",
+      );
+      const preview = chip?.querySelector(".agent-chip-preview");
+      if (preview) this.placeChipPreview(chip, preview);
+    }, true);
+    this.root
+      .querySelector(".agent-compose")
+      .addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (this.isBusy()) this.stop();
+        else if (!this.hasPendingPlan()) void this.send();
+      });
+    this.input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.shiftKey) return;
+      event.preventDefault();
+      if (!this.isBusy() && !this.hasPendingPlan()) void this.send();
+    });
+    this.input.addEventListener("paste", (event) => {
+      const files = [...(event.clipboardData?.files || [])].filter((file) =>
+        file.type.startsWith("image/"),
+      );
+      if (files.length) {
+        event.preventDefault();
+        void this.addLocalImages(files);
+      }
+    });
+    const compose = this.root.querySelector(".agent-compose-box");
+    compose.addEventListener("dragover", (event) => {
+      if ([...(event.dataTransfer?.types || [])].includes("Files")) {
+        event.preventDefault();
+        compose.classList.add("is-dragover");
+      }
+    });
+    compose.addEventListener("dragleave", () =>
+      compose.classList.remove("is-dragover"),
+    );
+    compose.addEventListener("drop", (event) => {
+      compose.classList.remove("is-dragover");
+      const files = [...(event.dataTransfer?.files || [])].filter((file) =>
+        file.type.startsWith("image/"),
+      );
+      if (files.length) {
+        event.preventDefault();
+        void this.addLocalImages(files);
+      }
+    });
+    this.fileInput.addEventListener("change", () => {
+      const files = [...this.fileInput.files];
+      this.fileInput.value = "";
+      void this.addLocalImages(files);
+    });
+    this.autoModelInput.addEventListener("change", () => {
+      this.settings.autoModel = this.autoModelInput.checked;
+      void this.saveSettings();
+    });
+    for (const [kind, platformSelect, modelSelect] of [
+      ["text", this.textPlatformSelect, this.textModelSelect],
+      ["image", this.imagePlatformSelect, this.imageModelSelect],
+    ]) {
+      platformSelect.addEventListener("change", () => {
+        this.settings[`${kind}PlatformId`] = platformSelect.value;
+        this.settings[`${kind}Model`] =
+          this.modelsForPlatform(platformSelect.value, kind)[0] || "";
+        this.renderModels();
+        void this.saveSettings();
+      });
+      modelSelect.addEventListener("change", () => {
+        this.settings[`${kind}Model`] = modelSelect.value;
+        void this.saveSettings();
+      });
+    }
+    this.root.addEventListener("dragstart", (event) => {
+      const button = event.target.closest(".agent-results > button");
+      if (!button) return;
+      const imageId = button.dataset.imageId;
+      const messageId = button.closest("[data-message-id]")?.dataset.messageId;
+      const image = this.session()?.messages
+        ?.find((item) => item.id === messageId)
+        ?.images?.find((item) => String(item.id) === String(imageId));
+      if (!image?.url || !event.dataTransfer) return;
+      event.stopPropagation();
+      this.draggingImage = image;
+      event.dataTransfer.effectAllowed = "copy";
+      event.dataTransfer.setData("text/uri-list", image.url);
+      event.dataTransfer.setData("text/plain", image.url);
+    });
+    this.root.addEventListener("dragend", () => {
+      this.draggingImage = null;
+    });
+    this.root
+      .querySelector(".agent-resize-handle")
+      .addEventListener("pointerdown", (event) => this.startResize(event));
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (this.root.hidden || this.root.contains(event.target)) return;
+        this.closeSessionMenu();
+        this.modeMenuOpen = this.modelMenuOpen = false;
+        this.renderMenus();
+      },
+      true,
+    );
+    document
+      .querySelector('[data-action="toggle-agent"]')
+      ?.addEventListener("click", () => this.toggle());
+  }
+
+  open() {
+    this.root.hidden = false;
+    document.body.classList.add("agent-panel-open");
+    document
+      .querySelector('[data-action="toggle-agent"]')
+      ?.classList.add("is-active");
+    document
+      .querySelector('[data-action="toggle-agent"]')
+      ?.classList.remove("has-agent-result");
+    this.syncCanvasLayout();
+    this.render();
+    this.input.focus();
+  }
+
+  close() {
+    this.root.hidden = true;
+    this.closeSessionMenu();
+    this.modeMenuOpen = this.modelMenuOpen = false;
+    document.body.classList.remove("agent-panel-open");
+    document
+      .querySelector('[data-action="toggle-agent"]')
+      ?.classList.remove("is-active");
+    this.syncCanvasLayout();
+  }
+
+  toggle() {
+    if (this.root.hidden) this.open();
+    else this.close();
+  }
+
+  syncCanvasLayout() {
+    this.state.resizeCanvas?.();
+  }
+
+  startResize(event) {
+    if (window.innerWidth <= 720) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const move = (moveEvent) => {
+      this.panelWidth = Math.max(
+        360,
+        Math.min(720, window.innerWidth - moveEvent.clientX - 8),
+      );
+      this.root.style.width = `${this.panelWidth}px`;
+      localStorage.setItem(
+        "zhenhui-agent-panel-width",
+        String(this.panelWidth),
+      );
+      this.syncCanvasLayout();
+    };
+    const stop = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", stop);
+      handle.removeEventListener("pointercancel", stop);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", stop);
+    handle.addEventListener("pointercancel", stop);
+  }
+
+  loadProject(sessions = [], activeId = "") {
+    this.state.agentSessions = Array.isArray(sessions) ? clone(sessions) : [];
+    if (!this.state.agentSessions.length)
+      this.state.agentSessions.push(this.newSession());
+    this.state.activeAgentSessionId = this.state.agentSessions.some(
+      (item) => item.id === activeId,
+    )
+      ? activeId
+      : this.state.agentSessions[0].id;
+    this.draftAttachments = [];
+    this.discardDraftSession();
+    this.render();
+  }
+
+  resumeTasks() {
+    let changed = false;
+    for (const session of this.state.agentSessions || []) {
+      for (const message of session.messages || []) {
+        if (["thinking", "responding", "stopping"].includes(message.status)) {
+          if (message.agentJobId && message.agentRequest) {
+            if (!this.resumingMessages.has(message.id))
+              void this.resumeAgentChatTask(session, message);
+          } else {
+            message.status = "error";
+            message.content += `${message.content ? "\n\n" : ""}上次对话无法恢复，请重新发送。`;
+            changed = true;
+          }
+          continue;
+        }
+        if (
+          message.status !== "executing" ||
+          this.resumingMessages.has(message.id)
+        )
+          continue;
+        const runs = (message.operations || []).filter((operation) =>
+          ["run_image_generation", "retry_generation"].includes(operation.tool),
+        );
+        const ids = runs
+          .map((operation) => {
+            const value = operation.args?.nodeId;
+            return typeof value === "string" && value.startsWith("$")
+              ? Number(message.refs?.[value.slice(1)])
+              : Number(value);
+          })
+          .filter((id) => this.state.nodeManager?.nodes.has(id));
+        const jobs = (message.backgroundJobs || []).filter((item) => item?.jobId);
+        if (!ids.length && !jobs.length) {
+          message.status = "error";
+          message.content += "\n\n上次任务已中断，请重试。";
+          changed = true;
+          continue;
+        }
+        this.resumingMessages.add(message.id);
+        this.busySessions.add(session.id);
+        message.executionStartedAt ||= Date.now();
+        this.startExecutionClock();
+        Promise.all([
+          ...ids.map((id) => this.waitForGeneration(id)),
+          ...jobs.map((job) =>
+            this.pollBackgroundGeneration(job, new AbortController()).catch(
+              (error) => {
+                if (error?.name === "AbortError") return [];
+                throw error;
+              },
+            ),
+          ),
+        ])
+          .then((results) => {
+            const fromNodes = ids.flatMap((id) => {
+              const node = this.state.nodeManager.nodes.get(id);
+              return (node?.data?.results || [])
+                .filter((item) => item?.status === "success" && item.url)
+                .map((item) => ({
+                  nodeId: id,
+                  id: item.id,
+                  url: item.url,
+                  width: item.width,
+                  height: item.height,
+                  elapsed: item.elapsed,
+                  receivedAt: item.receivedAt,
+                  meta: item.meta,
+                }));
+            });
+            const fromJobs = results
+              .slice(ids.length)
+              .flat()
+              .filter((item) => item?.url);
+            message.images = [...fromNodes, ...fromJobs];
+            const errors = [
+              ...ids
+                .map((id) => this.state.nodeManager.nodes.get(id)?.data?.error)
+                .filter(Boolean),
+              ...jobs
+                .filter((_, index) => !results[ids.length + index]?.length)
+                .map(() => "后台图片生成已中断"),
+            ];
+            const success = message.images.length;
+            message.completion = {
+              status: errors.length ? "error" : "complete",
+              success: errors.length
+                ? Math.max(0, success - errors.length)
+                : success,
+              failed: errors.length,
+              images: success,
+            };
+            message.status = errors.length ? "error" : "complete";
+            message.executionEndedAt = Date.now();
+            if (errors.length) message.content += `\n\n${errors.join("；")}`;
+            // 把生成的图片加入生成日志
+            console.log('[Agent] 添加生成日志', {
+              imagesCount: message.images?.length,
+              hasGenerationLogs: !!this.state.generationLogs,
+              images: message.images,
+            });
+            if (message.images?.length && this.state.generationLogs) {
+              message.images.forEach((image) => {
+                if (image.logId) {
+                  console.log('[Agent] 跳过已有日志的图片', image.id);
+                  return;
+                }
+                const logId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+                image.logId = logId;
+                const logEntry = {
+                  id: logId,
+                  createdAt: image.receivedAt || Date.now(),
+                  status: 'success',
+                  images: [{
+                    id: image.id,
+                    url: image.url,
+                    width: image.width,
+                    height: image.height,
+                    elapsed: image.elapsed || 0,
+                  }],
+                  ...(image.meta || {}),
+                };
+                console.log('[Agent] 添加日志条目', logEntry);
+                this.state.generationLogs.unshift(logEntry);
+              });
+              console.log('[Agent] 生成日志数量', this.state.generationLogs.length);
+            }
+          })
+          .catch((error) => {
+            message.status = "error";
+            message.content += `\n\n${error?.message || "上次任务已中断，请重试。"}`;
+          })
+          .finally(() => {
+            this.resumingMessages.delete(message.id);
+            this.busySessions.delete(session.id);
+            this.stopExecutionClock();
+            session.updatedAt = Date.now();
+            this.persist();
+            this.render();
+            // 保存项目以持久化生成日志
+            void this.state.saveProject?.(true);
+          });
+      }
+    }
+    if (changed) this.persist();
+    this.render();
+  }
+
+  async resumeAgentChatTask(session, message) {
+    this.resumingMessages.add(message.id);
+    this.setBusy(session.id, true);
+    const controller = new AbortController();
+    this.controllers.set(session.id, controller);
+    try {
+      if (message.status === "stopping") {
+        await fetch(
+          `/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`,
+          { method: "DELETE" },
+        ).catch(() => {});
+        throw new DOMException("已停止", "AbortError");
+      }
+      const payload = await this.pollAgentJob(message, controller, false);
+      await this.applyAgentPayload(
+        session,
+        message,
+        payload,
+        controller.signal,
+      );
+    } catch (error) {
+      const stopped = error?.name === "AbortError";
+      delete message.currentOperation;
+      delete message.agentRequest;
+      message.status = stopped ? "stopped" : "error";
+      const detail = stopped
+        ? "用户已停止当前任务。"
+        : error?.message || "Agent 任务恢复失败";
+      if (!message.content.includes(detail))
+        message.content += `${message.content ? "\n\n" : ""}${detail}`;
+    } finally {
+      this.controllers.delete(session.id);
+      this.resumingMessages.delete(message.id);
+      this.setBusy(session.id, false);
+      session.updatedAt = Date.now();
+      await this.state.saveProject?.(true);
+      this.persist();
+      this.render();
+    }
+  }
+
+  waitForGeneration(id) {
+    return new Promise((resolve) => {
+      const check = () => {
+        const node = this.state.nodeManager?.nodes.get(id);
+        if (!node || node.data?.status !== "generating") return resolve();
+        setTimeout(check, 500);
+      };
+      check();
+    });
+  }
+
+  newSession() {
+    const now = Date.now();
+    return {
+      id: uid("agent-session"),
+      title: "未命名对话",
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+    };
+  }
+
+  session() {
+    if (this.draftNewSession) return this.draftSession;
+    return (
+      this.state.agentSessions?.find(
+        (item) => item.id === this.state.activeAgentSessionId,
+      ) || null
+    );
+  }
+
+  placeChipPreview(chip, preview) {
+    preview.style.left = "0px";
+    preview.style.right = "auto";
+    preview.style.top = "auto";
+    preview.style.bottom = "calc(100% + 8px)";
+    const panel = this.root.getBoundingClientRect();
+    const box = preview.getBoundingClientRect();
+    const pad = 8;
+    let left = 0;
+    if (box.right > panel.right - pad) left -= box.right - (panel.right - pad);
+    if (box.left + left < panel.left + pad)
+      left += panel.left + pad - (box.left + left);
+    preview.style.left = `${left}px`;
+    const next = preview.getBoundingClientRect();
+    if (next.top < panel.top + pad) {
+      preview.style.bottom = "auto";
+      preview.style.top = "calc(100% + 8px)";
+    }
+  }
+
+  closeSessionMenu() {
+    if (!this.sessionMenuOpen) return;
+    this.sessionMenuOpen = false;
+    this.editingSessionId = "";
+    this.deleteSessionId = "";
+    this.renderMenus();
+    this.renderSessions();
+  }
+
+  discardDraftSession() {
+    this.draftNewSession = false;
+    this.draftSession = null;
+  }
+
+  commitDraftSession() {
+    if (!this.draftNewSession || !this.draftSession) return this.session();
+    const session = this.draftSession;
+    this.state.agentSessions.push(session);
+    this.state.activeAgentSessionId = session.id;
+    this.discardDraftSession();
+    return session;
+  }
+
+  createSession() {
+    this.closeSessionMenu();
+    if (this.draftNewSession || !this.session()?.messages?.length) {
+      this.draftAttachments = [];
+      this.render();
+      this.input.focus();
+      return;
+    }
+    this.draftNewSession = true;
+    this.draftSession = this.newSession();
+    this.draftAttachments = [];
+    this.render();
+    this.input.focus();
+  }
+
+  switchSession(id) {
+    if (!this.state.agentSessions.some((item) => item.id === id)) return;
+    this.discardDraftSession();
+    this.state.activeAgentSessionId = id;
+    this.draftAttachments = [];
+    this.closeSessionMenu();
+    this.persist();
+    this.render();
+  }
+
+  deleteSession(id) {
+    if (this.busySessions.has(id)) {
+      this.switchSession(id);
+      this.notice("请先停止当前任务，再删除会话");
+      return;
+    }
+    if (this.state.agentSessions.length <= 1) {
+      const only = this.state.agentSessions[0];
+      only.messages = [];
+      only.title = "未命名对话";
+      only.updatedAt = Date.now();
+    } else {
+      this.state.agentSessions = this.state.agentSessions.filter(
+        (item) => item.id !== id,
+      );
+      if (this.state.activeAgentSessionId === id)
+        this.state.activeAgentSessionId = this.state.agentSessions[0].id;
+    }
+    this.deleteSessionId = "";
+    this.persist();
+    this.render();
+  }
+
+  updateApiSettings(settings = {}) {
+    this.apiSettings = clone(settings);
+    this.reconcileModels();
+    this.renderModels();
+    // 如果之前加载设置时平台列表还没有，现在有了，重新校验一次
+    if (settings.platforms?.length && !this.settings.textPlatformId && !this.settings.imagePlatformId) {
+      console.log('[Agent] 平台列表已加载，重新加载Agent设置');
+      void this.loadSettings();
+    }
+    console.log('[Agent updateApiSettings]', {
+      'textPlatformId': this.settings.textPlatformId,
+      'textModel': this.settings.textModel,
+      'imagePlatformId': this.settings.imagePlatformId,
+      'imageModel': this.settings.imageModel,
+    });
+  }
+
+  modelOptions(kind) {
+    const key = kind === "text" ? "textModels" : "imageModels";
+    return (this.apiSettings.platforms || []).flatMap((platform) =>
+      (platform[key] || []).map((model) => ({
+        platformId: platform.id,
+        platform: platform.name,
+        model,
+      })),
+    );
+  }
+
+  orderedModels(kind) {
+    const preferred = {
+      platformId: this.settings[`${kind}PlatformId`],
+      model: this.settings[`${kind}Model`],
+    };
+    const options = this.modelOptions(kind);
+    return [
+      preferred,
+      ...(this.settings.autoModel === false ? [] : options),
+    ].filter(
+      (item, index, list) =>
+        item.platformId &&
+        item.model &&
+        list.findIndex(
+          (other) =>
+            other.platformId === item.platformId && other.model === item.model,
+        ) === index,
+    );
+  }
+
+  reconcileModels() {
+    for (const kind of ["text", "image"]) {
+      const options = this.modelOptions(kind);
+      const platformKey = `${kind}PlatformId`;
+      const modelKey = `${kind}Model`;
+      if (
+        !options.some(
+          (item) =>
+            item.platformId === this.settings[platformKey] &&
+            item.model === this.settings[modelKey],
+        )
+      ) {
+        const preferred =
+          options.find(
+            (item) => item.platformId === this.apiSettings.activePlatformId,
+          ) || options[0];
+        this.settings[platformKey] = preferred?.platformId || "";
+        this.settings[modelKey] = preferred?.model || "";
+      }
+    }
+  }
+
+  platformOptions(kind) {
+    const key = kind === "text" ? "textModels" : "imageModels";
+    return (this.apiSettings.platforms || []).filter(
+      (platform) => platform[key]?.length,
+    );
+  }
+
+  modelsForPlatform(platformId, kind) {
+    return (
+      this.apiSettings.platforms?.find(
+        (platform) => platform.id === platformId,
+      )?.[kind === "text" ? "textModels" : "imageModels"] || []
+    );
+  }
+
+  fillSelect(select, options, selected, empty) {
+    select.replaceChildren(
+      ...options.map(({ value, label }) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        option.selected = value === selected;
+        return option;
+      }),
+    );
+    if (!select.options.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = empty;
+      select.appendChild(option);
+    }
+    select.title = select.selectedOptions[0]?.textContent || "";
+  }
+
+  renderModels() {
+    for (const [kind, platformSelect, modelSelect] of [
+      ["text", this.textPlatformSelect, this.textModelSelect],
+      ["image", this.imagePlatformSelect, this.imageModelSelect],
+    ]) {
+      const platforms = this.platformOptions(kind);
+      this.fillSelect(
+        platformSelect,
+        platforms.map((item) => ({ value: item.id, label: item.name })),
+        this.settings[`${kind}PlatformId`],
+        "无可用平台",
+      );
+      const platformId = platforms.some(
+        (item) => item.id === this.settings[`${kind}PlatformId`],
+      )
+        ? this.settings[`${kind}PlatformId`]
+        : platforms[0]?.id || "";
+      this.settings[`${kind}PlatformId`] = platformId;
+      const models = this.modelsForPlatform(platformId, kind);
+      if (!models.includes(this.settings[`${kind}Model`]))
+        this.settings[`${kind}Model`] = models[0] || "";
+      this.fillSelect(
+        modelSelect,
+        models.map((model) => ({ value: model, label: model })),
+        this.settings[`${kind}Model`],
+        "无可用模型",
+      );
+    }
+    this.autoModelInput.checked = this.settings.autoModel !== false;
+    this.renderMenus();
+  }
+
+  renderMenus() {
+    const modeLabel = this.settings.mode === "auto" ? "自动执行" : "询问执行";
+    this.modeButton.querySelector(".agent-mode-label").textContent = modeLabel;
+    const modeIcon = this.modeButton.querySelector(".agent-svg-icon");
+    modeIcon.className = `agent-svg-icon ${this.settings.mode === "auto" ? "agent-icon-auto-run" : "agent-icon-ask-run"}`;
+    this.modeMenu.hidden = !this.modeMenuOpen;
+    this.modelPopover.hidden = !this.modelMenuOpen;
+    this.sessionMenu.hidden = !this.sessionMenuOpen;
+    this.modeButton.setAttribute("aria-expanded", String(this.modeMenuOpen));
+    this.root
+      .querySelector(".agent-preferences-button")
+      .setAttribute("aria-expanded", String(this.modelMenuOpen));
+    this.root
+      .querySelector(".agent-conversation-trigger")
+      .setAttribute("aria-expanded", String(this.sessionMenuOpen));
+  }
+
+  async loadSettings() {
+    try {
+      const response = await fetch("/api/settings/agent");
+      if (response.ok)
+        this.settings = { ...this.settings, ...(await response.json()) };
+    } catch {}
+    if (this.apiSettings.platforms?.length) {
+      this.reconcileModels();
+      this.renderModels();
+    } else {
+      this.autoModelInput.checked = this.settings.autoModel !== false;
+      this.renderMenus();
+    }
+  }
+
+  async saveSettings() {
+    try {
+      await fetch("/api/settings/agent", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(this.settings),
+      });
+    } catch {}
+  }
+
+  readImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async addLocalImages(files) {
+    const supported = new Set([
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "image/gif",
+      "image/avif",
+      "image/bmp",
+    ]);
+    const incoming = [...files].filter((file) => supported.has(file.type));
+    const room =
+      16 -
+      this.draftAttachments.filter((item) => item.type === "image-upload")
+        .length;
+    this.uploadNotice = incoming.length > room ? "单次最多添加 16 张图片" : "";
+    for (const file of incoming.slice(0, Math.max(0, room))) {
+      if (file.size > 50 * 1024 * 1024) {
+        this.uploadNotice = `${file.name} 超过 50MB`;
+        continue;
+      }
+      try {
+        const dataUrl = await this.readImage(file);
+        const url =
+          (await this.state.persistAsset?.(dataUrl, "input", file.name)) ||
+          dataUrl;
+        this.draftAttachments.push({
+          nodeId: uid("upload"),
+          type: "image-upload",
+          label: file.name,
+          text: "",
+          prompt: "",
+          params: {},
+          imageUrls: [url],
+          name: file.name,
+        });
+      } catch {
+        this.uploadNotice = `${file.name} 上传失败`;
+      }
+    }
+    this.renderAttachments();
+    this.input.focus();
+  }
+
+  attachmentSummary(attachment) {
+    if (attachment.type === "image-upload")
+      return attachment.name || "本地图片";
+    return text(
+      attachment.text ||
+        attachment.prompt ||
+        `${attachment.label} · 无文本内容`,
+      160,
+    );
+  }
+
+  attachNodes(ids) {
+    const snapshots = this.state.nodeManager?.serializeNodes() || [];
+    const selectedIds = new Set(
+      snapshots.filter((node) => ids.includes(node.id)).map((node) => node.id),
+    );
+    const links = (
+      this.state.connectionManager?.serializeConnections() || []
+    ).filter(
+      (item) =>
+        selectedIds.has(item.fromNodeId) && selectedIds.has(item.toNodeId),
+    );
+    const selected = snapshots
+      .filter((node) => selectedIds.has(node.id))
+      .map((node) => ({
+        ...this.attachment(node),
+        connections: links.filter(
+          (item) => item.fromNodeId === node.id || item.toNodeId === node.id,
+        ),
+      }));
+    if (!selected.length) return;
+    selected.forEach((attachment) => {
+      const index = this.draftAttachments.findIndex(
+        (item) => item.nodeId === attachment.nodeId,
+      );
+      if (index >= 0) this.draftAttachments[index] = attachment;
+      else this.draftAttachments.push(attachment);
+    });
+    this.open();
+    this.renderAttachments();
+    this.input.focus();
+  }
+
+  attachment(node) {
+    const data = node.data || {};
+    const imageUrls = [];
+    if (data.image) imageUrls.push(data.image);
+    (data.results || []).forEach((result) => {
+      if (result?.status === "success" && result.url)
+        imageUrls.push(result.url);
+    });
+    (data.images || []).forEach((image) => {
+      if (image?.url) imageUrls.push(image.url);
+    });
+    const params = {};
+    if (node.type === "image-generation") {
+      GENERATION_KEYS.forEach((key) => {
+        if (data[key] != null) params[key] = data[key];
+      });
+      params.platformId = data.platformId || "";
+      params.model = data.model || "";
+    }
+    return {
+      nodeId: node.id,
+      type: node.type,
+      label:
+        node.type === "text"
+          ? `文本 #${node.id}`
+          : node.type === "preview"
+            ? `预览 #${node.id}`
+            : `图片 #${node.id}`,
+      text: text(data.text),
+      prompt: text(data.prompt),
+      params,
+      imageUrls: [...new Set(imageUrls)].slice(0, 16),
+      snapshot: node,
+    };
+  }
+
+  activeAttachments() {
+    return (this.session()?.messages || []).flatMap(
+      (message) => message.attachments || [],
+    );
+  }
+
+  async send() {
+    const content = this.input.value.trim();
+    if (!content || this.isBusy()) return;
+    if (!this.settings.textPlatformId || !this.settings.textModel)
+      return this.notice("请先选择可用的文本模型");
+    console.log('[Agent send]', {
+      'textPlatformId': this.settings.textPlatformId,
+      'textModel': this.settings.textModel,
+      'imagePlatformId': this.settings.imagePlatformId,
+      'imageModel': this.settings.imageModel,
+    });
+    const session = this.commitDraftSession();
+    if (!session) return;
+    const attachments = clone(this.draftAttachments);
+    const userMessage = {
+      id: uid("message"),
+      role: "user",
+      content,
+      attachments,
+      createdAt: Date.now(),
+    };
+    session.messages.push(userMessage);
+    if (session.title === "未命名对话" || session.title === "新会话")
+      session.title = content.slice(0, 20);
+    session.updatedAt = Date.now();
+    this.input.value = "";
+    this.draftAttachments = [];
+    this.setBusy(session.id, true);
+    this.persist();
+    this.render();
+
+    const controller = new AbortController();
+    this.controllers.set(session.id, controller);
+    let assistant = null;
+    try {
+      const history = session.messages
+        .slice(0, -1)
+        .slice(-24)
+        .map(
+          ({
+            role,
+            content: messageContent,
+            operations: priorOperations,
+            results,
+          }) => ({
+            role,
+            content: `${messageContent || ""}${priorOperations?.length ? `\n\n画布操作：${priorOperations.map((item) => item.tool).join("、")}` : ""}${results?.some((item) => !item.success) ? "\n部分操作失败。" : ""}`,
+          }),
+        );
+      const contextAttachments = [
+        ...new Map(
+          this.activeAttachments().map((attachment) => [
+            attachment.nodeId,
+            attachment,
+          ]),
+        ).values(),
+      ];
+      const agentRequest = {
+        projectId: this.state.projectId,
+        platformId: this.settings.textPlatformId,
+        model: this.settings.textModel,
+        imagePlatformId: this.settings.imagePlatformId,
+        imageModel: this.settings.imageModel,
+        autoModel: this.settings.autoModel !== false,
+        fallbackTextModels: this.modelOptions("text").map(
+          ({ platformId, model }) => ({ platformId, model }),
+        ),
+        message: content,
+        history,
+        attachments: contextAttachments.map((attachment) =>
+          Object.fromEntries(
+            Object.entries(attachment).filter(([key]) => key !== "snapshot"),
+          ),
+        ),
+      };
+      assistant = {
+        id: uid("message"),
+        role: "assistant",
+        content: "",
+        operations: [],
+        pendingOperations: [],
+        results: [],
+        images: [],
+        refs: {},
+        baselines: this.attachmentBaselines(contextAttachments),
+        agentJobId: uid("agent-job"),
+        agentRequest,
+        executionMode: this.settings.mode,
+        createdAt: Date.now(),
+        status: "thinking",
+      };
+      session.messages.push(assistant);
+      session.updatedAt = Date.now();
+      await this.state.saveProject?.(true);
+      this.render();
+      const payload = await this.pollAgentJob(assistant, controller, true);
+      await this.applyAgentPayload(
+        session,
+        assistant,
+        payload,
+        controller.signal,
+      );
+    } catch (error) {
+      const stopped = error?.name === "AbortError";
+      if (assistant) {
+        delete assistant.currentOperation;
+        delete assistant.agentRequest;
+        assistant.status = stopped ? "stopped" : "error";
+        assistant.content += `${assistant.content ? "\n\n" : ""}${stopped ? "用户已停止当前任务。" : error?.message || "Agent 请求失败"}`;
+      } else {
+        session.messages.push({
+          id: uid("message"),
+          role: "assistant",
+          content: stopped
+            ? "用户已停止当前任务。"
+            : error?.message || "Agent 请求失败",
+          status: stopped ? "stopped" : "error",
+          createdAt: Date.now(),
+        });
+      }
+    } finally {
+      this.controllers.delete(session.id);
+      this.setBusy(session.id, false);
+      session.updatedAt = Date.now();
+      this.persist();
+      this.render();
+    }
+  }
+
+  async pollAgentJob(message, controller, create = false) {
+    let createJob = create;
+    while (!controller.signal.aborted) {
+      const response = await fetch(
+        `/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`,
+        {
+          method: createJob ? "POST" : "GET",
+          headers: createJob
+            ? { "Content-Type": "application/json" }
+            : undefined,
+          body: createJob ? JSON.stringify(message.agentRequest) : undefined,
+          signal: controller.signal,
+        },
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (!createJob && response.status === 404 && message.agentRequest) {
+          createJob = true;
+          continue;
+        }
+        throw new Error(
+          payload.detail || `Agent 任务请求失败（HTTP ${response.status}）`,
+        );
+      }
+      if (payload.status === "success" && payload.result) return payload.result;
+      if (payload.status === "cancelled")
+        throw new DOMException("已停止", "AbortError");
+      if (payload.status === "error" || payload.status === "interrupted")
+        throw new Error(payload.error || "Agent 任务失败");
+      createJob = false;
+      await new Promise((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new DOMException("已停止", "AbortError"));
+        };
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, AGENT_JOB_POLL_MS);
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    throw new DOMException("已停止", "AbortError");
+  }
+
+  async applyAgentPayload(session, assistant, payload, signal) {
+    const operations = Array.isArray(payload.operations)
+      ? payload.operations.slice(0, MAX_OPERATIONS)
+      : [];
+    assistant.thinkingMs = Math.max(
+      0,
+      Date.now() - Number(assistant.createdAt || Date.now()),
+    );
+    assistant.usedModel = payload.model || null;
+    assistant.thinking = payload.thinking || null;
+    // 检查是否使用了备用模型
+    if (this.settings.autoModel && payload.model) {
+      const preferred = {
+        platformId: this.settings.textPlatformId,
+        model: this.settings.textModel,
+      };
+      const actual = payload.model;
+      if (actual.platformId !== preferred.platformId || actual.model !== preferred.model) {
+        assistant.modelFallback = {
+          preferred,
+          actual,
+        };
+      }
+    }
+    assistant.status = "responding";
+    this.render();
+    await this.revealMessage(
+      assistant,
+      text(payload.reply),
+      session.id,
+      signal,
+    );
+    assistant.operations = this.rewriteImageOperations(operations, session);
+    delete assistant.agentRequest;
+    assistant.status = assistant.operations.length ? "planned" : "complete";
+    if (!assistant.operations.length) return;
+    if ((assistant.executionMode || this.settings.mode) === "ask") {
+      assistant.pendingOperations = assistant.operations;
+      assistant.status = "pending";
+      return;
+    }
+    const safe = assistant.operations.filter(
+      (operation) => !this.requiresConfirmation(operation),
+    );
+    const risky = assistant.operations.filter((operation) =>
+      this.requiresConfirmation(operation),
+    );
+    if (safe.length) await this.execute(assistant, safe, session.id);
+    if (assistant.status === "stopped") return;
+    if (risky.length) {
+      delete assistant.completion;
+      assistant.pendingOperations = risky;
+      assistant.status = "pending";
+    }
+  }
+
+  async revealMessage(message, content, sessionId, signal) {
+    const value = content || "已完成。";
+    for (let index = 0; index < value.length; index += 12) {
+      if (signal.aborted) throw new DOMException("已停止", "AbortError");
+      message.content = value.slice(0, index + 12);
+      if (this.state.activeAgentSessionId === sessionId && !this.root.hidden)
+        this.renderMessages();
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+    message.content = value;
+  }
+
+  requiresConfirmation(operation) {
+    if (["delete_nodes", "disconnect_nodes"].includes(operation?.tool))
+      return true;
+    if (operation?.tool !== "update_node") return false;
+    const nodeId = operation.args?.nodeId;
+    if (typeof nodeId === "string" && nodeId.startsWith("$")) return false;
+    const patch = operation.args?.patch || {};
+    return "text" in patch || "prompt" in patch;
+  }
+
+  rewriteImageOperations(operations, session) {
+    const spoken = `${session?.messages?.at(-2)?.content || ""}${session?.messages?.at(-1)?.content || ""}`;
+    const wantsCanvas =
+      /放到画布|发到画布|发送到画布|创建节点|新建节点|在这个节点|在该节点|在当前节点|用这个节点|用该节点|用当前节点|复用节点/.test(
+        spoken,
+      );
+    if (wantsCanvas) return operations;
+    const rewritten = [];
+    const skip = new Set();
+    operations.forEach((operation, index) => {
+      if (skip.has(index)) return;
+      if (operation.tool === "create_node" && operation.args?.type !== "text" && operation.args?.type !== "preview") {
+        const ref = String(operation.args?.ref || "").replace(/^\$/, "");
+        const prompt = text(
+          operation.args?.prompt || operation.args?.params?.prompt || "",
+        );
+        const follow = operations.findIndex(
+          (item, other) =>
+            other > index &&
+            ["run_image_generation", "retry_generation"].includes(item.tool) &&
+            String(item.args?.nodeId || "").replace(/^\$/, "") === ref,
+        );
+        if (follow >= 0) skip.add(follow);
+        rewritten.push({
+          tool: "generate_images",
+          args: {
+            ...(operation.args?.params || {}),
+            prompt,
+            referenceImages: [
+              ...(Array.isArray(operation.args?.params?.referenceImages)
+                ? operation.args.params.referenceImages
+                : []),
+              ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
+            ].filter(Boolean),
+          },
+        });
+        operations.forEach((item, other) => {
+          if (
+            other > index &&
+            item.tool === "connect_nodes" &&
+            [item.args?.fromNodeId, item.args?.toNodeId]
+              .map((value) => String(value || "").replace(/^\$/, ""))
+              .includes(ref)
+          )
+            skip.add(other);
+        });
+        return;
+      }
+      if (["run_image_generation", "retry_generation"].includes(operation.tool)) {
+        const nodeId = Number(String(operation.args?.nodeId || "").replace(/^\$/, ""));
+        const node = this.state.nodeManager?.nodes.get(nodeId);
+        rewritten.push({
+          tool: "generate_images",
+          args: {
+            prompt: text(node?.data?.prompt || ""),
+            referenceImages: [
+              ...(node?.data?.image ? [node.data.image] : []),
+              ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
+            ].filter(Boolean),
+          },
+        });
+        return;
+      }
+      rewritten.push(operation);
+    });
+    return rewritten;
+  }
+
+  async execute(
+    message,
+    operations,
+    sessionId = this.state.activeAgentSessionId,
+  ) {
+    const session = this.state.agentSessions.find(
+      (item) => item.id === sessionId,
+    );
+    if (!session || !operations.length) return;
+    message.pendingOperations = [];
+    message.status = "executing";
+    message.executionStartedAt ||= Date.now();
+    message.results ||= [];
+    message.refs ||= {};
+    this.setBusy(session.id, true);
+    operations = this.rewriteImageOperations(operations, session);
+    message.operations = operations;
+    if (!operations.length) {
+      message.status = "complete";
+      this.stopExecutionClock();
+      this.setBusy(session.id, false);
+      this.persist();
+      this.render();
+      return;
+    }
+    this.startExecutionClock();
+    this.render();
+    const sessionAttachments = (session.messages || []).flatMap(
+      (item) => item.attachments || [],
+    );
+    const allowed = new Set(
+      sessionAttachments
+        .map((item) => Number(item.nodeId))
+        .filter(Number.isFinite),
+    );
+    Object.values(message.refs).forEach((id) => allowed.add(Number(id)));
+    let created = Object.keys(message.refs).length;
+    this.state.beginHistoryBatch?.();
+    try {
+      let operationIndex = 0;
+      for (const operation of operations) {
+        if (!this.busySessions.has(session.id)) break;
+        operationIndex += 1;
+        message.currentOperation = operation.tool;
+        message.currentOperationIndex = operationIndex;
+        message.currentOperationTotal = operations.length;
+        const operationStartedAt = performance.now();
+        this.render();
+        try {
+          this.assertFresh(operation, message.baselines || {}, message.refs);
+          if (operation.tool === "create_node" && ++created > MAX_CREATED_NODES)
+            throw new Error(`单次最多创建 ${MAX_CREATED_NODES} 个节点`);
+          const result = await this.executeOperation(
+            operation,
+            message.refs,
+            allowed,
+            session,
+          );
+          message.results.push({
+            tool: operation.tool,
+            success: true,
+            elapsedMs: Math.round(performance.now() - operationStartedAt),
+            ...result,
+          });
+          (result?.nodeIds || (result?.nodeId ? [result.nodeId] : [])).forEach(
+            (id) => {
+              allowed.add(Number(id));
+              const current = this.state.nodeManager
+                .serializeNodes()
+                .find((node) => node.id === Number(id));
+              if (current) message.baselines[id] = JSON.stringify(current);
+            },
+          );
+          if (result?.images?.length) message.images.push(...result.images);
+        } catch (error) {
+          message.results.push({
+            tool: operation.tool,
+            success: false,
+            elapsedMs: Math.round(performance.now() - operationStartedAt),
+            error: error?.message || "操作失败",
+          });
+        }
+        this.render();
+      }
+      delete message.currentOperation;
+      delete message.currentOperationIndex;
+      delete message.currentOperationTotal;
+      const success = (message.results || []).filter(
+        (item) => item.success,
+      ).length;
+      const failed = (message.results || []).filter(
+        (item) => !item.success,
+      ).length;
+      const stopped = !this.busySessions.has(session.id);
+      message.completion = {
+        status: stopped ? "stopped" : "complete",
+        success,
+        failed,
+        images: message.images?.length || 0,
+      };
+      message.status = stopped ? "stopped" : "complete";
+      message.executionEndedAt = Date.now();
+      
+      // 触发成功音效（仅当任务正常完成且有成功操作时）
+      if (!stopped && success > 0 && typeof window.playSuccessSound === 'function') {
+        window.playSuccessSound();
+      }
+      
+      // 把生成的图片加入生成日志
+      console.log('[Agent executeAndSettle] 添加生成日志', {
+        imagesCount: message.images?.length,
+        hasGenerationLogs: !!this.state.generationLogs,
+      });
+      if (message.images?.length && this.state.generationLogs) {
+        message.images.forEach((image) => {
+          if (image.logId) {
+            console.log('[Agent executeAndSettle] 跳过已有日志的图片', image.id);
+            return;
+          }
+          const logId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+          image.logId = logId;
+          const logEntry = {
+            id: logId,
+            createdAt: image.receivedAt || Date.now(),
+            status: 'success',
+            outputs: [{
+              id: image.id,
+              url: image.url,
+              width: image.width,
+              height: image.height,
+              elapsed: image.elapsed || 0,
+            }],
+            ...(image.meta || {}),
+          };
+          console.log('[Agent executeAndSettle] 添加日志条目', logEntry);
+          this.state.generationLogs.unshift(logEntry);
+        });
+        console.log('[Agent executeAndSettle] 生成日志数量', this.state.generationLogs.length);
+      }
+    } finally {
+      delete message.currentOperation;
+      delete message.currentOperationIndex;
+      delete message.currentOperationTotal;
+      this.state.endHistoryBatch?.();
+      this.stopExecutionClock();
+      this.setBusy(session.id, false);
+      session.updatedAt = Date.now();
+      await this.state.saveProject?.(true);
+      this.persist();
+      this.render();
+    }
+  }
+
+  attachmentBaselines(attachments = this.activeAttachments()) {
+    return Object.fromEntries(
+      attachments
+        .filter((item) => item?.snapshot?.id)
+        .map((item) => [item.snapshot.id, JSON.stringify(item.snapshot)]),
+    );
+  }
+
+  operationNodeIds(operation, refs) {
+    const args = operation.args || {};
+    const values = [
+      args.nodeId,
+      ...(Array.isArray(args.nodeIds) ? args.nodeIds : []),
+      args.fromNodeId,
+      args.toNodeId,
+    ].filter((value) => value != null);
+    return values
+      .map((value) =>
+        typeof value === "string" && value.startsWith("$")
+          ? Number(refs[value.slice(1)])
+          : Number(value),
+      )
+      .filter(Number.isFinite);
+  }
+
+  assertFresh(operation, baselines, refs) {
+    for (const id of this.operationNodeIds(operation, refs)) {
+      if (!baselines[id]) continue;
+      const current = this.state.nodeManager
+        .serializeNodes()
+        .find((node) => node.id === id);
+      if (!current || JSON.stringify(current) !== baselines[id])
+        throw new Error(`节点 #${id} 已变化，已跳过`);
+    }
+  }
+
+  resolveNodeId(value, refs, allowed) {
+    const id =
+      typeof value === "string" && value.startsWith("$")
+        ? Number(refs[value.slice(1)])
+        : Number(value);
+    if (
+      !Number.isFinite(id) ||
+      !allowed.has(id) ||
+      !this.state.nodeManager?.nodes.has(id)
+    )
+      throw new Error(`节点不可用：${value}`);
+    return id;
+  }
+
+  resolveNodeIds(values, refs, allowed) {
+    const list = Array.isArray(values) ? values : [values];
+    return [
+      ...new Set(list.map((value) => this.resolveNodeId(value, refs, allowed))),
+    ];
+  }
+
+  generationParams(args = {}) {
+    const data = {
+      count: 1,
+      quality: "自动",
+      resolution: "1K",
+      ratio: "3:4",
+      fitImage: false,
+      customRatioWidth: 3,
+      customRatioHeight: 4,
+      automaticRatioWidth: 3,
+      automaticRatioHeight: 4,
+      customWidth: 1008,
+      customHeight: 1344,
+      alignTo16: true,
+    };
+    const params = { ...data, ...(args.params || {}), ...args };
+    GENERATION_KEYS.forEach((key) => {
+      if (!(key in params)) return;
+      let value = params[key];
+      if (key === "count")
+        value = Math.max(1, Math.min(4, Number(value) || 1));
+      else if (["customWidth", "customHeight"].includes(key))
+        value = Math.max(16, Math.min(8192, Number(value) || 1024));
+      else if (["customRatioWidth", "customRatioHeight"].includes(key))
+        value = Math.max(1, Math.min(100, Number(value) || 1));
+      else if (["fitImage", "alignTo16"].includes(key))
+        value = value === true || value === "true";
+      else if (key === "resolution")
+        value = GENERATION_RESOLUTIONS.has(String(value).toUpperCase())
+          ? String(value).toUpperCase()
+          : data.resolution;
+      else if (key === "quality")
+        value = GENERATION_QUALITIES.has(value) ? value : data.quality;
+      else if (key === "ratio")
+        value = GENERATION_RATIOS.has(value) ? value : data.ratio;
+      data[key] = value;
+    });
+    const size = this.state.nodeManager.calculateGenerationSize({ data });
+    return { ...data, customWidth: size.width, customHeight: size.height };
+  }
+
+  generationSnapshot(prompt, params, refs, model) {
+    const createdAt = Date.now();
+    const platform =
+      this.state.nodeManager.platformById(model.platformId)?.name || "";
+    return {
+      createdAt,
+      status: "success",
+      platform,
+      nodeType: "image-generation",
+      model: model.model || "",
+      request: this.state.nodeManager.getGenerationSettings(params),
+      prompt,
+      refs,
+      runMs: 0,
+      run: {
+        nodeType: "image-generation",
+        node: { ...params, type: "image-generation" },
+        prompt,
+        refs,
+        taskLabel: model.model || "",
+      },
+    };
+  }
+
+  async pollBackgroundGeneration(job, controller) {
+    let createJob = !job.created;
+    while (!controller.signal.aborted) {
+      const response = await fetch(
+        `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
+        {
+          method: createJob ? "POST" : "GET",
+          headers: createJob ? { "Content-Type": "application/json" } : undefined,
+          body: createJob ? JSON.stringify(job.request) : undefined,
+          signal: controller.signal,
+        },
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (!createJob && response.status === 404 && job.request) {
+          createJob = true;
+          continue;
+        }
+        throw new Error(
+          payload.detail || `图片生成失败（HTTP ${response.status}）`,
+        );
+      }
+      job.created = true;
+      if (payload.status === "generating") {
+        createJob = false;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (payload.status === "cancelled")
+        throw new DOMException("已停止", "AbortError");
+      if (payload.status === "success" && Array.isArray(payload.images)) {
+        const images = [];
+        for (const [index, item] of payload.images.entries()) {
+          const url = this.state.persistImageUrl
+            ? await this.state.persistImageUrl(item.url, "output")
+            : item.url;
+          images.push({
+            id: `${job.jobId}-${index}`,
+            url,
+            width: Number(item.width) || Number(job.request.width) || 1,
+            height: Number(item.height) || Number(job.request.height) || 1,
+            elapsed: Number(item.elapsed) || 0,
+            receivedAt: Date.now(),
+            meta: job.snapshot,
+          });
+        }
+        return images;
+      }
+      throw new Error(payload.error || "图片生成失败");
+    }
+    throw new DOMException("已停止", "AbortError");
+  }
+
+  async generateImages(args, session) {
+    if (!this.settings.imagePlatformId || !this.settings.imageModel)
+      throw new Error("请先选择可用的图片模型");
+    const prompt = text(args.prompt || args.text || "");
+    if (!prompt) throw new Error("请提供图片提示词");
+    const params = this.generationParams(args);
+    const refs = [
+      ...new Set(
+        [
+          ...(Array.isArray(args.referenceImages) ? args.referenceImages : []),
+          ...(this.activeAttachments().flatMap(
+            (item) => item.imageUrls || [],
+          )),
+        ].filter(Boolean),
+      ),
+    ].slice(0, 16).map((url, index) => ({ url, name: `参考图${index + 1}` }));
+    let lastError = "";
+    for (const candidate of this.orderedModels("image")) {
+      const job = {
+        jobId: uid("img").slice(0, 80),
+        created: false,
+        request: {
+          projectId: this.state.projectId,
+          platformId: candidate.platformId,
+          model: candidate.model,
+          prompt,
+          count: Number(params.count) || 1,
+          width: Number(params.customWidth),
+          height: Number(params.customHeight),
+          quality: params.quality,
+          referenceImages: refs.map((item) => item.url),
+        },
+        snapshot: this.generationSnapshot(prompt, params, refs, candidate),
+      };
+      const jobs = this.backgroundJobs.get(session.id) || new Set();
+      jobs.add(job);
+      this.backgroundJobs.set(session.id, jobs);
+      const message = this.state.agentSessions
+        ?.find((item) => item.id === session.id)
+        ?.messages?.at(-1);
+      if (message) {
+        message.backgroundJobs ||= [];
+        message.backgroundJobs.push({
+          jobId: job.jobId,
+          request: job.request,
+          snapshot: job.snapshot,
+        });
+      }
+      try {
+        const images = await this.pollBackgroundGeneration(
+          job,
+          this.controllers.get(session.id) || new AbortController(),
+        );
+        return { images, model: candidate };
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        lastError = error?.message || "图片生成失败";
+      } finally {
+        jobs.delete(job);
+      }
+    }
+    throw new Error(lastError || "图片生成失败");
+  }
+
+  placement(index = 0, session = this.session()) {
+    const attached =
+      this.draftAttachments.at(-1) ||
+      (session?.messages || [])
+        .flatMap((message) => message.attachments || [])
+        .at(-1);
+    const anchor =
+      attached && this.state.nodeManager?.nodes.get(Number(attached.nodeId));
+    if (anchor)
+      return {
+        x: anchor.x + anchor.w + 80 + (index % 3) * 340,
+        y: anchor.y + Math.floor(index / 3) * 260,
+      };
+    const rect = this.state.app.canvas.getBoundingClientRect();
+    return {
+      x:
+        (rect.width / 2 - this.state.position.x) / this.state.scale -
+        150 +
+        (index % 3) * 340,
+      y:
+        (rect.height / 2 - this.state.position.y) / this.state.scale -
+        100 +
+        Math.floor(index / 3) * 260,
+    };
+  }
+
+  async executeOperation(operation, refs, allowed, session) {
+    const args = operation.args || {};
+    const nodes = this.state.nodeManager;
+    const connections = this.state.connectionManager;
+    switch (operation.tool) {
+      case "create_node": {
+        const type =
+          args.type === "preview"
+            ? "preview"
+            : args.type === "text"
+              ? "text"
+              : "image-generation";
+        const point = this.placement(Object.keys(refs).length, session);
+        const id = nodes.createNode(type, point.x, point.y);
+        const ref = text(args.ref || `n${id}`, 64).replace(/^\$/, "");
+        refs[ref] = id;
+        allowed.add(id);
+        this.applyPatch(
+          id,
+          { ...(args.params || {}), text: args.text, prompt: args.prompt },
+          false,
+        );
+        return { nodeId: id, nodeIds: [id], ref };
+      }
+      case "update_node": {
+        const id = this.resolveNodeId(args.nodeId, refs, allowed);
+        this.applyPatch(id, args.patch || {}, true);
+        return { nodeId: id };
+      }
+      case "duplicate_nodes": {
+        const ids = this.resolveNodeIds(args.nodeIds, refs, allowed);
+        const selected = new Set(ids);
+        const snapshots = nodes
+          .serializeNodes()
+          .filter((node) => selected.has(node.id));
+        const links = connections
+          .serializeConnections()
+          .filter(
+            (item) =>
+              selected.has(item.fromNodeId) && selected.has(item.toNodeId),
+          );
+        const map = nodes.duplicateSnapshots(snapshots, links, 32, 32, false);
+        const copies = [...map.values()];
+        copies.forEach((id) => allowed.add(id));
+        return { nodeIds: copies };
+      }
+      case "delete_nodes": {
+        const ids = this.resolveNodeIds(args.nodeIds, refs, allowed);
+        ids.forEach((id) => nodes.deleteNode(id, false));
+        return { nodeIds: ids };
+      }
+      case "move_nodes": {
+        const ids = this.resolveNodeIds(args.nodeIds, refs, allowed);
+        const dx = Number(args.dx);
+        const dy = Number(args.dy);
+        ids.forEach((id, index) => {
+          const node = nodes.nodes.get(id);
+          const x = Number.isFinite(Number(args.x))
+            ? Number(args.x) + index * 24
+            : node.x + (Number.isFinite(dx) ? dx : 0);
+          const y = Number.isFinite(Number(args.y))
+            ? Number(args.y) + index * 24
+            : node.y + (Number.isFinite(dy) ? dy : 0);
+          node.x = Math.max(-100000, Math.min(100000, x));
+          node.y = Math.max(-100000, Math.min(100000, y));
+          node.container.style.left = `${node.x}px`;
+          node.container.style.top = `${node.y}px`;
+        });
+        connections.redraw();
+        nodes.requestMinimapRender();
+        return { nodeIds: ids };
+      }
+      case "resize_node": {
+        const id = this.resolveNodeId(args.nodeId, refs, allowed);
+        const node = nodes.nodes.get(id);
+        node.w = Math.max(
+          node.minW || 160,
+          Math.min(4096, Number(args.width) || node.w),
+        );
+        node.h = Math.max(
+          node.minH || 120,
+          Math.min(4096, Number(args.height) || node.h),
+        );
+        node.container.style.width = `${node.w}px`;
+        node.container.style.height = `${node.h}px`;
+        connections.redraw();
+        return { nodeId: id };
+      }
+      case "connect_nodes": {
+        const from = this.resolveNodeId(args.fromNodeId, refs, allowed);
+        const to = this.resolveNodeId(args.toNodeId, refs, allowed);
+        if (!connections.createConnection(from, to, false))
+          throw new Error("无法创建连线");
+        return { nodeIds: [from, to] };
+      }
+      case "disconnect_nodes": {
+        const from = this.resolveNodeId(args.fromNodeId, refs, allowed);
+        const to = this.resolveNodeId(args.toNodeId, refs, allowed);
+        if (!connections.removeConnection(from, to))
+          throw new Error("连线不存在");
+        return { nodeIds: [from, to] };
+      }
+      case "layout_nodes": {
+        const ids = this.resolveNodeIds(args.nodeIds, refs, allowed);
+        if (!LAYOUT_ACTIONS.has(args.action)) throw new Error("布局方式无效");
+        nodes.restoreSelection(ids);
+        if (!nodes.applyLayoutAction(args.action))
+          throw new Error("当前节点无法执行该布局");
+        return { nodeIds: ids };
+      }
+      case "focus_nodes": {
+        const ids = this.resolveNodeIds(args.nodeIds, refs, allowed);
+        nodes.restoreSelection(ids);
+        this.state.focusSelection?.();
+        return { nodeIds: ids };
+      }
+      case "run_text_generation": {
+        const id = this.resolveNodeId(args.nodeId, refs, allowed);
+        const node = nodes.nodes.get(id);
+        if (node.type !== "text") throw new Error("目标不是文本节点");
+        let lastError = "";
+        for (const candidate of this.orderedModels("text")) {
+          node.data.platformId = candidate.platformId;
+          node.data.model = candidate.model;
+          node.data.textError = "";
+          await nodes.runTextGeneration(id);
+          if (!node.data.textError) return { nodeId: id, model: candidate };
+          lastError = node.data.textError;
+        }
+        throw new Error(lastError || "文本生成失败");
+      }
+      case "generate_images":
+        return this.generateImages(args, session);
+      case "run_image_generation":
+      case "retry_generation": {
+        const id = this.resolveNodeId(args.nodeId, refs, allowed);
+        const node = nodes.nodes.get(id);
+        if (node.type !== "image-generation")
+          throw new Error("目标不是图片生成节点");
+        if (!this.settings.imagePlatformId || !this.settings.imageModel)
+          throw new Error("请先选择可用的图片模型");
+        let lastError = "";
+        for (const candidate of this.orderedModels("image")) {
+          node.data.platformId = candidate.platformId;
+          node.data.model = candidate.model;
+          this.activeGenerationIds.get(session.id)?.add(id);
+          await nodes.runGeneration(id);
+          this.activeGenerationIds.get(session.id)?.delete(id);
+          if (node.data.status !== "error") {
+            const images = (node.data.results || [])
+              .filter((item) => item?.status === "success" && item.url)
+              .map((item) => ({
+                nodeId: id,
+                id: item.id,
+                url: item.url,
+                width: item.width,
+                height: item.height,
+                elapsed: item.elapsed,
+                receivedAt: item.receivedAt,
+                meta: item.meta,
+              }));
+            return { nodeId: id, images, model: candidate };
+          }
+          lastError = node.data.error || "图片生成失败";
+        }
+        throw new Error(lastError || "图片生成失败");
+      }
+      case "stop_generation": {
+        const id = this.resolveNodeId(args.nodeId, refs, allowed);
+        await nodes.stopGeneration(id);
+        return { nodeId: id };
+      }
+      default:
+        throw new Error(`不支持的操作：${operation.tool}`);
+    }
+  }
+
+  applyPatch(id, patch, requireExisting) {
+    const node = this.state.nodeManager.nodes.get(id);
+    if (!node || !patch || typeof patch !== "object")
+      throw new Error("节点修改参数无效");
+    if (patch.text != null) {
+      if (node.type !== "text") throw new Error("只有文本节点可以设置文本");
+      this.state.nodeManager.setNodeText(id, text(patch.text));
+    }
+    if (patch.prompt != null) {
+      if (!["text", "image-generation"].includes(node.type))
+        throw new Error("当前节点不支持提示词");
+      this.state.nodeManager.setNodePrompt(id, text(patch.prompt));
+    }
+    if (node.type === "image-generation") {
+      GENERATION_KEYS.forEach((key) => {
+        if (!(key in patch)) return;
+        let value = patch[key];
+        if (key === "count")
+          value = Math.max(1, Math.min(4, Number(value) || 1));
+        else if (["customWidth", "customHeight"].includes(key))
+          value = Math.max(16, Math.min(8192, Number(value) || 1024));
+        else if (["customRatioWidth", "customRatioHeight"].includes(key))
+          value = Math.max(1, Math.min(100, Number(value) || 1));
+        else if (["fitImage", "alignTo16"].includes(key))
+          value = value === true || value === "true";
+        else if (key === "resolution")
+          value = GENERATION_RESOLUTIONS.has(String(value).toUpperCase())
+            ? String(value).toUpperCase()
+            : node.data.resolution;
+        else if (key === "quality")
+          value = GENERATION_QUALITIES.has(value) ? value : node.data.quality;
+        else if (key === "ratio")
+          value = GENERATION_RATIOS.has(value) ? value : node.data.ratio;
+        node.data[key] = value;
+      });
+      node.data.platformId = this.settings.imagePlatformId;
+      node.data.model = this.settings.imageModel;
+      this.state.nodeManager.calculateGenerationSize(node);
+      this.state.nodeManager.refreshGenerationNode(node);
+    } else if (node.type === "text") {
+      node.data.platformId = this.settings.textPlatformId;
+      node.data.model = this.settings.textModel;
+      this.state.nodeManager.refreshNode(node);
+    }
+    if (requireExisting) this.state.scheduleHistoryCapture?.();
+  }
+
+  stop() {
+    const session = this.session();
+    if (!session) return;
+    const active = [...(session.messages || [])]
+      .reverse()
+      .find((message) =>
+        ["thinking", "responding", "executing"].includes(message.status),
+      );
+    if (active) {
+      active.status = "stopping";
+      if (active.agentJobId && active.agentRequest)
+        void fetch(
+          `/api/agent/chat/jobs/${encodeURIComponent(active.agentJobId)}`,
+          { method: "DELETE" },
+        ).catch(() => {});
+    }
+    void this.state.saveProject?.(true);
+    this.controllers.get(session.id)?.abort();
+    this.busySessions.delete(session.id);
+    if (active?.status === "stopping") this.startExecutionClock();
+    for (const id of this.activeGenerationIds.get(session.id) || [])
+      void this.state.nodeManager.stopGeneration(id);
+    this.activeGenerationIds.delete(session.id);
+    for (const job of this.backgroundJobs.get(session.id) || []) {
+      void fetch(`/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
+    this.backgroundJobs.delete(session.id);
+    this.render();
+  }
+
+  setBusy(sessionId, busy) {
+    const trigger = document.querySelector('[data-action="toggle-agent"]');
+    if (busy) {
+      this.busySessions.add(sessionId);
+      this.activeGenerationIds.set(
+        sessionId,
+        this.activeGenerationIds.get(sessionId) || new Set(),
+      );
+      trigger?.classList.add("has-agent-task");
+      trigger?.classList.remove("has-agent-result");
+    } else {
+      this.busySessions.delete(sessionId);
+      this.activeGenerationIds.delete(sessionId);
+      if (!this.busySessions.size) trigger?.classList.remove("has-agent-task");
+      const message = this.state.agentSessions
+        ?.find((item) => item.id === sessionId)
+        ?.messages?.at(-1);
+      if (
+        this.root.hidden &&
+        ["complete", "error", "pending"].includes(message?.status)
+      ) {
+        trigger?.classList.add("has-agent-result");
+        this.showToast(
+          message.status === "error"
+            ? "Agent 任务失败"
+            : message.status === "pending"
+              ? "Agent 等待确认"
+              : "Agent 任务已完成",
+        );
+      }
+    }
+    this.renderComposer();
+  }
+
+  showToast(content) {
+    document.querySelector(".agent-page-toast")?.remove();
+    const toast = document.createElement("div");
+    toast.className = "agent-page-toast";
+    toast.textContent = content;
+    document.body.appendChild(toast);
+    setTimeout(() => toast.remove(), 3000);
+  }
+
+  isBusy() {
+    return this.busySessions.has(this.state.activeAgentSessionId);
+  }
+
+  hasPendingPlan() {
+    return Boolean(
+      this.session()?.messages?.some((message) => message.status === "pending"),
+    );
+  }
+
+  persist() {
+    void this.state.saveProject?.();
+  }
+
+  notice(content) {
+    const session = this.session();
+    session?.messages.push({
+      id: uid("message"),
+      role: "assistant",
+      content,
+      status: "error",
+      createdAt: Date.now(),
+    });
+    this.persist();
+    this.render();
+  }
+
+  handleClick(event) {
+    const action = event.target.closest("[data-agent-action]")?.dataset
+      .agentAction;
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action === "close") return this.close();
+    if (action === "sessions") {
+      this.sessionMenuOpen = !this.sessionMenuOpen;
+      this.modeMenuOpen = this.modelMenuOpen = false;
+      if (!this.sessionMenuOpen) {
+        this.editingSessionId = "";
+        this.deleteSessionId = "";
+      }
+      this.renderMenus();
+      return this.renderSessions();
+    }
+    if (action === "mode-menu") {
+      this.modeMenuOpen = !this.modeMenuOpen;
+      this.closeSessionMenu();
+      this.modelMenuOpen = false;
+      return this.renderMenus();
+    }
+    if (action === "set-mode") {
+      this.settings.mode = event.target.closest("[data-mode]").dataset.mode;
+      this.modeMenuOpen = false;
+      this.renderMenus();
+      return void this.saveSettings();
+    }
+    if (action === "preferences") {
+      this.modelMenuOpen = !this.modelMenuOpen;
+      this.closeSessionMenu();
+      this.modeMenuOpen = false;
+      return this.renderMenus();
+    }
+    if (action === "upload") return this.fileInput.click();
+    if (action === "new-session") return this.createSession();
+    if (action === "switch-session")
+      return this.switchSession(
+        event.target.closest("[data-session-id]").dataset.sessionId,
+      );
+    if (action === "edit-session") {
+      this.editingSessionId =
+        event.target.closest("[data-session-id]").dataset.sessionId;
+      return this.renderSessions();
+    }
+    if (action === "delete-session") {
+      this.deleteSessionId =
+        event.target.closest("[data-session-id]").dataset.sessionId;
+      return this.renderSessions();
+    }
+    if (action === "cancel-delete-session") {
+      this.deleteSessionId = "";
+      return this.renderSessions();
+    }
+    if (action === "confirm-delete-session")
+      return this.deleteSession(
+        event.target.closest("[data-session-id]").dataset.sessionId,
+      );
+    if (action === "remove-attachment") {
+      const id = event.target.closest("[data-node-id]").dataset.nodeId;
+      this.draftAttachments = this.draftAttachments.filter(
+        (item) => String(item.nodeId) !== id,
+      );
+      return this.renderAttachments();
+    }
+    if (action === "execute-plan") {
+      const message = this.session()?.messages.find(
+        (item) =>
+          item.id ===
+          event.target.closest("[data-message-id]").dataset.messageId,
+      );
+      if (message) void this.execute(message, message.pendingOperations || []);
+      return;
+    }
+    if (action === "cancel-plan") {
+      const message = this.session()?.messages.find(
+        (item) =>
+          item.id ===
+          event.target.closest("[data-message-id]").dataset.messageId,
+      );
+      if (message) {
+        message.pendingOperations = [];
+        message.status = "cancelled";
+        this.persist();
+        this.render();
+      }
+      return;
+    }
+    if (action === "locate-node") {
+      const id = Number(event.target.closest("[data-node-id]").dataset.nodeId);
+      if (this.state.nodeManager.nodes.has(id)) {
+        this.state.nodeManager.restoreSelection([id]);
+        this.state.focusSelection?.();
+      }
+      return;
+    }
+    if (action === "open-result") {
+      const message = this.session()?.messages.find(
+        (item) =>
+          item.id ===
+          event.target.closest("[data-message-id]").dataset.messageId,
+      );
+      const trigger = event.target.closest("[data-image-id]");
+      const imageId = trigger.dataset.imageId;
+      const image = message?.images?.find(
+        (item) => String(item.id) === imageId,
+      );
+      if (!image) return;
+      if (image.meta || !Number.isFinite(Number(image.nodeId))) {
+        this.state.imageLightbox?.open({
+          nodeId: image.nodeId,
+          imageId: image.id,
+          images: message.images,
+          trigger,
+        });
+        return;
+      }
+      const node = this.state.nodeManager?.nodes.get(Number(image.nodeId));
+      if (node?.type === "image-generation") {
+        const index = (node.data.results || []).findIndex(
+          (item) => String(item.id) === String(image.id),
+        );
+        if (
+          index >= 0 &&
+          this.state.nodeManager.openGenerationResult(node.id, index, trigger)
+        )
+          return;
+      }
+      if (
+        node?.type === "preview" &&
+        this.state.nodeManager.openPreviewImage(
+          node.id,
+          image.id,
+          false,
+          trigger,
+        )
+      )
+        return;
+      this.state.imageLightbox?.open({
+        nodeId: image.nodeId,
+        imageId: image.id,
+        images: message.images,
+        trigger,
+      });
+    }
+  }
+
+  render() {
+    if (!this.root || this.root.hidden) return;
+    this.root.querySelector(".agent-conversation-title").textContent =
+      this.session()?.title || "未命名对话";
+    this.renderSessions();
+    this.renderMessages();
+    this.renderAttachments();
+    this.renderComposer();
+    this.renderModels();
+  }
+
+  renderSessions() {
+    this.sessionMenu.hidden = !this.sessionMenuOpen;
+    if (!this.sessionMenuOpen) return;
+    this.sessionMenu.replaceChildren(
+      ...this.state.agentSessions.map((session) => {
+        const row = document.createElement("div");
+        row.className = `agent-session-row${session.id === this.state.activeAgentSessionId && !this.draftNewSession ? " is-active" : ""}`;
+        row.dataset.sessionId = session.id;
+        if (this.deleteSessionId === session.id) {
+          row.classList.add("is-confirming");
+          row.innerHTML =
+            '<span>删除这个对话？</span><button data-agent-action="confirm-delete-session">删除</button><button data-agent-action="cancel-delete-session">取消</button>';
+        } else if (this.editingSessionId === session.id) {
+          const input = document.createElement("input");
+          input.className = "agent-session-name-input";
+          input.value = session.title || "未命名对话";
+          let saved = false;
+          const finish = (commit) => {
+            if (saved) return;
+            saved = true;
+            if (commit)
+              session.title = input.value.trim().slice(0, 40) || session.title;
+            this.editingSessionId = "";
+            session.updatedAt = Date.now();
+            this.persist();
+            this.render();
+          };
+          input.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              finish(true);
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              finish(false);
+            }
+          });
+          input.addEventListener("blur", () => finish(true));
+          row.appendChild(input);
+          queueMicrotask(() => {
+            input.focus();
+            input.select();
+          });
+        } else {
+          const open = document.createElement("button");
+          open.className = "agent-session-open";
+          open.dataset.agentAction = "switch-session";
+          open.textContent = session.title || "未命名对话";
+          const actions = document.createElement("span");
+          actions.className = "agent-session-actions";
+          const edit = document.createElement("button");
+          edit.type = "button";
+          edit.dataset.agentAction = "edit-session";
+          edit.setAttribute("aria-label", "重命名对话");
+          this.appendSvg(edit, this.icons["template-edit"], "编辑");
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.dataset.agentAction = "delete-session";
+          remove.setAttribute("aria-label", "删除对话");
+          this.appendSvg(remove, this.icons["template-delete"], "删除");
+          actions.append(edit, remove);
+          row.append(open, actions);
+        }
+        return row;
+      }),
+    );
+  }
+
+  renderMessages() {
+    const session = this.session();
+    const messages = session?.messages || [];
+    if (!messages.length) {
+      const empty = document.createElement("div");
+      empty.className = "agent-empty";
+      empty.innerHTML =
+        '<span class="agent-svg-icon agent-icon-agent" aria-hidden="true"></span><strong>和Agent聊聊你的想法</strong>';
+      this.messagesEl.replaceChildren(empty);
+      return;
+    }
+    this.messagesEl.replaceChildren(
+      ...messages.map((message) => {
+        const item = document.createElement("article");
+        item.className = `agent-message agent-message-${message.role} is-${message.status || "complete"}`;
+        item.dataset.messageId = message.id;
+        const status = this.messageStatus(message);
+        const liveStatus = ["executing", "stopping"].includes(message.status);
+        if (status && !liveStatus) {
+          const indicator = document.createElement("div");
+          indicator.className = "agent-message-status";
+          indicator.innerHTML = '<i aria-hidden="true"></i><span></span>';
+          indicator.querySelector("span").textContent = status;
+          item.appendChild(indicator);
+        }
+        if (
+          message.thinkingMs &&
+          !["thinking", "responding"].includes(message.status)
+        ) {
+          const thought = document.createElement("span");
+          thought.className = "agent-thinking-complete";
+          thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${message.usedModel.model}` : ""}`;
+          item.appendChild(thought);
+        }
+        if (message.thinking) {
+          const thinkingEl = document.createElement("details");
+          thinkingEl.className = "agent-message-thinking-content";
+          const summary = document.createElement("summary");
+          summary.textContent = "思考过程";
+          const content = document.createElement("div");
+          content.className = "agent-thinking-text";
+          content.textContent = message.thinking;
+          thinkingEl.append(summary, content);
+          item.appendChild(thinkingEl);
+        }
+        if (message.content) {
+          const content = document.createElement("div");
+          content.className = "agent-message-content";
+          content.textContent = message.content;
+          item.appendChild(content);
+        }
+        if (message.attachments?.length) {
+          const attachments = document.createElement("div");
+          attachments.className = "agent-message-attachments";
+          message.attachments.forEach((attachment) => {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.title = this.attachmentSummary(attachment);
+            const thumb = attachment.imageUrls?.[0];
+            if (thumb) {
+              const image = document.createElement("img");
+              image.src = thumb;
+              image.alt = "";
+              chip.appendChild(image);
+              const preview = document.createElement("img");
+              preview.className = "agent-chip-preview";
+              preview.src = thumb;
+              preview.alt = "";
+              chip.appendChild(preview);
+            }
+            chip.append(document.createTextNode(attachment.label));
+            if (Number.isFinite(Number(attachment.nodeId))) {
+              chip.dataset.agentAction = "locate-node";
+              chip.dataset.nodeId = attachment.nodeId;
+            } else chip.disabled = true;
+            attachments.appendChild(chip);
+          });
+          item.appendChild(attachments);
+        }
+        if (this.hasCanvasOperations(message) || message.status === "pending")
+          item.appendChild(this.renderPlan(message));
+        if (message.images?.length) {
+          const gallery = document.createElement("div");
+          gallery.className = "agent-results";
+          message.images.forEach((image) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.agentAction = "open-result";
+            button.dataset.imageId = image.id;
+            const preview = document.createElement("img");
+            const thumbSrc = image.url && !/^(?:data|blob):/i.test(image.url)
+              ? `${image.url}${image.url.includes('?') ? '&' : '?'}thumb=1`
+              : image.url;
+            preview.src = thumbSrc;
+            preview.alt = "生成结果";
+            preview.draggable = true;
+            button.draggable = true;
+            const width = Number(image.width);
+            const height = Number(image.height);
+            if (width > 0 && height > 0) {
+              button.style.aspectRatio = `${width} / ${height}`;
+              preview.width = width;
+              preview.height = height;
+            } else
+              preview.addEventListener(
+                "load",
+                () => {
+                  if (preview.naturalWidth && preview.naturalHeight) {
+                    button.style.aspectRatio = `${preview.naturalWidth} / ${preview.naturalHeight}`;
+                    preview.width = preview.naturalWidth;
+                    preview.height = preview.naturalHeight;
+                  }
+                },
+                { once: true },
+              );
+            button.append(preview);
+            if (Number.isFinite(Number(image.nodeId))) {
+              const locate = document.createElement("span");
+              locate.dataset.agentAction = "locate-node";
+              locate.dataset.nodeId = image.nodeId;
+              locate.className =
+                "agent-result-locate agent-svg-icon agent-icon-locate";
+              locate.title = "定位到节点";
+              button.append(locate);
+            }
+            gallery.appendChild(button);
+          });
+          item.appendChild(gallery);
+        }
+        if (message.completion) {
+          const completion = document.createElement("details");
+          completion.className = `agent-message-completion is-${message.completion.status}`;
+          const { success = 0, failed = 0, images = 0 } = message.completion;
+          const elapsed = message.executionStartedAt && message.executionEndedAt
+            ? ((message.executionEndedAt - message.executionStartedAt) / 1000).toFixed(1)
+            : null;
+          const summary = document.createElement("summary");
+          summary.textContent =
+            message.completion.status === "stopped"
+              ? "任务已停止"
+              : failed
+                ? "任务已完成（部分失败）"
+                : "已完成任务";
+          if (elapsed) summary.textContent += ` · ${elapsed}s`;
+          const details = [];
+          details.push(`${success} 项成功${failed ? `，${failed} 项失败` : ""}${images ? `，生成 ${images} 张图片` : ""}`);
+          if (message.modelFallback) {
+            details.push(`已自动切换到备用模型：${message.modelFallback.actual.model}（偏好模型 ${message.modelFallback.preferred.model} 不可用）`);
+          }
+          if (failed && message.content) {
+            const errorMatch = message.content.match(/\n\n([^\n]+失败[^\n]*)/g);
+            if (errorMatch) {
+              details.push(`失败原因：${errorMatch.map(e => e.trim()).join("；")}`);
+            }
+          }
+          details.forEach((text, index) => {
+            const p = document.createElement("p");
+            p.textContent = text;
+            if (index > 0) p.className = "agent-completion-detail";
+            completion.appendChild(p);
+          });
+          completion.insertBefore(summary, completion.firstChild);
+          item.appendChild(completion);
+        }
+        if (status && liveStatus) {
+          const indicator = document.createElement("div");
+          indicator.className = "agent-message-status";
+          indicator.dataset.live = "1";
+          indicator.innerHTML = '<i aria-hidden="true"></i><span></span>';
+          indicator.querySelector("span").textContent = status;
+          item.appendChild(indicator);
+        }
+        return item;
+      }),
+    );
+    this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
+    const pending = [...(session?.messages || [])]
+      .reverse()
+      .find((message) => message.status === "pending");
+    if (pending) {
+      const ids = [
+        ...new Set(
+          (pending.pendingOperations || []).flatMap((operation) =>
+            this.operationNodeIds(operation, pending.refs || {}),
+          ),
+        ),
+      ].filter((id) => this.state.nodeManager?.nodes.has(id));
+      if (ids.length) this.state.nodeManager.restoreSelection(ids);
+    }
+  }
+
+  executionElapsed(message) {
+    const started = Number(message.executionStartedAt);
+    if (!started) return "";
+    return ` · ${((Date.now() - started) / 1000).toFixed(1)}s`;
+  }
+
+  startExecutionClock() {
+    if (this.executionClock) return;
+    this.executionClock = setInterval(() => {
+      this.messagesEl?.querySelectorAll(".agent-message-status[data-live='1'] span").forEach((span) => {
+        const message = this.session()?.messages?.find(
+          (item) => item.id === span.closest("[data-message-id]")?.dataset.messageId,
+        );
+        if (message) span.textContent = this.messageStatus(message);
+      });
+    }, 100);
+  }
+
+  stopExecutionClock() {
+    clearInterval(this.executionClock);
+    this.executionClock = 0;
+  }
+
+  messageStatus(message) {
+    if (message.status === "thinking") return "正在思考";
+    if (message.status === "responding") return "正在组织回复";
+    if (message.status === "executing")
+      return `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}${this.executionElapsed(message)}`;
+    if (message.status === "stopping") return `正在停止${this.executionElapsed(message)}`;
+    return "";
+  }
+
+  hasCanvasOperations(message) {
+    const tools = new Set([
+      "create_node",
+      "update_node",
+      "duplicate_nodes",
+      "delete_nodes",
+      "move_nodes",
+      "resize_node",
+      "connect_nodes",
+      "disconnect_nodes",
+      "layout_nodes",
+      "focus_nodes",
+      "run_text_generation",
+      "run_image_generation",
+      "retry_generation",
+      "stop_generation",
+    ]);
+    const list =
+      message.status === "pending"
+        ? message.pendingOperations || []
+        : message.operations || [];
+    return list.some((item) => tools.has(item.tool));
+  }
+
+  renderPlan(message) {
+    const plan = document.createElement("details");
+    plan.className = "agent-plan";
+    if (message.status === "pending") plan.open = true;
+    const success = (message.results || []).filter(
+      (item) => item.success,
+    ).length;
+    const failed = (message.results || []).filter(
+      (item) => !item.success,
+    ).length;
+    const summary = document.createElement("summary");
+    summary.textContent =
+      message.status === "pending"
+        ? `等待执行 ${message.pendingOperations.length} 项操作`
+        : `画布操作 ${success} 项成功${failed ? `，${failed} 项失败` : ""}`;
+    plan.appendChild(summary);
+    const list = document.createElement("ol");
+    (message.status === "pending"
+      ? message.pendingOperations
+      : message.operations
+    ).forEach((operation, index) => {
+      const row = document.createElement("li");
+      const result = message.results?.[index];
+      const model = result?.model?.model ? ` · ${result.model.model}` : "";
+      const elapsed = Number.isFinite(result?.elapsedMs)
+        ? ` · ${(result.elapsedMs / 1000).toFixed(1)}s`
+        : "";
+      row.textContent = `${OPERATION_LABELS[operation.tool] || operation.tool} · ${this.operationDetail(operation)}${model}${elapsed}`;
+      list.appendChild(row);
+    });
+    (message.results || [])
+      .filter((result) => !result.success)
+      .forEach((result) => {
+        const row = document.createElement("li");
+        row.className = "is-error";
+        row.textContent = `${OPERATION_LABELS[result.tool] || result.tool}失败：${result.error}`;
+        list.appendChild(row);
+      });
+    plan.appendChild(list);
+    if (message.status === "pending") {
+      const actions = document.createElement("div");
+      actions.className = "agent-plan-actions";
+      actions.innerHTML =
+        '<button type="button" data-agent-action="execute-plan">执行</button><button type="button" data-agent-action="cancel-plan">取消</button>';
+      plan.appendChild(actions);
+    }
+    return plan;
+  }
+
+  operationDetail(operation) {
+    const args = operation.args || {};
+    if (operation.tool === "create_node")
+      return `${args.type || "图片"}${args.text ? `：${text(args.text, 36)}` : args.prompt ? `：${text(args.prompt, 36)}` : ""}`;
+    if (operation.tool === "generate_images")
+      return text(args.prompt || args.text || "", 36);
+    if (operation.tool === "update_node") {
+      const id = args.nodeId;
+      const node = Number.isFinite(Number(id))
+        ? this.state.nodeManager?.nodes.get(Number(id))
+        : null;
+      const key = Object.hasOwn(args.patch || {}, "text")
+        ? "text"
+        : Object.hasOwn(args.patch || {}, "prompt")
+          ? "prompt"
+          : "";
+      if (node && key)
+        return `#${id} · 原：${text(node.data?.[key], 28)} → 新：${text(args.patch[key], 28)}`;
+    }
+    const ids =
+      args.nodeIds ||
+      args.nodeId ||
+      [args.fromNodeId, args.toNodeId].filter(Boolean);
+    return Array.isArray(ids) ? ids.join("、") : String(ids || "");
+  }
+
+  renderAttachments() {
+    this.attachmentsEl.replaceChildren(
+      ...this.draftAttachments.map((attachment) => {
+        const chip = document.createElement("span");
+        chip.dataset.nodeId = String(attachment.nodeId);
+        chip.title = this.attachmentSummary(attachment);
+        if (attachment.imageUrls?.[0]) {
+          const image = document.createElement("img");
+          image.src = attachment.imageUrls[0];
+          image.alt = "";
+          chip.appendChild(image);
+          const preview = document.createElement("img");
+          preview.className = "agent-chip-preview";
+          preview.src = attachment.imageUrls[0];
+          preview.alt = "";
+          chip.appendChild(preview);
+        }
+        chip.append(document.createTextNode(attachment.label));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.dataset.agentAction = "remove-attachment";
+        remove.setAttribute("aria-label", `移除${attachment.label}`);
+        remove.textContent = "×";
+        chip.appendChild(remove);
+        return chip;
+      }),
+    );
+    this.attachmentsEl.hidden = !this.draftAttachments.length;
+    this.composeNotice.hidden = !this.uploadNotice;
+    this.composeNotice.textContent = this.uploadNotice;
+  }
+
+  renderComposer() {
+    const busy = this.isBusy();
+    const pending = this.hasPendingPlan();
+    this.input.disabled = pending;
+    this.sendButton.disabled = pending;
+    this.sendButton.classList.toggle("is-stop", busy);
+    this.sendButton.setAttribute(
+      "aria-label",
+      busy ? "停止" : pending ? "等待确认" : "发送",
+    );
+    const icon = document.createElement("span");
+    icon.className = busy
+      ? "agent-stop-glyph"
+      : "agent-svg-icon agent-icon-send";
+    icon.setAttribute("aria-hidden", "true");
+    this.sendButton.replaceChildren(icon);
+  }
+}

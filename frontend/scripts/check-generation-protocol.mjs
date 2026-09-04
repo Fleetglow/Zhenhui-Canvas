@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', '..', 'backend', 'main.py'), 'utf8');
 const frontendSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
+const connectionSource = readFileSync(join(here, '..', 'src', 'ConnectionManager.js'), 'utf8');
 assert.match(source, /def upstream_error_message\(payload, fallback="上游服务未返回具体错误"\)[\s\S]*?detail[\s\S]*?error[\s\S]*?message/);
 assert.match(source, /def raise_for_upstream\(response, label\)[\s\S]*?response\.json\(\)[\s\S]*?response\.text[\s\S]*?HTTPException\(status_code=502[\s\S]*?reason/);
 assert.match(source, /request_openai_image[\s\S]*?raise_for_upstream\(response, "OpenAI 图片生成失败"\)/);
@@ -16,15 +17,14 @@ const runTextGeneration = frontendSource.match(/  async runTextGeneration\(id\) 
 const resolveAutomaticRatio = frontendSource.match(/  async resolveAutomaticGenerationRatio\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const restoreNodes = frontendSource.match(/  restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const getGenerationInputs = frontendSource.match(/  getGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
-const renderGenerationInputs = frontendSource.match(/  renderGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 
 assert.match(frontendSource, /function apiErrorMessage\(payload, fallback = '请求失败'\)[\s\S]*?payload\.detail \?\? payload\.error \?\? payload\.message \?\? payload\.msg/);
 assert.match(frontendSource, /function localizeGenerationError\(message\)[\s\S]*?余额或额度不足[\s\S]*?原始信息：/);
 assert.match(frontendSource, /generation-error-content[\s\S]*?generation-error-text[\s\S]*?generation-error-copy/);
-assert.match(frontendSource, /copyGenerationError\(text\)[\s\S]*?document\.execCommand\('copy'\)[\s\S]*?navigator\.clipboard\?\.writeText/);
+assert.match(frontendSource, /copyGenerationError\(text, button\)[\s\S]*?document\.execCommand\('copy'\)[\s\S]*?navigator\.clipboard\?\.writeText/);
 assert.match(frontendSource, /async function responseErrorMessage\(response, fallback = '请求失败'\)[\s\S]*?response\.clone\(\)\.json\(\)[\s\S]*?response\.text\(\)/);
-assert.match(runGeneration, /fetch\('\/api\/generate\/image'/);
-assert.match(runGeneration, /response\.ok\) throw new Error\(await responseErrorMessage\(response, `图片生成请求失败/);
+assert.match(runGeneration, /await this\.pollGenerationJob\(id, controller, request, batchId, previewIds, snapshot, true\)/);
+assert.match(frontendSource, /async pollGenerationJob\(id, controller, request[\s\S]*?\/api\/generate\/image\/jobs\//);
 assert.match(runTextGeneration, /response\.ok\) throw new Error\(await responseErrorMessage\(response/);
 
 assert.match(runGeneration, /platformId:\s*data\.platformId/);
@@ -41,13 +41,14 @@ assert.match(runGeneration, /const automaticRatio = await this\.resolveAutomatic
 assert.match(runGeneration, /controller\?\.signal\.aborted[\s\S]*?generationTimers\.get\(id\)\?\.controller !== controller[\s\S]*?!this\.nodes\.has\(id\)/);
 assert.doesNotMatch(runGeneration, /apiKey|baseURL|apiConfig/);
 assert.match(runTextGeneration, /const imageInputs = this\.getGenerationInputs\(node\)\.filter\(\(input\) => input\.kind === 'image' && input\.value\)/);
-assert.match(runTextGeneration, /const useImageToText = hasImageInput && !userPrompt/);
+assert.match(runTextGeneration, /const useImageToText = hasImageInput && !prompt/);
 assert.match(runTextGeneration, /const endpoint = useImageToText \? '\/api\/image-to-text' : '\/api\/generate\/text'/);
 assert.match(runTextGeneration, /imageUrls: imageInputs\.map\(\(input\) => input\.value\)/);
 assert.match(runTextGeneration, /if \(useImageToText && imageInputs\.length > 32\) throw new Error\('图片描述最多支持 32 张图片'\)/);
 assert.match(runTextGeneration, /prompt/);
 assert.match(runTextGeneration, /this\.textGenerationTimers\.set\(id, setTimeout\([\s\S]*?15000\)/);
 assert.match(runTextGeneration, /currentButton\.classList\.add\('is-stop'\)/);
+assert.match(frontendSource, /const textRunState = oldTextRunButton &&[\s\S]*?if \(textRunButton && textRunState\?\.loading && this\.textGenerationControllers\.has\(node\.id\)\)/);
 assert.match(frontendSource, /stop:\s*`<svg/);
 assert.match(runTextGeneration, /const controller = new AbortController\(\)/);
 assert.match(runTextGeneration, /signal: controller\.signal/);
@@ -55,10 +56,6 @@ assert.match(runTextGeneration, /error\?\.name === 'AbortError'/);
 assert.match(frontendSource, /textGenerationControllers\.has\(id\)\) this\.clearTextGeneration\(id\)/);
 assert.doesNotMatch(runTextGeneration, /apiKey|baseURL|apiConfig/);
 assert.doesNotMatch(getGenerationInputs, /seenImages/);
-assert.match(renderGenerationInputs, /TEXT_INPUT_PREVIEW_LIMIT/);
-assert.match(renderGenerationInputs, /GENERATION_INPUT_PREVIEW_LIMIT/);
-assert.match(renderGenerationInputs, /inputs\.slice\(0, limit\)/);
-assert.match(renderGenerationInputs, /generation-input-more/);
 assert.match(frontendSource, /text-node-image-limit-error/);
 assert.match(frontendSource, /limitError\.hidden = this\.getGenerationInputs\(node\)\.filter/);
 assert.match(frontendSource, /this\.runTextGeneration\(id\)/);
@@ -67,5 +64,8 @@ assert.match(frontendSource, /const platforms = this\.platformsForKind\('image'\
 assert.match(resolveAutomaticRatio, /return resolveAutomaticRatio\(this\.getGenerationPrompt\(node\), images\)/);
 assert.doesNotMatch(resolveAutomaticRatio, /automaticRatioWidth|automaticRatioHeight|calculateGenerationSize/);
 assert.match(restoreNodes, /Array\.from\(this\.generationTimers\.keys\(\)\)\.forEach\(\(id\) => this\.clearGenerationTimer\(id\)\)/);
+
+assert.match(frontendSource, /const hasConnectedText = this\.hasConnectedTextInput\(node\)[\s\S]*?当前提示词已由上游节点提供[\s\S]*?generation-param-utilities \[data-translation-action\], \.generation-param-utilities \[data-action="open-prompt-library"\]/);
+assert.match(connectionSource, /target\?\.type === 'image-generation' && source\?\.type === 'text'[\s\S]*?target\.data\.prompt = ''/);
 
 console.log('image generation frontend protocol is wired without provider credentials');

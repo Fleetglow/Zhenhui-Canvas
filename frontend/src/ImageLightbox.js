@@ -351,6 +351,8 @@ export class ImageLightbox {
       if (version !== this.renderVersion || !format) return;
       image.format = format;
       this.elements.format.textContent = format;
+      this.elements.format.parentElement.hidden = false;
+      this.paramsSection.hidden = false;
     });
   }
 

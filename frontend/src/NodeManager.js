@@ -36,6 +36,11 @@ function numberToken(value) {
   return parseFloat(value) || 0;
 }
 
+function canvasImageSrc(url) {
+  if (!url || /^(?:data|blob):/i.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}canvas=1`;
+}
+
 function escapeHtml(value) {
   return String(value || '')
     .replace(/&/g, '&amp;')
@@ -466,6 +471,11 @@ export class NodeManager {
       if (typeof payload.text !== 'string') throw new Error('翻译优化响应无效');
       if (node.type === 'text') this.setNodeText(id, payload.text);
       else this.setNodePrompt(id, payload.text);
+      
+      // 触发成功音效
+      if (typeof window.playSuccessSound === 'function') {
+        window.playSuccessSound();
+      }
     } catch (error) {
       this.showTranslationConfigNotice(button, error?.message || '翻译优化请求失败');
     } finally {
@@ -897,8 +907,9 @@ export class NodeManager {
     
     // 创建所有可能的按钮（用 data-button-type 标记）
     const allButtons = [
-      { action: 'edit', icon: 'annotation', title: '编辑', types: ['uploaded', 'generated'] },
+      { action: 'send-to-agent', iconClass: 'floating-toolbar-icon agent-svg-icon agent-icon-new-chat', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'] },
       null,
+      { action: 'edit', icon: 'annotation', title: '编辑', types: ['uploaded', 'generated'] },
       { action: 'generate', icon: 'generate', title: '生成', types: ['uploaded'] },
       { action: 'regenerate', icon: 'generate', title: '重新生成', types: ['generated'] },
       { action: 'map', icon: 'img2img', title: '用做参考图', types: ['uploaded', 'generated'] },
@@ -914,7 +925,7 @@ export class NodeManager {
         toolbar.appendChild(separator);
         return;
       }
-      const { action, icon, title, types } = config;
+      const { action, icon, iconClass, title, types } = config;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'floating-toolbar-btn';
@@ -927,8 +938,8 @@ export class NodeManager {
       }
       
       const iconEl = document.createElement('span');
-      iconEl.className = 'floating-toolbar-icon';
-      iconEl.innerHTML = this.inlineIcon(icon);
+      iconEl.className = iconClass || 'floating-toolbar-icon';
+      if (icon) iconEl.innerHTML = this.inlineIcon(icon);
       button.appendChild(iconEl);
       
       const labelEl = document.createElement('span');
@@ -988,12 +999,16 @@ export class NodeManager {
 
       if (action === 'edit') {
         const isOpen = toolbar.classList.toggle('is-edit-menu-open');
+        editMenu.style.left = `${button.offsetLeft}px`;
         button.setAttribute('aria-expanded', String(isOpen));
         return;
       }
       this.closeFloatingEditMenu();
       
       switch (action) {
+        case 'send-to-agent':
+          this.state.agentPanel?.attachNodes([...this.selectedIds]);
+          break;
         case 'crop':
         case 'annotation':
         case 'local-redraw':
@@ -1008,7 +1023,6 @@ export class NodeManager {
           this.applyImageGenerationSettings(node, image?.meta);
           this.refreshGenerationNode(node);
           this.openGenerationParams(nodeId);
-          this.hideFloatingToolbar();
           break;
         }
         case 'map': {
@@ -1101,67 +1115,46 @@ export class NodeManager {
 
   updateFloatingToolbar() {
     if (!this.floatingToolbar) return;
+    if (this.state.isPanning || !this.selectedIds.size) {
+      this.hideFloatingToolbar();
+      return;
+    }
 
-    // 平移时由 CSS 隐藏，结束后再统一计算位置
-    if (this.state.isPanning) {
+    const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+    if (!selected.length) return this.hideFloatingToolbar();
+    const node = selected.length === 1 ? selected[0] : null;
+    if (node && this.openGenerationMenu === `${node.id}:resolution`) {
       this.hideFloatingToolbar();
       return;
     }
-    
-    // 只有单选且为生成节点时才显示
-    if (this.selectedIds.size !== 1 || !this.selectedId) {
-      this.hideFloatingToolbar();
-      return;
-    }
-    
-    const node = this.nodes.get(this.selectedId);
-    if (!node || !isGenerationNode(node)) {
-      this.hideFloatingToolbar();
-      return;
-    }
-    if (this.openGenerationParamsNodeId === node.id && this.forceOpenGenerationParams) {
-      this.hideFloatingToolbar();
-      return;
-    }
-    
-    // 判断节点状态
-    const hasImage = !!node.data.image;
-    const hasSuccessfulResult = node.data.results?.some((result) => result?.status === 'success' && result?.url);
 
-    // 空节点隐藏；生成中只要已有一张成功图片即可显示工具条
-    if (!hasImage && !hasSuccessfulResult) {
-      this.hideFloatingToolbar();
-      return;
+    let buttonType = 'multiple';
+    if (node?.type === 'text') buttonType = 'text';
+    else if (node?.type === 'preview') buttonType = 'preview';
+    else if (node && isGenerationNode(node)) {
+      const hasImage = Boolean(node.data.image);
+      const hasResult = node.data.results?.some((result) => result?.status === 'success' && result.url);
+      // 生成中且没有任何完成的图片时不显示工具条
+      if (node.data.status === 'generating' && !hasResult) {
+        this.hideFloatingToolbar();
+        return;
+      }
+      buttonType = hasResult ? 'generated' : hasImage ? 'uploaded' : 'empty';
     }
-    
-    // 根据状态显示/隐藏不同的按钮
-    const buttonType = hasSuccessfulResult ? 'generated' : 'uploaded';
-    const buttons = this.floatingToolbar.querySelectorAll('.floating-toolbar-btn');
-    buttons.forEach((button) => {
-      const types = button.dataset.buttonTypes.split(',');
-      button.style.display = types.includes(buttonType) ? '' : 'none';
+    this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
+      button.style.display = button.dataset.buttonTypes.split(',').includes(buttonType) ? '' : 'none';
     });
-    
-    // 计算位置：将节点的画布坐标转换为屏幕坐标
-    // 先显示工具条，然后在下一帧计算位置（避免 offsetWidth 为 0）
+    this.floatingToolbar.querySelectorAll('.floating-toolbar-separator').forEach((separator) => {
+      separator.style.display = ['uploaded', 'generated'].includes(buttonType) ? '' : 'none';
+    });
+
+    const left = Math.min(...selected.map((item) => item.x));
+    const top = Math.min(...selected.map((item) => item.y));
+    const right = Math.max(...selected.map((item) => item.x + item.w));
     this.floatingToolbar.classList.add('is-visible');
-    
     requestAnimationFrame(() => {
-      const toolbarWidth = this.floatingToolbar.offsetWidth;
-      const toolbarHeight = this.floatingToolbar.offsetHeight;
-      
-      // 节点的画布坐标
-      const nodeCanvasX = node.x;
-      const nodeCanvasY = node.y;
-      
-      // 转换为屏幕坐标（考虑画布的平移和缩放）
-      const screenX = nodeCanvasX * this.state.scale + this.state.position.x;
-      const screenY = nodeCanvasY * this.state.scale + this.state.position.y;
-      
-      // 工具条位置：节点上方 10px，水平居中
-      const x = screenX + (node.w * this.state.scale) / 2 - toolbarWidth / 2;
-      const y = screenY - toolbarHeight - 10;
-      
+      const x = (left + right) / 2 * this.state.scale + this.state.position.x - this.floatingToolbar.offsetWidth / 2;
+      const y = top * this.state.scale + this.state.position.y - this.floatingToolbar.offsetHeight - 10;
       this.floatingToolbar.style.left = `${x}px`;
       this.floatingToolbar.style.top = `${y}px`;
     });
@@ -1266,15 +1259,10 @@ export class NodeManager {
     return true;
   }
 
-  // 有连线关系的节点视为一组：连线组逐组堆叠在上，孤立节点网格摆在下，两者不混排
+  // 连通节点作为整体按固定网格排列，组件内部位置不变
   arrangeSelectedNodes(targets, left, top, next) {
-    const ids = new Set(targets.map((n) => n.id));
-    const links = (this.state.connectionManager?.connections || [])
-      .map((c) => ({ from: c.fromNodeId, to: c.toNodeId }))
-      .filter((c) => ids.has(c.from) && ids.has(c.to));
-
-    // 并查集：按无向连通性分组
-    const parent = new Map(targets.map((n) => [n.id, n.id]));
+    const ids = new Set(targets.map((node) => node.id));
+    const parent = new Map(targets.map((node) => [node.id, node.id]));
     const find = (id) => {
       while (parent.get(id) !== id) {
         parent.set(id, parent.get(parent.get(id)));
@@ -1282,125 +1270,104 @@ export class NodeManager {
       }
       return id;
     };
-    links.forEach((c) => {
-      const a = find(c.from);
-      const b = find(c.to);
-      if (a !== b) parent.set(a, b);
+    (this.state.connectionManager?.connections || []).forEach(({ fromNodeId, toNodeId }) => {
+      if (!ids.has(fromNodeId) || !ids.has(toNodeId)) return;
+      const from = find(fromNodeId);
+      const to = find(toNodeId);
+      if (from !== to) parent.set(from, to);
     });
-    const groups = new Map();
-    targets.forEach((n) => {
-      const key = find(n.id);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(n);
+    const grouped = new Map();
+    targets.forEach((node) => {
+      const id = find(node.id);
+      if (!grouped.has(id)) grouped.set(id, []);
+      grouped.get(id).push(node);
     });
+    const links = (this.state.connectionManager?.connections || [])
+      .map(({ fromNodeId, toNodeId }) => ({ from: fromNodeId, to: toNodeId }))
+      .filter(({ from, to }) => ids.has(from) && ids.has(to));
+    const groups = [...grouped.values()].map((nodes) => {
+      const x = Math.min(...nodes.map((node) => node.x));
+      const y = Math.min(...nodes.map((node) => node.y));
+      const layout = new Map();
+      const { width, height } = this.arrangeNodeGroup(nodes, links, layout);
+      return { nodes, x, y, width, height, layout };
+    }).sort((a, b) => a.y - b.y || a.x - b.x || a.nodes[0].id - b.nodes[0].id);
 
-    // 连线组在上、孤立节点在下，同类内部保持原始上下顺序
-    const sortKey = (list) => [
-      Math.min(...list.map((n) => n.y)),
-      Math.min(...list.map((n) => n.x)),
-      list[0].id,
-    ];
-    const byOrigin = (a, b) => {
-      const [ay, ax, aid] = sortKey(a);
-      const [by, bx, bid] = sortKey(b);
-      return ay - by || ax - bx || aid - bid;
+    const typicalWidth = targets.map((node) => node.w).sort((a, b) => a - b)[Math.floor(targets.length / 2)] || 1;
+    const typicalHeight = targets.map((node) => node.h).sort((a, b) => a - b)[Math.floor(targets.length / 2)] || 1;
+    const bandCount = (axis, size) => {
+      const starts = groups.map((group) => group[axis]).sort((a, b) => a - b);
+      const bands = [];
+      starts.forEach((start) => {
+        const band = bands.find((value) => Math.abs(start - value) <= size * 0.75);
+        if (band == null) bands.push(start);
+      });
+      return bands.length;
     };
-    const all = [...groups.values()];
-    const linked = all.filter((list) => list.length > 1).sort(byOrigin);
-    const isolated = all.filter((list) => list.length === 1).sort(byOrigin).flat();
-
-    // 自动判定组与组原本是横向还是竖向排列，整理后保持同一方向
-    const horizontal = this.groupsArrangedHorizontally(linked);
-    if (horizontal) linked.sort((a, b) => Math.min(...a.map((n) => n.x)) - Math.min(...b.map((n) => n.x)) || a[0].id - b[0].id);
-
-    let cursor = horizontal ? left : top;
-    let linkedBottom = top;
-    linked.forEach((members) => {
-      const box = horizontal
-        ? this.arrangeNodeGroup(members, links, cursor, top, next)
-        : this.arrangeNodeGroup(members, links, left, cursor, next);
-      linkedBottom = Math.max(linkedBottom, (horizontal ? top : cursor) + box.height);
-      cursor += (horizontal ? box.width : box.height) + LAYOUT_ARRANGE_GROUP_GAP;
-    });
-
-    // 孤立节点统一排在所有连线组下方，不与连线组混排；列数按原有排列方向判定
-    if (!isolated.length) return;
-    const isolatedTop = linked.length ? linkedBottom + LAYOUT_ARRANGE_GROUP_GAP : top;
-    const columns = this.isolatedColumnCount(isolated);
-    const columnWidth = Math.max(...isolated.map((n) => n.w)) + LAYOUT_ARRANGE_COLUMN_GAP;
-    const rowHeight = Math.max(...isolated.map((n) => n.h)) + LAYOUT_ARRANGE_ROW_GAP;
-    isolated.forEach((node, index) => {
-      const x = left + (index % columns) * columnWidth;
-      const y = isolatedTop + Math.floor(index / columns) * rowHeight;
-      next.set(node.id, { node, x: Math.round(x), y: Math.round(y) });
+    const rowCount = bandCount('y', typicalHeight);
+    const columns = rowCount === 1 ? groups.length : bandCount('x', typicalWidth);
+    const columnWidths = Array.from({ length: columns }, (_, column) => Math.max(...groups.filter((_, index) => index % columns === column).map((group) => group.width)));
+    const actualRowCount = Math.ceil(groups.length / columns);
+    const rowHeights = Array.from({ length: actualRowCount }, (_, row) => Math.max(...groups.slice(row * columns, (row + 1) * columns).map((group) => group.height)));
+    const positions = (sizes, start, gap) => {
+      let cursor = start;
+      return sizes.map((size) => {
+        const position = cursor;
+        cursor += size + gap;
+        return position;
+      });
+    };
+    const columnX = positions(columnWidths, left, LAYOUT_ARRANGE_COLUMN_GAP);
+    const rowY = positions(rowHeights, top, LAYOUT_ARRANGE_ROW_GAP);
+    groups.forEach((group, index) => {
+      const x = columnX[index % columns];
+      const y = rowY[Math.floor(index / columns)];
+      group.layout.forEach((position, id) => next.set(id, {
+        node: position.node,
+        x: Math.round(x + position.x),
+        y: Math.round(y + position.y),
+      }));
     });
   }
 
-  // 孤立节点明显竖向分布时排成单列，明显横向时排成单行，否则用近似正方形网格
-  isolatedColumnCount(nodes) {
-    if (nodes.length < 2) return 1;
-    const spread = (values) => Math.max(...values) - Math.min(...values);
-    const x = spread(nodes.map((n) => n.x + n.w / 2));
-    const y = spread(nodes.map((n) => n.y + n.h / 2));
-    if (y > x * 1.5) return 1;
-    if (x > y * 1.5) return nodes.length;
-    return Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
-  }
-
-  // 比较组包围盒中心在横、竖方向上的跨度，判定组间原有排列方向
-  groupsArrangedHorizontally(groups) {
-    if (groups.length < 2) return false;
-    const centers = groups.map((list) => ({
-      x: (Math.min(...list.map((n) => n.x)) + Math.max(...list.map((n) => n.x + n.w))) / 2,
-      y: (Math.min(...list.map((n) => n.y)) + Math.max(...list.map((n) => n.y + n.h))) / 2,
-    }));
-    const spread = (values) => Math.max(...values) - Math.min(...values);
-    return spread(centers.map((c) => c.x)) > spread(centers.map((c) => c.y));
-  }
-
-  // 单组内部排布：入度为 0 的在第一列，逐列向右；返回该组占用尺寸
-  arrangeNodeGroup(members, links, left, top, next) {
-    const ids = new Set(members.map((n) => n.id));
-    const inner = links.filter((c) => ids.has(c.from) && ids.has(c.to));
-    const column = new Map(members.map((n) => [n.id, 0]));
-    if (inner.length) {
-      const indegree = new Map(members.map((n) => [n.id, 0]));
-      inner.forEach((c) => indegree.set(c.to, indegree.get(c.to) + 1));
-      const roots = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
-      const pending = roots.length ? roots : [members[0].id];
-      const visited = new Set(pending);
-      while (pending.length) {
-        const id = pending.shift();
-        inner.filter((c) => c.from === id).forEach((c) => {
-          column.set(c.to, Math.max(column.get(c.to), column.get(id) + 1));
-          if (!visited.has(c.to)) {
-            visited.add(c.to);
-            pending.push(c.to);
-          }
-        });
-      }
+  arrangeNodeGroup(nodes, links, layout) {
+    const ids = new Set(nodes.map((node) => node.id));
+    const inner = links.filter(({ from, to }) => ids.has(from) && ids.has(to));
+    const depth = new Map(nodes.map((node) => [node.id, 0]));
+    const indegree = new Map(nodes.map((node) => [node.id, 0]));
+    inner.forEach(({ to }) => indegree.set(to, indegree.get(to) + 1));
+    const pending = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
+    const visited = new Set(pending);
+    while (pending.length) {
+      const id = pending.shift();
+      inner.filter(({ from }) => from === id).forEach(({ to }) => {
+        depth.set(to, Math.max(depth.get(to), depth.get(id) + 1));
+        if (!visited.has(to)) {
+          visited.add(to);
+          pending.push(to);
+        }
+      });
     }
     const columns = new Map();
-    members.forEach((n) => {
-      const key = column.get(n.id) || 0;
-      if (!columns.has(key)) columns.set(key, []);
-      columns.get(key).push(n);
+    nodes.forEach((node) => {
+      const column = depth.get(node.id);
+      if (!columns.has(column)) columns.set(column, []);
+      columns.get(column).push(node);
     });
-    let x = left;
+    let x = 0;
     let height = 0;
-    [...columns.keys()].sort((a, b) => a - b).forEach((key) => {
-      const ordered = columns.get(key).slice().sort((a, b) => a.y - b.y || a.id - b.id);
-      let y = top;
+    [...columns.keys()].sort((a, b) => a - b).forEach((column) => {
+      let y = 0;
       let width = 0;
-      ordered.forEach((n) => {
-        next.set(n.id, { node: n, x: Math.round(x), y: Math.round(y) });
-        y += n.h + LAYOUT_ARRANGE_ROW_GAP;
-        width = Math.max(width, n.w);
+      columns.get(column).sort((a, b) => a.y - b.y || a.id - b.id).forEach((node) => {
+        layout.set(node.id, { node, x, y });
+        y += node.h + LAYOUT_ARRANGE_ROW_GAP;
+        width = Math.max(width, node.w);
       });
-      height = Math.max(height, y - LAYOUT_ARRANGE_ROW_GAP - top);
+      height = Math.max(height, y - LAYOUT_ARRANGE_ROW_GAP);
       x += width + LAYOUT_ARRANGE_COLUMN_GAP;
     });
-    return { width: x - LAYOUT_ARRANGE_COLUMN_GAP - left, height };
+    return { width: x - LAYOUT_ARRANGE_COLUMN_GAP, height };
   }
 
   serializeNodes() {
@@ -2059,15 +2026,53 @@ export class NodeManager {
     this.generationResultMenu = null;
   }
 
-  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null } = {}) {
+  measureImageSize(url, fallbackWidth = 0, fallbackHeight = 0) {
+    const fallback = {
+      width: Math.max(0, Number(fallbackWidth) || 0),
+      height: Math.max(0, Number(fallbackHeight) || 0),
+    };
+    if (!url) return Promise.resolve(fallback);
+    const cleanUrl = url.split('?')[0];
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve({
+        width: image.naturalWidth || fallback.width,
+        height: image.naturalHeight || fallback.height,
+      });
+      image.onerror = () => resolve(fallback);
+      image.src = cleanUrl;
+    });
+  }
+
+  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null, focus = true } = {}) {
     this.state.beginHistoryBatch?.();
     try {
       const rerun = mode === 'rerun';
       const split = mode === 'split';
+      const savedResult = split || mode === 'send' || mode === 'img2img';
       const meta = image.meta || {};
-      const imageWidth = Math.max(1, Number(naturalWidth) || Number(image.width) || 1);
-      const imageHeight = Math.max(1, Number(naturalHeight) || Number(image.height) || 1);
+      const measured = await this.measureImageSize(image.url, naturalWidth || image.width, naturalHeight || image.height);
+      const requestWidth = Number(meta.request?.customWidth);
+      const requestHeight = Number(meta.request?.customHeight);
+      const storedWidth = Number(image.width);
+      const storedHeight = Number(image.height);
+      console.log('[createPreviewDerivedNode]', {
+        mode,
+        url: image.url,
+        'image.width': image.width,
+        'image.height': image.height,
+        naturalWidth,
+        naturalHeight,
+        'measured.width': measured.width,
+        'measured.height': measured.height,
+        'request.width': requestWidth,
+        'request.height': requestHeight,
+      });
+      const useRequestSize = savedResult && ((requestWidth > 1 && requestHeight > 1) || (storedWidth > 1 && storedHeight > 1));
+      const imageWidth = Math.max(1, useRequestSize ? (requestWidth || storedWidth) : (measured.width || storedWidth || Number(naturalWidth) || 1));
+      const imageHeight = Math.max(1, useRequestSize ? (requestHeight || storedHeight) : (measured.height || storedHeight || Number(naturalHeight) || 1));
       const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
+      console.log('[getIdleGenerationSize input]', { imageWidth, imageHeight, 'result': imageSize });
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
       const position = requestedPosition || this.findFreeNodePosition(layoutWidth, layoutHeight);
@@ -2075,18 +2080,11 @@ export class NodeManager {
       const node = this.nodes.get(nodeId);
       if (!node) return false;
       const data = this.ensureGenerationData(node);
-      if (rerun) {
+      if (rerun || savedResult) {
         Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
         this.reconcilePlatformData(data, 'image');
         data.prompt = meta.prompt || '';
         data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
-      } else if (split) {
-        Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
-        this.reconcilePlatformData(data, 'image');
-        data.prompt = meta.prompt || '';
-        data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
-        node.w = imageSize.width;
-        node.h = imageSize.height;
       } else {
         data.image = image.url;
         data.idleImageWidth = imageWidth;
@@ -2097,27 +2095,37 @@ export class NodeManager {
       }
       data.status = 'idle';
       data.results = [];
-      if (split) {
+      if (savedResult) {
         data.status = 'success';
         data.results = [{
           ...image,
           id: image.id || `split-${Date.now()}`,
           status: 'success',
+          url: image.url,
           width: imageWidth,
           height: imageHeight,
           elapsed: Math.max(0, Number(image.elapsed) || 0),
           meta,
         }];
+        // split 模式也需要设置节点尺寸
+        node.w = imageSize.width;
+        node.h = imageSize.height;
       }
       this.refreshGenerationNode(node);
 
       let selectedId = nodeId;
       if (mode === 'img2img') {
         selectedId = this.createNode(IMAGE_GENERATION_TYPE, position.x + node.w + 80, position.y);
+        const target = this.nodes.get(selectedId);
+        if (target) {
+          this.applyImageGenerationSettings(target, meta);
+          this.calculateGenerationSize(target);
+          this.refreshGenerationNode(target);
+        }
         this.state.connectionManager?.createConnection(nodeId, selectedId);
       }
       this.selectNode(selectedId);
-      this.state.focusSelection?.();
+      if (focus) this.state.focusSelection?.();
       return nodeId;
     } finally {
       this.state.endHistoryBatch?.();
@@ -2193,6 +2201,15 @@ export class NodeManager {
   getIdleGenerationSize(imageWidth, imageHeight, currentWidth = NODE_W) {
     const ratio = Math.max(1, Number(imageWidth)) / Math.max(1, Number(imageHeight));
     const width = Math.max(this.getGenerationImageMinWidth(ratio), Number(currentWidth) || NODE_W);
+    console.log('[getIdleGenerationSize]', {
+      imageWidth,
+      imageHeight,
+      ratio,
+      currentWidth,
+      'minWidth': this.getGenerationImageMinWidth(ratio),
+      'result.width': width,
+      'result.height': width / ratio,
+    });
     return { width, height: width / ratio, ratio };
   }
 
@@ -2425,10 +2442,10 @@ export class NodeManager {
     if (!node || !isGenerationNode(node)) return;
     const data = this.ensureGenerationData(node);
     const isMulti = this.getGenerationLayoutCount(node) > 1;
-    const ratio = isMulti ? this.getGenerationRatio(node) : this.getGenerationDisplayRatio(node);
+    const ratio = this.getGenerationDisplayRatio(node);
     const targetWidth = isMulti
       ? this.getGenerationMultiMinWidth(node, ratio)
-      : this.getGenerationSingleMinWidth(ratio);
+      : Math.max(this.getGenerationSingleMinWidth(ratio), Number(data.generationDisplayWidth) || 0);
     node.w = targetWidth;
     node.h = this.getGenerationHeight(node, targetWidth, ratio);
     if (node.container) {
@@ -2715,7 +2732,7 @@ export class NodeManager {
       const width = Number(result?.width) || 0;
       const height = Number(result?.height) || 0;
       const resolution = width && height ? `${width} × ${height}` : '';
-      const image = result?.url ? `<img src="${escapeHtml(result.url)}" alt="生成结果" draggable="false" data-result-index="${index}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">` : '<span class="generation-result-placeholder"></span>';
+      const image = result?.url ? `<img src="${escapeHtml(canvasImageSrc(result.url))}" alt="生成结果" draggable="false" data-result-index="${index}"${width && height ? ` width="${width}" height="${height}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">` : '<span class="generation-result-placeholder"></span>';
       return `<div class="generation-result-tile generation-tile-success${selected ? ' is-selected' : ''}" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
     }
       return `<div class="generation-result-tile generation-tile-error">${badge}<span class="generation-error-content"><span class="generation-error-text">${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span><button class="generation-error-copy" type="button" data-error-text="${escapeHtml(result?.error || '上游生图接口错误，请重试')}" aria-label="复制失败原因" title="复制失败原因">${this.inlineIcon('template-copy')}</button></span></div>`;
@@ -2731,7 +2748,7 @@ export class NodeManager {
       const hasImage = Boolean(data.image);
       const idleResolution = data.idleImageWidth && data.idleImageHeight ? `${data.idleImageWidth} × ${data.idleImageHeight}` : '';
       stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
-        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(data.image)}" alt="上传图片" draggable="false" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
+        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(canvasImageSrc(data.image))}" alt="上传图片" draggable="false"${data.idleImageWidth && data.idleImageHeight ? ` width="${data.idleImageWidth}" height="${data.idleImageHeight}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
         : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
@@ -2743,7 +2760,7 @@ export class NodeManager {
       if (savedIndex !== selectedIndex) {
       }
       // 不修改 data.selectedResultIndex，只用于渲染
-      const aspectRatio = this.getGenerationRatio(node);
+      const aspectRatio = this.getGenerationDisplayRatio(node);
       stage = `<div class="generation-multi-grid" style="--tile-aspect-ratio:${aspectRatio}">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index, index === selectedIndex)).join('')}</div>`;
     } else {
       stage = `<div class="generation-single-state">${this.renderGenerationTile(data.results[0], data.status, data.elapsed, 0)}</div>`;
@@ -2805,7 +2822,7 @@ export class NodeManager {
       button.disabled = disabled;
     });
     const textRunButton = fresh.querySelector('.text-node-run-btn');
-    if (textRunButton && textRunState) {
+    if (textRunButton && textRunState?.loading && this.textGenerationControllers.has(node.id)) {
       const showStop = textRunState.stopReady && fresh.matches(':hover');
       textRunButton.classList.toggle('is-loading', textRunState.loading);
       textRunButton.classList.toggle('is-stop', showStop);
@@ -2880,6 +2897,31 @@ export class NodeManager {
     this.generationTimers.delete(id);
   }
 
+  async stopGeneration(id) {
+    const node = this.nodes.get(Number(id));
+    if (!node) return false;
+    if (node.type === 'text') return this.clearTextGeneration(node.id);
+    if (!isGenerationNode(node)) return false;
+    const data = this.ensureGenerationData(node);
+    const jobId = data.generationJobId;
+    this.clearGenerationTimer(node.id);
+    if (jobId) {
+      try { await fetch(`/api/generate/image/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); } catch {}
+    }
+    data.results = (data.results || []).filter((result) => result?.status === 'success');
+    data.status = data.results.length ? 'success' : 'idle';
+    data.error = '';
+    data.generationJobId = '';
+    data.generationStartedAt = 0;
+    data.generationRequest = null;
+    data.generationSnapshot = null;
+    this.applyGenerationRatio(node);
+    this.refreshGenerationNode(node);
+    this.scheduleHistory();
+    void this.state.saveProject?.(true);
+    return true;
+  }
+
   recordGenerationFailure(node, data, batchId, startedAt, error) {
     const message = localizeGenerationError(error?.message || String(error || '上游生图接口错误，请重试'));
     const createdAt = Date.now();
@@ -2935,7 +2977,7 @@ export class NodeManager {
       .filter((input) => input.kind === 'text')
       .map((input) => input.value);
     const prompt = [...inputText, userPrompt].filter((value) => String(value || '').trim()).join('\n\n');
-    const useImageToText = hasImageInput && !userPrompt;
+    const useImageToText = hasImageInput && !prompt;
     const actionLabel = useImageToText ? '图片描述' : '文本生成';
     const endpoint = useImageToText ? '/api/image-to-text' : '/api/generate/text';
     const controller = new AbortController();
@@ -2986,6 +3028,11 @@ export class NodeManager {
       if (!payload.success || typeof payload.text !== 'string') throw new Error(`${actionLabel}响应无效`);
       if (!this.nodes.has(id)) return;
       this.setNodeText(id, payload.text);
+      
+      // 触发成功音效
+      if (typeof window.playSuccessSound === 'function') {
+        window.playSuccessSound();
+      }
     } catch (error) {
       if (error?.name === 'AbortError') return;
       const current = this.nodes.get(id);
@@ -3160,6 +3207,11 @@ export class NodeManager {
     this.refreshGenerationNode(node);
     this.syncGenerationResultsToPreviews(node, batchId, previewIds);
     this.scheduleHistory();
+    
+    // 触发成功音效
+    if (typeof window.playSuccessSound === 'function') {
+      window.playSuccessSound();
+    }
   }
 
   resumeGenerations() {
@@ -3242,6 +3294,7 @@ export class NodeManager {
           if (log) result.logId = log.id;
         });
       }
+      data.generationDisplayWidth = 0;
       data.status = 'generating';
       data.elapsed = 0;
       const snapshot = this.getGenerationSnapshot(node, data, Date.now());
@@ -3291,6 +3344,7 @@ export class NodeManager {
     this.openGenerationMenu = null;
     this.layer?.querySelectorAll('.generation-param-menu').forEach((menu) => menu.remove());
     this.layer?.querySelectorAll('.generation-param-trigger[aria-expanded="true"]').forEach((trigger) => trigger.setAttribute('aria-expanded', 'false'));
+    this.updateFloatingToolbar();
   }
 
   toggleGenerationMenu(id, menu) {
@@ -3383,6 +3437,10 @@ export class NodeManager {
     this.updateParamPanels();
     this.updateFloatingToolbar();
     this.requestMinimapRender();
+    // 选中节点时让 Agent 输入框失焦
+    if (this.state.agentPanel?.input === document.activeElement) {
+      this.state.agentPanel.input.blur();
+    }
   }
 
   toggleNodeSelection(id) {
@@ -3491,9 +3549,12 @@ export class NodeManager {
       if (isImageGenerationNode) {
         const hasConnectedText = this.hasConnectedTextInput(node);
         const editor = node.container?.querySelector('.generation-prompt-editor');
+        if (hasConnectedText && node.data.prompt) node.data.prompt = '';
+        editor?.classList.toggle('is-empty', hasConnectedText || !node.data.prompt?.trim());
+        if (hasConnectedText && editor) editor.innerHTML = '';
         editor?.setAttribute('contenteditable', String(!hasConnectedText));
         editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');
-        node.container?.querySelectorAll('.generation-param-utilities [data-translation-action]').forEach((button) => {
+        node.container?.querySelectorAll('.generation-param-utilities [data-translation-action], .generation-param-utilities [data-action="open-prompt-library"]').forEach((button) => {
           button.disabled = hasConnectedText || button.classList.contains('is-loading');
         });
       }
@@ -3744,6 +3805,7 @@ export class NodeManager {
     }
     node.w = newW;
     node.h = newH;
+    if (isGeneration && node.data.status === 'generating' && this.getGenerationLayoutCount(node) === 1) node.data.generationDisplayWidth = newW;
     if (isPreviewNode(node)) {
       node.data.columns = Math.max(PREVIEW_MIN_COLUMNS, Math.floor((newW - PREVIEW_PADDING * 2 + PREVIEW_GAP) / (PREVIEW_TILE_SIZE + PREVIEW_GAP)));
       node.container.querySelector('.preview-columns-value').textContent = String(node.data.columns);
@@ -4646,6 +4708,7 @@ export class NodeManager {
                 width: Number(idleData.idleImageWidth) || 1,
                 height: Number(idleData.idleImageHeight) || 1,
                 elapsed: 0,
+                meta: idleData.idleMeta || null,
               }],
               compare: false,
               trigger: e.currentTarget,

@@ -11,6 +11,7 @@ import { ImageLightbox } from './ImageLightbox.js';
 import { GenerationLog } from './GenerationLog.js';
 import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
 import { mergePrompt } from './promptTemplateState.js';
+import { AgentPanel } from './AgentPanel.js';
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
@@ -69,6 +70,9 @@ const state = {
   imageLightbox: null,
   generationLog: null,
   settingsPanel: null,
+  agentPanel: null,
+  agentSessions: [],
+  activeAgentSessionId: '',
   projectId: null,
   projectIndex: null,
   projectRevision: 0,
@@ -126,6 +130,38 @@ let canvasHistoryBatchDepth = 0;
 const canvasHistoryPendingActions = [];
 const canvasUndoStack = [];
 const canvasRedoStack = [];
+
+// 成功音效
+let successAudio = null;
+let audioUnlocked = false;
+
+function initSuccessAudio() {
+  if (!successAudio) {
+    successAudio = new Audio('/sounds/success.mp3');
+    successAudio.volume = 0.5;
+    successAudio.preload = 'auto';
+  }
+}
+
+function unlockAudio() {
+  if (audioUnlocked || !successAudio) return;
+  successAudio.play().then(() => {
+    successAudio.pause();
+    successAudio.currentTime = 0;
+    audioUnlocked = true;
+  }).catch(() => {});
+}
+
+function playSuccessSound() {
+  if (!successAudio || !audioUnlocked) return;
+  try {
+    successAudio.currentTime = 0;
+    successAudio.play().catch(() => {});
+  } catch (e) {}
+}
+
+// 暴露给 NodeManager 使用
+window.playSuccessSound = playSuccessSound;
 
 function setProjectSaveStatus(saved) {
   const dot = document.querySelector('.project-save-status');
@@ -262,11 +298,21 @@ function projectSnapshot() {
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
     generationLogs: state.generationLogs,
+    agentSessions: state.agentSessions,
+    activeAgentSessionId: state.activeAgentSessionId,
   };
 }
 
 function applyProject(project, remote = false) {
-  state.projectRevision = Number(project?.revision) || 0;
+  const revision = Number(project?.revision) || 0;
+  if (remote && revision <= state.projectRevision) return;
+  const selectedIds = remote ? [...state.nodeManager.selectedIds] : [];
+  const generationUi = remote ? {
+    openGenerationMenu: state.nodeManager.openGenerationMenu,
+    openGenerationParamsNodeId: state.nodeManager.openGenerationParamsNodeId,
+    forceOpenGenerationParams: state.nodeManager.forceOpenGenerationParams,
+  } : null;
+  state.projectRevision = revision;
   state.canvasBgLight = project?.canvasBackground?.light || null;
   state.canvasBgDark = project?.canvasBackground?.dark || null;
   if (!remote) {
@@ -275,10 +321,16 @@ function applyProject(project, remote = false) {
     state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
   }
   state.generationLogs.splice(0, state.generationLogs.length, ...JSON.parse(JSON.stringify(project?.generationLogs || [])));
+  state.agentPanel?.loadProject(project?.agentSessions || [], project?.activeAgentSessionId || '');
   state.nodeManager.refreshTheme();
   state.nodeManager.restoreNodes(project?.nodes || []);
   state.connectionManager.restoreConnections(project?.connections || []);
   state.nodeManager.resumeGenerations();
+  if (remote) {
+    Object.assign(state.nodeManager, generationUi);
+    state.nodeManager.restoreSelection(selectedIds);
+  }
+  state.agentPanel?.resumeTasks();
   updateThemeButton();
   applyThemeToCanvas();
   updateTransform();
@@ -382,11 +434,30 @@ function connectProjectSync() {
     try {
       const project = JSON.parse(event.data);
       if (Array.isArray(project?.nodes) && project.nodes.length === 0 && state.nodeManager?.nodes?.size) return;
+      
+      // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
+      const oldNodes = state.nodeManager?.nodes;
+      let hasNewSuccess = false;
+      if (oldNodes && Array.isArray(project?.nodes)) {
+        for (const newNode of project.nodes) {
+          const oldNode = oldNodes.get(newNode.id);
+          const oldStatus = oldNode?.data?.status;
+          const newStatus = newNode.data?.status;
+          if (oldStatus === 'generating' && newStatus === 'success') {
+            hasNewSuccess = true;
+            break;
+          }
+        }
+      }
+      
       applyProject(project, true);
       resetCanvasHistory();
       if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
       lastSavedProject = JSON.stringify(projectSnapshot());
       setProjectSaveStatus(true);
+      
+      // 播放成功音效
+      if (hasNewSuccess) playSuccessSound();
     } catch (error) {
       console.warn('项目实时同步应用失败：', error);
     }
@@ -587,7 +658,6 @@ async function importImageFiles(files, canvasX, canvasY) {
     }
     state.connectionManager?.redraw();
     nodes.forEach(({ id }, index) => state.nodeManager.selectNode(id, index > 0));
-    state.focusSelection?.();
     scheduleMinimapRender();
     void Promise.all(nodes.map(({ id }, index) => state.nodeManager.persistGenerationImage(id, images[index])));
     return true;
@@ -733,11 +803,15 @@ async function init() {
     width: container.clientWidth,
     height: container.clientHeight,
     backgroundColor: canvasColors.background.color,
+    backgroundAlpha: 0,
     antialias: true,
     resolution: window.devicePixelRatio || 1,
     autoDensity: true,
   });
+  const canvasBackgroundCss = cssVar('--Background-Canvas', '#F3F5F8');
+  container.style.backgroundColor = canvasBackgroundCss;
   container.appendChild(state.app.canvas);
+  state.app.canvas.style.backgroundColor = canvasBackgroundCss;
   state.app.canvas.style.position = 'absolute';
   state.app.canvas.style.top = '0';
   state.app.canvas.style.left = '0';
@@ -762,6 +836,7 @@ async function init() {
 
   // 初始化管理器
   state.focusSelection = focusSelection;
+  state.resizeCanvas = resizeCanvas;
   state.persistAsset = persistAsset;
   state.persistImageUrl = persistImageUrl;
   state.saveProject = (force = false) => force ? saveProject(true) : scheduleProjectSave();
@@ -808,9 +883,13 @@ async function init() {
     },
   });
 
+  state.agentPanel = new AgentPanel(state, svgIcons);
   state.settingsPanel = new SettingsPanel({
     icons: svgIcons,
-    onApiSettingsChange: (settings) => state.nodeManager?.updateApiSettings(settings),
+    onApiSettingsChange: (settings) => {
+      state.nodeManager?.updateApiSettings(settings);
+      state.agentPanel?.updateApiSettings(settings);
+    },
     onChange: (name, enabled) => {
       if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
       if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);
@@ -1391,6 +1470,24 @@ function centerViewportOnWorldPoint(point) {
 }
 
 // ===== 更新变换 =====
+let canvasResizeFrame = 0;
+function resizeCanvas() {
+  if (!state.app || canvasResizeFrame) return;
+  canvasResizeFrame = requestAnimationFrame(() => {
+    canvasResizeFrame = 0;
+    const container = document.getElementById('canvas-container');
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    const background = getCurrentCanvasBg() || cssVar('--Background-Canvas', '#F3F5F8');
+    container.style.backgroundColor = background;
+    state.app.canvas.style.backgroundColor = background;
+    if (state.app.screen.width !== width || state.app.screen.height !== height) state.app.renderer.resize(width, height);
+    drawGrid();
+    state.app.render();
+    scheduleMinimapRender();
+  });
+}
+
 function updateTransform() {
   state.world.position.set(state.position.x, state.position.y);
   state.world.scale.set(state.scale);
@@ -1809,13 +1906,17 @@ function bindEvents() {
 
   // 滚轮缩放
   document.addEventListener('wheel', handleCanvasWheel, { passive: false, capture: true });
-  document.addEventListener('pointerdown', handleDocumentPointerDown, { capture: true });
+  document.addEventListener('pointerdown', (e) => {
+    unlockAudio(); // 首次用户交互时解锁音频
+    handleDocumentPointerDown(e);
+  }, { capture: true });
   document.addEventListener('pointermove', handleDocumentPointerMove, { capture: true });
   document.addEventListener('pointerup', handleDocumentPointerUp, { capture: true });
   document.addEventListener('pointercancel', handleDocumentPointerUp, { capture: true });
 
   // 阻止所有图片的 Alt + 左键保存行为
   document.addEventListener('dragstart', (e) => {
+    if (e.target.closest?.('.agent-results')) return;
     if (e.target.tagName === 'IMG') {
       e.preventDefault();
       return false;
@@ -1827,11 +1928,11 @@ function bindEvents() {
     mutations.forEach((mutation) => {
       mutation.addedNodes.forEach((node) => {
         if (node.nodeType === 1) {
-          if (node.tagName === 'IMG') {
+          if (node.tagName === 'IMG' && !node.closest?.('.agent-results')) {
             node.draggable = false;
           }
           node.querySelectorAll?.('img').forEach((img) => {
-            img.draggable = false;
+            if (!img.closest('.agent-results')) img.draggable = false;
           });
         }
       });
@@ -1841,7 +1942,7 @@ function bindEvents() {
 
   // 初始化已存在的图片
   document.querySelectorAll('img').forEach((img) => {
-    img.draggable = false;
+    if (!img.closest('.agent-results')) img.draggable = false;
   });
 
   document.addEventListener('copy', (event) => {
@@ -1873,20 +1974,32 @@ function bindEvents() {
   });
 
   document.addEventListener('dragover', (event) => {
-    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    const types = [...(event.dataTransfer?.types || [])];
+    if (!types.includes('Files') && !state.agentPanel?.draggingImage) return;
     event.preventDefault();
     if (isCanvasPointerTarget(event.target) && event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
   });
 
   document.addEventListener('drop', async (event) => {
-    if (![...(event.dataTransfer?.types || [])].includes('Files')) return;
+    const agentImage = state.agentPanel?.draggingImage;
+    if (![...(event.dataTransfer?.types || [])].includes('Files') && !agentImage) return;
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    const blocked = event.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu');
+    const blocked = event.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu, #agent-panel');
     if (blocked || event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
+    const point = getCanvasPointFromEvent(event);
+    if (agentImage?.url) {
+      state.agentPanel.draggingImage = null;
+      await state.nodeManager.createPreviewDerivedNode(agentImage, agentImage.meta ? 'split' : 'send', {
+        naturalWidth: Number(agentImage.width) || 0,
+        naturalHeight: Number(agentImage.height) || 0,
+        position: { x: point.wx, y: point.wy },
+        focus: false,
+      });
+      return;
+    }
     const files = imageFilesFromTransfer(event.dataTransfer);
     if (!files.length) return;
-    const point = getCanvasPointFromEvent(event);
     await importImageFiles(files, point.wx, point.wy);
   });
 
@@ -2236,13 +2349,11 @@ function bindEvents() {
     }
   });
 
-  // 窗口 resize
-  window.addEventListener('resize', () => {
-    const container = document.getElementById('canvas-container');
-    state.app.renderer.resize(container.clientWidth, container.clientHeight);
-    drawGrid();
-    scheduleMinimapRender();
-  });
+  // 画布栏尺寸变化：合并到单帧，立即恢复当前背景，避免 Pixi resize 暴露黑色 backing buffer。
+  const container = document.getElementById('canvas-container');
+  const resizeObserver = new ResizeObserver(() => resizeCanvas());
+  resizeObserver.observe(container);
+  window.addEventListener('resize', resizeCanvas);
 
   // ===== 小地图点击/拖动平移 =====
   const minimapContent = document.getElementById('minimap-content');
@@ -2607,6 +2718,9 @@ function endKnifeCut(e) {
 
 // ===== 启动 =====
 init().then(() => {
+  // 初始化音效
+  initSuccessAudio();
+  
   // 应用持久化的小地图开关状态
   const minimap = document.getElementById('minimap');
   if (minimap) minimap.style.display = state.showMinimap ? '' : 'none';
@@ -2636,6 +2750,7 @@ init().then(() => {
   });
 
   document.addEventListener('dragstart', (e) => {
+    if (e.target.closest?.('.agent-results')) return;
     if (e.target.tagName === 'IMG') {
       e.preventDefault();
     }
@@ -2644,7 +2759,7 @@ init().then(() => {
   // 给所有现有和未来的图片添加 draggable=false
   const protectImages = () => {
     document.querySelectorAll('img').forEach(img => {
-      img.draggable = false;
+      if (!img.closest('.agent-results')) img.draggable = false;
     });
   };
   protectImages();

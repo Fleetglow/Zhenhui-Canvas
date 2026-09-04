@@ -169,7 +169,7 @@ export class ConnectionManager {
     this.connections = [];
     this.selectedConnection = null;
     savedConnections.forEach((connection) => {
-      this.createConnection(Number(connection.fromNodeId), Number(connection.toNodeId));
+      this.createConnection(Number(connection.fromNodeId), Number(connection.toNodeId), false);
     });
     this.redraw();
   }
@@ -265,9 +265,11 @@ export class ConnectionManager {
     const conn = { fromNodeId, toNodeId };
     this.connections.push(conn);
     this.redrawConnection(conn);
-    this.state.nodeManager?.updateParamPanels();
     const target = this.state.nodeManager?.nodes?.get(toNodeId);
-    if (target?.type === 'image-generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
+    const source = this.state.nodeManager?.nodes?.get(fromNodeId);
+    if (target?.type === 'image-generation' && source?.type === 'text') target.data.prompt = '';
+    this.state.nodeManager?.updateParamPanels();
+    if (captureHistory && target?.type === 'image-generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
     if (captureHistory) {
       this.state.scheduleHistoryCapture?.();
       this.state.saveProject?.();

@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/src/model-selector.css" />
   <link rel="stylesheet" href="/src/knife-cut.css" />
   <link rel="stylesheet" href="/src/image-annotation-editor.css" />
+  <link rel="stylesheet" href="/src/agent-panel.css" />
   <style>
     /* ========== 全局重置 & Design Tokens ========== */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -67,6 +68,7 @@
     .preview-image-tile img,
     img[data-result-index],
     img[data-image-id] {
+      image-rendering: auto;
       -webkit-user-drag: none !important;
       user-drag: none !important;
       user-select: none !important;
@@ -79,15 +81,24 @@
       pointer-events: auto !important;
     }
 
-    /* ========== 画布层（PixiJS） ========== */
+    /* ========== 页面分栏与画布层（PixiJS） ========== */
+    #app-shell {
+      position: fixed; inset: 0;
+      display: flex; overflow: hidden;
+    }
+    #canvas-workspace {
+      position: relative;
+      flex: 1 1 auto; min-width: 0; height: 100%;
+      overflow: hidden;
+    }
     #canvas-container {
-      position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;
+      position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1;
     }
     #canvas-container canvas { display: block; cursor: grab; }
 
     /* ========== UI 覆盖层 ========== */
     #ui-overlay {
-      position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
+      position: absolute; inset: 0; width: 100%; height: 100%; z-index: 10;
       pointer-events: none;
     }
     #ui-overlay > * { pointer-events: auto; }
@@ -123,6 +134,7 @@
     .logo-icon .ui-icon { width: 28px; height: 28px; opacity: 1; }
     .canvas-ui-collapsed .project-name-panel,
     .canvas-ui-collapsed #toolbar,
+    .canvas-ui-collapsed #agent-entry,
     .canvas-ui-collapsed #map-controls {
       display: none;
     }
@@ -262,10 +274,22 @@
 
     /* ========== 右侧工具条 (Figma #242:2216, x=1783 in 1903w → right:12px) ========== */
     #toolbar {
-      position: absolute; top: 16px; right: 12px;
+      position: absolute; top: 16px; right: 60px;
       display: flex; align-items: center; gap: 2px;
       padding: 4px;
+      transition: right 0.18s ease;
     }
+    #agent-entry {
+      position: absolute; top: 16px; right: 12px;
+      width: 40px; height: 40px;
+      display: grid; place-items: center;
+      padding: 0; border-radius: 12px;
+      color: var(--Text-Main); cursor: pointer;
+    }
+    #agent-entry:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    #agent-entry .agent-svg-icon { width: 16px; height: 16px; }
+    body.agent-panel-open #agent-entry { display: none; }
+    body.agent-panel-open #toolbar { right: 12px; }
     /* 工具条按钮 (Figma EL-64d891e7: 32x32, borderRadius=8px) */
     .toolbar-btn {
       width: 32px; height: 32px;
@@ -792,7 +816,8 @@
     .canvas-node:has(.generation-multi-grid):not(.selected) .canvas-node-card {
       border-color: transparent;
     }
-    .canvas-node.has-image-data .canvas-node-card::before {
+    .canvas-node.has-image-data .canvas-node-card::before,
+    .canvas-node:has(.generation-multi-grid) .canvas-node-card::before {
       background: transparent;
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
@@ -2798,11 +2823,13 @@
   </style>
 </head>
 <body>
-  <!-- 画布层：PixiJS 渲染 -->
-  <div id="canvas-container"></div>
+  <div id="app-shell">
+    <section id="canvas-workspace" aria-label="画布工作区">
+      <!-- 画布层：PixiJS 渲染 -->
+      <div id="canvas-container"></div>
 
-  <!-- UI 覆盖层 -->
-  <div id="ui-overlay">
+      <!-- UI 覆盖层 -->
+      <div id="ui-overlay">
     <div id="connection-control-layer" class="node-html-overlay connection-control-layer"></div>
     <div id="node-layer" class="node-html-overlay"></div>
 
@@ -2861,6 +2888,11 @@
       <button class="layout-toolbar-btn has-text" type="button" data-layout-action="arrange" title="整理选中 (Alt+Q)" aria-label="整理选中"><span class="ui-icon" data-icon="layout-arrange" data-icon-tone="neutral" aria-hidden="true"></span><span>整理选中</span></button>
     </div>
 
+    <!-- Agent 独立入口（工具条右侧） -->
+    <button id="agent-entry" class="panel" type="button" title="Agent" aria-label="打开 Agent" data-action="toggle-agent">
+      <span class="agent-svg-icon agent-icon-agent" aria-hidden="true"></span>
+    </button>
+
     <!-- 右侧工具条 Figma #242:2216, h=40, borderRadius=12px -->
     <div id="toolbar" class="panel">
       <button class="toolbar-btn" title="生成日志" data-action="open-generation-log">
@@ -2917,6 +2949,8 @@
       </button>
     </div>
 
+      </div>
+    </section>
   </div>
 
   <!-- PixiJS v8 -->
