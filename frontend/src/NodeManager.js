@@ -471,6 +471,11 @@ export class NodeManager {
       if (typeof payload.text !== 'string') throw new Error('翻译优化响应无效');
       if (node.type === 'text') this.setNodeText(id, payload.text);
       else this.setNodePrompt(id, payload.text);
+      
+      // 触发成功音效
+      if (typeof window.playSuccessSound === 'function') {
+        window.playSuccessSound();
+      }
     } catch (error) {
       this.showTranslationConfigNotice(button, error?.message || '翻译优化请求失败');
     } finally {
@@ -3018,6 +3023,11 @@ export class NodeManager {
       if (!payload.success || typeof payload.text !== 'string') throw new Error(`${actionLabel}响应无效`);
       if (!this.nodes.has(id)) return;
       this.setNodeText(id, payload.text);
+      
+      // 触发成功音效
+      if (typeof window.playSuccessSound === 'function') {
+        window.playSuccessSound();
+      }
     } catch (error) {
       if (error?.name === 'AbortError') return;
       const current = this.nodes.get(id);
@@ -3192,6 +3202,11 @@ export class NodeManager {
     this.refreshGenerationNode(node);
     this.syncGenerationResultsToPreviews(node, batchId, previewIds);
     this.scheduleHistory();
+    
+    // 触发成功音效
+    if (typeof window.playSuccessSound === 'function') {
+      window.playSuccessSound();
+    }
   }
 
   resumeGenerations() {

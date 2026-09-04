@@ -131,6 +131,38 @@ const canvasHistoryPendingActions = [];
 const canvasUndoStack = [];
 const canvasRedoStack = [];
 
+// 成功音效
+let successAudio = null;
+let audioUnlocked = false;
+
+function initSuccessAudio() {
+  if (!successAudio) {
+    successAudio = new Audio('/sounds/success.mp3');
+    successAudio.volume = 0.5;
+    successAudio.preload = 'auto';
+  }
+}
+
+function unlockAudio() {
+  if (audioUnlocked || !successAudio) return;
+  successAudio.play().then(() => {
+    successAudio.pause();
+    successAudio.currentTime = 0;
+    audioUnlocked = true;
+  }).catch(() => {});
+}
+
+function playSuccessSound() {
+  if (!successAudio || !audioUnlocked) return;
+  try {
+    successAudio.currentTime = 0;
+    successAudio.play().catch(() => {});
+  } catch (e) {}
+}
+
+// 暴露给 NodeManager 使用
+window.playSuccessSound = playSuccessSound;
+
 function setProjectSaveStatus(saved) {
   const dot = document.querySelector('.project-save-status');
   if (!dot) return;
@@ -402,11 +434,30 @@ function connectProjectSync() {
     try {
       const project = JSON.parse(event.data);
       if (Array.isArray(project?.nodes) && project.nodes.length === 0 && state.nodeManager?.nodes?.size) return;
+      
+      // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
+      const oldNodes = state.nodeManager?.nodes;
+      let hasNewSuccess = false;
+      if (oldNodes && Array.isArray(project?.nodes)) {
+        for (const newNode of project.nodes) {
+          const oldNode = oldNodes.get(newNode.id);
+          const oldStatus = oldNode?.data?.status;
+          const newStatus = newNode.data?.status;
+          if (oldStatus === 'generating' && newStatus === 'success') {
+            hasNewSuccess = true;
+            break;
+          }
+        }
+      }
+      
       applyProject(project, true);
       resetCanvasHistory();
       if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
       lastSavedProject = JSON.stringify(projectSnapshot());
       setProjectSaveStatus(true);
+      
+      // 播放成功音效
+      if (hasNewSuccess) playSuccessSound();
     } catch (error) {
       console.warn('项目实时同步应用失败：', error);
     }
@@ -1855,7 +1906,10 @@ function bindEvents() {
 
   // 滚轮缩放
   document.addEventListener('wheel', handleCanvasWheel, { passive: false, capture: true });
-  document.addEventListener('pointerdown', handleDocumentPointerDown, { capture: true });
+  document.addEventListener('pointerdown', (e) => {
+    unlockAudio(); // 首次用户交互时解锁音频
+    handleDocumentPointerDown(e);
+  }, { capture: true });
   document.addEventListener('pointermove', handleDocumentPointerMove, { capture: true });
   document.addEventListener('pointerup', handleDocumentPointerUp, { capture: true });
   document.addEventListener('pointercancel', handleDocumentPointerUp, { capture: true });
@@ -2664,6 +2718,9 @@ function endKnifeCut(e) {
 
 // ===== 启动 =====
 init().then(() => {
+  // 初始化音效
+  initSuccessAudio();
+  
   // 应用持久化的小地图开关状态
   const minimap = document.getElementById('minimap');
   if (minimap) minimap.style.display = state.showMinimap ? '' : 'none';

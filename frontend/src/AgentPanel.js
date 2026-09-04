@@ -1446,6 +1446,12 @@ export class AgentPanel {
       };
       message.status = stopped ? "stopped" : "complete";
       message.executionEndedAt = Date.now();
+      
+      // 触发成功音效（仅当任务正常完成且有成功操作时）
+      if (!stopped && success > 0 && typeof window.playSuccessSound === 'function') {
+        window.playSuccessSound();
+      }
+      
       // 把生成的图片加入生成日志
       console.log('[Agent executeAndSettle] 添加生成日志', {
         imagesCount: message.images?.length,
