@@ -2034,7 +2034,7 @@ export class NodeManager {
     });
   }
 
-  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null } = {}) {
+  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null, focus = true } = {}) {
     this.state.beginHistoryBatch?.();
     try {
       const rerun = mode === 'rerun';
@@ -2115,7 +2115,7 @@ export class NodeManager {
         this.state.connectionManager?.createConnection(nodeId, selectedId);
       }
       this.selectNode(selectedId);
-      if (mode === 'send') this.state.focusSelection?.();
+      if (focus) this.state.focusSelection?.();
       return nodeId;
     } finally {
       this.state.endHistoryBatch?.();

@@ -607,7 +607,6 @@ async function importImageFiles(files, canvasX, canvasY) {
     }
     state.connectionManager?.redraw();
     nodes.forEach(({ id }, index) => state.nodeManager.selectNode(id, index > 0));
-    state.focusSelection?.();
     scheduleMinimapRender();
     void Promise.all(nodes.map(({ id }, index) => state.nodeManager.persistGenerationImage(id, images[index])));
     return true;
@@ -1941,6 +1940,7 @@ function bindEvents() {
         naturalWidth: Number(agentImage.width) || 0,
         naturalHeight: Number(agentImage.height) || 0,
         position: { x: point.wx, y: point.wy },
+        focus: false,
       });
       return;
     }
