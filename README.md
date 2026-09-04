@@ -36,17 +36,6 @@ cd ..
 pip install fastapi uvicorn httpx pydantic
 ```
 
-### 配置 API 密钥
-
-在项目根目录创建 `.env` 文件，添加你的 API 密钥：
-
-```env
-OPENAI_API_KEY=your_openai_key
-ANTHROPIC_API_KEY=your_anthropic_key
-GOOGLE_API_KEY=your_google_key
-DASHSCOPE_API_KEY=your_dashscope_key
-```
-
 ### 启动
 
 ```bash
@@ -58,6 +47,8 @@ python run.py
 ```
 
 访问 http://127.0.0.1:3004/
+
+首次使用需在右上角设置面板配置 API 密钥（支持 OpenAI、Claude、Gemini、通义千问等）。
 
 ## 使用指南
 
