@@ -1249,15 +1249,10 @@ export class NodeManager {
     return true;
   }
 
-  // 有连线关系的节点视为一组：连线组逐组堆叠在上，孤立节点网格摆在下，两者不混排
+  // 连通节点作为整体按固定网格排列，组件内部位置不变
   arrangeSelectedNodes(targets, left, top, next) {
-    const ids = new Set(targets.map((n) => n.id));
-    const links = (this.state.connectionManager?.connections || [])
-      .map((c) => ({ from: c.fromNodeId, to: c.toNodeId }))
-      .filter((c) => ids.has(c.from) && ids.has(c.to));
-
-    // 并查集：按无向连通性分组
-    const parent = new Map(targets.map((n) => [n.id, n.id]));
+    const ids = new Set(targets.map((node) => node.id));
+    const parent = new Map(targets.map((node) => [node.id, node.id]));
     const find = (id) => {
       while (parent.get(id) !== id) {
         parent.set(id, parent.get(parent.get(id)));
@@ -1265,125 +1260,104 @@ export class NodeManager {
       }
       return id;
     };
-    links.forEach((c) => {
-      const a = find(c.from);
-      const b = find(c.to);
-      if (a !== b) parent.set(a, b);
+    (this.state.connectionManager?.connections || []).forEach(({ fromNodeId, toNodeId }) => {
+      if (!ids.has(fromNodeId) || !ids.has(toNodeId)) return;
+      const from = find(fromNodeId);
+      const to = find(toNodeId);
+      if (from !== to) parent.set(from, to);
     });
-    const groups = new Map();
-    targets.forEach((n) => {
-      const key = find(n.id);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(n);
+    const grouped = new Map();
+    targets.forEach((node) => {
+      const id = find(node.id);
+      if (!grouped.has(id)) grouped.set(id, []);
+      grouped.get(id).push(node);
     });
+    const links = (this.state.connectionManager?.connections || [])
+      .map(({ fromNodeId, toNodeId }) => ({ from: fromNodeId, to: toNodeId }))
+      .filter(({ from, to }) => ids.has(from) && ids.has(to));
+    const groups = [...grouped.values()].map((nodes) => {
+      const x = Math.min(...nodes.map((node) => node.x));
+      const y = Math.min(...nodes.map((node) => node.y));
+      const layout = new Map();
+      const { width, height } = this.arrangeNodeGroup(nodes, links, layout);
+      return { nodes, x, y, width, height, layout };
+    }).sort((a, b) => a.y - b.y || a.x - b.x || a.nodes[0].id - b.nodes[0].id);
 
-    // 连线组在上、孤立节点在下，同类内部保持原始上下顺序
-    const sortKey = (list) => [
-      Math.min(...list.map((n) => n.y)),
-      Math.min(...list.map((n) => n.x)),
-      list[0].id,
-    ];
-    const byOrigin = (a, b) => {
-      const [ay, ax, aid] = sortKey(a);
-      const [by, bx, bid] = sortKey(b);
-      return ay - by || ax - bx || aid - bid;
+    const typicalWidth = targets.map((node) => node.w).sort((a, b) => a - b)[Math.floor(targets.length / 2)] || 1;
+    const typicalHeight = targets.map((node) => node.h).sort((a, b) => a - b)[Math.floor(targets.length / 2)] || 1;
+    const bandCount = (axis, size) => {
+      const starts = groups.map((group) => group[axis]).sort((a, b) => a - b);
+      const bands = [];
+      starts.forEach((start) => {
+        const band = bands.find((value) => Math.abs(start - value) <= size * 0.75);
+        if (band == null) bands.push(start);
+      });
+      return bands.length;
     };
-    const all = [...groups.values()];
-    const linked = all.filter((list) => list.length > 1).sort(byOrigin);
-    const isolated = all.filter((list) => list.length === 1).sort(byOrigin).flat();
-
-    // 自动判定组与组原本是横向还是竖向排列，整理后保持同一方向
-    const horizontal = this.groupsArrangedHorizontally(linked);
-    if (horizontal) linked.sort((a, b) => Math.min(...a.map((n) => n.x)) - Math.min(...b.map((n) => n.x)) || a[0].id - b[0].id);
-
-    let cursor = horizontal ? left : top;
-    let linkedBottom = top;
-    linked.forEach((members) => {
-      const box = horizontal
-        ? this.arrangeNodeGroup(members, links, cursor, top, next)
-        : this.arrangeNodeGroup(members, links, left, cursor, next);
-      linkedBottom = Math.max(linkedBottom, (horizontal ? top : cursor) + box.height);
-      cursor += (horizontal ? box.width : box.height) + LAYOUT_ARRANGE_GROUP_GAP;
-    });
-
-    // 孤立节点统一排在所有连线组下方，不与连线组混排；列数按原有排列方向判定
-    if (!isolated.length) return;
-    const isolatedTop = linked.length ? linkedBottom + LAYOUT_ARRANGE_GROUP_GAP : top;
-    const columns = this.isolatedColumnCount(isolated);
-    const columnWidth = Math.max(...isolated.map((n) => n.w)) + LAYOUT_ARRANGE_COLUMN_GAP;
-    const rowHeight = Math.max(...isolated.map((n) => n.h)) + LAYOUT_ARRANGE_ROW_GAP;
-    isolated.forEach((node, index) => {
-      const x = left + (index % columns) * columnWidth;
-      const y = isolatedTop + Math.floor(index / columns) * rowHeight;
-      next.set(node.id, { node, x: Math.round(x), y: Math.round(y) });
+    const rowCount = bandCount('y', typicalHeight);
+    const columns = rowCount === 1 ? groups.length : bandCount('x', typicalWidth);
+    const columnWidths = Array.from({ length: columns }, (_, column) => Math.max(...groups.filter((_, index) => index % columns === column).map((group) => group.width)));
+    const actualRowCount = Math.ceil(groups.length / columns);
+    const rowHeights = Array.from({ length: actualRowCount }, (_, row) => Math.max(...groups.slice(row * columns, (row + 1) * columns).map((group) => group.height)));
+    const positions = (sizes, start, gap) => {
+      let cursor = start;
+      return sizes.map((size) => {
+        const position = cursor;
+        cursor += size + gap;
+        return position;
+      });
+    };
+    const columnX = positions(columnWidths, left, LAYOUT_ARRANGE_COLUMN_GAP);
+    const rowY = positions(rowHeights, top, LAYOUT_ARRANGE_ROW_GAP);
+    groups.forEach((group, index) => {
+      const x = columnX[index % columns];
+      const y = rowY[Math.floor(index / columns)];
+      group.layout.forEach((position, id) => next.set(id, {
+        node: position.node,
+        x: Math.round(x + position.x),
+        y: Math.round(y + position.y),
+      }));
     });
   }
 
-  // 孤立节点明显竖向分布时排成单列，明显横向时排成单行，否则用近似正方形网格
-  isolatedColumnCount(nodes) {
-    if (nodes.length < 2) return 1;
-    const spread = (values) => Math.max(...values) - Math.min(...values);
-    const x = spread(nodes.map((n) => n.x + n.w / 2));
-    const y = spread(nodes.map((n) => n.y + n.h / 2));
-    if (y > x * 1.5) return 1;
-    if (x > y * 1.5) return nodes.length;
-    return Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
-  }
-
-  // 比较组包围盒中心在横、竖方向上的跨度，判定组间原有排列方向
-  groupsArrangedHorizontally(groups) {
-    if (groups.length < 2) return false;
-    const centers = groups.map((list) => ({
-      x: (Math.min(...list.map((n) => n.x)) + Math.max(...list.map((n) => n.x + n.w))) / 2,
-      y: (Math.min(...list.map((n) => n.y)) + Math.max(...list.map((n) => n.y + n.h))) / 2,
-    }));
-    const spread = (values) => Math.max(...values) - Math.min(...values);
-    return spread(centers.map((c) => c.x)) > spread(centers.map((c) => c.y));
-  }
-
-  // 单组内部排布：入度为 0 的在第一列，逐列向右；返回该组占用尺寸
-  arrangeNodeGroup(members, links, left, top, next) {
-    const ids = new Set(members.map((n) => n.id));
-    const inner = links.filter((c) => ids.has(c.from) && ids.has(c.to));
-    const column = new Map(members.map((n) => [n.id, 0]));
-    if (inner.length) {
-      const indegree = new Map(members.map((n) => [n.id, 0]));
-      inner.forEach((c) => indegree.set(c.to, indegree.get(c.to) + 1));
-      const roots = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
-      const pending = roots.length ? roots : [members[0].id];
-      const visited = new Set(pending);
-      while (pending.length) {
-        const id = pending.shift();
-        inner.filter((c) => c.from === id).forEach((c) => {
-          column.set(c.to, Math.max(column.get(c.to), column.get(id) + 1));
-          if (!visited.has(c.to)) {
-            visited.add(c.to);
-            pending.push(c.to);
-          }
-        });
-      }
+  arrangeNodeGroup(nodes, links, layout) {
+    const ids = new Set(nodes.map((node) => node.id));
+    const inner = links.filter(({ from, to }) => ids.has(from) && ids.has(to));
+    const depth = new Map(nodes.map((node) => [node.id, 0]));
+    const indegree = new Map(nodes.map((node) => [node.id, 0]));
+    inner.forEach(({ to }) => indegree.set(to, indegree.get(to) + 1));
+    const pending = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
+    const visited = new Set(pending);
+    while (pending.length) {
+      const id = pending.shift();
+      inner.filter(({ from }) => from === id).forEach(({ to }) => {
+        depth.set(to, Math.max(depth.get(to), depth.get(id) + 1));
+        if (!visited.has(to)) {
+          visited.add(to);
+          pending.push(to);
+        }
+      });
     }
     const columns = new Map();
-    members.forEach((n) => {
-      const key = column.get(n.id) || 0;
-      if (!columns.has(key)) columns.set(key, []);
-      columns.get(key).push(n);
+    nodes.forEach((node) => {
+      const column = depth.get(node.id);
+      if (!columns.has(column)) columns.set(column, []);
+      columns.get(column).push(node);
     });
-    let x = left;
+    let x = 0;
     let height = 0;
-    [...columns.keys()].sort((a, b) => a - b).forEach((key) => {
-      const ordered = columns.get(key).slice().sort((a, b) => a.y - b.y || a.id - b.id);
-      let y = top;
+    [...columns.keys()].sort((a, b) => a - b).forEach((column) => {
+      let y = 0;
       let width = 0;
-      ordered.forEach((n) => {
-        next.set(n.id, { node: n, x: Math.round(x), y: Math.round(y) });
-        y += n.h + LAYOUT_ARRANGE_ROW_GAP;
-        width = Math.max(width, n.w);
+      columns.get(column).sort((a, b) => a.y - b.y || a.id - b.id).forEach((node) => {
+        layout.set(node.id, { node, x, y });
+        y += node.h + LAYOUT_ARRANGE_ROW_GAP;
+        width = Math.max(width, node.w);
       });
-      height = Math.max(height, y - LAYOUT_ARRANGE_ROW_GAP - top);
+      height = Math.max(height, y - LAYOUT_ARRANGE_ROW_GAP);
       x += width + LAYOUT_ARRANGE_COLUMN_GAP;
     });
-    return { width: x - LAYOUT_ARRANGE_COLUMN_GAP - left, height };
+    return { width: x - LAYOUT_ARRANGE_COLUMN_GAP, height };
   }
 
   serializeNodes() {
