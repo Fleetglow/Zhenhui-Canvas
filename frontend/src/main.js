@@ -272,7 +272,15 @@ function projectSnapshot() {
 }
 
 function applyProject(project, remote = false) {
-  state.projectRevision = Number(project?.revision) || 0;
+  const revision = Number(project?.revision) || 0;
+  if (remote && revision <= state.projectRevision) return;
+  const selectedIds = remote ? [...state.nodeManager.selectedIds] : [];
+  const generationUi = remote ? {
+    openGenerationMenu: state.nodeManager.openGenerationMenu,
+    openGenerationParamsNodeId: state.nodeManager.openGenerationParamsNodeId,
+    forceOpenGenerationParams: state.nodeManager.forceOpenGenerationParams,
+  } : null;
+  state.projectRevision = revision;
   state.canvasBgLight = project?.canvasBackground?.light || null;
   state.canvasBgDark = project?.canvasBackground?.dark || null;
   if (!remote) {
@@ -286,6 +294,10 @@ function applyProject(project, remote = false) {
   state.nodeManager.restoreNodes(project?.nodes || []);
   state.connectionManager.restoreConnections(project?.connections || []);
   state.nodeManager.resumeGenerations();
+  if (remote) {
+    Object.assign(state.nodeManager, generationUi);
+    state.nodeManager.restoreSelection(selectedIds);
+  }
   state.agentPanel?.resumeTasks();
   updateThemeButton();
   applyThemeToCanvas();
