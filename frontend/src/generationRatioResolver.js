@@ -54,6 +54,13 @@ function referencedImageIndex(prompt) {
   ];
   if (ratioMatches.length) return Number(ratioMatches.sort((a, b) => a.index - b.index).at(-1)[1]);
 
+  const basis = '(?:为(?:内容与)?(?:构图|画面|比例|宽高比)?基准|为准|作为基准|保持其?(?:构图|比例|宽高比))';
+  const basisMatches = [
+    ...String(prompt).matchAll(new RegExp(`${image}[^，。；;\\n]{0,16}${basis}`, 'g')),
+    ...String(prompt).matchAll(new RegExp(`(?:以|按|按照|基于|保持)${image}[^，。；;\\n]{0,8}(?:构图|画面|比例|宽高比|为准|为基准)`, 'g')),
+  ];
+  if (basisMatches.length) return Number(basisMatches.sort((a, b) => a.index - b.index).at(-1)[1]);
+
   const edit = '(?:修改|编辑|重绘|扩图|修复|替换|调整|处理|重做)';
   const editMatches = [
     ...String(prompt).matchAll(new RegExp(`${edit}[^，。；;\\n]{0,8}${image}`, 'g')),
@@ -86,5 +93,5 @@ export function resolveAutomaticRatio(prompt, images = []) {
   const validImages = images.filter((image) => image.width > 0 && image.height > 0);
   const requestedIndex = referencedImageIndex(prompt);
   const image = validImages.find((item) => item.index === requestedIndex) || validImages[0];
-  return image ? normalizeRatio(image.width, image.height) : { width: 3, height: 4 };
+  return image ? normalizeRatio(image.width, image.height) : null;
 }

@@ -1,3 +1,5 @@
+import { resolveAutomaticRatio } from "./generationRatioResolver.js";
+
 const MAX_OPERATIONS = 60;
 const MAX_CREATED_NODES = 24;
 const AGENT_JOB_POLL_MS = 800;
@@ -1276,17 +1278,59 @@ export class AgentPanel {
     return "text" in patch || "prompt" in patch;
   }
 
+  referenceImageUrls(values = []) {
+    const attachments = this.activeAttachments();
+    return values.flatMap((value) => {
+      if (typeof value === "string" && /^(?:https?:|data:image\/|\/api\/)/.test(value)) return [value];
+      const attachment = attachments.find((item) => String(item.nodeId) === String(value));
+      return attachment?.imageUrls || [];
+    });
+  }
+
   rewriteImageOperations(operations, session) {
     const spoken = `${session?.messages?.at(-2)?.content || ""}${session?.messages?.at(-1)?.content || ""}`;
     const wantsCanvas =
-      /放到画布|发到画布|发送到画布|创建节点|新建节点|在这个节点|在该节点|在当前节点|用这个节点|用该节点|用当前节点|复用节点/.test(
+      /放到画布|发到画布|发送到画布|创建节点|新建节点|(?:修改|更新|编辑|重做|重新生成|生成)(?:一下)?(?:当前|这个|该)?节点|(?:在|于)(?:当前|这个|该)?节点(?:\s*#?\d+)?(?:上|内)/.test(
         spoken,
       );
     if (wantsCanvas) return operations;
     const rewritten = [];
     const skip = new Set();
+    const generatedNodeIds = new Set(
+      operations
+        .filter((operation) =>
+          ["run_image_generation", "retry_generation"].includes(operation.tool),
+        )
+        .map((operation) => Number(String(operation.args?.nodeId || "").replace(/^\$/, "")))
+        .filter(Number.isFinite),
+    );
     operations.forEach((operation, index) => {
       if (skip.has(index)) return;
+      if (
+        operation.tool === "update_node" &&
+        (operation.args?.patch?.prompt != null || operation.args?.patch?.text != null) &&
+        generatedNodeIds.has(Number(operation.args?.nodeId))
+      ) {
+        skip.add(index);
+        return;
+      }
+      if (operation.tool === "generate_images") {
+        rewritten.push({
+          ...operation,
+          args: {
+            ...operation.args,
+            referenceImages: [
+              ...this.referenceImageUrls(
+                Array.isArray(operation.args?.referenceImages)
+                  ? operation.args.referenceImages
+                  : [],
+              ),
+              ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
+            ].filter(Boolean),
+          },
+        });
+        return;
+      }
       if (operation.tool === "create_node" && operation.args?.type !== "text" && operation.args?.type !== "preview") {
         const ref = String(operation.args?.ref || "").replace(/^\$/, "");
         const prompt = text(
@@ -1305,9 +1349,11 @@ export class AgentPanel {
             ...(operation.args?.params || {}),
             prompt,
             referenceImages: [
-              ...(Array.isArray(operation.args?.params?.referenceImages)
-                ? operation.args.params.referenceImages
-                : []),
+              ...this.referenceImageUrls(
+                Array.isArray(operation.args?.params?.referenceImages)
+                  ? operation.args.params.referenceImages
+                  : [],
+              ),
               ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
             ].filter(Boolean),
           },
@@ -1327,10 +1373,24 @@ export class AgentPanel {
       if (["run_image_generation", "retry_generation"].includes(operation.tool)) {
         const nodeId = Number(String(operation.args?.nodeId || "").replace(/^\$/, ""));
         const node = this.state.nodeManager?.nodes.get(nodeId);
+        const update = operations
+          .slice(0, index)
+          .findLast(
+            (item) =>
+              item.tool === "update_node" &&
+              Number(item.args?.nodeId) === nodeId &&
+              (item.args?.patch?.prompt != null || item.args?.patch?.text != null),
+          );
         rewritten.push({
           tool: "generate_images",
           args: {
-            prompt: text(node?.data?.prompt || ""),
+            prompt: text(
+              update?.args?.patch?.prompt ||
+                update?.args?.patch?.text ||
+                node?.data?.prompt ||
+                node?.data?.text ||
+                "",
+            ),
             referenceImages: [
               ...(node?.data?.image ? [node.data.image] : []),
               ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
@@ -1554,12 +1614,12 @@ export class AgentPanel {
     ];
   }
 
-  generationParams(args = {}) {
+  async generationParams(args = {}, prompt = "", refs = []) {
     const data = {
       count: 1,
       quality: "自动",
       resolution: "1K",
-      ratio: "3:4",
+      ratio: "自动",
       fitImage: false,
       customRatioWidth: 3,
       customRatioHeight: 4,
@@ -1591,8 +1651,29 @@ export class AgentPanel {
         value = GENERATION_RATIOS.has(value) ? value : data.ratio;
       data[key] = value;
     });
+    const automaticRatio = data.ratio === "自动"
+      ? resolveAutomaticRatio(prompt, await this.loadReferenceImageDimensions(refs))
+      : null;
+    if (automaticRatio) {
+      data.automaticRatioWidth = automaticRatio.width;
+      data.automaticRatioHeight = automaticRatio.height;
+    }
     const size = this.state.nodeManager.calculateGenerationSize({ data });
-    return { ...data, customWidth: size.width, customHeight: size.height };
+    return {
+      ...data,
+      customWidth: size.width,
+      customHeight: size.height,
+      autoSize: data.ratio === "自动" && !automaticRatio,
+    };
+  }
+
+  loadReferenceImageDimensions(refs) {
+    return Promise.all(refs.map((ref, index) => new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve({ index: index + 1, width: image.naturalWidth, height: image.naturalHeight });
+      image.onerror = () => resolve(null);
+      image.src = ref.url;
+    }))).then((images) => images.filter(Boolean));
   }
 
   generationSnapshot(prompt, params, refs, model) {
@@ -1677,7 +1758,6 @@ export class AgentPanel {
       throw new Error("请先选择可用的图片模型");
     const prompt = text(args.prompt || args.text || "");
     if (!prompt) throw new Error("请提供图片提示词");
-    const params = this.generationParams(args);
     const refs = [
       ...new Set(
         [
@@ -1688,6 +1768,7 @@ export class AgentPanel {
         ].filter(Boolean),
       ),
     ].slice(0, 16).map((url, index) => ({ url, name: `参考图${index + 1}` }));
+    const params = await this.generationParams({ ...args, ratio: "自动" }, prompt, refs);
     let lastError = "";
     for (const candidate of this.orderedModels("image")) {
       const job = {
@@ -1702,6 +1783,7 @@ export class AgentPanel {
           width: Number(params.customWidth),
           height: Number(params.customHeight),
           quality: params.quality,
+          size: params.autoSize ? "auto" : undefined,
           referenceImages: refs.map((item) => item.url),
         },
         snapshot: this.generationSnapshot(prompt, params, refs, candidate),
@@ -2464,7 +2546,11 @@ export class AgentPanel {
           if (message.modelFallback) {
             details.push(`已自动切换到备用模型：${message.modelFallback.actual.model}（偏好模型 ${message.modelFallback.preferred.model} 不可用）`);
           }
-          if (failed && message.content) {
+          const operationErrors = (message.results || [])
+            .filter((result) => !result.success && result.error)
+            .map((result) => `${OPERATION_LABELS[result.tool] || result.tool}：${result.error}`);
+          if (operationErrors.length) details.push(`失败原因：${operationErrors.join("；")}`);
+          if (failed && message.content && !operationErrors.length) {
             const errorMatch = message.content.match(/\n\n([^\n]+失败[^\n]*)/g);
             if (errorMatch) {
               details.push(`失败原因：${errorMatch.map(e => e.trim()).join("；")}`);

@@ -306,6 +306,7 @@ class ImageGenerateRequest(BaseModel):
     width: int = Field(default=1024, ge=16, le=8192)
     height: int = Field(default=1024, ge=16, le=8192)
     quality: str = "自动"
+    size: Optional[str] = Field(default=None, pattern=r"^auto$")
     referenceImages: List[str] = Field(default_factory=list)
 
 class TextGenerateRequest(BaseModel):
@@ -829,8 +830,7 @@ def convert_size_to_apimart(width: int, height: int):
     common_ratios = [
         (1, 1, "1:1"), (3, 2, "3:2"), (2, 3, "2:3"), (4, 3, "4:3"), (3, 4, "3:4"),
         (5, 4, "5:4"), (4, 5, "4:5"), (16, 9, "16:9"), (9, 16, "9:16"),
-        (2, 1, "2:1"), (1, 2, "1:2"), (3, 1, "3:1"), (1, 3, "1:3"),
-        (21, 9, "21:9"), (9, 21, "9:21"),
+        (2, 1, "2:1"), (1, 2, "1:2"), (21, 9, "21:9"), (9, 21, "9:21"),
     ]
     best_ratio = min(common_ratios, key=lambda item: abs(ratio - item[0] / item[1]))
     long_edge = max(width, height)
@@ -843,7 +843,7 @@ def convert_size_to_apimart(width: int, height: int):
         resolution = "1k"
     return best_ratio[2], resolution
 
-async def submit_apimart_task(platform, model: str, prompt: str, width: int, height: int, resolution: str, reference_images: List[str]):
+async def submit_apimart_task(platform, model: str, prompt: str, width: int, height: int, resolution: str, reference_images: List[str], size: Optional[str] = None):
     """提交 APIMart 异步生成任务"""
     base_url = platform["baseURL"].rstrip("/")
     api_key = platform["apiKey"]
@@ -858,7 +858,7 @@ async def submit_apimart_task(platform, model: str, prompt: str, width: int, hei
         "model": model,
         "prompt": prompt,
         "n": 1,
-        "size": f"{width}x{height}",
+        "size": size or f"{width}x{height}",
         "resolution": resolution,
         "official_fallback": False,
     }
@@ -936,7 +936,7 @@ async def poll_apimart_task(platform, task_id: str):
     
     raise HTTPException(status_code=504, detail=f"生成超时（已等待 {GENERATION_TIMEOUT} 秒），task_id={task_id}")
 
-async def request_openai_image(platform, model: str, prompt: str, width: int, height: int, quality: str, reference_images: List[str]):
+async def request_openai_image(platform, model: str, prompt: str, width: int, height: int, quality: str, reference_images: List[str], size: Optional[str] = None):
     base_url = platform["baseURL"].rstrip("/")
     generation_url = f"{base_url}/images/generations" if base_url.endswith("/v1") else f"{base_url}/v1/images/generations"
     edit_url = f"{base_url}/images/edits" if base_url.endswith("/v1") else f"{base_url}/v1/images/edits"
@@ -944,7 +944,7 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
         "model": model,
         "prompt": prompt,
         "n": 1,
-        "size": f"{width}x{height}",
+        "size": size or f"{width}x{height}",
     }
     if "gpt-image-2" not in model.lower():
         body["response_format"] = "url"
@@ -977,7 +977,7 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
                 files.append(("image", (f"reference-{index}.{extension}", content, mime)))
             if not files:
                 raise HTTPException(status_code=400, detail="没有可用于 OpenAI 编辑接口的参考图")
-            data = {"model": model, "prompt": prompt, "n": "1", "size": f"{width}x{height}"}
+            data = {"model": model, "prompt": prompt, "n": "1", "size": size or f"{width}x{height}"}
             if quality_value:
                 data["quality"] = quality_value
             response = await client.post(edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
@@ -1428,6 +1428,16 @@ async def translate_optimize(request: TranslateOptimizeRequest):
     return {"success": True, "text": text if request.action == "translate" else strip_prompt_layout_directives(text)}
 
 
+def generated_image_dimensions(url: str, project_id: Optional[str], width: int, height: int):
+    try:
+        from PIL import Image
+        output_dir = project_assets(project_id) if project_id else ASSET_DIR
+        with Image.open(output_dir / "output" / Path(unquote(url.rsplit("/", 1)[-1])).name) as image:
+            return image.size
+    except (OSError, ValueError):
+        return width, height
+
+
 # 统一图片生成协议
 async def generate_image_result(request: ImageGenerateRequest, on_image=None, on_task=None, resume_tasks=None, completed_images=None):
     platform = resolve_image_platform(request, load_settings(SETTINGS_FILE))
@@ -1446,11 +1456,11 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None, on
         started_at = time.monotonic()
         if protocol == "openai":
             openai_image = await request_openai_image(
-                platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images
+                platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images, request.size
             )
             local_url = save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await download_image_to_output(openai_image["value"], request.width, request.height, request.projectId)
         else:
-            _, apimart_resolution = convert_size_to_apimart(request.width, request.height)
+            apimart_size, apimart_resolution = convert_size_to_apimart(request.width, request.height)
             task_id = (resume_tasks or {}).get(str(index)) or (resume_tasks or {}).get(index)
             if not task_id:
                 task_id = await submit_apimart_task(
@@ -1460,17 +1470,19 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None, on
                     request.width,
                     request.height,
                     apimart_resolution,
-                    reference_images
+                    reference_images,
+                    request.size or apimart_size,
                 )
                 if on_task: await on_task(index, task_id)
             remote_url = await poll_apimart_task(platform, task_id)
             local_url = await download_image_to_output(remote_url, request.width, request.height, request.projectId)
 
+        output_width, output_height = generated_image_dimensions(local_url, request.projectId, request.width, request.height)
         result = {
             "index": index,
             "url": local_url,
-            "width": request.width,
-            "height": request.height,
+            "width": output_width,
+            "height": output_height,
             "elapsed": time.monotonic() - started_at,
         }
         if on_image: await on_image(result)

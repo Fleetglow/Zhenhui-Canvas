@@ -3307,6 +3307,7 @@ export class NodeManager {
         width: Number(data.customWidth),
         height: Number(data.customHeight),
         quality: data.quality,
+        size: data.ratio === '自动' && !automaticRatio ? 'auto' : undefined,
         referenceImages: snapshot.refs.map((ref) => ref.url),
       };
       data.generationJobId = globalThis.crypto?.randomUUID?.() || `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;

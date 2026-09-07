@@ -425,6 +425,24 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertFalse(body["official_fallback"])
         self.assertTrue(any(item["path"] == "/v1/tasks/task-1" for item in FakeImageUpstream.requests))
 
+    def test_apimart_auto_size_is_forwarded(self):
+        self.save_platform("apimart", ["apimart-image"])
+        response = TestClient(backend.app).post("/api/generate/image", json={
+            "platformId": "demo",
+            "model": "apimart-image",
+            "prompt": "a yellow square",
+            "count": 1,
+            "width": 1024,
+            "height": 1024,
+            "quality": "自动",
+            "size": "auto",
+            "referenceImages": [],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        request = next(item for item in FakeImageUpstream.requests if item["method"] == "POST")
+        self.assertEqual(json.loads(request["body"])["size"], "auto")
+
     def test_openai_base64_result_is_saved_without_remote_download(self):
         self.save_platform("openai", ["openai-b64"])
         client = TestClient(backend.app)
@@ -612,6 +630,10 @@ class ImageGenerationContractTest(unittest.TestCase):
         for count in (0, 5):
             with self.subTest(count=count), self.assertRaises(ValidationError):
                 backend.ImageGenerateRequest(**base, count=count)
+
+    def test_image_size_override_only_accepts_auto(self):
+        with self.assertRaises(ValidationError):
+            backend.ImageGenerateRequest(platformId="demo", model="image-model", size="3:4")
 
     def test_dimensions_outside_supported_range_are_rejected(self):
         base = {
