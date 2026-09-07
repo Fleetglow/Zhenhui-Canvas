@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Any, Dict, Optional, List
 from pathlib import Path
 import asyncio
@@ -296,6 +296,8 @@ def raise_for_upstream(response, label):
 
 
 class ImageGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    
     projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
@@ -306,37 +308,33 @@ class ImageGenerateRequest(BaseModel):
     quality: str = "自动"
     referenceImages: List[str] = Field(default_factory=list)
 
-    class Config:
-        extra = "forbid"
-
 class TextGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    
     projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
     imageUrls: Optional[List[str]] = None
 
-    class Config:
-        extra = "forbid"
-
 class TranslateOptimizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    
     action: str = Field(pattern="^(translate|optimize)$")
     text: str = Field(min_length=1)
 
-    class Config:
-        extra = "forbid"
-
 class ImageToTextRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    
     projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     imageUrls: List[str] = Field(min_length=1, max_length=32)
-    prompt: str = "你必须用中文回答。请按图片顺序分别描述每张图片，详细描述图片的主体、风格、构图、色彩、光影和氛围，生成适合 AI 生图的提示词。每张图片单独输出一段，段落之间空一行；不要把多张图片合并成一段，不要输出共同总结。只输出中文段落，不加标题、编号或解释。"
-
-    class Config:
-        extra = "forbid"
+    prompt: str = "你必须用中文回答。请按图片顺序分别描述每张图片,详细描述图片的主体、风格、构图、色彩、光影和氛围,生成适合 AI 生图的提示词。每张图片单独输出一段,段落之间空一行;不要把多张图片合并成一段,不要输出共同总结。只输出中文段落,不加标题、编号或解释。"
 
 class AgentChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    
     projectId: str
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
@@ -348,19 +346,15 @@ class AgentChatRequest(BaseModel):
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
     attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
 
-    class Config:
-        extra = "forbid"
-
 class AgentSettingsModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    
     mode: str = Field(default="ask", pattern="^(ask|auto)$")
     textPlatformId: str = ""
     textModel: str = ""
     imagePlatformId: str = ""
     imageModel: str = ""
     autoModel: bool = True
-
-    class Config:
-        extra = "forbid"
 
 class ApiSettingsModel(BaseModel):
     activePlatformId: str = ""
@@ -369,11 +363,10 @@ class ApiSettingsModel(BaseModel):
     generalSettings: Dict[str, bool] = Field(default_factory=dict)
 
 class PlatformValidationDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    
     baseURL: Optional[str] = None
     apiKey: Optional[str] = None
-
-    class Config:
-        extra = "forbid"
 
 class ProjectModel(BaseModel):
     version: int = 1

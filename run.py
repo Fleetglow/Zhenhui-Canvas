@@ -9,6 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 NPM = shutil.which("npm.cmd") or shutil.which("npm")
+PYTHON = Path(r"C:\Users\Administrator\AppData\Local\Python\pythoncore-3.14-64\python.exe")
 
 if not NPM:
     raise SystemExit("[ERROR] 未找到 npm，请先安装 Node.js。")
@@ -55,11 +56,11 @@ stop_old_server(3004, {"node.exe"})
 stop_old_server(8000, {"python.exe", "python3.exe"})
 
 print("Starting ZhenHui Canvas...")
-print(f"Using Python: {sys.executable}")
+print(f"Using Python: {PYTHON}")
 print("Visit: http://127.0.0.1:3004/")
 print("Press Ctrl+C to stop.\n")
 
-backend = subprocess.Popen([sys.executable, str(ROOT / "backend" / "main.py")])
+backend = subprocess.Popen([str(PYTHON), str(ROOT / "backend" / "main.py")])
 frontend = subprocess.Popen(
     [NPM, "run", "dev", "--", "--host", "127.0.0.1", "--port", "3004"],
     cwd=FRONTEND,
