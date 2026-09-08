@@ -263,9 +263,7 @@ app.add_middleware(
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(_request: Request, _error: RequestValidationError):
-    # 临时打印详细错误
-    print(f"Validation error: {_error.errors()}")
-    return JSONResponse(status_code=422, content={"detail": "请求参数无效", "errors": _error.errors()})
+    return JSONResponse(status_code=422, content={"detail": "请求参数无效"})
 
 
 def upstream_error_message(payload, fallback="上游服务未返回具体错误"):
@@ -674,8 +672,12 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
         async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
             response = await client.post(
                 url,
-                headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
-                json={"model": model, "messages": [{"role": "user", "content": content}]},
+                headers={
+                    "Authorization": f"Bearer {platform['apiKey']}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={"model": model, "messages": [{"role": "user", "content": content}], "stream": False},
             )
         if response.status_code >= 400:
             try:
@@ -695,8 +697,15 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
         raise HTTPException(status_code=504, detail="图像理解超时")
     except httpx.ConnectError:
         raise HTTPException(status_code=503, detail="无法连接到图像理解服务")
-    except (httpx.HTTPError, ValueError):
-        raise HTTPException(status_code=502, detail="图像理解服务响应无效")
+    except ValueError:
+        content_type = response.headers.get("Content-Type", "未知")
+        raise HTTPException(status_code=502, detail=f"图像理解上游未返回有效 JSON（Content-Type: {content_type}）")
+    except (httpx.DecodingError, httpx.RemoteProtocolError) as error:
+        message = " ".join(str(error).split())[:200]
+        detail = f"图像理解响应传输异常（{type(error).__name__}）：{message}" if message else f"图像理解响应传输异常（{type(error).__name__}）"
+        raise HTTPException(status_code=502, detail=detail)
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=502, detail=f"图像理解请求通信异常（{type(error).__name__}）")
     result = extract_chat_content(raw)
     return result["content"] if isinstance(result, dict) else result
 

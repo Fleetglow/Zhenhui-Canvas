@@ -3017,6 +3017,7 @@ export class NodeManager {
               imageUrls: imageInputs.map((input) => input.value),
             }
           : {
+              projectId: this.state.projectId,
               platformId: node.data.platformId,
               model: node.data.model,
               prompt,

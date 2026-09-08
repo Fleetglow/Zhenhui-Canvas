@@ -25,6 +25,7 @@ PNG_BYTES = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0
 class FakeImageUpstream(BaseHTTPRequestHandler):
     requests = []
     task_probe_protocol = "openai"
+    chat_response_type = "json"
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -52,6 +53,12 @@ class FakeImageUpstream(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/chat/completions":
             request = json.loads(body)
+            if self.__class__.chat_response_type == "html":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html>gateway error</html>")
+                return
             if request.get("model") == "text-only-model" and any(item.get("type") == "image_url" for item in request["messages"][0]["content"]):
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json")
@@ -118,6 +125,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         backend.POLL_INTERVAL = 0
         FakeImageUpstream.requests = []
         FakeImageUpstream.task_probe_protocol = "openai"
+        FakeImageUpstream.chat_response_type = "json"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeImageUpstream)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -179,7 +187,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 502, response.text)
         self.assertIn("余额不足，请充值后重试", response.json()["detail"])
 
-
+    def test_openai_image_generation_downloads_output(self):
         self.save_platform("openai", ["openai-image"])
         client = TestClient(backend.app)
 
@@ -338,6 +346,56 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(body["messages"], [{"role": "user", "content": "Write a short sentence"}])
         self.assertNotIn("apiKey", body)
 
+    def test_text_generation_combines_prompt_and_image_as_non_streaming_json_request(self):
+        self.save_platform("openai", ["image-model"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["textModels"] = ["vision-model"]
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+        image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
+
+        response = TestClient(backend.app).post("/api/generate/text", json={
+            "platformId": "demo",
+            "model": "vision-model",
+            "prompt": "结合文字分析图片",
+            "imageUrls": [image_data],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"success": True, "text": "Generated text"})
+        request = next(item for item in FakeImageUpstream.requests if item["path"] == "/v1/chat/completions")
+        body = json.loads(request["body"])
+        self.assertFalse(body["stream"])
+        self.assertEqual(request["headers"]["Accept"], "application/json")
+        self.assertEqual(request["headers"]["Content-Type"], "application/json")
+        self.assertEqual(body["messages"][0]["content"], [
+            {"type": "text", "text": "结合文字分析图片"},
+            {"type": "image_url", "image_url": {"url": image_data}},
+        ])
+
+    def test_image_to_text_uses_default_prompt(self):
+        self.save_platform("openai", ["image-model"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["textModels"] = ["vision-model"]
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+        image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
+
+        response = TestClient(backend.app).post("/api/image-to-text", json={
+            "platformId": "demo",
+            "model": "vision-model",
+            "imageUrls": [image_data],
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        request = next(item for item in FakeImageUpstream.requests if item["path"] == "/v1/chat/completions")
+        body = json.loads(request["body"])
+        expected_prompt = backend.ImageToTextRequest(
+            platformId="demo",
+            model="vision-model",
+            imageUrls=[image_data],
+        ).prompt
+        self.assertEqual(body["messages"][0]["content"][0]["text"], expected_prompt)
+        self.assertFalse(body["stream"])
+
     def test_image_to_text_combines_multiple_images_with_text_model(self):
         self.save_platform("openai", ["image-model"])
         settings = backend.load_settings(backend.SETTINGS_FILE)
@@ -357,6 +415,8 @@ class ImageGenerationContractTest(unittest.TestCase):
         request = next(item for item in FakeImageUpstream.requests if item["path"] == "/v1/chat/completions")
         body = json.loads(request["body"])
         self.assertEqual(body["model"], "vision-model")
+        self.assertFalse(body["stream"])
+        self.assertEqual(request["headers"]["Accept"], "application/json")
         content = body["messages"][0]["content"]
         self.assertTrue(content[0]["text"].startswith("综合描述这两张图片"))
         self.assertIn("每张图片单独输出一段", content[0]["text"])
@@ -366,6 +426,27 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertNotIn("apiKey", body)
         self.assertNotIn("baseURL", body)
 
+
+    def test_vision_non_json_response_reports_content_type(self):
+        self.save_platform("openai", ["image-model"])
+        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings["platforms"][0]["textModels"] = ["vision-model"]
+        backend.save_settings(settings, backend.SETTINGS_FILE)
+        FakeImageUpstream.chat_response_type = "html"
+        image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
+
+        response = TestClient(backend.app).post("/api/generate/text", json={
+            "platformId": "demo",
+            "model": "vision-model",
+            "prompt": "结合文字分析图片",
+            "imageUrls": [image_data],
+        })
+
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertEqual(response.json(), {
+            "detail": "图像理解上游未返回有效 JSON（Content-Type: text/html）",
+        })
+        self.assertNotIn("gateway error", response.text)
 
     def test_image_to_text_reports_text_only_model(self):
         self.save_platform("openai", ["image-model"])
