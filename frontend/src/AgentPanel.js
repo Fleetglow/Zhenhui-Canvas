@@ -1899,37 +1899,19 @@ export class AgentPanel {
         const ids = this.resolveNodeIds(args.nodeIds, refs, allowed);
         const dx = Number(args.dx);
         const dy = Number(args.dy);
-        ids.forEach((id, index) => {
-          const node = nodes.nodes.get(id);
-          const x = Number.isFinite(Number(args.x))
-            ? Number(args.x) + index * 24
-            : node.x + (Number.isFinite(dx) ? dx : 0);
-          const y = Number.isFinite(Number(args.y))
-            ? Number(args.y) + index * 24
-            : node.y + (Number.isFinite(dy) ? dy : 0);
-          node.x = Math.max(-100000, Math.min(100000, x));
-          node.y = Math.max(-100000, Math.min(100000, y));
-          node.container.style.left = `${node.x}px`;
-          node.container.style.top = `${node.y}px`;
+        const x = Number(args.x);
+        const y = Number(args.y);
+        nodes.moveNodes(ids, {
+          x: Number.isFinite(x) ? x : undefined,
+          y: Number.isFinite(y) ? y : undefined,
+          dx: Number.isFinite(dx) ? dx : 0,
+          dy: Number.isFinite(dy) ? dy : 0,
         });
-        connections.redraw();
-        nodes.requestMinimapRender();
         return { nodeIds: ids };
       }
       case "resize_node": {
         const id = this.resolveNodeId(args.nodeId, refs, allowed);
-        const node = nodes.nodes.get(id);
-        node.w = Math.max(
-          node.minW || 160,
-          Math.min(4096, Number(args.width) || node.w),
-        );
-        node.h = Math.max(
-          node.minH || 120,
-          Math.min(4096, Number(args.height) || node.h),
-        );
-        node.container.style.width = `${node.w}px`;
-        node.container.style.height = `${node.h}px`;
-        connections.redraw();
+        nodes.resizeNode(id, args.width, args.height);
         return { nodeId: id };
       }
       case "connect_nodes": {
@@ -1966,9 +1948,7 @@ export class AgentPanel {
         if (node.type !== "text") throw new Error("目标不是文本节点");
         let lastError = "";
         for (const candidate of this.orderedModels("text")) {
-          node.data.platformId = candidate.platformId;
-          node.data.model = candidate.model;
-          node.data.textError = "";
+          nodes.setNodeModel(id, "text", candidate.platformId, candidate.model);
           await nodes.runTextGeneration(id);
           if (!node.data.textError) return { nodeId: id, model: candidate };
           lastError = node.data.textError;
@@ -1987,8 +1967,7 @@ export class AgentPanel {
           throw new Error("请先选择可用的图片模型");
         let lastError = "";
         for (const candidate of this.orderedModels("image")) {
-          node.data.platformId = candidate.platformId;
-          node.data.model = candidate.model;
+          nodes.setNodeModel(id, "image", candidate.platformId, candidate.model);
           this.activeGenerationIds.get(session.id)?.add(id);
           await nodes.runGeneration(id);
           this.activeGenerationIds.get(session.id)?.delete(id);
@@ -2022,50 +2001,12 @@ export class AgentPanel {
   }
 
   applyPatch(id, patch, requireExisting) {
-    const node = this.state.nodeManager.nodes.get(id);
-    if (!node || !patch || typeof patch !== "object")
-      throw new Error("节点修改参数无效");
-    if (patch.text != null) {
-      if (node.type !== "text") throw new Error("只有文本节点可以设置文本");
-      this.state.nodeManager.setNodeText(id, text(patch.text));
-    }
-    if (patch.prompt != null) {
-      if (!["text", "image-generation"].includes(node.type))
-        throw new Error("当前节点不支持提示词");
-      this.state.nodeManager.setNodePrompt(id, text(patch.prompt));
-    }
-    if (node.type === "image-generation") {
-      GENERATION_KEYS.forEach((key) => {
-        if (!(key in patch)) return;
-        let value = patch[key];
-        if (key === "count")
-          value = Math.max(1, Math.min(4, Number(value) || 1));
-        else if (["customWidth", "customHeight"].includes(key))
-          value = Math.max(16, Math.min(8192, Number(value) || 1024));
-        else if (["customRatioWidth", "customRatioHeight"].includes(key))
-          value = Math.max(1, Math.min(100, Number(value) || 1));
-        else if (["fitImage", "alignTo16"].includes(key))
-          value = value === true || value === "true";
-        else if (key === "resolution")
-          value = GENERATION_RESOLUTIONS.has(String(value).toUpperCase())
-            ? String(value).toUpperCase()
-            : node.data.resolution;
-        else if (key === "quality")
-          value = GENERATION_QUALITIES.has(value) ? value : node.data.quality;
-        else if (key === "ratio")
-          value = GENERATION_RATIOS.has(value) ? value : node.data.ratio;
-        node.data[key] = value;
-      });
-      node.data.platformId = this.settings.imagePlatformId;
-      node.data.model = this.settings.imageModel;
-      this.state.nodeManager.calculateGenerationSize(node);
-      this.state.nodeManager.refreshGenerationNode(node);
-    } else if (node.type === "text") {
-      node.data.platformId = this.settings.textPlatformId;
-      node.data.model = this.settings.textModel;
-      this.state.nodeManager.refreshNode(node);
-    }
-    if (requireExisting) this.state.scheduleHistoryCapture?.();
+    this.state.nodeManager.updateNode(id, patch, {
+      textPlatformId: this.settings.textPlatformId,
+      textModel: this.settings.textModel,
+      imagePlatformId: this.settings.imagePlatformId,
+      imageModel: this.settings.imageModel,
+    });
   }
 
   stop() {

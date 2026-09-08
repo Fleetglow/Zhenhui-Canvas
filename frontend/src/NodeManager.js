@@ -3853,6 +3853,95 @@ export class NodeManager {
     this.scheduleHistory();
   }
 
+  moveNodes(ids, { x, y, dx = 0, dy = 0, step = 24 } = {}) {
+    const clamp = (value) => Math.max(-100000, Math.min(100000, value));
+    const absoluteX = Number(x);
+    const absoluteY = Number(y);
+    ids.forEach((id, index) => {
+      const node = this.nodes.get(Number(id));
+      if (!node) return;
+      node.x = clamp(Number.isFinite(absoluteX) ? absoluteX + index * step : node.x + (Number(dx) || 0));
+      node.y = clamp(Number.isFinite(absoluteY) ? absoluteY + index * step : node.y + (Number(dy) || 0));
+      if (node.container) {
+        node.container.style.left = `${node.x}px`;
+        node.container.style.top = `${node.y}px`;
+      }
+    });
+    this.state.connectionManager?.redraw();
+    this.updateMultiSelectionBounds();
+    this.updateFloatingToolbar();
+    this.requestMinimapRender();
+    this.scheduleHistory();
+  }
+
+  resizeNode(id, width, height) {
+    const node = this.nodes.get(Number(id));
+    if (!node) throw new Error('节点不存在');
+    const clamp = (value, min) => Math.max(min, Math.min(4096, value));
+    node.w = clamp(Number(width) || node.w, node.minW || 160);
+    node.h = clamp(Number(height) || node.h, node.minH || 120);
+    if (node.container) {
+      node.container.style.width = `${node.w}px`;
+      node.container.style.height = `${node.h}px`;
+    }
+    this.state.connectionManager?.redraw();
+    this.updateMultiSelectionBounds();
+    this.requestMinimapRender();
+    this.scheduleHistory();
+  }
+
+  setNodeModel(id, kind, platformId, model) {
+    const node = this.nodes.get(Number(id));
+    if (!node) throw new Error('节点不存在');
+    node.data.platformId = platformId;
+    node.data.model = model;
+    if (kind === 'text') node.data.textError = '';
+    this.refreshNode(node);
+  }
+
+  updateNode(id, patch = {}, models = {}) {
+    const node = this.nodes.get(Number(id));
+    if (!node || !patch || typeof patch !== 'object') throw new Error('节点修改参数无效');
+    if (patch.text != null) {
+      if (node.type !== 'text') throw new Error('只有文本节点可以设置文本');
+      this.setNodeText(id, String(patch.text).slice(0, 20000));
+    }
+    if (patch.prompt != null) {
+      if (!['text', 'image-generation'].includes(node.type)) throw new Error('当前节点不支持提示词');
+      this.setNodePrompt(id, String(patch.prompt).slice(0, 20000));
+    }
+    if (node.type === 'image-generation') {
+      const valid = {
+        ratio: new Set(['自动', '1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', '3:1', '1:3', '自定义']),
+        resolution: new Set(['1K', '2K', '4K']),
+        quality: new Set(['自动', '低', '中', '高']),
+      };
+      for (const key of ['count', 'quality', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'alignTo16']) {
+        if (!(key in patch)) continue;
+        let value = patch[key];
+        if (key === 'count') value = Math.max(1, Math.min(4, Number(value) || 1));
+        else if (['customWidth', 'customHeight'].includes(key)) value = Math.max(16, Math.min(8192, Number(value) || 1024));
+        else if (['customRatioWidth', 'customRatioHeight'].includes(key)) value = Math.max(1, Math.min(100, Number(value) || 1));
+        else if (['fitImage', 'alignTo16'].includes(key)) value = value === true || value === 'true';
+        else if (key === 'resolution') {
+          const resolution = String(value).toUpperCase();
+          value = valid.resolution.has(resolution) ? resolution : node.data.resolution;
+        } else if (key === 'quality') value = valid.quality.has(value) ? value : node.data.quality;
+        else if (key === 'ratio') value = valid.ratio.has(value) ? value : node.data.ratio;
+        node.data[key] = value;
+      }
+      node.data.platformId = models.imagePlatformId || node.data.platformId;
+      node.data.model = models.imageModel || node.data.model;
+      this.calculateGenerationSize(node);
+      this.refreshGenerationNode(node);
+    } else if (node.type === 'text') {
+      node.data.platformId = models.textPlatformId || node.data.platformId;
+      node.data.model = models.textModel || node.data.model;
+      this.refreshNode(node);
+    }
+    this.scheduleHistory();
+  }
+
   scheduleHistory(delay = 0) {
     this.state.scheduleHistoryCapture?.(delay);
     this.state.saveProject?.();
