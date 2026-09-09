@@ -71,21 +71,38 @@ function cloneSerializable(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function repairMojibake(value) {
+  const text = String(value || '').trim();
+  if (!/[ÃÂÐÏÍÎÓÇÊ]/.test(text) || typeof TextDecoder === 'undefined') return text;
+  try {
+    const bytes = Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff);
+    const repaired = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+    return /[\u3400-\u9fff]/.test(repaired) ? repaired : text;
+  } catch {
+    return text;
+  }
+}
+
 function apiErrorMessage(payload, fallback = '请求失败') {
   if (!payload) return fallback;
-  if (typeof payload === 'string') return payload.trim() || fallback;
-  const detail = payload.detail ?? payload.error ?? payload.message ?? payload.msg;
-  if (typeof detail === 'string') return detail.trim() || fallback;
-  if (Array.isArray(detail)) {
-    const messages = detail.map((item) => apiErrorMessage(item, '')).filter(Boolean);
-    return messages.join('；') || fallback;
+  if (typeof payload === 'string') return repairMojibake(payload) || fallback;
+  if (Array.isArray(payload)) {
+    const messages = payload.map((item) => apiErrorMessage(item, '')).filter(Boolean);
+    return messages.find((message) => /[\u3400-\u9fff]/.test(message)) || messages.join('；') || fallback;
   }
-  if (detail && typeof detail === 'object') return apiErrorMessage(detail, fallback);
-  try {
-    return JSON.stringify(payload) || fallback;
-  } catch {
-    return fallback;
+  if (typeof payload === 'object') {
+    const messages = ['detail', 'error', 'message', 'msg']
+      .map((key) => apiErrorMessage(payload[key], ''))
+      .filter(Boolean);
+    return messages.find((message) => /[\u3400-\u9fff]/.test(message)) || messages[0] || (() => {
+      try {
+        return JSON.stringify(payload) || fallback;
+      } catch {
+        return fallback;
+      }
+    })();
   }
+  return fallback;
 }
 
 async function responseErrorMessage(response, fallback = '请求失败') {
@@ -93,7 +110,7 @@ async function responseErrorMessage(response, fallback = '请求失败') {
     return apiErrorMessage(await response.clone().json(), fallback);
   } catch {
     try {
-      return (await response.text()) || fallback;
+      return apiErrorMessage(await response.text(), fallback);
     } catch {
       return fallback;
     }
@@ -3093,7 +3110,7 @@ export class NodeManager {
           createJob = true;
           continue;
         }
-        throw new Error(await responseErrorMessage(response, `Í¼Æ¬Éú³ÉÇëÇóÊ§°Ü£¨HTTP ${response.status}£©`));
+        throw new Error(await responseErrorMessage(response, `图片生成请求失败（HTTP ${response.status}）`));
       }
       const payload = await response.json().catch(() => ({}));
       if (Array.isArray(payload.images) && payload.images.length) {
@@ -3108,7 +3125,7 @@ export class NodeManager {
         await this.finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot);
         return;
       }
-      throw new Error(payload.error || 'Í¼Æ¬Éú³ÉÏìÓ¦ÎÞÐ§');
+      throw new Error(apiErrorMessage(payload, '图片生成响应无效'));
     }
   }
 
