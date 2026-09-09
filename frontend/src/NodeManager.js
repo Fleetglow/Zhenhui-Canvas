@@ -1458,6 +1458,7 @@ export class NodeManager {
       data: {
         text: '', prompt: '', promptHeight: isGeneration ? 151 : 116,
         ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
+        ...(isGeneration ? { count: 1 } : {}),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
         image: null, status: 'idle',
       },
