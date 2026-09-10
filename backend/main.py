@@ -1966,13 +1966,26 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
             manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
             if int(manifest.get("version", 0)) != 2:
                 raise HTTPException(status_code=400, detail="只支持多项目数据包")
-            required = []
-            if includeConfig:
-                required.append(f"{root}settings.json")
-            if includeProject:
-                required.extend([f"{root}projects.json", f"{root}templates/prompt-templates.json"])
-            if any(item not in names for item in required):
-                raise HTTPException(status_code=400, detail="ZIP 不包含所选数据")
+
+            # 检查 ZIP 中实际包含的内容
+            has_config_in_zip = f"{root}settings.json" in names
+            has_project_in_zip = f"{root}projects.json" in names and f"{root}templates/prompt-templates.json" in names
+
+            # 实际导入内容 = 用户选择 AND ZIP中有的
+            will_import_config = includeConfig and has_config_in_zip
+            will_import_project = includeProject and has_project_in_zip
+
+            # 如果用户选择的内容 ZIP 里一项都没有，报错
+            if (includeConfig or includeProject) and not will_import_config and not will_import_project:
+                missing = []
+                if includeConfig and not has_config_in_zip:
+                    missing.append("配置")
+                if includeProject and not has_project_in_zip:
+                    missing.append("项目数据")
+                raise HTTPException(status_code=400, detail=f"ZIP 不包含所选的{missing[0] if len(missing) == 1 else '、'.join(missing)}")
+
+            includeConfig = will_import_config
+            includeProject = will_import_project
             if includeProject:
                 imported_index = json.loads(archive.read(f"{root}projects.json").decode("utf-8"))
                 if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
@@ -2010,14 +2023,19 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
         raise HTTPException(status_code=400, detail=f"数据包无效：{error}") from error
     finally:
         source.unlink(missing_ok=True)
+    result = {"success": True, "imported": {}, **storage_layout()}
+    if includeConfig:
+        result["imported"]["config"] = True
     if includeProject:
         index = _read_index()
+        result["imported"]["project"] = True
+        result["imported"]["projectCount"] = len(index.get("projects", []))
         for project in index.get("projects", []):
             path = _project_path(project["id"]) / "project.json"
             if path.is_file():
                 payload = project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
                 await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), project_id=project["id"])
-    return {"success": True, **storage_layout()}
+    return result
 
 
 @app.get("/api/projects")
