@@ -5,96 +5,94 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, Optional, List, Union
 from pathlib import Path
 import asyncio
 import base64
 import binascii
-import ctypes
+import copy
 import httpx
 import io
 import json
+import logging
 import os
 import re
 import shutil
+import sys
 import time
 import uuid
 import uvicorn
 import zipfile
 from datetime import datetime
 from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
 from urllib.parse import unquote, urlparse
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
-APP_CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "ZhenHui Canvas"
-LOCATION_FILE = APP_CONFIG_DIR / "data-location.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from models import (
+    ImageGenerateRequest, TextGenerateRequest, TranslateOptimizeRequest,
+    ImageToTextRequest, AgentChatRequest, AgentSettingsModel, ApiSettingsModel,
+    PlatformValidationDraft, ProjectModel, AssetSaveRequest,
+    ProjectCreateRequest, ProjectUpdateRequest, WorkspaceCreateRequest, WorkspaceUpdateRequest
+)
+from utils import (
+    AppConfig, encrypt_api_key, decrypt_api_key, is_encrypted,
+    upstream_error_message, raise_for_upstream, zip_member_path
+)
 
+# 初始化配置（替代全局变量）
+config = AppConfig.load()
+config.initialize_storage()
 
-def documents_dir():
-    try:
-        guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}").bytes_le)
-        value = ctypes.c_wchar_p()
-        ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(value))
-        path = Path(value.value)
-        ctypes.windll.ole32.CoTaskMemFree(value)
-        return path
-    except Exception:
-        return Path.home() / "Documents"
+# 配置日志（写到配置目录，避免安装目录只读时启动失败）
+log_file = config.app_config_dir / 'zhenhui-canvas.log'
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        RotatingFileHandler(log_file, encoding='utf-8', maxBytes=2_000_000, backupCount=3)
+    ]
+)
+logger = logging.getLogger(__name__)
 
-
-DEFAULT_DATA_DIR = documents_dir() / "ZhenHui Canvas"
-LEGACY_DATA_DIR = ROOT_DIR / ".mace"
-DATA_DIR = DEFAULT_DATA_DIR
-PROJECT_FILE = DATA_DIR / "project.json"
-SETTINGS_FILE = DATA_DIR / "settings.json"
-ASSET_DIR = DATA_DIR / "assets"
-BACKUP_DIR = DATA_DIR / "backups"
-PROJECTS_DIR = DATA_DIR / "projects"
-PROJECT_INDEX_FILE = DATA_DIR / "projects.json"
-TEMPLATES_DIR = DATA_DIR / "templates"
-PROMPT_TEMPLATES_FILE = TEMPLATES_DIR / "prompt-templates.json"
-TEMPLATE_ASSET_DIR = TEMPLATES_DIR / "assets"
-TRASH_DIR = DATA_DIR / "trash" / "projects"
-ASSET_TYPES = {"input", "output"}
+# 向后兼容：保留旧变量名，映射到配置
+ROOT_DIR = config.root_dir
+APP_CONFIG_DIR = config.app_config_dir
+LOCATION_FILE = config.location_file
+DEFAULT_DATA_DIR = config.default_data_dir
+LEGACY_DATA_DIR = config.legacy_data_dir
+DATA_DIR = config.data_dir
+PROJECT_FILE = config.project_file
+SETTINGS_FILE = config.settings_file
+ASSET_DIR = config.asset_dir
+BACKUP_DIR = config.backup_dir
+PROJECTS_DIR = config.projects_dir
+PROJECT_INDEX_FILE = config.project_index_file
+TEMPLATES_DIR = config.templates_dir
+PROMPT_TEMPLATES_FILE = config.prompt_templates_file
+TEMPLATE_ASSET_DIR = config.template_asset_dir
+TRASH_DIR = config.trash_dir
+ASSET_TYPES = config.asset_types
 
 
 def set_data_dir(path: Path, persist=True):
-    global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR, PROJECTS_DIR, PROJECT_INDEX_FILE, TEMPLATES_DIR, PROMPT_TEMPLATES_FILE, TEMPLATE_ASSET_DIR, TRASH_DIR
-    DATA_DIR = path.expanduser().resolve()
-    PROJECT_FILE = DATA_DIR / "project.json"
-    SETTINGS_FILE = DATA_DIR / "settings.json"
-    ASSET_DIR = DATA_DIR / "assets"
-    BACKUP_DIR = DATA_DIR / "backups"
-    PROJECTS_DIR = DATA_DIR / "projects"
-    PROJECT_INDEX_FILE = DATA_DIR / "projects.json"
-    TEMPLATES_DIR = DATA_DIR / "templates"
-    PROMPT_TEMPLATES_FILE = TEMPLATES_DIR / "prompt-templates.json"
-    TEMPLATE_ASSET_DIR = TEMPLATES_DIR / "assets"
-    TRASH_DIR = DATA_DIR / "trash" / "projects"
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if persist:
-        APP_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        LOCATION_FILE.write_text(json.dumps({"dataDir": str(DATA_DIR)}, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def initialize_storage():
-    APP_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    configured = None
-    if LOCATION_FILE.exists():
-        try:
-            configured = Path(json.loads(LOCATION_FILE.read_text(encoding="utf-8")).get("dataDir", ""))
-        except (OSError, ValueError, TypeError):
-            configured = None
-    target = configured if configured and configured.is_dir() else DEFAULT_DATA_DIR
-    if target.resolve() == DEFAULT_DATA_DIR.resolve() and LEGACY_DATA_DIR.is_dir() and not target.exists():
-        target.mkdir(parents=True)
-        for item in LEGACY_DATA_DIR.iterdir():
-            shutil.copytree(item, target / item.name) if item.is_dir() else shutil.copy2(item, target / item.name)
-    set_data_dir(target, persist=True)
-
-
-initialize_storage()
+    """设置数据目录（使用配置类）"""
+    config.set_data_dir(path, persist)
+    # 更新全局变量映射
+    global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR, PROJECTS_DIR, PROJECT_INDEX_FILE, TEMPLATES_DIR, PROMPT_TEMPLATES_FILE, TEMPLATE_ASSET_DIR, TRASH_DIR, ASSET_TYPES
+    DATA_DIR = config.data_dir
+    PROJECT_FILE = config.project_file
+    SETTINGS_FILE = config.settings_file
+    ASSET_DIR = config.asset_dir
+    BACKUP_DIR = config.backup_dir
+    PROJECTS_DIR = config.projects_dir
+    PROJECT_INDEX_FILE = config.project_index_file
+    TEMPLATES_DIR = config.templates_dir
+    PROMPT_TEMPLATES_FILE = config.prompt_templates_file
+    TEMPLATE_ASSET_DIR = config.template_asset_dir
+    TRASH_DIR = config.trash_dir
+    ASSET_TYPES = config.asset_types
 
 
 def _project_id():
@@ -241,9 +239,12 @@ INITIAL_POLL_DELAY = 10
 # 创建 FastAPI 应用
 @asynccontextmanager
 async def lifespan(_app):
+    logger.info("甄绘画布后端启动")
+    logger.info(f"数据目录: {DATA_DIR}")
     await restore_generation_jobs()
     await restore_agent_chat_jobs()
     yield
+    logger.info("甄绘画布后端关闭")
 
 
 app = FastAPI(title="Mace Canvas API", version="0.1.0", lifespan=lifespan)
@@ -262,144 +263,36 @@ app.add_middleware(
 )
 
 @app.exception_handler(RequestValidationError)
-async def validation_error_handler(_request: Request, _error: RequestValidationError):
+async def validation_error_handler(_request: Request, error: RequestValidationError):
+    # 不记 input 原值——ImageGenerateRequest 的 referenceImages 含 base64 data URL，单条即可打爆日志轮转
+    details = [{"loc": e.get("loc"), "type": e.get("type"), "msg": e.get("msg")} for e in error.errors()]
+    logger.warning(f"请求参数验证失败: {_request.url.path}, errors={details}")
     return JSONResponse(status_code=422, content={"detail": "请求参数无效"})
 
 
-def upstream_error_message(payload, fallback="上游服务未返回具体错误"):
-    if isinstance(payload, str):
-        return payload.strip() or fallback
-    if isinstance(payload, list):
-        messages = [upstream_error_message(item, "") for item in payload]
-        return "；".join(message for message in messages if message) or fallback
-    if isinstance(payload, dict):
-        for key in ("detail", "error", "message", "msg"):
-            if key in payload:
-                message = upstream_error_message(payload[key], "")
-                if message:
-                    return message
-        return json.dumps(payload, ensure_ascii=False)
-    return fallback
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    if exc.status_code == 502:
+        # 上游失败（key 错、额度尽、模型下线）是常态业务错误，不淹没真正的服务端 bug
+        logger.warning(
+            f"上游错误: {request.url.path}, "
+            f"query={dict(request.query_params)}, "
+            f"detail={exc.detail}"
+        )
+    elif exc.status_code >= 500:
+        logger.error(f"服务器错误: {request.url.path}, status={exc.status_code}, detail={exc.detail}")
+    elif exc.status_code == 404:
+        logger.debug(f"资源不存在: {request.url.path}")
+    elif exc.status_code >= 400:
+        logger.warning(f"客户端错误: {request.url.path}, status={exc.status_code}, detail={exc.detail}")
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=getattr(exc, "headers", None))
 
 
-def raise_for_upstream(response, label):
-    if response.is_success:
-        return
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = response.text.strip()
-    reason = upstream_error_message(payload)
-    raise HTTPException(status_code=502, detail=f"{label}（HTTP {response.status_code}）：{reason}")
+@app.exception_handler(Exception)
+async def general_exception_handler(_request: Request, exc: Exception):
+    logger.error(f"未处理异常: {_request.url.path}, error={exc}", exc_info=True)
+    return JSONResponse(status_code=500, content={"detail": "服务器内部错误"})
 
-
-class ImageGenerateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    
-    projectId: Optional[str] = None
-    platformId: str = Field(min_length=1)
-    model: str = Field(min_length=1)
-    prompt: str = ""
-    count: int = Field(default=1, ge=1, le=4)
-    width: int = Field(default=1024, ge=16, le=8192)
-    height: int = Field(default=1024, ge=16, le=8192)
-    quality: str = "自动"
-    size: Optional[str] = Field(default=None, pattern=r"^auto$")
-    referenceImages: List[str] = Field(default_factory=list)
-
-class TextGenerateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    
-    projectId: Optional[str] = None
-    platformId: str = Field(min_length=1)
-    model: str = Field(min_length=1)
-    prompt: str = Field(min_length=1)
-    imageUrls: Optional[List[str]] = None
-
-class TranslateOptimizeRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    
-    action: str = Field(pattern="^(translate|optimize)$")
-    text: str = Field(min_length=1)
-
-class ImageToTextRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    
-    projectId: Optional[str] = None
-    platformId: str = Field(min_length=1)
-    model: str = Field(min_length=1)
-    imageUrls: List[str] = Field(min_length=1, max_length=32)
-    prompt: str = "你必须用中文回答。请按图片顺序分别描述每张图片,详细描述图片的主体、风格、构图、色彩、光影和氛围,生成适合 AI 生图的提示词。每张图片单独输出一段,段落之间空一行;不要把多张图片合并成一段,不要输出共同总结。只输出中文段落,不加标题、编号或解释。"
-
-class AgentChatRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    
-    projectId: str
-    platformId: str = Field(min_length=1)
-    model: str = Field(min_length=1)
-    imagePlatformId: str = ""
-    imageModel: str = ""
-    autoModel: bool = True
-    fallbackTextModels: List[Dict[str, str]] = Field(default_factory=list, max_length=32)
-    message: str = Field(min_length=1, max_length=20000)
-    history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
-    attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
-
-class AgentSettingsModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    
-    mode: str = Field(default="ask", pattern="^(ask|auto)$")
-    textPlatformId: str = ""
-    textModel: str = ""
-    imagePlatformId: str = ""
-    imageModel: str = ""
-    autoModel: bool = True
-
-class ApiSettingsModel(BaseModel):
-    activePlatformId: str = ""
-    platforms: List[Dict[str, Any]] = Field(default_factory=list)
-    translationPlatform: Optional[Dict[str, Any]] = None
-    generalSettings: Dict[str, bool] = Field(default_factory=dict)
-
-class PlatformValidationDraft(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    
-    baseURL: Optional[str] = None
-    apiKey: Optional[str] = None
-
-class ProjectModel(BaseModel):
-    version: int = 1
-    revision: int = 0
-    nodes: List[Dict[str, Any]] = Field(default_factory=list)
-    connections: List[Dict[str, Any]] = Field(default_factory=list)
-    viewport: Dict[str, Any] = Field(default_factory=lambda: {"x": 0, "y": 0, "scale": 1})
-    theme: str = "light"
-    canvasBackground: Dict[str, Any] = Field(default_factory=lambda: {"light": None, "dark": None})
-    generationLogs: List[Dict[str, Any]] = Field(default_factory=list)
-    agentSessions: List[Dict[str, Any]] = Field(default_factory=list)
-    activeAgentSessionId: str = ""
-
-class AssetSaveRequest(BaseModel):
-    dataUrl: str
-    kind: str = "input"
-    name: str = "image"
-    projectId: Optional[str] = None
-
-class ProjectCreateRequest(BaseModel):
-    workspaceId: str
-    name: str = ""
-
-class ProjectUpdateRequest(BaseModel):
-    name: Optional[str] = None
-    workspaceId: Optional[str] = None
-
-class WorkspaceCreateRequest(BaseModel):
-    name: str = "新工作空间"
-
-class WorkspaceUpdateRequest(BaseModel):
-    name: Optional[str] = None
-    projectIds: Optional[List[str]] = None
-    pinned: Optional[bool] = None
 
 def project_dict(project: ProjectModel):
     return project.model_dump() if hasattr(project, "model_dump") else project.dict()
@@ -469,16 +362,55 @@ def normalize_settings(payload):
     }
     return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general, "agentSettings": agent}
 
-def load_settings(path=SETTINGS_FILE):
+def load_settings(path: Optional[Path] = None) -> Dict[str, Any]:
+    if path is None:
+        path = SETTINGS_FILE
     if not path.exists():
         return default_settings()
     try:
-        return normalize_settings(json.loads(path.read_text(encoding="utf-8")))
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        _decrypt_api_keys(settings)
+        return normalize_settings(settings)
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"设置读取失败：{error}") from error
 
-def save_settings(payload, path=SETTINGS_FILE):
-    existing = load_settings(path) if path.exists() else {"platforms": []}
+def _api_key_holders(settings):
+    yield from settings.get("platforms") or []
+    translation = settings.get("translationPlatform")
+    if isinstance(translation, dict):
+        yield translation
+
+
+def _decrypt_api_keys(settings):
+    for item in _api_key_holders(settings):
+        api_key = item.get("apiKey", "")
+        if api_key and is_encrypted(api_key):
+            item["apiKey"] = decrypt_api_key(api_key, APP_CONFIG_DIR)
+
+
+def _encrypt_in_place(settings):
+    """就地加密 settings 中的明文 API Key（带前缀的跳过，不重复加密）"""
+    for item in _api_key_holders(settings):
+        api_key = item.get("apiKey", "")
+        if api_key and not is_encrypted(api_key):
+            item["apiKey"] = encrypt_api_key(api_key, APP_CONFIG_DIR)
+
+
+def _write_settings(settings, path=None):
+    """加密 API Key 后原子写入设置文件——所有 settings 写盘必须走这里，防止明文落盘"""
+    if path is None:
+        path = SETTINGS_FILE
+    # 深拷贝避免改调用方的 dict
+    settings = copy.deepcopy(settings)
+    _encrypt_in_place(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+def save_settings(payload: Union[ApiSettingsModel, Dict], path: Optional[Path] = None) -> None:
+    existing = load_settings(path) if (path or SETTINGS_FILE).exists() else {"platforms": []}
     existing_keys = {platform["id"]: platform.get("apiKey", "") for platform in existing.get("platforms", [])}
     incoming = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict() if hasattr(payload, "dict") else payload
     incoming = dict(incoming)
@@ -490,10 +422,9 @@ def save_settings(payload, path=SETTINGS_FILE):
             platform["apiKey"] = existing_keys.get(platform["id"], "")
     if normalized["translationPlatform"] and not normalized["translationPlatform"]["apiKey"]:
         normalized["translationPlatform"]["apiKey"] = (existing.get("translationPlatform") or {}).get("apiKey", "")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+
+    # _write_settings 内部 deepcopy：返回值保持明文，apiKeyMask 才能取到真实 key 尾 4 位
+    _write_settings(normalized, path)
     return normalized
 
 def public_settings(settings):
@@ -501,15 +432,17 @@ def public_settings(settings):
     for item in settings.get("platforms", []):
         platform = {key: value for key, value in item.items() if key != "apiKey"}
         api_key = item.get("apiKey", "")
-        platform["hasApiKey"] = bool(api_key)
-        platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if api_key else ""
+        usable = bool(api_key) and not is_encrypted(api_key)
+        platform["hasApiKey"] = usable
+        platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if usable else ""
         result["platforms"].append(platform)
     translation = settings.get("translationPlatform")
     if translation:
         platform = {key: value for key, value in translation.items() if key != "apiKey"}
         api_key = translation.get("apiKey", "")
-        platform["hasApiKey"] = bool(api_key)
-        platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if api_key else ""
+        usable = bool(api_key) and not is_encrypted(api_key)
+        platform["hasApiKey"] = usable
+        platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if usable else ""
         result["translationPlatform"] = platform
     return result
 
@@ -1053,6 +986,11 @@ async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536, proj
         path = asset_path(parts[3], parts[4])
     else:
         return ""
+
+    if not path.is_file():
+        logger.warning(f"参考图文件不存在: {path}")
+        return ""
+
     try:
         from PIL import Image
         from io import BytesIO
@@ -1067,7 +1005,11 @@ async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536, proj
             img.save(buffer, format=format_name, quality=88 if format_name == "JPEG" else None)
             mime = "image/png" if format_name == "PNG" else "image/jpeg"
             return f"data:{mime};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
-    except Exception:
+    except (OSError, ValueError) as error:
+        logger.error(f"图片转换失败: {path}, 错误: {error}")
+        return ""
+    except Exception as error:
+        logger.error(f"图片转换未预期错误: {path}, 错误: {error}", exc_info=True)
         return ""
 
 def classify_upstream_model(model_id: str) -> str:
@@ -1626,13 +1568,23 @@ async def restore_generation_jobs():
 
 @app.post("/api/generate/image")
 async def generate_image(request: ImageGenerateRequest):
-    return await generate_image_result(request)
+    logger.info(f"图片生成请求: platform={request.platformId}, model={request.model}, count={request.count}, size={request.width}x{request.height}")
+    try:
+        result = await generate_image_result(request)
+        logger.info(f"图片生成成功: count={len(result.get('images', []))}")
+        return result
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.error(f"图片生成失败: {error}", exc_info=True)
+        raise
 
 
 @app.post("/api/generate/image/jobs/{job_id}")
 async def create_generation_job(job_id: str, request: ImageGenerateRequest):
     if not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", job_id):
         raise HTTPException(status_code=400, detail="无效的生成任务 ID")
+    logger.info(f"创建图片生成任务: job_id={job_id}, platform={request.platformId}, model={request.model}")
     cleanup_generation_jobs()
     job = load_generation_job(job_id)
     if not job:
@@ -1785,10 +1737,9 @@ def archive_paths(include_config: bool, include_project: bool, destination):
     manifest = {"version": 2, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
     destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
     if include_config:
-        if SETTINGS_FILE.exists():
-            destination.write(SETTINGS_FILE, f"{root}/settings.json")
-        else:
-            destination.writestr(f"{root}/settings.json", json.dumps(default_settings(), ensure_ascii=False, indent=2))
+        # 导出解密后的明文：备份可能恢复到其他机器，密文绑定本机 .key 会导致 key 失效
+        settings = load_settings() if SETTINGS_FILE.exists() else default_settings()
+        destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
     if include_project:
         templates = _read_prompt_templates()
         if templates is not None:
@@ -1823,13 +1774,6 @@ def create_backup(include_config: bool, include_project: bool):
     for old in backups[3:]:
         old.unlink(missing_ok=True)
     return target
-
-
-def zip_member_path(name: str):
-    path = Path(name)
-    if path.is_absolute() or ".." in path.parts:
-        raise HTTPException(status_code=400, detail="ZIP 包含无效路径")
-    return path
 
 
 @app.get("/api/storage")
@@ -1958,7 +1902,7 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
             async for chunk in request.stream():
                 target.write(chunk)
         with zipfile.ZipFile(source) as archive:
-            names = {zip_member_path(name).as_posix() for name in archive.namelist()}
+            names = {zip_member_path(name, DATA_DIR).as_posix() for name in archive.namelist()}
             root = "zhenhui-canvas-backup/"
             manifest_name = f"{root}manifest.json"
             if manifest_name not in names:
@@ -1992,8 +1936,17 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
                     raise HTTPException(status_code=400, detail="项目索引无效")
             create_backup(includeConfig, includeProject)
             if includeConfig:
-                SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-                SETTINGS_FILE.write_bytes(archive.read(f"{root}settings.json"))
+                imported = json.loads(archive.read(f"{root}settings.json").decode("utf-8"))
+                _decrypt_api_keys(imported)
+                restored = normalize_settings(imported)
+                # 密文 key 无法在本机解密（.key 不匹配）时给出明确提示，避免静默失效
+                undecryptable = [p.get("id") for p in restored.get("platforms", []) if is_encrypted(str(p.get("apiKey", "")))]
+                translation = restored.get("translationPlatform") or {}
+                if is_encrypted(str(translation.get("apiKey", ""))):
+                    undecryptable.append("translationPlatform")
+                if undecryptable:
+                    logger.warning(f"备份中的 API Key 无法在本机解密（.key 不匹配），需在设置中重新填写: {undecryptable}")
+                _write_settings(restored)
             if includeProject:
                 shutil.rmtree(PROJECTS_DIR, ignore_errors=True)
                 shutil.rmtree(ASSET_DIR, ignore_errors=True)
@@ -2103,6 +2056,7 @@ async def delete_workspace(workspace_id: str, project_action: str = "move"):
 
 @app.post("/api/projects")
 async def create_project(request: ProjectCreateRequest):
+    logger.info(f"创建项目: name={request.name}, workspace_id={request.workspaceId}")
     index = _read_index()
     workspace = next((item for item in index["workspaces"] if item["id"] == request.workspaceId), None)
     if not workspace: raise HTTPException(status_code=404, detail="工作空间不存在")
@@ -2115,6 +2069,7 @@ async def create_project(request: ProjectCreateRequest):
     _project_path(project["id"]).mkdir(parents=True, exist_ok=True)
     (_project_path(project["id"]) / "project.json").write_text(json.dumps(project_dict(ProjectModel()), ensure_ascii=False, indent=2), encoding="utf-8")
     _write_index(index)
+    logger.info(f"项目创建成功: id={project['id']}, name={project['name']}")
     return project
 
 @app.patch("/api/projects/{project_id}")
@@ -2208,9 +2163,7 @@ async def update_general_settings(settings: Dict[str, bool], request: Request):
     current = load_settings()
     general = {key: bool(settings.get(key, default)) for key, default in GENERAL_SETTINGS.items()}
     current["generalSettings"] = general
-    temporary = SETTINGS_FILE.with_suffix(".tmp")
-    temporary.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(SETTINGS_FILE)
+    _write_settings(current)
     await broadcast_general_settings(general, request.headers.get("X-Client-Id"))
     return general
 
@@ -2247,9 +2200,7 @@ async def get_agent_settings():
 async def update_agent_settings(settings: AgentSettingsModel):
     current = load_settings()
     current["agentSettings"] = settings.model_dump() if hasattr(settings, "model_dump") else settings.dict()
-    temporary = SETTINGS_FILE.with_suffix(".tmp")
-    temporary.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(SETTINGS_FILE)
+    _write_settings(current)
     return current["agentSettings"]
 
 @app.get("/api/project")

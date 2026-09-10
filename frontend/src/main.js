@@ -145,9 +145,11 @@ function initSuccessAudio() {
 
 function unlockAudio() {
   if (audioUnlocked || !successAudio) return;
+  successAudio.muted = true;
   successAudio.play().then(() => {
     successAudio.pause();
     successAudio.currentTime = 0;
+    successAudio.muted = false;
     audioUnlocked = true;
   }).catch(() => {});
 }

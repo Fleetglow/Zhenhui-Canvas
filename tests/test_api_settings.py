@@ -35,7 +35,7 @@ class ApiSettingsTest(unittest.TestCase):
         self.assertEqual(backend.classify_upstream_model("kling-v3-image-to-video"), "video")
         self.assertEqual(backend.classify_upstream_model("gpt-5.5"), "text")
 
-    def test_project_model_persists_prompt_templates_and_accepts_legacy_projects(self):
+    def test_project_model_ignores_legacy_prompt_templates(self):
         templates = {
             "version": 1,
             "groups": [{"id": "group-default", "name": "默认", "isDefault": True, "order": 0}],
@@ -43,8 +43,9 @@ class ApiSettingsTest(unittest.TestCase):
             "nextTemplateId": 101,
             "nextGroupId": 100,
         }
-        self.assertEqual(backend.project_dict(backend.ProjectModel(promptTemplates=templates))["promptTemplates"], templates)
-        self.assertIsNone(backend.project_dict(backend.ProjectModel())["promptTemplates"])
+        dumped = backend.project_dict(backend.ProjectModel(promptTemplates=templates))
+        self.assertNotIn("promptTemplates", dumped)
+        self.assertNotIn("promptTemplates", backend.project_dict(backend.ProjectModel()))
 
     def test_api_key_is_persisted_but_only_mask_is_public(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -63,7 +64,9 @@ class ApiSettingsTest(unittest.TestCase):
 
             backend.save_settings(payload, settings_file)
             stored = json.loads(settings_file.read_text(encoding="utf-8"))
-            self.assertEqual(stored["platforms"][0]["apiKey"], "secret-6D4P")
+            self.assertTrue(backend.is_encrypted(stored["platforms"][0]["apiKey"]))
+            self.assertNotEqual(stored["platforms"][0]["apiKey"], "secret-6D4P")
+            self.assertEqual(backend.load_settings(settings_file)["platforms"][0]["apiKey"], "secret-6D4P")
 
             public = backend.public_settings(backend.load_settings(settings_file))
             platform = public["platforms"][0]

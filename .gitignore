@@ -81,5 +81,8 @@ Desktop.ini
 .pi-subagents/
 .learnings/
 .codegraph/
+
+# WorkBuddy 会话数据
+.workbuddy/
 # Project data and runtime
 .mace/logs/
