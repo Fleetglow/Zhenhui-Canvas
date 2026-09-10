@@ -270,7 +270,11 @@ export class SettingsPanel {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       this.storage = data;
-      this.storageNotice = '数据已导入，正在刷新';
+      const imported = data.imported || {};
+      const parts = [];
+      if (imported.config) parts.push('配置');
+      if (imported.project) parts.push(`项目（${imported.projectCount || 0} 个）`);
+      this.storageNotice = parts.length > 0 ? `已导入：${parts.join('、')}，正在刷新` : '数据已导入，正在刷新';
       this.reloadProject();
     } catch (error) {
       this.storageNotice = `导入失败：${error.message}`;
