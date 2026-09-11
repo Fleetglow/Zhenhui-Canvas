@@ -61,7 +61,6 @@ ROOT_DIR = config.root_dir
 APP_CONFIG_DIR = config.app_config_dir
 LOCATION_FILE = config.location_file
 DEFAULT_DATA_DIR = config.default_data_dir
-LEGACY_DATA_DIR = config.legacy_data_dir
 DATA_DIR = config.data_dir
 PROJECT_FILE = config.project_file
 SETTINGS_FILE = config.settings_file
@@ -74,6 +73,20 @@ PROMPT_TEMPLATES_FILE = config.prompt_templates_file
 TEMPLATE_ASSET_DIR = config.template_asset_dir
 TRASH_DIR = config.trash_dir
 ASSET_TYPES = config.asset_types
+
+
+def _paths_overlap(left: Path, right: Path) -> bool:
+    left, right = left.resolve(), right.resolve()
+    try:
+        right.relative_to(left)
+        return True
+    except ValueError:
+        pass
+    try:
+        left.relative_to(right)
+        return True
+    except ValueError:
+        return False
 
 
 def set_data_dir(path: Path, persist=True):
@@ -109,6 +122,17 @@ def _project_path(project_id):
     return PROJECTS_DIR / project_id
 
 
+def _project_in_index(project_id):
+    return any(item.get("id") == project_id for item in _read_index().get("projects", []))
+
+
+def _require_indexed_project(project_id):
+    path = _project_path(project_id)
+    if not _project_in_index(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return path
+
+
 def _default_index():
     workspace_id = _project_id()
     project_id = _project_id()
@@ -124,12 +148,14 @@ def _migrate_projects():
     index = _default_index()
     project_id = index["activeProjectId"]
     target = _project_path(project_id)
+    dest = target / "project.json"
     target.mkdir(parents=True, exist_ok=True)
     if PROJECT_FILE.exists():
-        shutil.move(str(PROJECT_FILE), str(target / "project.json"))
-    else:
-        (target / "project.json").write_text(json.dumps({"version": 1, "nodes": [], "connections": []}, ensure_ascii=False, indent=2), encoding="utf-8")
-    PROJECT_INDEX_FILE.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        shutil.copy2(PROJECT_FILE, dest)
+    elif not dest.exists():
+        dest.write_text(json.dumps({"version": 1, "nodes": [], "connections": []}, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_index(index)
+    PROJECT_FILE.unlink(missing_ok=True)
 
 
 def _move_project_assets(source):
@@ -230,6 +256,9 @@ IMAGE_MIME_EXTENSIONS = {
     "image/bmp": "bmp",
 }
 MAX_ASSET_BYTES = 50 * 1024 * 1024
+MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
+MAX_IMPORT_RATIO = 100
+MAX_RUNNING_JOBS = 8
 MULTI_IMAGE_OUTPUT_INSTRUCTION = "多图默认输出格式（仅在用户没有指定冲突格式时生效）：按图片顺序分别描述，每张图片单独输出一段，段落之间空一行；不要合并成一段，不要输出共同总结，不加标题、编号或解释。如果用户提示词明确要求其他输出格式，优先遵循用户提示词。"
 GENERATION_TIMEOUT = 1800
 GENERATION_JOB_TTL = 24 * 60 * 60
@@ -243,7 +272,9 @@ async def lifespan(_app):
     logger.info(f"数据目录: {DATA_DIR}")
     await restore_generation_jobs()
     await restore_agent_chat_jobs()
+    gc_task = asyncio.create_task(_job_gc_loop())
     yield
+    gc_task.cancel()
     logger.info("甄绘画布后端关闭")
 
 
@@ -1005,11 +1036,10 @@ async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536, proj
             img.save(buffer, format=format_name, quality=88 if format_name == "JPEG" else None)
             mime = "image/png" if format_name == "PNG" else "image/jpeg"
             return f"data:{mime};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+    except ImportError as error:
+        raise HTTPException(status_code=500, detail="当前环境缺少 Pillow，无法处理参考图") from error
     except (OSError, ValueError) as error:
         logger.error(f"图片转换失败: {path}, 错误: {error}")
-        return ""
-    except Exception as error:
-        logger.error(f"图片转换未预期错误: {path}, 错误: {error}", exc_info=True)
         return ""
 
 def classify_upstream_model(model_id: str) -> str:
@@ -1023,7 +1053,6 @@ def classify_upstream_model(model_id: str) -> str:
     return "text"
 
 
-@app.get("/api/settings/platforms/{platform_id}/fetch-models")
 @app.post("/api/settings/platforms/{platform_id}/fetch-models")
 async def fetch_platform_models(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
     """从上游 OpenAI 兼容接口拉取 /v1/models 列表"""
@@ -1325,6 +1354,7 @@ async def create_agent_chat_job(job_id: str, request: AgentChatRequest):
         raise HTTPException(status_code=400, detail="无效的 Agent 任务 ID")
     job = load_agent_chat_job(job_id)
     if not job:
+        ensure_job_slot()
         payload = request.model_dump() if hasattr(request, "model_dump") else request.dict()
         agent_chat_jobs[job_id] = {
             "jobId": job_id,
@@ -1475,6 +1505,11 @@ def persist_generation_job(job_id: str):
     if not job or not project_id:
         return
     store = read_generation_job_store(project_id)
+    cutoff = time.time() - GENERATION_JOB_TTL
+    store = {
+        key: value for key, value in store.items()
+        if isinstance(value, dict) and (value.get("status") == "generating" or float(value.get("completedAt") or 0) >= cutoff)
+    }
     store[job_id] = job
     write_generation_job_store(project_id, store)
 
@@ -1497,11 +1532,42 @@ def public_generation_job(job):
     return {key: value for key, value in job.items() if key not in {"request", "upstreamTasks", "projectId"}}
 
 
+def prune_generation_job_stores():
+    if not PROJECTS_DIR.is_dir():
+        return
+    cutoff = time.time() - GENERATION_JOB_TTL
+    for path in PROJECTS_DIR.glob("*/agent-tasks.json"):
+        project_id = path.parent.name
+        store = read_generation_job_store(project_id)
+        pruned = {
+            key: value for key, value in store.items()
+            if isinstance(value, dict) and (value.get("status") == "generating" or float(value.get("completedAt") or 0) >= cutoff)
+        }
+        if pruned != store:
+            write_generation_job_store(project_id, pruned)
+
+
 def cleanup_generation_jobs():
     cutoff = time.time() - GENERATION_JOB_TTL
     expired = [job_id for job_id, job in generation_jobs.items() if job.get("completedAt", float("inf")) < cutoff]
     for job_id in expired:
         generation_jobs.pop(job_id, None)
+    prune_generation_job_stores()
+
+
+async def _job_gc_loop():
+    while True:
+        await asyncio.sleep(3600)
+        cleanup_generation_jobs()
+
+
+def running_job_count():
+    return sum(1 for task in (*generation_tasks.values(), *agent_chat_tasks.values()) if task and not task.done())
+
+
+def ensure_job_slot():
+    if running_job_count() >= MAX_RUNNING_JOBS:
+        raise HTTPException(status_code=429, detail="同时运行的任务过多，请稍后再试")
 
 
 async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_tasks=None):
@@ -1588,6 +1654,7 @@ async def create_generation_job(job_id: str, request: ImageGenerateRequest):
     cleanup_generation_jobs()
     job = load_generation_job(job_id)
     if not job:
+        ensure_job_slot()
         payload = request.model_dump() if hasattr(request, "model_dump") else request.dict()
         generation_jobs[job_id] = {
             "success": True,
@@ -1676,19 +1743,19 @@ def _migrate_prompt_template_assets(payload):
 
 
 def _read_prompt_templates():
-    legacy_file = DATA_DIR / "prompt-templates.json"
-    if not PROMPT_TEMPLATES_FILE.exists() and legacy_file.is_file():
-        TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(legacy_file), str(PROMPT_TEMPLATES_FILE))
-    payload = None
-    if PROMPT_TEMPLATES_FILE.is_file():
+    for path in (PROMPT_TEMPLATES_FILE, DATA_DIR / "prompt-templates.json"):
+        if not path.is_file():
+            continue
         try:
-            candidate = json.loads(PROMPT_TEMPLATES_FILE.read_text(encoding="utf-8"))
-            if isinstance(candidate, dict):
-                payload = candidate
+            candidate = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            pass
-    index = _read_index()
+            continue
+        if isinstance(candidate, dict):
+            return candidate
+    try:
+        index = _read_index()
+    except (OSError, ValueError):
+        return None
     source_id = index.get("activeProjectId")
     projects = sorted(index.get("projects", []), key=lambda item: item["id"] != source_id)
     for project in projects:
@@ -1699,23 +1766,20 @@ def _read_prompt_templates():
             project_payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        templates = project_payload.pop("promptTemplates", None)
-        if payload is None and isinstance(templates, dict):
-            payload = templates
-        if templates is not None:
-            path.write_text(json.dumps(project_dict(ProjectModel(**project_payload)), ensure_ascii=False, indent=2), encoding="utf-8")
-    if payload is not None and _migrate_prompt_template_assets(payload):
-        _write_prompt_templates(payload)
-    elif payload is not None and not PROMPT_TEMPLATES_FILE.exists():
-        _write_prompt_templates(payload)
-    return payload
+        templates = project_payload.get("promptTemplates")
+        if isinstance(templates, dict):
+            return templates
+    return None
 
 
 def _write_prompt_templates(payload):
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="模板库数据无效")
+    _migrate_prompt_template_assets(payload)
     TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-    PROMPT_TEMPLATES_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary = PROMPT_TEMPLATES_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(PROMPT_TEMPLATES_FILE)
     refs = {
         match.group(1) for template in payload.get("templates", []) if isinstance(template, dict)
         if (match := re.match(r"^/api/templates/assets/([^/?#]+)", str(template.get("image") or "")))
@@ -1742,10 +1806,10 @@ def archive_paths(include_config: bool, include_project: bool, destination):
         destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
     if include_project:
         templates = _read_prompt_templates()
-        if templates is not None:
+        if PROMPT_TEMPLATES_FILE.is_file():
             destination.write(PROMPT_TEMPLATES_FILE, f"{root}/templates/prompt-templates.json")
         else:
-            destination.writestr(f"{root}/templates/prompt-templates.json", "{}")
+            destination.writestr(f"{root}/templates/prompt-templates.json", json.dumps(templates or {}, ensure_ascii=False, indent=2))
         if TEMPLATE_ASSET_DIR.is_dir():
             for file in TEMPLATE_ASSET_DIR.iterdir():
                 if file.is_file():
@@ -1776,6 +1840,79 @@ def create_backup(include_config: bool, include_project: bool):
     return target
 
 
+def _replace_directory(live: Path, staged: Path):
+    live.parent.mkdir(parents=True, exist_ok=True)
+    old = None
+    if live.exists():
+        old = live.with_name(f"{live.name}.old-{uuid.uuid4().hex[:8]}")
+        live.rename(old)
+    try:
+        staged.rename(live)
+    except Exception:
+        if old and old.exists() and not live.exists():
+            old.rename(live)
+        raise
+    if old:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def _check_import_zip_budget(archive):
+    total = 0
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        if info.file_size < 0 or info.file_size > MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=400, detail="导入数据包过大")
+        if info.compress_size and info.file_size / max(info.compress_size, 1) > MAX_IMPORT_RATIO:
+            raise HTTPException(status_code=400, detail="导入数据包压缩比异常")
+        total += info.file_size
+        if total > MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=400, detail="导入数据包过大")
+
+
+def _extract_import_projects(archive, names, root: str, staging: Path):
+    (staging / "projects").mkdir(parents=True, exist_ok=True)
+    (staging / "assets").mkdir(parents=True, exist_ok=True)
+    (staging / "templates").mkdir(parents=True, exist_ok=True)
+    for name in names:
+        relative = Path(name).relative_to(root)
+        if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] == "project.json" and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
+            target = staging / "projects" / relative.relative_to("projects")
+        elif len(relative.parts) == 3 and relative.parts[0] == "assets" and relative.parts[1] in ASSET_TYPES and relative.parts[2] == Path(relative.parts[2]).name:
+            target = staging / "assets" / relative.relative_to("assets")
+        elif relative == Path("templates/prompt-templates.json") or (len(relative.parts) == 3 and relative.parts[:2] == ("templates", "assets") and relative.parts[2] == Path(relative.parts[2]).name):
+            target = staging / relative
+        else:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(archive.read(name))
+    (staging / "projects.json").write_bytes(archive.read(f"{root}projects.json"))
+
+
+def _swap_imported_project_dirs(staging: Path):
+    _replace_directory(PROJECTS_DIR, staging / "projects")
+    _replace_directory(ASSET_DIR, staging / "assets")
+    _replace_directory(TEMPLATES_DIR, staging / "templates")
+    _write_index(json.loads((staging / "projects.json").read_text(encoding="utf-8")))
+
+
+def _restore_backup(backup: Path, includeConfig: bool, includeProject: bool):
+    with zipfile.ZipFile(backup) as archive:
+        names = {zip_member_path(name, DATA_DIR).as_posix() for name in archive.namelist()}
+        root = "zhenhui-canvas-backup/"
+        if includeConfig and f"{root}settings.json" in names:
+            imported = json.loads(archive.read(f"{root}settings.json").decode("utf-8"))
+            _decrypt_api_keys(imported)
+            _write_settings(normalize_settings(imported))
+        if includeProject:
+            staging = DATA_DIR / f".restore-{uuid.uuid4().hex}"
+            try:
+                _extract_import_projects(archive, names, root, staging)
+                _swap_imported_project_dirs(staging)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+
+
 @app.get("/api/storage")
 async def get_storage():
     return storage_layout()
@@ -1783,7 +1920,7 @@ async def get_storage():
 
 @app.get("/api/prompt-templates")
 async def get_prompt_templates():
-    return _read_prompt_templates()
+    return _read_prompt_templates() or {}
 
 
 @app.put("/api/prompt-templates")
@@ -1840,14 +1977,16 @@ async def choose_storage_directory():
     if not selected:
         return {"cancelled": True, **storage_layout()}
     target = Path(selected).expanduser().resolve()
-    if target == DATA_DIR.resolve():
+    source = DATA_DIR.resolve()
+    if target == source:
         raise HTTPException(status_code=400, detail="选择的目录已经是当前数据目录")
+    if _paths_overlap(source, target):
+        raise HTTPException(status_code=400, detail="目标目录不能是当前数据目录的子目录或父目录")
     if target.exists() and any(target.iterdir()):
         raise HTTPException(status_code=400, detail="目标目录必须为空")
-    source = DATA_DIR
     try:
         target.mkdir(parents=True, exist_ok=True)
-        for item in source.iterdir():
+        for item in [entry for entry in source.iterdir() if entry.resolve() != target]:
             shutil.copytree(item, target / item.name) if item.is_dir() else shutil.copy2(item, target / item.name)
         set_data_dir(target)
         return storage_layout()
@@ -1897,11 +2036,20 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
     if not includeConfig and not includeProject:
         raise HTTPException(status_code=400, detail="至少选择一项导入数据")
     source = DATA_DIR / f".import-{uuid.uuid4().hex}.zip"
+    staging = None
+    backup = None
+    applied_config = False
+    applied_project = False
+    written = 0
     try:
         with source.open("wb") as target:
             async for chunk in request.stream():
+                written += len(chunk)
+                if written > MAX_IMPORT_BYTES:
+                    raise HTTPException(status_code=400, detail="导入数据包过大")
                 target.write(chunk)
         with zipfile.ZipFile(source) as archive:
+            _check_import_zip_budget(archive)
             names = {zip_member_path(name, DATA_DIR).as_posix() for name in archive.namelist()}
             root = "zhenhui-canvas-backup/"
             manifest_name = f"{root}manifest.json"
@@ -1911,16 +2059,11 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
             if int(manifest.get("version", 0)) != 2:
                 raise HTTPException(status_code=400, detail="只支持多项目数据包")
 
-            # 检查 ZIP 中实际包含的内容
             has_config_in_zip = f"{root}settings.json" in names
             has_project_in_zip = f"{root}projects.json" in names and f"{root}templates/prompt-templates.json" in names
-
-            # 实际导入内容 = 用户选择 AND ZIP中有的
             will_import_config = includeConfig and has_config_in_zip
             will_import_project = includeProject and has_project_in_zip
-
-            # 如果用户选择的内容 ZIP 里一项都没有，报错
-            if (includeConfig or includeProject) and not will_import_config and not will_import_project:
+            if not will_import_config and not will_import_project:
                 missing = []
                 if includeConfig and not has_config_in_zip:
                     missing.append("配置")
@@ -1934,12 +2077,11 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
                 imported_index = json.loads(archive.read(f"{root}projects.json").decode("utf-8"))
                 if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
                     raise HTTPException(status_code=400, detail="项目索引无效")
-            create_backup(includeConfig, includeProject)
+            backup = create_backup(includeConfig, includeProject)
             if includeConfig:
                 imported = json.loads(archive.read(f"{root}settings.json").decode("utf-8"))
                 _decrypt_api_keys(imported)
                 restored = normalize_settings(imported)
-                # 密文 key 无法在本机解密（.key 不匹配）时给出明确提示，避免静默失效
                 undecryptable = [p.get("id") for p in restored.get("platforms", []) if is_encrypted(str(p.get("apiKey", "")))]
                 translation = restored.get("translationPlatform") or {}
                 if is_encrypted(str(translation.get("apiKey", ""))):
@@ -1947,35 +2089,30 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
                 if undecryptable:
                     logger.warning(f"备份中的 API Key 无法在本机解密（.key 不匹配），需在设置中重新填写: {undecryptable}")
                 _write_settings(restored)
+                applied_config = True
             if includeProject:
-                shutil.rmtree(PROJECTS_DIR, ignore_errors=True)
-                shutil.rmtree(ASSET_DIR, ignore_errors=True)
-                PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
-                for name in names:
-                    relative = Path(name).relative_to(root)
-                    if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] == "project.json" and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
-                        target = PROJECTS_DIR / relative.relative_to("projects")
-                    elif len(relative.parts) == 3 and relative.parts[0] == "assets" and relative.parts[1] in ASSET_TYPES and relative.parts[2] == Path(relative.parts[2]).name:
-                        target = ASSET_DIR / relative.relative_to("assets")
-                    else:
-                        continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(archive.read(name))
-                PROJECT_INDEX_FILE.write_bytes(archive.read(f"{root}projects.json"))
-                shutil.rmtree(TEMPLATES_DIR, ignore_errors=True)
-                TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-                for name in names:
-                    relative = Path(name).relative_to(root)
-                    if relative == Path("templates/prompt-templates.json") or (len(relative.parts) == 3 and relative.parts[:2] == ("templates", "assets") and relative.parts[2] == Path(relative.parts[2]).name):
-                        target = DATA_DIR / relative
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(archive.read(name))
+                staging = DATA_DIR / f".import-staging-{uuid.uuid4().hex}"
+                _extract_import_projects(archive, names, root, staging)
+                applied_project = True
+                _swap_imported_project_dirs(staging)
     except HTTPException:
+        if backup and (applied_config or applied_project):
+            try:
+                _restore_backup(backup, applied_config, applied_project)
+            except Exception:
+                logger.exception("导入失败后回滚备份失败")
         raise
     except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:
+        if backup and (applied_config or applied_project):
+            try:
+                _restore_backup(backup, applied_config, applied_project)
+            except Exception:
+                logger.exception("导入失败后回滚备份失败")
         raise HTTPException(status_code=400, detail=f"数据包无效：{error}") from error
     finally:
         source.unlink(missing_ok=True)
+        if staging:
+            shutil.rmtree(staging, ignore_errors=True)
     result = {"success": True, "imported": {}, **storage_layout()}
     if includeConfig:
         result["imported"]["config"] = True
@@ -2114,23 +2251,24 @@ async def delete_project(project_id: str):
 
 @app.get("/api/projects/{project_id}")
 async def load_project_by_id(project_id: str):
-    path = _project_path(project_id) / "project.json"
+    path = _require_indexed_project(project_id) / "project.json"
     if not path.exists(): return project_dict(ProjectModel())
     return project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
 
 @app.put("/api/projects/{project_id}")
 async def save_project_by_id(project_id: str, project: ProjectModel, request: Request):
-    path = _project_path(project_id) / "project.json"
+    path = _require_indexed_project(project_id) / "project.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = {}
     if path.exists():
         try: existing = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError): pass
     payload = project_dict(project)
-    if existing.get("nodes") and not payload.get("nodes"):
-        raise HTTPException(status_code=409, detail="拒绝用空画布覆盖已有项目")
-    # ponytail: 单用户本地应用采用最后写入生效，避免旧页面版本号阻塞后续自动保存。
-    payload["revision"] = int(existing.get("revision", 0)) + 1
+    existing_revision = int(existing.get("revision", 0) or 0)
+    client_revision = int(payload.get("revision") or 0)
+    if existing_revision and client_revision < existing_revision:
+        raise HTTPException(status_code=409, detail="项目已在其他窗口更新")
+    payload["revision"] = existing_revision + 1
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
@@ -2236,6 +2374,8 @@ async def project_stream(request: Request, clientId: str = "", projectId: str = 
 
 @app.post("/api/assets")
 async def save_asset(request: AssetSaveRequest):
+    if request.projectId:
+        _require_indexed_project(request.projectId)
     if request.kind not in ASSET_TYPES:
         raise HTTPException(status_code=400, detail="无效的图片资源类型")
     match = re.fullmatch(r"data:([^;,]+);base64,(.+)", request.dataUrl, re.DOTALL)

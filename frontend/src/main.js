@@ -25,6 +25,7 @@ const INTERACTION_MODE_STORAGE_KEY = 'mace-canvas-interaction-mode';
 const MINIMAP_VISIBLE_KEY = 'mace-canvas-minimap-visible';
 const GRID_VISIBLE_KEY = 'mace-canvas-grid-visible';
 const SNAP_ENABLED_KEY = 'mace-canvas-snap-enabled';
+const PENDING_PROJECT_SAVE_KEY = 'mace-canvas-pending-project-save';
 
 function readInteractionMode() {
   try {
@@ -371,7 +372,26 @@ async function savePromptTemplates(payload) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
 }
 
-async function loadProject() {
+function pendingSaveKey() {
+  return `${PENDING_PROJECT_SAVE_KEY}:${state.projectId || ''}`;
+}
+
+function stashPendingProject(serialized) {
+  try { localStorage.setItem(pendingSaveKey(), serialized); } catch {}
+}
+
+function takePendingProject() {
+  try {
+    const key = pendingSaveKey();
+    const value = localStorage.getItem(key);
+    if (value != null) localStorage.removeItem(key);
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+async function loadProject({ recoverPending = true } = {}) {
   let createdInitialNode = false;
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`);
@@ -391,6 +411,17 @@ async function loadProject() {
     projectReady = true;
     setProjectSaveStatus(true);
     if (createdInitialNode) await saveProject(true);
+    if (recoverPending) {
+      const pending = takePendingProject();
+      if (pending && pending !== lastSavedProject) {
+        try {
+          applyProject(JSON.parse(pending));
+          await saveProject(true);
+        } catch (error) {
+          console.warn('未保存草稿恢复失败：', error);
+        }
+      }
+    }
   }
 }
 
@@ -414,13 +445,24 @@ async function saveProject(force = false) {
       body: serialized,
       keepalive: force && new Blob([serialized]).size <= 60 * 1024,
     });
+    if (response.status === 404) {
+      projectRetryAt = Infinity;
+      try { localStorage.removeItem(pendingSaveKey()); } catch {}
+      throw new Error('HTTP 404');
+    }
+    if (response.status === 409) {
+      await loadProject({ recoverPending: false });
+      return;
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     state.projectRevision = Number((await response.json()).revision) || state.projectRevision;
-    lastSavedProject = JSON.stringify(projectSnapshot());
+    lastSavedProject = serialized;
+    try { localStorage.removeItem(pendingSaveKey()); } catch {}
     projectRetryAt = 0;
-    setProjectSaveStatus(true);
+    if (JSON.stringify(projectSnapshot()) !== serialized) scheduleProjectSave();
+    else setProjectSaveStatus(true);
   } catch (error) {
-    projectRetryAt = Date.now() + 5000;
+    if (projectRetryAt !== Infinity) projectRetryAt = Date.now() + 5000;
     setProjectSaveStatus(false);
     console.warn('项目自动保存失败：', error);
   } finally {
@@ -435,7 +477,7 @@ function connectProjectSync() {
   projectSyncSource.onmessage = (event) => {
     try {
       const project = JSON.parse(event.data);
-      if (Array.isArray(project?.nodes) && project.nodes.length === 0 && state.nodeManager?.nodes?.size) return;
+      if (JSON.stringify(projectSnapshot()) !== lastSavedProject) return;
       
       // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
       const oldNodes = state.nodeManager?.nodes;
@@ -477,7 +519,11 @@ function scheduleProjectSave() {
 
 function startProjectAutosave() {
   clearTimeout(projectSaveTimer);
-  window.addEventListener('pagehide', () => saveProject(true));
+  window.addEventListener('pagehide', () => {
+    const serialized = JSON.stringify(projectSnapshot());
+    if (serialized !== lastSavedProject) stashPendingProject(serialized);
+    saveProject(true);
+  });
 }
 
 function blobToDataUrl(blob) {

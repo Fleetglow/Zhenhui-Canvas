@@ -9,7 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 NPM = shutil.which("npm.cmd") or shutil.which("npm")
-PYTHON = Path(r"C:\Users\Administrator\AppData\Local\Python\pythoncore-3.14-64\python.exe")
+PYTHON = Path(sys.executable)
 
 if not NPM:
     raise SystemExit("[ERROR] 未找到 npm，请先安装 Node.js。")

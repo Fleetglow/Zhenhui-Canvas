@@ -1,16 +1,11 @@
 """应用配置管理"""
 import ctypes
 import json
-import logging
 import os
-import shutil
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
-
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -23,7 +18,6 @@ class AppConfig:
     # 数据目录
     data_dir: Path
     default_data_dir: Path
-    legacy_data_dir: Path
 
     # 文件路径
     location_file: Path
@@ -50,21 +44,17 @@ class AppConfig:
 
         # 获取文档目录
         default_data_dir = cls._get_documents_dir() / "ZhenHui Canvas"
-        legacy_data_dir = root_dir / ".mace"
 
-        # 确定数据目录
         if custom_data_dir:
             data_dir = custom_data_dir
         else:
             data_dir = cls._load_configured_data_dir(location_file, default_data_dir)
 
-        # 初始化所有路径
         return cls(
             root_dir=root_dir,
             app_config_dir=app_config_dir,
             data_dir=data_dir,
             default_data_dir=default_data_dir,
-            legacy_data_dir=legacy_data_dir,
             location_file=location_file,
             project_file=data_dir / "project.json",
             settings_file=data_dir / "settings.json",
@@ -98,14 +88,18 @@ class AppConfig:
     @staticmethod
     def _load_configured_data_dir(location_file: Path, default_dir: Path) -> Path:
         """加载已配置的数据目录"""
-        if location_file.exists():
-            try:
-                configured = Path(json.loads(location_file.read_text(encoding="utf-8")).get("dataDir", ""))
-                if configured and configured.is_dir():
-                    return configured
-            except (OSError, ValueError, TypeError):
-                pass
-        return default_dir
+        if not location_file.exists():
+            return default_dir
+        try:
+            raw = json.loads(location_file.read_text(encoding="utf-8")).get("dataDir") or ""
+        except (OSError, ValueError, TypeError) as error:
+            raise RuntimeError(f"数据目录配置损坏: {location_file}") from error
+        if not raw:
+            return default_dir
+        configured = Path(raw).expanduser()
+        if not configured.is_dir():
+            raise RuntimeError(f"配置的数据目录不可用: {configured}")
+        return configured
 
     def set_data_dir(self, new_path: Path, persist: bool = True) -> Path:
         """更改数据目录
@@ -129,31 +123,15 @@ class AppConfig:
 
         if persist:
             self.app_config_dir.mkdir(parents=True, exist_ok=True)
-            self.location_file.write_text(
+            temporary = self.location_file.with_suffix(".tmp")
+            temporary.write_text(
                 json.dumps({"dataDir": str(self.data_dir)}, ensure_ascii=False, indent=2),
                 encoding="utf-8"
             )
-        
+            temporary.replace(self.location_file)
+
         return self.data_dir
 
     def initialize_storage(self):
-        """初始化存储目录"""
         self.app_config_dir.mkdir(parents=True, exist_ok=True)
-
-        # 迁移旧数据
-        if (self.data_dir.resolve() == self.default_data_dir.resolve() and
-            self.legacy_data_dir.is_dir() and not self.data_dir.exists()):
-            self.data_dir.mkdir(parents=True)
-            for item in self.legacy_data_dir.iterdir():
-                target = self.data_dir / item.name
-                if target.exists():
-                    logger.warning(f"迁移跳过已存在项: {target}")
-                    continue
-                try:
-                    if item.is_dir():
-                        shutil.copytree(item, target)
-                    else:
-                        shutil.copy2(item, target)
-                    logger.info(f"已迁移: {item} → {target}")
-                except Exception as error:
-                    logger.error(f"迁移失败: {item}, error={error}")
+        self.data_dir.mkdir(parents=True, exist_ok=True)
