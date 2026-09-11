@@ -116,12 +116,13 @@ const state = {
   knifeSvg: null,
 };
 
-const PROJECT_SAVE_DELAY = 800;
+const PROJECT_SAVE_DELAY = 100;
 const CANVAS_HISTORY_LIMIT = 30;
 let projectReady = false;
 let projectSaveBusy = false;
 let projectRetryAt = 0;
 let lastSavedProject = '';
+let lastSavedDataHash = '';
 let projectSaveTimer = null;
 let projectSyncSource = null;
 let canvasHistoryCurrent = '';
@@ -306,6 +307,17 @@ function projectSnapshot() {
   };
 }
 
+function projectDataHash() {
+  return JSON.stringify({
+    nodes: state.nodeManager?.serializeNodes() || [],
+    connections: state.connectionManager?.serializeConnections() || [],
+    canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
+    generationLogs: state.generationLogs,
+    agentSessions: state.agentSessions,
+    activeAgentSessionId: state.activeAgentSessionId,
+  });
+}
+
 function applyProject(project, remote = false) {
   const revision = Number(project?.revision) || 0;
   if (remote && revision <= state.projectRevision) return;
@@ -408,6 +420,7 @@ async function loadProject({ recoverPending = true } = {}) {
     console.warn('项目恢复失败，将使用空白画布：', error);
   } finally {
     lastSavedProject = JSON.stringify(projectSnapshot());
+    lastSavedDataHash = projectDataHash();
     projectReady = true;
     setProjectSaveStatus(true);
     if (createdInitialNode) await saveProject(true);
@@ -457,9 +470,10 @@ async function saveProject(force = false) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     state.projectRevision = Number((await response.json()).revision) || state.projectRevision;
     lastSavedProject = serialized;
+    lastSavedDataHash = projectDataHash();
     try { localStorage.removeItem(pendingSaveKey()); } catch {}
     projectRetryAt = 0;
-    if (JSON.stringify(projectSnapshot()) !== serialized) scheduleProjectSave();
+    if (projectDataHash() !== lastSavedDataHash) scheduleProjectSave();
     else setProjectSaveStatus(true);
   } catch (error) {
     if (projectRetryAt !== Infinity) projectRetryAt = Date.now() + 5000;
@@ -477,7 +491,7 @@ function connectProjectSync() {
   projectSyncSource.onmessage = (event) => {
     try {
       const project = JSON.parse(event.data);
-      if (JSON.stringify(projectSnapshot()) !== lastSavedProject) return;
+      if (projectDataHash() !== lastSavedDataHash) return;
       
       // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
       const oldNodes = state.nodeManager?.nodes;
@@ -498,6 +512,7 @@ function connectProjectSync() {
       resetCanvasHistory();
       if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
       lastSavedProject = JSON.stringify(projectSnapshot());
+      lastSavedDataHash = projectDataHash();
       setProjectSaveStatus(true);
       
       // 播放成功音效
@@ -513,6 +528,11 @@ function connectProjectSync() {
 
 function scheduleProjectSave() {
   clearTimeout(projectSaveTimer);
+  const currentHash = projectDataHash();
+  if (currentHash === lastSavedDataHash) {
+    setProjectSaveStatus(true);
+    return;
+  }
   setProjectSaveStatus(false);
   projectSaveTimer = setTimeout(() => saveProject(), PROJECT_SAVE_DELAY);
 }
