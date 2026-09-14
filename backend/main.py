@@ -284,6 +284,56 @@ generation_tasks: Dict[str, asyncio.Task] = {}
 agent_chat_jobs: Dict[str, Dict[str, Any]] = {}
 agent_chat_tasks: Dict[str, asyncio.Task] = {}
 
+class BodyTooLargeError(Exception):
+    pass
+
+
+class RequestSizeLimitMiddleware:
+    MAX_BODY = 100 * 1024 * 1024
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope["headers"])
+        raw = headers.get(b"content-length")
+        if raw is not None:
+            try:
+                size = int(raw)
+            except ValueError:
+                await JSONResponse(status_code=400, content={"detail": "无效的 Content-Length"})(scope, receive, send)
+                return
+            if size > self.MAX_BODY:
+                await JSONResponse(status_code=413, content={"detail": "请求体过大，最大允许 100MB"})(scope, receive, send)
+                return
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body") or b"")
+                if received > self.MAX_BODY:
+                    raise BodyTooLargeError()
+            return message
+
+        started = False
+
+        async def tracked_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except BodyTooLargeError:
+            if not started:
+                await JSONResponse(status_code=413, content={"detail": "请求体过大，最大允许 100MB"})(scope, receive, send)
+
 # 仅允许本机开发前端访问
 app.add_middleware(
     CORSMiddleware,
@@ -292,6 +342,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestSizeLimitMiddleware)
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(_request: Request, error: RequestValidationError):

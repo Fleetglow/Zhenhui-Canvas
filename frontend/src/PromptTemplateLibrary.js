@@ -15,16 +15,9 @@ import {
   saveTemplate,
   validateTemplateInput,
 } from './promptTemplateState.js';
+import { escapeHtml, getConfirmationAnchor } from './utils.js';
 
 const VIEW_MODE_STORAGE_KEY = 'mace-prompt-template-view';
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 export class PromptTemplateLibrary {
   constructor({ icons, onApplyPrompt, onPersistImage = null, onPersistState = null }) {
@@ -1006,25 +999,11 @@ export class PromptTemplateLibrary {
     this.close();
   }
 
-  getConfirmationAnchor(trigger, width = 280, estimatedHeight = 190) {
-    const rect = trigger.getBoundingClientRect();
-    const margin = 8;
-    const left = Math.min(window.innerWidth - width - margin, Math.max(margin, rect.right - width));
-    const placement = rect.bottom + margin + estimatedHeight > window.innerHeight && rect.top > estimatedHeight
-      ? 'above'
-      : 'below';
-    return {
-      left,
-      top: placement === 'above' ? rect.top - margin : rect.bottom + margin,
-      placement,
-    };
-  }
-
   requestDeleteTemplate(templateId, trigger) {
     this.ui.confirmation = {
       type: 'delete-template',
       templateId,
-      anchor: this.getConfirmationAnchor(trigger),
+      anchor: getConfirmationAnchor(trigger, 280, 190),
     };
   }
 
@@ -1044,7 +1023,7 @@ export class PromptTemplateLibrary {
       type: 'delete-group',
       groupId,
       strategy: count ? 'delete-templates' : 'delete-empty',
-      anchor: this.getConfirmationAnchor(trigger, count ? 360 : 280, count ? 220 : 190),
+      anchor: getConfirmationAnchor(trigger, count ? 360 : 280, count ? 220 : 190),
     };
   }
 

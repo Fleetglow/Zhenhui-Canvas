@@ -7,7 +7,7 @@ const [component, css, icons, html, main, nodeManager] = await Promise.all([
   readFile(new URL('../src/PromptTemplateLibrary.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/prompt-template-library.css', import.meta.url), 'utf8'),
   readFile(new URL('../src/icons.js', import.meta.url), 'utf8'),
-  readFile(new URL('../index.html', import.meta.url), 'utf8'),
+  readFile(new URL('../canvas.html', import.meta.url), 'utf8'),
   readFile(new URL('../src/main.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/NodeManager.js', import.meta.url), 'utf8'),
 ]);
@@ -30,7 +30,7 @@ assert.match(css, /\.prompt-delete-popover\s*\{[^}]*background:\s*var\(--Panel-s
 assert.ok(css.includes('var(--Colors-Neutral-Neutral-Alpha-4'));
 assert.ok(html.includes('/src/prompt-template-library.css'));
 assert.ok(main.includes('new PromptTemplateLibrary'));
-assert.match(main, /closest\?\.\('\.canvas-text-template'\)/);
+assert.match(main, /closest\?\.\('\.canvas-text-template/);
 assert.ok(nodeManager.includes('getNodePrompt(id)'));
 assert.ok(nodeManager.includes('setNodePrompt(id, value)'));
 assert.match(component, /replace\([^\n]+\$1="currentColor"/);
@@ -213,7 +213,7 @@ assert.doesNotMatch(businessHandlers, /this\.ui\.notice\s*=/, 'business handlers
 assert.match(businessHandlers, /showNotice\(this\.ui\.editingTemplateId \? '模板已更新' : '模板已新增'\)/);
 assert.match(businessHandlers, /showNotice\('目标文本节点不存在'\)/);
 const applyTemplateStart = component.indexOf('  applyTemplate(mode, templateId = this.ui.selectedTemplateId) {');
-const applyTemplateEnd = component.indexOf('  getConfirmationAnchor(trigger) {', applyTemplateStart);
+const applyTemplateEnd = component.indexOf('  requestDeleteTemplate(templateId, trigger) {', applyTemplateStart);
 const applyTemplate = component.slice(applyTemplateStart, applyTemplateEnd);
 assert.doesNotMatch(applyTemplate, /已替换提示词|已追加提示词/);
 

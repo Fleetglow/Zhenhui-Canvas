@@ -50,9 +50,14 @@ assert.doesNotMatch(
 );
 
 assert.match(
-  mainSource,
-  /state\.app\.stage\.addChild\(state\.grid\)/,
+  drawGridSource,
+  /state\.app\.stage\.addChildAt\(sprite, 0\)/,
   'grid should be rendered on the fixed screen stage, not inside the zoomed world'
+);
+assert.match(
+  drawGridSource,
+  /tilePosition\.set\(offsetX, offsetY\)/,
+  'panning should shift the cached grid tile instead of redrawing dots'
 );
 
 assert.doesNotMatch(

@@ -1,13 +1,6 @@
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+import { escapeHtml } from './utils.js';
 
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 function gcd(a, b) {
   return b ? gcd(b, a % b) : a;

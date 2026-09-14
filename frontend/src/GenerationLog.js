@@ -1,12 +1,5 @@
 import { zip } from 'fflate';
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import { escapeHtml, getConfirmationAnchor } from './utils.js';
 
 function clone(value) {
   return typeof structuredClone === 'function'
@@ -249,7 +242,7 @@ export class GenerationLog {
 
   requestLogDeletion(logs, trigger) {
     if (!logs.length) return;
-    this.confirmation = { logs, anchor: this.getConfirmationAnchor(trigger) };
+    this.confirmation = { logs, anchor: getConfirmationAnchor(trigger, 280, 170) };
     this.render();
   }
 
@@ -315,13 +308,7 @@ export class GenerationLog {
     grid.insertAdjacentHTML('beforeend', `${this.logs.slice(start, this.renderLimit).map((log) => this.renderCard(log)).join('')}<div class="gl-load-more"${this.renderLimit < this.logs.length ? '' : ' hidden'}></div>`);
   }
 
-  getConfirmationAnchor(trigger, width = 280, estimatedHeight = 170) {
-    const rect = trigger.getBoundingClientRect();
-    const margin = 8;
-    const left = Math.min(window.innerWidth - width - margin, Math.max(margin, rect.right - width));
-    const placement = rect.bottom + margin + estimatedHeight > window.innerHeight && rect.top > estimatedHeight ? 'above' : 'below';
-    return { left, top: placement === 'above' ? rect.top - margin : rect.bottom + margin, placement };
-  }
+
 
   renderDeleteConfirmation() {
     const confirmation = this.confirmation;

@@ -100,6 +100,11 @@ const state = {
   showGrid: readGridVisible(),
   snapEnabled: readSnapEnabled(),
   gridSize: 12,
+  // 网格纹理缓存
+  gridSprite: null,
+  gridCacheKey: null,
+  // RAF 变换合帧
+  transformPending: false,
   // 交互模式：'pan'（默认，空白处拖动=平移）| 'select'（空白处拖动=框选）
   interactionMode: readInteractionMode(),
   // 画布背景色自定义（亮/暗模式独立）
@@ -116,7 +121,7 @@ const state = {
   knifeSvg: null,
 };
 
-const PROJECT_SAVE_DELAY = 100;
+const PROJECT_SAVE_DELAY = 300;
 const CANVAS_HISTORY_LIMIT = 30;
 let projectReady = false;
 let projectSaveBusy = false;
@@ -886,10 +891,6 @@ async function init() {
   state.app.renderer.events.cursorStyles.default = 'grab';
   state.app.canvas.style.cursor = 'grab';
 
-  // 网格层
-  state.grid = new PIXI.Graphics();
-  state.app.stage.addChild(state.grid);
-
   // 主容器（所有画布内容）
   state.world = new PIXI.Container();
   state.app.stage.addChild(state.world);
@@ -987,23 +988,54 @@ async function init() {
 
 // ===== 绘制网格 =====
 function drawGrid() {
-  const g = state.grid;
-  g.clear();
-  if (!state.showGrid) return;
-  const { grid } = readCanvasColors();
+  if (!state.showGrid) {
+    if (state.gridSprite) state.gridSprite.visible = false;
+    return;
+  }
 
+  const { grid } = readCanvasColors();
   const width = state.app.screen.width;
   const height = state.app.screen.height;
+  const cacheKey = `${grid.color}:${grid.alpha}`;
   const offsetX = ((state.position.x % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
   const offsetY = ((state.position.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
 
+  if (state.gridCacheKey === cacheKey && state.gridSprite) {
+    state.gridSprite.visible = true;
+    state.gridSprite.width = width;
+    state.gridSprite.height = height;
+    state.gridSprite.tilePosition.set(offsetX, offsetY);
+    return;
+  }
+
+  state.gridSprite?.destroy({ texture: true, textureSource: true });
+
+  const tileSize = GRID_SIZE * 8;
+  const g = new PIXI.Graphics();
   g.setFillStyle({ color: grid.color, alpha: grid.alpha });
-  for (let x = offsetX; x <= width; x += GRID_SIZE) {
-    for (let y = offsetY; y <= height; y += GRID_SIZE) {
+  for (let x = 0; x < tileSize; x += GRID_SIZE) {
+    for (let y = 0; y < tileSize; y += GRID_SIZE) {
       g.circle(x, y, GRID_DOT_RADIUS);
+      if (x === 0) g.circle(tileSize, y, GRID_DOT_RADIUS);
+      if (y === 0) g.circle(x, tileSize, GRID_DOT_RADIUS);
+      if (x === 0 && y === 0) g.circle(tileSize, tileSize, GRID_DOT_RADIUS);
     }
   }
   g.fill();
+
+  const texture = state.app.renderer.generateTexture({
+    target: g,
+    frame: new PIXI.Rectangle(0, 0, tileSize, tileSize),
+  });
+  g.destroy();
+
+  const sprite = new PIXI.TilingSprite({ texture, width, height });
+  sprite.eventMode = 'none';
+  sprite.tilePosition.set(offsetX, offsetY);
+  state.app.stage.addChildAt(sprite, 0);
+
+  state.gridSprite = sprite;
+  state.gridCacheKey = cacheKey;
 }
 
 function applyThemeToCanvas() {
@@ -1513,6 +1545,10 @@ function updateMinimapViewport() {
   if (!viewport || !minimapState) return;
   const r = getCurrentViewRect();
   const { bounds, scale, ox, oy } = minimapState;
+  if (r.x < bounds.x || r.y < bounds.y || r.x + r.w > bounds.x + bounds.w || r.y + r.h > bounds.y + bounds.h) {
+    scheduleMinimapRender();
+    return;
+  }
   viewport.style.left   = `${ox + (r.x - bounds.x) * scale}px`;
   viewport.style.top    = `${oy + (r.y - bounds.y) * scale}px`;
   viewport.style.width  = `${Math.max(8, r.w * scale)}px`;
@@ -1557,15 +1593,18 @@ function resizeCanvas() {
 }
 
 function updateTransform() {
-  state.world.position.set(state.position.x, state.position.y);
-  state.world.scale.set(state.scale);
-  state.nodeManager?.updateTransform();
-  state.connectionManager?.updateTransform();
-  drawGrid();
-  // 更新缩放显示
-  document.getElementById('zoom-display').textContent = Math.round(state.scale * 100) + '%';
-  // 同步小地图（重绘节点 + 视口框，因为缩放改变了节点和视口的相对比例）
-  scheduleMinimapRender();
+  if (state.transformPending) return;
+  state.transformPending = true;
+  requestAnimationFrame(() => {
+    state.transformPending = false;
+    state.world.position.set(state.position.x, state.position.y);
+    state.world.scale.set(state.scale);
+    state.nodeManager?.updateTransform();
+    state.connectionManager?.updateTransform();
+    drawGrid();
+    document.getElementById('zoom-display').textContent = Math.round(state.scale * 100) + '%';
+    updateMinimapViewport();
+  });
 }
 
 function isTextEditingTarget(target) {
@@ -1993,18 +2032,15 @@ function bindEvents() {
 
   // 监听 DOM 变化，给新添加的图片设置 draggable="false"
   const imgObserver = new MutationObserver((mutations) => {
-    mutations.forEach((mutation) => {
-      mutation.addedNodes.forEach((node) => {
-        if (node.nodeType === 1) {
-          if (node.tagName === 'IMG' && !node.closest?.('.agent-results')) {
-            node.draggable = false;
-          }
-          node.querySelectorAll?.('img').forEach((img) => {
-            if (!img.closest('.agent-results')) img.draggable = false;
-          });
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.tagName === 'IMG' && !node.closest?.('.agent-results')) {
+          node.draggable = false;
         }
-      });
-    });
+        node.querySelectorAll?.('img:not(.agent-results img)').forEach((img) => img.draggable = false);
+      }
+    }
   });
   imgObserver.observe(document.body, { childList: true, subtree: true });
 

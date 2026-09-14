@@ -163,8 +163,15 @@ async function render() {
     card.className = 'project-home-card';
     card.draggable = true;
     card.dataset.projectId = meta.id;
-    const images = recentCanvasImages(project, meta.id);
-    card.innerHTML = `<div class="project-home-preview-clip"><div class="project-home-preview image-count-${images.length}">${images.map((url) => `<span style="background-image:url('${url}')"></span>`).join('')}</div></div><div class="project-home-card-info"><div class="project-home-card-copy"><h3></h3><p>${project.nodes?.length || 0}个节点 · ${formatTime(meta.updatedAt || meta.createdAt)} 修改</p></div><button class="project-home-card-more" data-action="project-menu" aria-label="项目菜单">${icons.more}</button></div>`;
+    const images = recentCanvasImages(project, meta.id)
+      .filter((url) => url.startsWith('/api/projects/') || url.startsWith('/api/assets/'));
+    card.innerHTML = `<div class="project-home-preview-clip"><div class="project-home-preview image-count-${images.length}"></div></div><div class="project-home-card-info"><div class="project-home-card-copy"><h3></h3><p>${project.nodes?.length || 0}个节点 · ${formatTime(meta.updatedAt || meta.createdAt)} 修改</p></div><button class="project-home-card-more" data-action="project-menu" aria-label="项目菜单">${icons.more}</button></div>`;
+    const preview = card.querySelector('.project-home-preview');
+    for (const url of images) {
+      const span = document.createElement('span');
+      span.style.backgroundImage = `url(${JSON.stringify(url)})`;
+      preview.append(span);
+    }
     const title = card.querySelector('h3');
     if (meta.id === editingProjectId) {
       const input = document.createElement('input');

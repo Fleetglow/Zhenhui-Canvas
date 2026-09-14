@@ -1,3 +1,5 @@
+import { escapeHtml, getConfirmationAnchor } from './utils.js';
+
 const SETTINGS = {
   loadRecent: ['mace-load-recent-project', true],
   preserveConnections: ['mace-copy-preserve-connections', true],
@@ -9,10 +11,6 @@ const SETTINGS = {
   xDelete: ['mace-x-delete', false],
   outputToPreview: ['mace-output-to-preview', false],
 };
-
-function escapeHtml(value) {
-  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 function defaultApiSettings() {
   return {
@@ -43,7 +41,9 @@ export function connectGeneralSettingsSync(onChange) {
       const settings = JSON.parse(event.data);
       applyGeneralSettings(settings);
       onChange?.(settings);
-    } catch {}
+    } catch (err) {
+      console.error('[SettingsPanel] 同步设置失败:', err);
+    }
   };
   return source;
 }
@@ -62,7 +62,9 @@ export async function loadGeneralSettings() {
       }
     }
     applyGeneralSettings(data.settings);
-  } catch {}
+  } catch (err) {
+    console.error('[SettingsPanel] 加载设置失败:', err);
+  }
 }
 
 export function readSetting(name) {
@@ -76,7 +78,9 @@ export function readSetting(name) {
 function writeSetting(name, value) {
   localStorage.setItem(SETTINGS[name][0], value ? '1' : '0');
   syncedGeneralSettings = { ...(syncedGeneralSettings || {}), [name]: value };
-  fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID }, body: JSON.stringify(syncedGeneralSettings) }).catch(() => {});
+  fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID }, body: JSON.stringify(syncedGeneralSettings) }).catch((err) => {
+    console.error('[SettingsPanel] 保存设置失败:', err);
+  });
 }
 
 export class SettingsPanel {
@@ -385,18 +389,24 @@ export class SettingsPanel {
       }
     }
     if (!target) return;
-    if (target.dataset.action === 'close' || target.dataset.action === 'backdrop') this.close();
+    if (target.dataset.action === 'close' || target.dataset.action === 'backdrop') {
+      this.close();
+      return;
+    }
     if (target.dataset.action === 'sponsor') {
       this.sponsorOpen = true;
       this.render();
+      return;
     }
     if (target.dataset.action === 'close-sponsor') {
       this.sponsorOpen = false;
       this.render();
+      return;
     }
     if (target.dataset.action === 'close-sponsor-backdrop' && event.target === target) {
       this.sponsorOpen = false;
       this.render();
+      return;
     }
     if (target.dataset.action === 'choose-storage-directory') {
       this.storageConfirmation = { action: 'directory' };
@@ -428,12 +438,14 @@ export class SettingsPanel {
     if (target.dataset.action === 'page') {
       this.page = target.dataset.page;
       this.render();
+      return;
     }
     if (target.dataset.action === 'api-tab') {
       this.apiTab = target.dataset.tab;
       this.apiVerifyResult = "";
       this.apiVerifyType = "";
       this.render();
+      return;
     }
     if (target.dataset.action === 'select-platform') {
       this.apiSettings.activePlatformId = target.dataset.platformId;
@@ -442,6 +454,7 @@ export class SettingsPanel {
       this.apiVerifyType = '';
       this.notifyApiSettingsChange(true);
       this.render({ preserveScroll: true });
+      return;
     }
     if (target.dataset.action === 'add-platform' && this.apiTab === 'translate') {
       this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
@@ -460,11 +473,12 @@ export class SettingsPanel {
       this.notifyApiSettingsChange(true);
       this.render();
       this.root.querySelector('[data-field="name"]')?.select();
+      return;
     }
     if (target.dataset.action === 'delete-platform') {
       const platform = this.activePlatform();
       if (!platform) return;
-      this.deleteConfirmation = { platformId: platform.id, anchor: this.getConfirmationAnchor(target) };
+      this.deleteConfirmation = { platformId: platform.id, anchor: getConfirmationAnchor(target) };
       this.render();
       return;
     }
@@ -477,7 +491,10 @@ export class SettingsPanel {
       await this.confirmDeletePlatform();
       return;
     }
-    if (target.dataset.action === 'save-platform') await this.saveApiSettings();
+    if (target.dataset.action === 'save-platform') {
+      await this.saveApiSettings();
+      return;
+    }
     if (target.dataset.action === 'add-model') {
       const platform = this.activePlatform();
       const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
@@ -490,6 +507,7 @@ export class SettingsPanel {
         const inputs = this.root.querySelectorAll(`input[data-model-input][data-model-type="${target.dataset.modelType}"]`);
         inputs[inputs.length - 1]?.focus();
       });
+      return;
     }
     if (target.dataset.action === 'fetch-models') {
       await this.fetchModels(target);
@@ -510,6 +528,7 @@ export class SettingsPanel {
       platform[key] = [];
       this.notifyApiSettingsChange(true);
       this.render();
+      return;
     }
     if (target.dataset.action === 'set-default-model') {
       const platform = this.activePlatform();
@@ -527,6 +546,7 @@ export class SettingsPanel {
       platform[key].splice(Number(target.dataset.modelIndex), 1);
       this.notifyApiSettingsChange(true);
       this.render({ preserveScroll: true });
+      return;
     }
   }
 
@@ -593,16 +613,6 @@ export class SettingsPanel {
     }
   }
 
-  getConfirmationAnchor(trigger, width = 280, estimatedHeight = 156) {
-    const rect = trigger.getBoundingClientRect();
-    const margin = 8;
-    const left = Math.min(window.innerWidth - width - margin, Math.max(margin, rect.right - width));
-    const placement = rect.bottom + margin + estimatedHeight > window.innerHeight && rect.top > estimatedHeight
-      ? 'above'
-      : 'below';
-    return { left, top: placement === 'above' ? rect.top - margin : rect.bottom + margin, placement };
-  }
-
   async confirmDeletePlatform() {
     const platformId = this.deleteConfirmation?.platformId;
     if (!platformId || this.apiSettings.platforms.length <= 1) return;
@@ -646,11 +656,18 @@ export class SettingsPanel {
         type: imageModels.has(name) ? 'image' : videoModels.has(name) ? 'video' : 'text',
       }));
 
+      const seen = new Set(allModels.map(m => m.name));
       for (const name of platform.imageModels || []) {
-        if (!allModels.some((model) => model.name === name)) allModels.push({ name, type: 'image' });
+        if (!seen.has(name)) {
+          allModels.push({ name, type: 'image' });
+          seen.add(name);
+        }
       }
       for (const name of platform.textModels || []) {
-        if (!allModels.some((model) => model.name === name)) allModels.push({ name, type: 'text' });
+        if (!seen.has(name)) {
+          allModels.push({ name, type: 'text' });
+          seen.add(name);
+        }
       }
       
       // 总是显示弹窗
@@ -667,11 +684,12 @@ export class SettingsPanel {
   }
 
   async testConnection() {
+    const platform = this.activePlatform();
+    if (!platform) return;
+    
     this.apiVerifying = 'address';
     this.apiVerifyResult = '';
     this.render({ preserveScroll: true });
-    const platform = this.activePlatform();
-    if (!platform) return;
     try {
       const platformId = this.apiTab === 'translate' ? 'translation' : platform.id;
       const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/test-connection`, {
@@ -693,11 +711,12 @@ export class SettingsPanel {
   }
 
   async detectProtocol() {
+    const platform = this.activePlatform();
+    if (!platform) return;
+    
     this.apiVerifying = 'protocol';
     this.apiVerifyResult = '';
     this.render({ preserveScroll: true });
-    const platform = this.activePlatform();
-    if (!platform) return;
     try {
       const platformId = this.apiTab === 'translate' ? 'translation' : platform.id;
       const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/detect-protocol`, {
