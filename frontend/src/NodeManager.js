@@ -343,6 +343,7 @@ export class NodeManager {
     this.promptResizing = null;
     this.editingTextNodeId = null;
     this.generationTimers = new Map();
+    this.generationTickerRunning = false;
     this.textGenerationControllers = new Map();
     this.textGenerationTimers = new Map();
     this.openGenerationMenu = null;
@@ -2909,8 +2910,6 @@ export class NodeManager {
   clearGenerationTimer(id) {
     const timers = this.generationTimers.get(id);
     if (!timers) return;
-    clearInterval(timers.interval);
-    clearTimeout(timers.timeout);
     timers.controller?.abort();
     this.generationTimers.delete(id);
   }
@@ -3081,15 +3080,31 @@ export class NodeManager {
   }
 
   startGenerationTimer(node, controller, batchId, previewIds) {
-    const update = () => {
-      const current = this.nodes.get(node.id);
-      if (!current || this.generationTimers.get(node.id)?.controller !== controller) return;
-      const data = this.ensureGenerationData(current);
-      this.updateGenerationElapsed(current, batchId, previewIds, this.generationElapsed(data));
+    this.generationTimers.set(node.id, { controller, batchId, previewIds });
+    this.updateGenerationElapsed(node, batchId, previewIds, this.generationElapsed(this.ensureGenerationData(node)));
+    this.ensureGenerationTicker();
+  }
+
+  ensureGenerationTicker() {
+    if (this.generationTickerRunning) return;
+    this.generationTickerRunning = true;
+    const tick = () => {
+      for (const [nodeId, timer] of this.generationTimers) {
+        const node = this.nodes.get(nodeId);
+        if (!node || timer.controller?.signal.aborted) {
+          this.clearGenerationTimer(nodeId);
+          continue;
+        }
+        const data = this.ensureGenerationData(node);
+        this.updateGenerationElapsed(node, timer.batchId, timer.previewIds, this.generationElapsed(data));
+      }
+      if (this.generationTimers.size === 0) {
+        this.generationTickerRunning = false;
+        return;
+      }
+      setTimeout(tick, 500);
     };
-    update();
-    const interval = setInterval(update, 100);
-    this.generationTimers.set(node.id, { interval, controller, batchId, previewIds });
+    setTimeout(tick, 500);
   }
 
   async pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, create = false) {
@@ -3182,9 +3197,6 @@ export class NodeManager {
     }));
     if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
 
-    const timers = this.generationTimers.get(id);
-    clearInterval(timers.interval);
-    clearTimeout(timers.timeout);
     this.generationTimers.delete(id);
     data.elapsed = this.generationElapsed(data);
     data.status = 'success';
@@ -3263,7 +3275,6 @@ export class NodeManager {
       this.syncGenerationResultsToPreviews(node, batchId, previewIds);
       this.clearGenerationTimer(node.id);
       const controller = new AbortController();
-      this.generationTimers.set(node.id, { controller, interval: null });
       this.startGenerationTimer(node, controller, batchId, previewIds);
       this.pollGenerationJob(node.id, controller, data.generationRequest, batchId, previewIds, data.generationSnapshot || this.getGenerationSnapshot(node, data, Date.now()))
         .catch((error) => {
@@ -3289,7 +3300,7 @@ export class NodeManager {
       const configError = this.generationConfigError(data);
       if (configError) throw new Error(configError);
       controller = new AbortController();
-      this.generationTimers.set(id, { controller, interval: null });
+      this.generationTimers.set(id, { controller });
       const automaticRatio = await this.resolveAutomaticGenerationRatio(node);
       if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
       if (automaticRatio) {
