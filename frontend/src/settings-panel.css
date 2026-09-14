@@ -57,7 +57,7 @@
 .settings-danger-button:hover { background: var(--Colors-Semantic-Error-10); }
 .settings-api-content { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .settings-api-card { width: 100%; min-width: 0; }
-.settings-api-heading { height: 76px; padding: 16px; display: flex; align-items: flex-start; justify-content: space-between; }
+.settings-api-heading { position: sticky; top: 0; z-index: 10; height: 76px; padding: 16px; display: flex; align-items: flex-start; justify-content: space-between; background: var(--Panel-solid); }
 .settings-api-heading > div:first-child { min-width: 0; }
 .settings-api-heading h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .settings-api-heading p { margin: 4px 0 0; overflow: hidden; color: var(--Text-Second); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }

@@ -441,7 +441,7 @@ export class SettingsPanel {
       this.apiVerifyResult = '';
       this.apiVerifyType = '';
       this.notifyApiSettingsChange(true);
-      this.render();
+      this.render({ preserveScroll: true });
     }
     if (target.dataset.action === 'add-platform' && this.apiTab === 'translate') {
       this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
