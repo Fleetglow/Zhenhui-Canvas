@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from typing import Any, Dict, Optional, List, Union
+from typing import Any, Dict, Optional, List, Union, Set
 from pathlib import Path
 import asyncio
 import base64
@@ -265,7 +265,6 @@ GENERATION_JOB_TTL = 24 * 60 * 60
 POLL_INTERVAL = 5
 INITIAL_POLL_DELAY = 10
 
-# 创建 FastAPI 应用
 @asynccontextmanager
 async def lifespan(_app):
     logger.info("甄绘画布后端启动")
@@ -273,9 +272,18 @@ async def lifespan(_app):
     await restore_generation_jobs()
     await restore_agent_chat_jobs()
     gc_task = asyncio.create_task(_job_gc_loop())
-    yield
-    gc_task.cancel()
-    logger.info("甄绘画布后端关闭")
+    persist_task = asyncio.create_task(persist_loop())
+    try:
+        yield
+    finally:
+        persist_task.cancel()
+        gc_task.cancel()
+        running = [task for task in generation_tasks.values() if task and not task.done()]
+        for task in running:
+            task.cancel()
+        await asyncio.gather(persist_task, gc_task, *running, return_exceptions=True)
+        await flush_dirty_projects()
+        logger.info("甄绘画布后端关闭")
 
 
 app = FastAPI(title="Mace Canvas API", version="0.1.0", lifespan=lifespan)
@@ -283,6 +291,10 @@ generation_jobs: Dict[str, Dict[str, Any]] = {}
 generation_tasks: Dict[str, asyncio.Task] = {}
 agent_chat_jobs: Dict[str, Dict[str, Any]] = {}
 agent_chat_tasks: Dict[str, asyncio.Task] = {}
+
+# 持久化节流
+dirty_projects: Set[str] = set()
+persist_lock = asyncio.Lock()
 
 class BodyTooLargeError(Exception):
     pass
@@ -1550,19 +1562,52 @@ def write_generation_job_store(project_id: str, jobs: Dict[str, Any]):
     temporary.replace(path)
 
 
-def persist_generation_job(job_id: str):
-    job = generation_jobs.get(job_id)
-    project_id = str(job.get("projectId") or "") if job else ""
-    if not job or not project_id:
-        return
+def write_project_generation_jobs(project_id: str):
     store = read_generation_job_store(project_id)
     cutoff = time.time() - GENERATION_JOB_TTL
     store = {
         key: value for key, value in store.items()
         if isinstance(value, dict) and (value.get("status") == "generating" or float(value.get("completedAt") or 0) >= cutoff)
     }
-    store[job_id] = job
+    for job_id, job in generation_jobs.items():
+        if isinstance(job, dict) and str(job.get("projectId") or "") == project_id:
+            store[job_id] = job
     write_generation_job_store(project_id, store)
+
+
+def persist_generation_job(job_id: str):
+    job = generation_jobs.get(job_id)
+    project_id = str(job.get("projectId") or "") if job else ""
+    if not job or not project_id:
+        return
+    write_project_generation_jobs(project_id)
+
+
+def mark_generation_job_dirty(job_id: str):
+    job = generation_jobs.get(job_id)
+    project_id = str(job.get("projectId") or "") if job else ""
+    if project_id:
+        dirty_projects.add(project_id)
+
+
+async def flush_dirty_projects():
+    async with persist_lock:
+        if not dirty_projects:
+            return
+        projects = list(dirty_projects)
+        dirty_projects.clear()
+        for project_id in projects:
+            try:
+                write_project_generation_jobs(project_id)
+            except Exception as error:
+                logger.error(f"刷盘失败 project={project_id}: {error}")
+                dirty_projects.add(project_id)
+
+
+async def persist_loop():
+    while True:
+        await asyncio.sleep(0.3 if dirty_projects else 2)
+        await flush_dirty_projects()
 
 
 def load_generation_job(job_id: str):
@@ -1625,13 +1670,13 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
     try:
         async def add_task(index, task_id):
             generation_jobs[job_id].setdefault("upstreamTasks", {})[str(index)] = task_id
-            persist_generation_job(job_id)
+            mark_generation_job_dirty(job_id)
 
         async def add_image(image):
             images = generation_jobs[job_id].setdefault("images", [])
             images[:] = [item for item in images if number_or_none(item.get("index")) != number_or_none(image.get("index"))]
             images.append(image)
-            persist_generation_job(job_id)
+            mark_generation_job_dirty(job_id)
 
         existing = {int(image["index"]): image for image in generation_jobs[job_id].get("images", []) if isinstance(image, dict) and str(image.get("index", "")).isdigit()}
         result = await generate_image_result(request, add_image, add_task, resume_tasks, existing)
@@ -1652,7 +1697,7 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
     finally:
         if generation_jobs[job_id].get("status") != "generating":
             generation_jobs[job_id]["completedAt"] = time.time()
-        persist_generation_job(job_id)
+        mark_generation_job_dirty(job_id)
         generation_tasks.pop(job_id, None)
 
 
@@ -1680,7 +1725,7 @@ async def restore_generation_jobs():
                 generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request, job.get("upstreamTasks", {})))
             except Exception as error:
                 job.update({"success": False, "status": "error", "error": str(error), "completedAt": time.time()})
-                persist_generation_job(job_id)
+                mark_generation_job_dirty(job_id)
 
 
 @app.post("/api/generate/image")
@@ -1717,7 +1762,7 @@ async def create_generation_job(job_id: str, request: ImageGenerateRequest):
             "request": payload,
             "startedAt": time.time(),
         }
-        persist_generation_job(job_id)
+        mark_generation_job_dirty(job_id)
         generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request))
     return public_generation_job(generation_jobs[job_id])
 
@@ -1740,7 +1785,7 @@ async def cancel_generation_job(job_id: str):
     if task:
         task.cancel()
     job.update({"success": False, "status": "cancelled", "error": "任务已取消", "completedAt": time.time()})
-    persist_generation_job(job_id)
+    mark_generation_job_dirty(job_id)
     return public_generation_job(job)
 
 # 图片理解：使用配置平台的 OpenAI 兼容视觉模型
