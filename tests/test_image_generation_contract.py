@@ -19,6 +19,12 @@ spec = importlib.util.spec_from_file_location("mace_canvas_generation_backend", 
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
 
+
+def api_post(path, **kwargs):
+    with TestClient(backend.app) as client:
+        return client.post(path, **kwargs)
+
+
 PNG_BYTES = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
@@ -171,7 +177,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
         FakeImageUpstream.do_POST = failing_post
         try:
-            response = TestClient(backend.app).post("/api/generate/image", json={
+            response = api_post("/api/generate/image", json={
                 "platformId": "demo",
                 "model": "openai-image",
                 "prompt": "a green square",
@@ -189,9 +195,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_openai_image_generation_downloads_output(self):
         self.save_platform("openai", ["openai-image"])
-        client = TestClient(backend.app)
-
-        response = client.post("/api/generate/image", json={
+        response = api_post("/api/generate/image", json={
             "platformId": "demo",
             "model": "openai-image",
             "prompt": "a green square",
@@ -216,21 +220,21 @@ class ImageGenerationContractTest(unittest.TestCase):
     def test_protocol_detection_prefers_apimart_task_endpoint(self):
         FakeImageUpstream.task_probe_protocol = "apimart"
         self.save_platform("openai", ["openai-image"])
-        response = TestClient(backend.app).post("/api/settings/platforms/demo/detect-protocol")
+        response = api_post("/api/settings/platforms/demo/detect-protocol")
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["protocol"], "apimart")
 
     def test_protocol_detection_falls_back_to_openai_models_endpoint(self):
         self.save_platform("apimart", ["openai-image"])
-        response = TestClient(backend.app).post("/api/settings/platforms/demo/detect-protocol")
+        response = api_post("/api/settings/platforms/demo/detect-protocol")
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["protocol"], "openai")
 
     def test_address_validation_checks_models_without_changing_protocol(self):
         self.save_platform("apimart", ["openai-image"])
-        response = TestClient(backend.app).post("/api/settings/platforms/demo/test-connection")
+        response = api_post("/api/settings/platforms/demo/test-connection")
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()["ok"])
@@ -244,7 +248,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         settings["platforms"][0]["apiKey"] = "saved-secret"
         backend.save_settings(settings, backend.SETTINGS_FILE)
 
-        response = TestClient(backend.app).post("/api/settings/platforms/demo/test-connection", json={
+        response = api_post("/api/settings/platforms/demo/test-connection", json={
             "baseURL": f"http://127.0.0.1:{self.server.server_port}",
             "apiKey": "draft-secret",
         })
@@ -257,7 +261,7 @@ class ImageGenerationContractTest(unittest.TestCase):
     def test_unsaved_platform_draft_can_validate_address_without_being_persisted(self):
         self.save_platform("openai", ["openai-image"])
 
-        response = TestClient(backend.app).post("/api/settings/platforms/unsaved/test-connection", json={
+        response = api_post("/api/settings/platforms/unsaved/test-connection", json={
             "baseURL": f"http://127.0.0.1:{self.server.server_port}",
             "apiKey": "draft-secret",
         })
@@ -270,7 +274,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.save_platform("openai", ["openai-image"])
         FakeImageUpstream.task_probe_protocol = "apimart"
 
-        response = TestClient(backend.app).post("/api/settings/platforms/unsaved/detect-protocol", json={
+        response = api_post("/api/settings/platforms/unsaved/detect-protocol", json={
             "baseURL": f"http://127.0.0.1:{self.server.server_port}",
             "apiKey": "draft-secret",
         })
@@ -282,7 +286,7 @@ class ImageGenerationContractTest(unittest.TestCase):
     def test_unsaved_platform_draft_can_fetch_models_without_being_persisted(self):
         self.save_platform("openai", ["openai-image"])
 
-        response = TestClient(backend.app).post("/api/settings/platforms/unsaved/fetch-models", json={
+        response = api_post("/api/settings/platforms/unsaved/fetch-models", json={
             "baseURL": f"http://127.0.0.1:{self.server.server_port}",
             "apiKey": "draft-secret",
         })
@@ -294,7 +298,7 @@ class ImageGenerationContractTest(unittest.TestCase):
     def test_saved_platform_draft_fetch_models_reuses_stored_api_key(self):
         self.save_platform("openai", ["openai-image"])
 
-        response = TestClient(backend.app).post("/api/settings/platforms/demo/fetch-models", json={
+        response = api_post("/api/settings/platforms/demo/fetch-models", json={
             "baseURL": f"http://127.0.0.1:{self.server.server_port}",
             "apiKey": "",
         })
@@ -314,7 +318,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         }
         backend.save_settings(settings, backend.SETTINGS_FILE)
 
-        response = TestClient(backend.app).post("/api/translate-optimize", json={
+        response = api_post("/api/translate-optimize", json={
             "action": "translate",
             "text": "你好，世界",
         })
@@ -332,7 +336,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         settings["platforms"][0]["textModels"] = ["text-model"]
         backend.save_settings(settings, backend.SETTINGS_FILE)
 
-        response = TestClient(backend.app).post("/api/generate/text", json={
+        response = api_post("/api/generate/text", json={
             "platformId": "demo",
             "model": "text-model",
             "prompt": "Write a short sentence",
@@ -353,7 +357,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         backend.save_settings(settings, backend.SETTINGS_FILE)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
-        response = TestClient(backend.app).post("/api/generate/text", json={
+        response = api_post("/api/generate/text", json={
             "platformId": "demo",
             "model": "vision-model",
             "prompt": "结合文字分析图片",
@@ -379,7 +383,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         backend.save_settings(settings, backend.SETTINGS_FILE)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
-        response = TestClient(backend.app).post("/api/image-to-text", json={
+        response = api_post("/api/image-to-text", json={
             "platformId": "demo",
             "model": "vision-model",
             "imageUrls": [image_data],
@@ -403,7 +407,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         backend.save_settings(settings, backend.SETTINGS_FILE)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
-        response = TestClient(backend.app).post("/api/image-to-text", json={
+        response = api_post("/api/image-to-text", json={
             "platformId": "demo",
             "model": "vision-model",
             "imageUrls": [image_data, image_data],
@@ -435,7 +439,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         FakeImageUpstream.chat_response_type = "html"
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
-        response = TestClient(backend.app).post("/api/generate/text", json={
+        response = api_post("/api/generate/text", json={
             "platformId": "demo",
             "model": "vision-model",
             "prompt": "结合文字分析图片",
@@ -455,7 +459,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         backend.save_settings(settings, backend.SETTINGS_FILE)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
-        response = TestClient(backend.app).post("/api/image-to-text", json={
+        response = api_post("/api/image-to-text", json={
             "platformId": "demo",
             "model": "text-only-model",
             "imageUrls": [image_data],
@@ -472,7 +476,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         backend.save_settings(settings, backend.SETTINGS_FILE)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
-        response = TestClient(backend.app).post("/api/image-to-text", json={
+        response = api_post("/api/image-to-text", json={
             "platformId": "demo",
             "model": "vision-model",
             "imageUrls": [image_data, "not-an-image"],
@@ -485,9 +489,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_apimart_async_result_still_uses_task_polling(self):
         self.save_platform("apimart", ["apimart-image"])
-        client = TestClient(backend.app)
-
-        response = client.post("/api/generate/image", json={
+        response = api_post("/api/generate/image", json={
             "platformId": "demo",
             "model": "apimart-image",
             "prompt": "a yellow square",
@@ -508,7 +510,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_apimart_auto_size_is_forwarded(self):
         self.save_platform("apimart", ["apimart-image"])
-        response = TestClient(backend.app).post("/api/generate/image", json={
+        response = api_post("/api/generate/image", json={
             "platformId": "demo",
             "model": "apimart-image",
             "prompt": "a yellow square",
@@ -526,9 +528,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_openai_base64_result_is_saved_without_remote_download(self):
         self.save_platform("openai", ["openai-b64"])
-        client = TestClient(backend.app)
-
-        response = client.post("/api/generate/image", json={
+        response = api_post("/api/generate/image", json={
             "platformId": "demo",
             "model": "openai-b64",
             "prompt": "a blue square",
@@ -549,9 +549,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_gpt_image_2_direct_does_not_force_response_format(self):
         self.save_platform("openai", ["gpt-image-2-direct"])
-        client = TestClient(backend.app)
-
-        response = client.post("/api/generate/image", json={
+        response = api_post("/api/generate/image", json={
             "platformId": "demo",
             "model": "gpt-image-2-direct",
             "prompt": "a white square",
@@ -571,9 +569,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         input_dir = backend.ASSET_DIR / "input"
         input_dir.mkdir(parents=True, exist_ok=True)
         (input_dir / "reference.png").write_bytes(PNG_BYTES)
-        client = TestClient(backend.app)
-
-        response = client.post("/api/generate/image", json={
+        response = api_post("/api/generate/image", json={
             "platformId": "demo",
             "model": "openai-edit",
             "prompt": "make it red",
@@ -637,8 +633,7 @@ class ImageGenerationContractTest(unittest.TestCase):
             backend.ImageGenerateRequest(**payload)
 
     def test_http_validation_error_does_not_echo_forbidden_credentials(self):
-        client = TestClient(backend.app)
-        response = client.post("/api/generate/image", json={
+        response = api_post("/api/generate/image", json={
             "platformId": "demo",
             "model": "image-model",
             "prompt": "",

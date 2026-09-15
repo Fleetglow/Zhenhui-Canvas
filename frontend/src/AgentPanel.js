@@ -2,7 +2,8 @@ import { resolveAutomaticRatio } from "./generationRatioResolver.js";
 
 const MAX_OPERATIONS = 60;
 const MAX_CREATED_NODES = 24;
-const AGENT_JOB_POLL_MS = 800;
+const POLL_BACKOFF_INITIAL = 1000;
+const POLL_BACKOFF_MAX = 5000;
 const GENERATION_KEYS = new Set([
   "count",
   "quality",
@@ -895,15 +896,6 @@ export class AgentPanel {
     }
   }
 
-  readImage(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-  }
-
   async addLocalImages(files) {
     const supported = new Set([
       "image/png",
@@ -913,7 +905,11 @@ export class AgentPanel {
       "image/avif",
       "image/bmp",
     ]);
-    const incoming = [...files].filter((file) => supported.has(file.type));
+    const incoming = [...files].filter((file) => {
+      const type = (file.type || "").toLowerCase();
+      if (type === "image/jpg" || supported.has(type)) return true;
+      return !type && /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(file.name || "");
+    });
     const room =
       16 -
       this.draftAttachments.filter((item) => item.type === "image-upload")
@@ -925,10 +921,11 @@ export class AgentPanel {
         continue;
       }
       try {
-        const dataUrl = await this.readImage(file);
-        const url =
-          (await this.state.persistAsset?.(dataUrl, "input", file.name)) ||
-          dataUrl;
+        const url = await this.state.persistAsset?.(file, "input", file.name);
+        if (!url) {
+          this.uploadNotice = `${file.name} 上传失败`;
+          continue;
+        }
         this.draftAttachments.push({
           nodeId: uid("upload"),
           type: "image-upload",
@@ -1164,6 +1161,7 @@ export class AgentPanel {
 
   async pollAgentJob(message, controller, create = false) {
     let createJob = create;
+    let backoff = POLL_BACKOFF_INITIAL;
     while (!controller.signal.aborted) {
       const response = await fetch(
         `/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`,
@@ -1180,6 +1178,7 @@ export class AgentPanel {
       if (!response.ok) {
         if (!createJob && response.status === 404 && message.agentRequest) {
           createJob = true;
+          backoff = POLL_BACKOFF_INITIAL;
           continue;
         }
         throw new Error(
@@ -1200,9 +1199,10 @@ export class AgentPanel {
         const timer = setTimeout(() => {
           controller.signal.removeEventListener("abort", onAbort);
           resolve();
-        }, AGENT_JOB_POLL_MS);
+        }, backoff);
         controller.signal.addEventListener("abort", onAbort, { once: true });
       });
+      backoff = Math.min(backoff * 2, POLL_BACKOFF_MAX);
     }
     throw new DOMException("已停止", "AbortError");
   }

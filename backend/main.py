@@ -1,7 +1,7 @@
 # Mace Canvas Backend
 # FastAPI 后端服务
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from models import (
     ImageGenerateRequest, TextGenerateRequest, TranslateOptimizeRequest,
     ImageToTextRequest, AgentChatRequest, AgentSettingsModel, ApiSettingsModel,
-    PlatformValidationDraft, ProjectModel, AssetSaveRequest,
+    PlatformValidationDraft, ProjectModel,
     ProjectCreateRequest, ProjectUpdateRequest, WorkspaceCreateRequest, WorkspaceUpdateRequest
 )
 from utils import (
@@ -255,7 +255,10 @@ IMAGE_MIME_EXTENSIONS = {
     "image/avif": "avif",
     "image/bmp": "bmp",
 }
+IMAGE_EXT_MIME = {ext: mime for mime, ext in IMAGE_MIME_EXTENSIONS.items()}
+IMAGE_EXT_MIME["jpeg"] = "image/jpeg"
 MAX_ASSET_BYTES = 50 * 1024 * 1024
+PROBE_TIMEOUT = 15.0
 MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
 MAX_IMPORT_RATIO = 100
 MAX_RUNNING_JOBS = 8
@@ -265,24 +268,78 @@ GENERATION_JOB_TTL = 24 * 60 * 60
 POLL_INTERVAL = 5
 INITIAL_POLL_DELAY = 10
 
+
+def sniff_image_mime(content: bytes, declared: Optional[str] = None) -> Optional[str]:
+    declared = (declared or "").split(";", 1)[0].strip().lower()
+    if declared == "image/jpg":
+        declared = "image/jpeg"
+    if declared in IMAGE_MIME_EXTENSIONS:
+        return declared
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith(b"GIF87a") or content.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(content) >= 12 and content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return "image/webp"
+    if content.startswith(b"BM"):
+        return "image/bmp"
+    if len(content) >= 12 and content[4:8] == b"ftyp" and content[8:12] in {b"avif", b"avis"}:
+        return "image/avif"
+    return None
+
+
+async def read_upload_limited(file: UploadFile, limit: int = MAX_ASSET_BYTES) -> bytes:
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=400, detail="图片为空或超过 50MB")
+        chunks.append(chunk)
+    content = b"".join(chunks)
+    if not content:
+        raise HTTPException(status_code=400, detail="图片为空或超过 50MB")
+    return content
+
+
+def image_media_type(filename: str) -> str:
+    return IMAGE_EXT_MIME.get(Path(filename).suffix.lstrip(".").lower(), "application/octet-stream")
+
+
 @asynccontextmanager
 async def lifespan(_app):
     logger.info("甄绘画布后端启动")
     logger.info(f"数据目录: {DATA_DIR}")
-    await restore_generation_jobs()
-    await restore_agent_chat_jobs()
-    gc_task = asyncio.create_task(_job_gc_loop())
-    persist_task = asyncio.create_task(persist_loop())
+    persist_task = gc_task = None
+    _app.state.http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0),
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20)
+    )
     try:
+        await restore_generation_jobs()
+        await restore_agent_chat_jobs()
+        gc_task = asyncio.create_task(_job_gc_loop())
+        persist_task = asyncio.create_task(persist_loop())
         yield
     finally:
-        persist_task.cancel()
-        gc_task.cancel()
+        if persist_task:
+            persist_task.cancel()
+        if gc_task:
+            gc_task.cancel()
         running = [task for task in generation_tasks.values() if task and not task.done()]
+        running += [task for task in agent_chat_tasks.values() if task and not task.done()]
         for task in running:
             task.cancel()
-        await asyncio.gather(persist_task, gc_task, *running, return_exceptions=True)
+        await asyncio.gather(*(item for item in (persist_task, gc_task, *running) if item), return_exceptions=True)
         await flush_dirty_projects()
+        client = getattr(_app.state, "http_client", None)
+        if client:
+            await client.aclose()
         logger.info("甄绘画布后端关闭")
 
 
@@ -671,12 +728,11 @@ async def request_openai_text(platform, model: str, prompt: str, system_prompt: 
     url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
     messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
-            response = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
-                json={"model": model, "messages": messages},
-            )
+        response = await app.state.http_client.post(
+            url,
+            headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
+            json={"model": model, "messages": messages},
+        )
         if response.status_code >= 400:
             raise HTTPException(status_code=502, detail=f"文本生成上游返回 HTTP {response.status_code}")
         raw = response.json()
@@ -696,15 +752,14 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
     content = [{"type": "text", "text": f"{prompt.strip()}\n\n{MULTI_IMAGE_OUTPUT_INSTRUCTION}" if len(image_urls) > 1 else prompt}]
     content.extend({"type": "image_url", "image_url": {"url": image_url}} for image_url in image_urls)
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
-            response = await client.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {platform['apiKey']}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-                json={"model": model, "messages": [{"role": "user", "content": content}], "stream": False},
+        response = await app.state.http_client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {platform['apiKey']}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={"model": model, "messages": [{"role": "user", "content": content}], "stream": False},
             )
         if response.status_code >= 400:
             try:
@@ -835,8 +890,7 @@ async def request_openai_agent(platform, request: AgentChatRequest):
         content = user_text
     messages.append({"role": "user", "content": content})
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)) as client:
-            response = await client.post(url, headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}, json={"model": request.model, "messages": messages})
+        response = await app.state.http_client.post(url, headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}, json={"model": request.model, "messages": messages})
         if image_urls and response.status_code in {400, 404}:
             try:
                 error_text = json.dumps(response.json(), ensure_ascii=False).lower()
@@ -907,11 +961,9 @@ async def submit_apimart_task(platform, model: str, prompt: str, width: int, hei
         "Content-Type": "application/json",
     }
     
-    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(submit_url, headers=headers, json=body)
-        raise_for_upstream(response, "图片生成任务提交失败")
-        raw = response.json()
+    response = await app.state.http_client.post(submit_url, headers=headers, json=body)
+    raise_for_upstream(response, "图片生成任务提交失败")
+    raw = response.json()
     
     # 提取 task_id
     data = raw.get("data", [])
@@ -936,39 +988,30 @@ async def poll_apimart_task(platform, task_id: str):
         task_url = f"{base_url}/v1/tasks/{task_id}"
     
     headers = {"Authorization": f"Bearer {api_key}"}
-    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-    
     deadline = time.monotonic() + GENERATION_TIMEOUT
     await asyncio.sleep(INITIAL_POLL_DELAY)
-    
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        while time.monotonic() < deadline:
-            response = await client.get(task_url, headers=headers)
-            raise_for_upstream(response, "图片生成任务轮询失败")
-            raw = response.json()
-            
-            data = raw.get("data", {})
-            status = str(data.get("status", "")).upper()
-            
-            if status == "COMPLETED":
-                result = data.get("result", {})
-                images = result.get("images", [])
-                if not images:
-                    raise HTTPException(status_code=502, detail="生成完成但未返回图片")
-                
-                first_image = images[0]
-                url = first_image.get("url")
-                if isinstance(url, list) and url:
-                    return url[0]
-                if isinstance(url, str) and url:
-                    return url
-                raise HTTPException(status_code=502, detail="无法识别图片URL格式")
-            
-            if status in {"FAILED", "CANCELED", "TIMEOUT", "REJECTED", "EXPIRED"}:
-                error_msg = data.get("error", {}).get("message") if isinstance(data.get("error"), dict) else "生成失败"
-                raise HTTPException(status_code=502, detail=f"上游任务失败：{error_msg}")
-            
-            await asyncio.sleep(POLL_INTERVAL)
+    while time.monotonic() < deadline:
+        response = await app.state.http_client.get(task_url, headers=headers)
+        raise_for_upstream(response, "图片生成任务轮询失败")
+        raw = response.json()
+        data = raw.get("data", {})
+        status = str(data.get("status", "")).upper()
+        if status == "COMPLETED":
+            result = data.get("result", {})
+            images = result.get("images", [])
+            if not images:
+                raise HTTPException(status_code=502, detail="生成完成但未返回图片")
+            first_image = images[0]
+            url = first_image.get("url")
+            if isinstance(url, list) and url:
+                return url[0]
+            if isinstance(url, str) and url:
+                return url
+            raise HTTPException(status_code=502, detail="无法识别图片URL格式")
+        if status in {"FAILED", "CANCELED", "TIMEOUT", "REJECTED", "EXPIRED"}:
+            error_msg = data.get("error", {}).get("message") if isinstance(data.get("error"), dict) else "生成失败"
+            raise HTTPException(status_code=502, detail=f"上游任务失败：{error_msg}")
+        await asyncio.sleep(POLL_INTERVAL)
     
     raise HTTPException(status_code=504, detail=f"生成超时（已等待 {GENERATION_TIMEOUT} 秒），task_id={task_id}")
 
@@ -988,42 +1031,40 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
     if quality_value:
         body["quality"] = quality_value
     headers = {"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}
-    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        if reference_images:
-            files = []
-            for index, reference in enumerate(reference_images):
-                if reference.startswith("data:"):
-                    match = re.fullmatch(r"data:([^;,]+);base64,(.+)", reference, re.DOTALL)
-                    if not match:
-                        continue
-                    try:
-                        content = base64.b64decode(match.group(2), validate=True)
-                    except (ValueError, binascii.Error):
-                        continue
-                    mime = match.group(1).lower()
-                else:
-                    downloaded = await client.get(reference)
-                    raise_for_upstream(downloaded, "参考图下载失败")
-                    content = downloaded.content
-                    mime = downloaded.headers.get("Content-Type", "image/png").split(";", 1)[0].lower()
-                if not content or len(content) > MAX_ASSET_BYTES:
+    if reference_images:
+        files = []
+        for index, reference in enumerate(reference_images):
+            if reference.startswith("data:"):
+                match = re.fullmatch(r"data:([^;,]+);base64,(.+)", reference, re.DOTALL)
+                if not match:
                     continue
-                extension = IMAGE_MIME_EXTENSIONS.get(mime, "png")
-                files.append(("image", (f"reference-{index}.{extension}", content, mime)))
-            if not files:
-                raise HTTPException(status_code=400, detail="没有可用于 OpenAI 编辑接口的参考图")
-            data = {"model": model, "prompt": prompt, "n": "1", "size": size or f"{width}x{height}"}
-            if quality_value:
-                data["quality"] = quality_value
-            response = await client.post(edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
-        else:
-            response = await client.post(generation_url, headers=headers, json=body)
-        raise_for_upstream(response, "OpenAI 图片生成失败")
-        try:
-            raw = response.json()
-        except ValueError as error:
-            raise HTTPException(status_code=502, detail="OpenAI 图片生成返回了无效 JSON") from error
+                try:
+                    content = base64.b64decode(match.group(2), validate=True)
+                except (ValueError, binascii.Error):
+                    continue
+                mime = match.group(1).lower()
+            else:
+                downloaded = await app.state.http_client.get(reference)
+                raise_for_upstream(downloaded, "参考图下载失败")
+                content = downloaded.content
+                mime = downloaded.headers.get("Content-Type", "image/png").split(";", 1)[0].lower()
+            if not content or len(content) > MAX_ASSET_BYTES:
+                continue
+            extension = IMAGE_MIME_EXTENSIONS.get(mime, "png")
+            files.append(("image", (f"reference-{index}.{extension}", content, mime)))
+        if not files:
+            raise HTTPException(status_code=400, detail="没有可用于 OpenAI 编辑接口的参考图")
+        data = {"model": model, "prompt": prompt, "n": "1", "size": size or f"{width}x{height}"}
+        if quality_value:
+            data["quality"] = quality_value
+        response = await app.state.http_client.post(edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
+    else:
+        response = await app.state.http_client.post(generation_url, headers=headers, json=body)
+    raise_for_upstream(response, "OpenAI 图片生成失败")
+    try:
+        raw = response.json()
+    except ValueError as error:
+        raise HTTPException(status_code=502, detail="OpenAI 图片生成返回了无效 JSON") from error
     if isinstance(raw, dict) and any(key in raw for key in ("error", "detail", "message")):
         raise HTTPException(status_code=502, detail=f"OpenAI 图片生成失败：{upstream_error_message(raw)}")
     images = raw.get("data") if isinstance(raw, dict) else None
@@ -1056,11 +1097,9 @@ async def download_image_to_output(url: str, width: int, height: int, project_id
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / filename
     
-    timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.get(url)
-        raise_for_upstream(response, "生成图片下载失败")
-        output_path.write_bytes(response.content)
+    response = await app.state.http_client.get(url)
+    raise_for_upstream(response, "生成图片下载失败")
+    output_path.write_bytes(response.content)
     
     return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
@@ -1125,61 +1164,52 @@ async def fetch_platform_models(platform_id: str, draft: Optional[PlatformValida
     models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
     
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(
-                models_url,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                }
+        response = await app.state.http_client.get(
+            models_url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=PROBE_TIMEOUT,
+        )
+        if response.status_code == 401:
+            raise HTTPException(status_code=401, detail="API Key 无效或已过期")
+        if response.status_code == 403:
+            raise HTTPException(status_code=403, detail="API Key 无权限访问模型列表")
+        if response.status_code >= 400:
+            raise HTTPException(
+                status_code=response.status_code,
+                detail=f"上游服务返回错误：{response.text[:200]}"
             )
-            
-            if response.status_code == 401:
-                raise HTTPException(status_code=401, detail="API Key 无效或已过期")
-            
-            if response.status_code == 403:
-                raise HTTPException(status_code=403, detail="API Key 无权限访问模型列表")
-            
-            if response.status_code >= 400:
-                raise HTTPException(
-                    status_code=response.status_code,
-                    detail=f"上游服务返回错误：{response.text[:200]}"
-                )
-            
-            data = response.json()
-            
-            # 解析模型列表
-            items = data.get("data") if isinstance(data, dict) else None
-            if not items and isinstance(data, dict):
-                items = data.get("models") or data.get("list") or []
-            if not isinstance(items, list):
-                items = []
-
-            models = []
-            for item in items:
-                if isinstance(item, str):
-                    model_id = item
-                elif isinstance(item, dict):
-                    model_id = item.get("id") or item.get("name") or item.get("model")
-                else:
-                    model_id = None
-                if model_id:
-                    models.append(str(model_id))
-
-            models = sorted(set(models))
-            grouped = {"image": [], "text": [], "video": []}
-            for model_id in models:
-                grouped[classify_upstream_model(model_id)].append(model_id)
-            
-            return {
-                "ok": True,
-                "allModels": models,
-                "imageModels": grouped["image"],
-                "textModels": grouped["text"],
-                "videoModels": grouped["video"],
-                "total": len(models),
-                "message": f"成功拉取 {len(models)} 个模型"
-            }
+        data = response.json()
+        items = data.get("data") if isinstance(data, dict) else None
+        if not items and isinstance(data, dict):
+            items = data.get("models") or data.get("list") or []
+        if not isinstance(items, list):
+            items = []
+        models = []
+        for item in items:
+            if isinstance(item, str):
+                model_id = item
+            elif isinstance(item, dict):
+                model_id = item.get("id") or item.get("name") or item.get("model")
+            else:
+                model_id = None
+            if model_id:
+                models.append(str(model_id))
+        models = sorted(set(models))
+        grouped = {"image": [], "text": [], "video": []}
+        for model_id in models:
+            grouped[classify_upstream_model(model_id)].append(model_id)
+        return {
+            "ok": True,
+            "allModels": models,
+            "imageModels": grouped["image"],
+            "textModels": grouped["text"],
+            "videoModels": grouped["video"],
+            "total": len(models),
+            "message": f"成功拉取 {len(models)} 个模型"
+        }
             
     except HTTPException:
         raise
@@ -1210,25 +1240,31 @@ async def detect_platform_protocol(platform_id: str, draft: Optional[PlatformVal
     api_root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            task_response = await client.get(f"{api_root}/tasks/healthcheck_probe_do_not_submit", headers=headers)
-            try:
-                task_body = task_response.json()
-            except Exception:
-                task_body = {}
-            error = task_body.get("error") if isinstance(task_body, dict) else None
-            error_message = str(error.get("message") if isinstance(error, dict) else error or "").lower()
-            if task_response.status_code == 400 and "invalid task id" in error_message:
-                return {"ok": True, "protocol": "apimart", "message": "已识别为 APIMart 异步协议"}
-            if task_response.status_code in {401, 403}:
-                raise HTTPException(status_code=task_response.status_code, detail="API Key 无效或无权访问任务接口")
-
-            models_response = await client.get(f"{api_root}/models", headers=headers)
-            if models_response.status_code in {401, 403}:
-                raise HTTPException(status_code=models_response.status_code, detail="API Key 无效或无权访问模型接口")
-            if models_response.status_code < 400:
-                return {"ok": True, "protocol": "openai", "message": "已识别为 OpenAI 直连协议"}
-            raise HTTPException(status_code=400, detail="未识别到可用的 APIMart 或 OpenAI 协议")
+        task_response = await app.state.http_client.get(
+            f"{api_root}/tasks/healthcheck_probe_do_not_submit",
+            headers=headers,
+            timeout=PROBE_TIMEOUT,
+        )
+        try:
+            task_body = task_response.json()
+        except Exception:
+            task_body = {}
+        error = task_body.get("error") if isinstance(task_body, dict) else None
+        error_message = str(error.get("message") if isinstance(error, dict) else error or "").lower()
+        if task_response.status_code == 400 and "invalid task id" in error_message:
+            return {"ok": True, "protocol": "apimart", "message": "已识别为 APIMart 异步协议"}
+        if task_response.status_code in {401, 403}:
+            raise HTTPException(status_code=task_response.status_code, detail="API Key 无效或无权访问任务接口")
+        models_response = await app.state.http_client.get(
+            f"{api_root}/models",
+            headers=headers,
+            timeout=PROBE_TIMEOUT,
+        )
+        if models_response.status_code in {401, 403}:
+            raise HTTPException(status_code=models_response.status_code, detail="API Key 无效或无权访问模型接口")
+        if models_response.status_code < 400:
+            return {"ok": True, "protocol": "openai", "message": "已识别为 OpenAI 直连协议"}
+        raise HTTPException(status_code=400, detail="未识别到可用的 APIMart 或 OpenAI 协议")
     except HTTPException:
         raise
     except httpx.TimeoutException:
@@ -1242,8 +1278,11 @@ async def test_platform_connection(platform_id: str, draft: Optional[PlatformVal
     base_url, api_key = resolve_platform_validation_draft(platform_id, draft)
     models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(models_url, headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
+        response = await app.state.http_client.get(
+            models_url,
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            timeout=PROBE_TIMEOUT,
+        )
         if response.status_code in {401, 403}:
             raise HTTPException(status_code=response.status_code, detail="API Key 无效或无权访问模型接口")
         if response.status_code >= 400:
@@ -2026,22 +2065,19 @@ async def put_prompt_templates(request: Request):
 
 
 @app.post("/api/templates/assets")
-async def save_template_asset(request: AssetSaveRequest):
-    match = re.fullmatch(r"data:([^;,]+);base64,(.+)", request.dataUrl, re.DOTALL)
-    if not match or match.group(1).lower() not in IMAGE_MIME_EXTENSIONS:
+async def save_template_asset(file: UploadFile = File(...), name: str = Form(...)):
+    content = await read_upload_limited(file)
+    mime = sniff_image_mime(content, file.content_type)
+    if not mime:
         raise HTTPException(status_code=400, detail="不支持的图片格式")
-    try:
-        content = base64.b64decode(match.group(2), validate=True)
-    except (ValueError, binascii.Error) as error:
-        raise HTTPException(status_code=400, detail="图片数据无效") from error
-    if not content or len(content) > MAX_ASSET_BYTES:
-        raise HTTPException(status_code=400, detail="图片为空或超过 50MB")
-    extension = IMAGE_MIME_EXTENSIONS[match.group(1).lower()]
-    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(request.name).stem).strip("-")[:40] or "template"
+    extension = IMAGE_MIME_EXTENSIONS[mime]
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(name).stem).strip("-")[:40] or "template"
     filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
     TEMPLATE_ASSET_DIR.mkdir(parents=True, exist_ok=True)
     target = TEMPLATE_ASSET_DIR / filename
-    target.write_bytes(content)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_bytes(content)
+    temporary.replace(target)
     return {"url": f"/api/templates/assets/{filename}", "filename": filename}
 
 
@@ -2052,7 +2088,7 @@ async def get_template_asset(filename: str):
     target = TEMPLATE_ASSET_DIR / filename
     if not target.is_file():
         raise HTTPException(status_code=404, detail="图片资源不存在")
-    return FileResponse(target)
+    return FileResponse(target, media_type=image_media_type(filename))
 
 
 @app.post("/api/storage/choose-directory")
@@ -2379,7 +2415,7 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
 async def get_project_asset(project_id: str, kind: str, filename: str):
     target = asset_path(kind, filename, project_id)
     if not target.is_file(): raise HTTPException(status_code=404, detail="图片资源不存在")
-    return FileResponse(target)
+    return FileResponse(target, media_type=image_media_type(filename))
 
 @app.delete("/api/projects/{project_id}/assets/{kind}/{filename}")
 async def delete_project_asset(project_id: str, kind: str, filename: str):
@@ -2469,30 +2505,24 @@ async def project_stream(request: Request, clientId: str = "", projectId: str = 
 
 
 @app.post("/api/assets")
-async def save_asset(request: AssetSaveRequest):
-    if request.projectId:
-        _require_indexed_project(request.projectId)
-    if request.kind not in ASSET_TYPES:
+async def save_asset(file: UploadFile = File(...), name: str = Form(...), kind: str = Form(...), projectId: Optional[str] = Form(None)):
+    if projectId:
+        _require_indexed_project(projectId)
+    if kind not in ASSET_TYPES:
         raise HTTPException(status_code=400, detail="无效的图片资源类型")
-    match = re.fullmatch(r"data:([^;,]+);base64,(.+)", request.dataUrl, re.DOTALL)
-    if not match or match.group(1).lower() not in IMAGE_MIME_EXTENSIONS:
+    content = await read_upload_limited(file)
+    mime = sniff_image_mime(content, file.content_type)
+    if not mime:
         raise HTTPException(status_code=400, detail="不支持的图片格式")
-    try:
-        content = base64.b64decode(match.group(2), validate=True)
-    except (ValueError, binascii.Error) as error:
-        raise HTTPException(status_code=400, detail="图片数据无效") from error
-    if not content or len(content) > MAX_ASSET_BYTES:
-        raise HTTPException(status_code=400, detail="图片为空或超过 50MB")
-
-    extension = IMAGE_MIME_EXTENSIONS[match.group(1).lower()]
-    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(request.name).stem).strip("-")[:40] or request.kind
+    extension = IMAGE_MIME_EXTENSIONS[mime]
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(name).stem).strip("-")[:40] or kind
     filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
-    target = asset_path(request.kind, filename, request.projectId)
+    target = asset_path(kind, filename, projectId)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(".tmp")
     temporary.write_bytes(content)
     temporary.replace(target)
-    url = f"/api/projects/{request.projectId}/assets/{request.kind}/{filename}" if request.projectId else f"/api/assets/{request.kind}/{filename}"
+    url = f"/api/projects/{projectId}/assets/{kind}/{filename}" if projectId else f"/api/assets/{kind}/{filename}"
     return {"url": url, "filename": filename}
 
 @app.get("/api/assets/{kind}/{filename}")
@@ -2502,7 +2532,7 @@ async def get_asset(kind: str, filename: str):
         target = asset_path(kind, filename, _read_index()["activeProjectId"])
     if not target.is_file():
         raise HTTPException(status_code=404, detail="图片资源不存在")
-    return FileResponse(target)
+    return FileResponse(target, media_type=image_media_type(filename))
 
 @app.delete("/api/assets/{kind}/{filename}")
 async def delete_asset(kind: str, filename: str):

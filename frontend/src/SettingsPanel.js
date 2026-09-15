@@ -675,7 +675,11 @@ export class SettingsPanel {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || '协议验证失败');
       const current = this.activePlatform();
-      if (!current) return;
+      if (!current) {
+        this.apiVerifyResult = '平台配置已变更';
+        this.apiVerifyType = 'error';
+        return;
+      }
       current.protocol = data.protocol;
       this.notifyApiSettingsChange(true);
       this.apiVerifyResult = data.message || '协议验证通过';

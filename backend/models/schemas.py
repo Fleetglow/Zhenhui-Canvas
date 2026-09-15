@@ -98,13 +98,6 @@ class ProjectModel(BaseModel):
     activeAgentSessionId: str = ""
 
 
-class AssetSaveRequest(BaseModel):
-    dataUrl: str
-    kind: str = "input"
-    name: str = "image"
-    projectId: Optional[str] = None
-
-
 class ProjectCreateRequest(BaseModel):
     workspaceId: str
     name: str = ""

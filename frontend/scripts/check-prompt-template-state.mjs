@@ -24,8 +24,11 @@ const defaultGroup = state.groups.find((group) => group.isDefault);
 
 assert.equal(defaultGroup.id, DEFAULT_GROUP_ID);
 assert.equal(defaultGroup.name, '默认');
-assert.equal(state.templates.length, 16);
+assert.equal(state.templates.length, 0);
+assert.equal(state.groups.length, 1);
 
+saveTemplate(state, { name: '多机位九宫格', groupId: DEFAULT_GROUP_ID, content: '九宫格构图' });
+saveTemplate(state, { name: '动作连续分镜', groupId: DEFAULT_GROUP_ID, content: '空间关系连续' });
 const defaultTemplates = filterTemplates(state, { groupId: DEFAULT_GROUP_ID });
 assert.ok(defaultTemplates.every((template) => template.groupId === DEFAULT_GROUP_ID));
 assert.ok(filterTemplates(state, { query: '九宫格' }).some((template) => template.name === '多机位九宫格'));
@@ -98,16 +101,14 @@ deleteGroup(state, newGroup.id, 'move-to-default');
 assert.equal(state.templates.find((template) => template.id === movable.id).groupId, DEFAULT_GROUP_ID);
 
 const deleteGroupState = createPromptTemplateState();
-const deleteTarget = deleteGroupState.groups.find((group) => group.name === '视角');
-const deleteTargetTemplateIds = deleteGroupState.templates
-  .filter((template) => template.groupId === deleteTarget.id)
-  .map((template) => template.id);
+const deleteTarget = addGroup(deleteGroupState, '视角');
+const doomed = saveTemplate(deleteGroupState, { name: '视角模板', groupId: deleteTarget.id, content: '视角内容' });
 deleteGroup(deleteGroupState, deleteTarget.id, 'delete-templates');
-assert.ok(deleteTargetTemplateIds.every((id) => !deleteGroupState.templates.some((template) => template.id === id)));
+assert.equal(deleteGroupState.templates.some((template) => template.id === doomed.id), false);
 assert.throws(() => deleteGroup(state, DEFAULT_GROUP_ID, 'delete-templates'), /默认分组不可删除/);
 
 const counts = countTemplatesByGroup(state);
-assert.equal(counts.get(DEFAULT_GROUP_ID), 3);
+assert.equal(counts.get(DEFAULT_GROUP_ID), 4);
 
 assert.equal(resolveSelectedTemplateId([], edited.id), null);
 assert.equal(resolveSelectedTemplateId(state.templates, 'missing'), state.templates[0].id);
@@ -136,6 +137,6 @@ assert.equal(restored.templates[0].image, '/api/assets/input/template.png');
 assert.equal(restored.templates[1].groupId, DEFAULT_GROUP_ID);
 assert.equal(restored.nextTemplateId, 252);
 assert.equal(restored.nextGroupId, 120);
-assert.equal(restorePromptTemplateState(null).templates.length, 16);
+assert.equal(restorePromptTemplateState(null).templates.length, 0);
 
 console.log('prompt template state checks passed');

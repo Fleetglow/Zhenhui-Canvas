@@ -278,15 +278,6 @@ export class PromptTemplateLibrary {
     }
   }
 
-  readFileAsDataUrl(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('read'));
-      reader.readAsDataURL(file);
-    });
-  }
-
   decodeImage(source) {
     return new Promise((resolve, reject) => {
       const image = new Image();
@@ -301,15 +292,20 @@ export class PromptTemplateLibrary {
     this.ui.imageLoading = true;
     this.ui.imageError = '';
     this.render();
+    let source;
     try {
-      const source = await this.readFileAsDataUrl(file);
+      source = URL.createObjectURL(file);
       try {
         await this.decodeImage(source);
       } catch {
         this.ui.imageError = '无法识别该图片';
         return;
       }
-      const persisted = this.onPersistImage ? await this.onPersistImage(source, 'input', file.name || 'template-image') : source;
+      if (!this.onPersistImage) {
+        this.ui.imageError = '图片保存失败，请重试';
+        return;
+      }
+      const persisted = await this.onPersistImage(file, 'input', file.name || 'template-image');
       if (!persisted) {
         this.ui.imageError = '图片保存失败，请重试';
         return;
@@ -318,6 +314,7 @@ export class PromptTemplateLibrary {
     } catch {
       this.ui.imageError = '图片读取失败，请重试';
     } finally {
+      if (source) URL.revokeObjectURL(source);
       this.ui.imageLoading = false;
       this.render();
     }

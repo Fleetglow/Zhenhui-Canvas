@@ -95,15 +95,14 @@ assert.match(css, /\.prompt-template-form textarea\s*\{[^}]*min-height:\s*140px/
 assert.match(css, /\.prompt-template-form-actions\s*\{[^}]*flex:\s*0 0 auto/s);
 assert.match(css, /\.prompt-category\s*\{[^}]*font:\s*inherit[^}]*color:\s*var\(--Text-Main\)/s);
 assert.match(css, /\.prompt-template-categories\s*\{[^}]*gap:\s*0/s);
-assert.match(component, /data-tooltip="复制提示词到剪切板"/);
-assert.match(component, /data-tooltip="追加到文本节点"/);
-assert.match(component, /data-tooltip="替换文本节点内容"/);
+assert.match(component, /data-tooltip="追加到文本"/);
+assert.match(component, /data-tooltip="替换文本内容"/);
 assert.match(component, /prompt-template-tooltip-layer/);
 assert.match(component, /showTooltip\(trigger\)/);
 assert.match(component, /hideTooltip\(\)/);
 assert.match(css, /\.prompt-template-tooltip-layer\s*\{[^}]*position:\s*fixed[^}]*transform:\s*translate\(-50%,\s*-100%\)/s);
 assert.match(css, /\.prompt-template-tooltip-layer\.is-visible\s*\{[^}]*opacity:\s*1/s);
-assert.match(css, /\.prompt-template-backdrop,[\s\S]{0,120}\.prompt-layer-backdrop\s*\{[^}]*background:\s*var\(--Colors-Neutral-Neutral-Alpha-2\)[^}]*backdrop-filter:\s*blur\(18px\)/s);
+assert.match(css, /\.prompt-template-backdrop,[\s\S]{0,80}\.prompt-layer-backdrop\s*\{[^}]*background:\s*var\(--modal-backdrop\)[^}]*backdrop-filter:\s*var\(--modal-backdrop-blur\)/s);
 assert.match(css, /scrollbar-color:\s*var\(--Colors-Neutral-Neutral-Alpha-8\)\s+var\(--Colors-Neutral-Neutral-Alpha-3\)/);
 assert.match(css, /::-webkit-scrollbar-thumb[^\{]*\{[^}]*background:\s*var\(--Colors-Neutral-Neutral-Alpha-8\)/s);
 assert.match(css, /\.prompt-template-top-actions\s*\{[^}]*flex-shrink:\s*0/s);
@@ -115,20 +114,20 @@ assert.match(css, /\.prompt-template-list-item strong\s*\{[^}]*text-overflow:\s*
 assert.match(css, /\.prompt-template-toolbar\s*\{[^}]*display:\s*flex[^}]*gap:\s*10px/s);
 assert.match(css, /\.prompt-template-search\s*\{[^}]*flex:\s*1/s);
 assert.match(css, /\.prompt-template-view-toggle\s*\{[^}]*width:\s*36px[^}]*height:\s*36px/s);
-assert.match(css, /\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(200px,\s*1fr\)\)[^}]*gap:\s*16px/s);
-assert.match(css, /\.prompt-template-grid-card\s*\{[^}]*height:\s*200px/s);
-assert.match(css, /\.prompt-template-grid-image\s*\{[^}]*height:\s*150px/s);
+assert.match(css, /\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)[^}]*gap:\s*16px/s);
+assert.match(css, /\.prompt-template-grid-card\s*\{[^}]*min-height:\s*200px/s);
+assert.match(css, /\.prompt-template-grid-image\s*\{[^}]*aspect-ratio:\s*4 \/ 3/s);
 assert.match(css, /\.prompt-template-grid-image img\s*\{[^}]*object-fit:\s*cover/s);
 assert.match(css, /\.prompt-template-grid-card:hover,[\s\S]{0,300}background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\)/s);
 assert.match(css, /box-shadow:\s*0 0 0 6px var\(--Colors-Neutral-Neutral-Alpha-3\)/);
 assert.match(css, /\.prompt-template-grid-overlay\s*\{/);
 assert.match(css, /\.prompt-template-grid-actions\s*\{/);
 assert.match(css, /\.prompt-template-grid-card\.is-new \.prompt-template-grid-new-image\s*\{[^}]*width:\s*100%/s);
-assert.match(css, /\.prompt-template-grid-page\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s);
+assert.match(css, /\.prompt-template-grid-page\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*row/s);
 assert.match(css, /\.prompt-template-back-button\s*\{/s);
 assert.match(css, /\.prompt-template-detail-card\s*\{/s);
 assert.match(css, /\.prompt-template-form-card\s*\{/s);
-assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(200px,\s*1fr\)\)/s);
+assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.prompt-template-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(160px,\s*1fr\)\)/s);
 assert.match(css, /\.prompt-group-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
 assert.match(component, /prompt-category-scroller/);
 assert.match(component, /data-action="scroll-categories"[^>]*data-direction="-1"/);
@@ -185,10 +184,12 @@ assert.doesNotMatch(component, /prompt-confirm-backdrop/);
 assert.match(component, /delete-template'[\s\S]{0,180}requestDeleteTemplate/);
 assert.match(component, /serializeState\(\)[\s\S]*?JSON\.parse\(JSON\.stringify\(this\.state\)\)/);
 assert.match(component, /restoreState\(payload\)[\s\S]*?restorePromptTemplateState\(payload\)/);
-assert.match(component, /onPersistImage[\s\S]*?await this\.onPersistImage\(source, 'input'/);
-assert.match(main, /promptTemplates:\s*state\.promptTemplateLibrary\?\.serializeState\(\)/);
-assert.match(main, /state\.promptTemplateLibrary\?\.restoreState\(project\?\.promptTemplates\)/);
-assert.match(main, /onPersistImage:\s*persistAsset/);
+assert.match(component, /onPersistImage[\s\S]*?await this\.onPersistImage\(file, 'input'/);
+assert.match(main, /fetch\('\/api\/prompt-templates'\)/);
+assert.match(main, /state\.promptTemplateLibrary\?\.restoreState\(await response\.json\(\)\)/);
+assert.match(main, /fetch\('\/api\/prompt-templates', \{[\s\S]*?method: 'PUT'/);
+assert.match(main, /onPersistState:\s*savePromptTemplates/);
+assert.match(main, /onPersistImage:\s*persistTemplateImage/);
 assert.match(component, /delete-group'[\s\S]{0,180}requestDeleteGroup/);
 assert.ok(css.includes('.prompt-delete-popover'));
 assert.match(main, /deleteSelectedNode\(\)/);
@@ -220,7 +221,15 @@ assert.doesNotMatch(applyTemplate, /已替换提示词|已追加提示词/);
 const createLibraryHarness = () => {
   const library = Object.create(PromptTemplateLibrary.prototype);
   library.state = createPromptTemplateState();
+  library.state.groups.push(
+    { id: 'group-storyboard', name: '分镜', isDefault: false, order: 1 },
+    { id: 'group-view', name: '视角', isDefault: false, order: 2 },
+  );
+  saveTemplate(library.state, { name: '网格一', groupId: DEFAULT_GROUP_ID, content: '内容一' });
+  saveTemplate(library.state, { name: '网格二', groupId: DEFAULT_GROUP_ID, content: '内容二' });
   library.icons = {};
+  library.persistQueue = Promise.resolve();
+  library.onPersistState = async () => {};
   library.ui = {
     groupId: 'all',
     query: '',
@@ -235,7 +244,11 @@ const createLibraryHarness = () => {
   };
   library.render = () => {};
   library.showNotice = (message) => { library.lastNotice = message; };
-  library.root = { classList: { contains: () => true } };
+  library.root = {
+    classList: { contains: () => true },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
   return library;
 };
 
@@ -274,8 +287,8 @@ assert.match(gridDialog, /data-action="select-template"/);
 assert.match(gridDialog, /prompt-template-grid-image/);
 assert.match(gridDialog, /prompt-template-grid-overlay[\s\S]*查看详情/);
 assert.match(gridDialog, /prompt-template-grid-actions/);
-assert.match(gridDialog, /data-action="copy-template"[^>]*data-template-id=/);
 assert.match(gridDialog, /data-action="apply-template"[^>]*data-mode="append"[^>]*data-template-id=/);
+assert.match(gridDialog, /data-action="apply-template"[^>]*data-mode="replace"[^>]*data-template-id=/);
 let gridStoredView = 'grid';
 gridLibrary.storage = {
   getItem: () => gridStoredView,
@@ -322,7 +335,8 @@ draftLibrary.ui.templateDraft = {
 };
 const draftForm = draftLibrary.renderTemplateForm();
 assert.match(draftForm, /value="未保存名称"/);
-assert.match(draftForm, /option value="group-view" selected/);
+assert.match(draftForm, /name="groupId" value="group-view"/);
+assert.match(draftForm, /prompt-template-group-option is-selected"[^>]*data-group-id="group-view"/);
 assert.match(draftForm, />未保存内容<\/textarea>/);
 assert.match(draftForm, /上传图片（选填）/);
 assert.match(draftForm, /data-role="template-image-input"/);
@@ -350,27 +364,27 @@ uploadLibrary.ui = {
   imageLoading: false,
   imageError: '',
 };
-uploadLibrary.readFileAsDataUrl = async () => 'data:image/png;base64,bmV3';
+const pngFile = new File([Uint8Array.from([137, 80, 78, 71])], 'n.png', { type: 'image/png' });
+uploadLibrary.onPersistImage = async () => 'data:image/png;base64,bmV3';
 uploadLibrary.decodeImage = async () => {};
-await uploadLibrary.setTemplateImageFromFile({ type: 'image/png' });
+await uploadLibrary.setTemplateImageFromFile(pngFile);
 assert.equal(uploadLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
 assert.equal(uploadLibrary.ui.imageError, '');
 
 uploadLibrary.decodeImage = async () => { throw new Error('decode'); };
-await uploadLibrary.setTemplateImageFromFile({ type: 'image/png' });
+await uploadLibrary.setTemplateImageFromFile(pngFile);
 assert.equal(uploadLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
 assert.equal(uploadLibrary.ui.imageError, '无法识别该图片');
 
 uploadLibrary.decodeImage = async () => {};
-uploadLibrary.readFileAsDataUrl = async () => { throw new Error('read'); };
 await uploadLibrary.setTemplateImageFromFile({ type: 'image/png' });
 assert.equal(uploadLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
 assert.equal(uploadLibrary.ui.imageError, '图片读取失败，请重试');
 
-uploadLibrary.readFileAsDataUrl = async () => 'data:application/octet-stream;base64,YmluYXJ5';
-await uploadLibrary.setTemplateImageFromFile({ type: 'application/octet-stream' });
-assert.equal(uploadLibrary.ui.templateDraft.image, 'data:application/octet-stream;base64,YmluYXJ5');
-assert.equal(uploadLibrary.ui.imageError, '');
+uploadLibrary.onPersistImage = async () => null;
+await uploadLibrary.setTemplateImageFromFile(pngFile);
+assert.equal(uploadLibrary.ui.templateDraft.image, 'data:image/png;base64,bmV3');
+assert.equal(uploadLibrary.ui.imageError, '图片保存失败，请重试');
 
 let pastedFile = null;
 uploadLibrary.setTemplateImageFromFile = async (file) => { pastedFile = file; };

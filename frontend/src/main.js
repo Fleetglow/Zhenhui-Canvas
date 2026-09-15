@@ -551,23 +551,33 @@ function startProjectAutosave() {
   });
 }
 
-function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('图片读取失败'));
-    reader.readAsDataURL(blob);
-  });
+const IMAGE_EXT_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp' };
+
+function blobWithImageType(blob, name) {
+  let type = (blob.type || '').split(';', 1)[0].trim().toLowerCase();
+  if (type === 'image/jpg') type = 'image/jpeg';
+  if (!type.startsWith('image/')) type = IMAGE_EXT_MIME[String(name || '').split('.').pop()?.toLowerCase()] || type;
+  return type && type !== blob.type ? new Blob([blob], { type }) : blob;
 }
 
-async function persistAsset(dataUrl, kind = 'input', name = 'image') {
-  if (!dataUrl?.startsWith('data:image/')) return dataUrl || null;
+// persistAsset 接受 Blob 或 DataURL
+async function persistAsset(blobOrDataUrl, kind = 'input', name = 'image') {
+  if (!blobOrDataUrl) return null;
   try {
-    const response = await fetch('/api/assets', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dataUrl, kind, name, projectId: state.projectId }),
-    });
+    let blob;
+    if (typeof blobOrDataUrl === 'string') {
+      if (!blobOrDataUrl.startsWith('data:image/')) return blobOrDataUrl;
+      blob = await (await fetch(blobOrDataUrl)).blob();
+    } else {
+      blob = blobOrDataUrl;
+    }
+    blob = blobWithImageType(blob, name);
+    const formData = new FormData();
+    formData.append('file', blob, name);
+    formData.append('name', name);
+    formData.append('kind', kind);
+    if (state.projectId) formData.append('projectId', state.projectId);
+    const response = await fetch('/api/assets', { method: 'POST', body: formData });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return (await response.json()).url || null;
   } catch (error) {
@@ -576,14 +586,22 @@ async function persistAsset(dataUrl, kind = 'input', name = 'image') {
   }
 }
 
-async function persistTemplateImage(dataUrl, _kind = 'input', name = 'template-image') {
-  if (!dataUrl?.startsWith('data:image/')) return dataUrl || null;
+// persistTemplateImage 接受 Blob 或 DataURL
+async function persistTemplateImage(blobOrDataUrl, _kind = 'input', name = 'template-image') {
+  if (!blobOrDataUrl) return null;
   try {
-    const response = await fetch('/api/templates/assets', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dataUrl, name }),
-    });
+    let blob;
+    if (typeof blobOrDataUrl === 'string') {
+      if (!blobOrDataUrl.startsWith('data:image/')) return blobOrDataUrl;
+      blob = await (await fetch(blobOrDataUrl)).blob();
+    } else {
+      blob = blobOrDataUrl;
+    }
+    blob = blobWithImageType(blob, name);
+    const formData = new FormData();
+    formData.append('file', blob, name);
+    formData.append('name', name);
+    const response = await fetch('/api/templates/assets', { method: 'POST', body: formData });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return (await response.json()).url || null;
   } catch (error) {
@@ -599,7 +617,7 @@ async function persistImageUrl(url, kind = 'output') {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const blob = await response.blob();
     const name = url.split(/[?#]/)[0].split('/').pop() || 'generated-image';
-    return await persistAsset(await blobToDataUrl(blob), kind, name) || url;
+    return await persistAsset(blob, kind, name) || url;
   } catch (error) {
     console.warn('生成图片落盘失败：', error);
     return url;
