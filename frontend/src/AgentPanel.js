@@ -47,13 +47,15 @@ const LAYOUT_ACTIONS = new Set([
 const clone = (value) => {
   try {
     return JSON.parse(JSON.stringify(value));
-  } catch {
+  } catch (err) {
+    console.error("clone 失败:", err);
     return {};
   }
 };
 const uid = (prefix) =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 const text = (value, limit = 20000) => String(value ?? "").slice(0, limit);
+const getDataset = (event, sel) => event.target.closest(sel)?.dataset;
 
 const OPERATION_LABELS = {
   create_node: "创建节点",
@@ -869,7 +871,9 @@ export class AgentPanel {
       const response = await fetch("/api/settings/agent");
       if (response.ok)
         this.settings = { ...this.settings, ...(await response.json()) };
-    } catch {}
+    } catch (err) {
+      console.error("Agent 设置加载失败:", err);
+    }
     if (this.apiSettings.platforms?.length) {
       this.reconcileModels();
       this.renderModels();
@@ -886,7 +890,9 @@ export class AgentPanel {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(this.settings),
       });
-    } catch {}
+    } catch (err) {
+      console.error("Agent 设置保存失败:", err);
+    }
   }
 
   readImage(file) {
@@ -933,7 +939,8 @@ export class AgentPanel {
           imageUrls: [url],
           name: file.name,
         });
-      } catch {
+      } catch (err) {
+        console.error(`${file.name} 上传失败:`, err);
         this.uploadNotice = `${file.name} 上传失败`;
       }
     }
@@ -2112,151 +2119,121 @@ export class AgentPanel {
   }
 
   handleClick(event) {
-    const action = event.target.closest("[data-agent-action]")?.dataset
-      .agentAction;
+    const action = event.target.closest("[data-agent-action]")?.dataset.agentAction;
     if (!action) return;
     event.preventDefault();
     event.stopPropagation();
-    if (action === "close") return this.close();
-    if (action === "sessions") {
-      this.sessionMenuOpen = !this.sessionMenuOpen;
-      this.modeMenuOpen = this.modelMenuOpen = false;
-      if (!this.sessionMenuOpen) {
-        this.editingSessionId = "";
+
+    const actions = {
+      close: () => this.close(),
+      sessions: () => {
+        this.sessionMenuOpen = !this.sessionMenuOpen;
+        this.modeMenuOpen = this.modelMenuOpen = false;
+        if (!this.sessionMenuOpen) {
+          this.editingSessionId = "";
+          this.deleteSessionId = "";
+        }
+        this.renderMenus();
+        this.renderSessions();
+      },
+      'mode-menu': () => {
+        this.modeMenuOpen = !this.modeMenuOpen;
+        this.closeSessionMenu();
+        this.modelMenuOpen = false;
+        this.renderMenus();
+      },
+      'set-mode': () => {
+        const mode = getDataset(event, "[data-mode]")?.mode;
+        if (!mode) return;
+        this.settings.mode = mode;
+        this.modeMenuOpen = false;
+        this.renderMenus();
+        void this.saveSettings();
+      },
+      preferences: () => {
+        this.modelMenuOpen = !this.modelMenuOpen;
+        this.closeSessionMenu();
+        this.modeMenuOpen = false;
+        this.renderMenus();
+      },
+      upload: () => this.fileInput.click(),
+      'new-session': () => this.createSession(),
+      'switch-session': () => {
+        const id = getDataset(event, "[data-session-id]")?.sessionId;
+        if (id) this.switchSession(id);
+      },
+      'edit-session': () => {
+        const id = getDataset(event, "[data-session-id]")?.sessionId;
+        if (!id) return;
+        this.editingSessionId = id;
+        this.renderSessions();
+      },
+      'delete-session': () => {
+        const id = getDataset(event, "[data-session-id]")?.sessionId;
+        if (!id) return;
+        this.deleteSessionId = id;
+        this.renderSessions();
+      },
+      'cancel-delete-session': () => {
         this.deleteSessionId = "";
-      }
-      this.renderMenus();
-      return this.renderSessions();
-    }
-    if (action === "mode-menu") {
-      this.modeMenuOpen = !this.modeMenuOpen;
-      this.closeSessionMenu();
-      this.modelMenuOpen = false;
-      return this.renderMenus();
-    }
-    if (action === "set-mode") {
-      this.settings.mode = event.target.closest("[data-mode]").dataset.mode;
-      this.modeMenuOpen = false;
-      this.renderMenus();
-      return void this.saveSettings();
-    }
-    if (action === "preferences") {
-      this.modelMenuOpen = !this.modelMenuOpen;
-      this.closeSessionMenu();
-      this.modeMenuOpen = false;
-      return this.renderMenus();
-    }
-    if (action === "upload") return this.fileInput.click();
-    if (action === "new-session") return this.createSession();
-    if (action === "switch-session")
-      return this.switchSession(
-        event.target.closest("[data-session-id]").dataset.sessionId,
-      );
-    if (action === "edit-session") {
-      this.editingSessionId =
-        event.target.closest("[data-session-id]").dataset.sessionId;
-      return this.renderSessions();
-    }
-    if (action === "delete-session") {
-      this.deleteSessionId =
-        event.target.closest("[data-session-id]").dataset.sessionId;
-      return this.renderSessions();
-    }
-    if (action === "cancel-delete-session") {
-      this.deleteSessionId = "";
-      return this.renderSessions();
-    }
-    if (action === "confirm-delete-session")
-      return this.deleteSession(
-        event.target.closest("[data-session-id]").dataset.sessionId,
-      );
-    if (action === "remove-attachment") {
-      const id = event.target.closest("[data-node-id]").dataset.nodeId;
-      this.draftAttachments = this.draftAttachments.filter(
-        (item) => String(item.nodeId) !== id,
-      );
-      return this.renderAttachments();
-    }
-    if (action === "execute-plan") {
-      const message = this.session()?.messages.find(
-        (item) =>
-          item.id ===
-          event.target.closest("[data-message-id]").dataset.messageId,
-      );
-      if (message) void this.execute(message, message.pendingOperations || []);
-      return;
-    }
-    if (action === "cancel-plan") {
-      const message = this.session()?.messages.find(
-        (item) =>
-          item.id ===
-          event.target.closest("[data-message-id]").dataset.messageId,
-      );
-      if (message) {
-        message.pendingOperations = [];
-        message.status = "cancelled";
-        this.persist();
-        this.render();
-      }
-      return;
-    }
-    if (action === "locate-node") {
-      const id = Number(event.target.closest("[data-node-id]").dataset.nodeId);
-      if (this.state.nodeManager.nodes.has(id)) {
-        this.state.nodeManager.restoreSelection([id]);
-        this.state.focusSelection?.();
-      }
-      return;
-    }
-    if (action === "open-result") {
-      const message = this.session()?.messages.find(
-        (item) =>
-          item.id ===
-          event.target.closest("[data-message-id]").dataset.messageId,
-      );
-      const trigger = event.target.closest("[data-image-id]");
-      const imageId = trigger.dataset.imageId;
-      const image = message?.images?.find(
-        (item) => String(item.id) === imageId,
-      );
-      if (!image) return;
-      if (image.meta || !Number.isFinite(Number(image.nodeId))) {
-        this.state.imageLightbox?.open({
-          nodeId: image.nodeId,
-          imageId: image.id,
-          images: message.images,
-          trigger,
-        });
-        return;
-      }
-      const node = this.state.nodeManager?.nodes.get(Number(image.nodeId));
-      if (node?.type === "image-generation") {
-        const index = (node.data.results || []).findIndex(
-          (item) => String(item.id) === String(image.id),
-        );
-        if (
-          index >= 0 &&
-          this.state.nodeManager.openGenerationResult(node.id, index, trigger)
-        )
+        this.renderSessions();
+      },
+      'confirm-delete-session': () => {
+        const id = getDataset(event, "[data-session-id]")?.sessionId;
+        if (id) this.deleteSession(id);
+      },
+      'remove-attachment': () => {
+        const id = getDataset(event, "[data-node-id]")?.nodeId;
+        if (!id) return;
+        this.draftAttachments = this.draftAttachments.filter((item) => String(item.nodeId) !== id);
+        this.renderAttachments();
+      },
+      'execute-plan': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const message = id && this.session()?.messages.find((item) => item.id === id);
+        if (message) void this.execute(message, message.pendingOperations || []);
+      },
+      'cancel-plan': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const message = id && this.session()?.messages.find((item) => item.id === id);
+        if (message) {
+          message.pendingOperations = [];
+          message.status = "cancelled";
+          this.persist();
+          this.render();
+        }
+      },
+      'locate-node': () => {
+        const id = Number(getDataset(event, "[data-node-id]")?.nodeId);
+        if (this.state.nodeManager.nodes.has(id)) {
+          this.state.nodeManager.restoreSelection([id]);
+          this.state.focusSelection?.();
+        }
+      },
+      'open-result': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const message = id && this.session()?.messages.find((item) => item.id === id);
+        const trigger = event.target.closest("[data-image-id]");
+        if (!trigger) return;
+        const imageId = trigger.dataset.imageId;
+        const image = message?.images?.find((item) => String(item.id) === imageId);
+        if (!image) return;
+        if (image.meta || !Number.isFinite(Number(image.nodeId))) {
+          this.state.imageLightbox?.open({ nodeId: image.nodeId, imageId: image.id, images: message.images, trigger });
           return;
+        }
+        const node = this.state.nodeManager?.nodes.get(Number(image.nodeId));
+        if (node?.type === "image-generation") {
+          const index = (node.data.results || []).findIndex((item) => String(item.id) === String(image.id));
+          if (index >= 0 && this.state.nodeManager.openGenerationResult(node.id, index, trigger)) return;
+        }
+        if (node?.type === "preview" && this.state.nodeManager.openPreviewImage(node.id, image.id, false, trigger)) return;
+        this.state.imageLightbox?.open({ nodeId: image.nodeId, imageId: image.id, images: message.images, trigger });
       }
-      if (
-        node?.type === "preview" &&
-        this.state.nodeManager.openPreviewImage(
-          node.id,
-          image.id,
-          false,
-          trigger,
-        )
-      )
-        return;
-      this.state.imageLightbox?.open({
-        nodeId: image.nodeId,
-        imageId: image.id,
-        images: message.images,
-        trigger,
-      });
-    }
+    };
+
+    const handler = actions[action];
+    if (handler) handler();
   }
 
   render() {

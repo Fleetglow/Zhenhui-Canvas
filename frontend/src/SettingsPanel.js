@@ -389,164 +389,105 @@ export class SettingsPanel {
       }
     }
     if (!target) return;
-    if (target.dataset.action === 'close' || target.dataset.action === 'backdrop') {
-      this.close();
-      return;
-    }
-    if (target.dataset.action === 'sponsor') {
-      this.sponsorOpen = true;
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'close-sponsor') {
-      this.sponsorOpen = false;
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'close-sponsor-backdrop' && event.target === target) {
-      this.sponsorOpen = false;
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'choose-storage-directory') {
-      this.storageConfirmation = { action: 'directory' };
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'confirm-storage-action') {
-      const action = this.storageConfirmation?.action;
-      this.storageConfirmation = null;
-      this.render();
-      if (action === 'directory') await this.chooseStorageDirectory();
-      if (action === 'import') await this.importStorage(this.storageFile);
-      return;
-    }
-    if (target.dataset.action === 'cancel-storage-action') {
-      this.storageConfirmation = null;
-      this.storageFile = null;
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'export-storage') {
-      await this.exportStorage();
-      return;
-    }
-    if (target.dataset.action === 'import-storage') {
-      this.root.querySelector('[data-storage-import]')?.click();
-      return;
-    }
-    if (target.dataset.action === 'page') {
-      this.page = target.dataset.page;
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'api-tab') {
-      this.apiTab = target.dataset.tab;
-      this.apiVerifyResult = "";
-      this.apiVerifyType = "";
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'select-platform') {
-      this.apiSettings.activePlatformId = target.dataset.platformId;
-      this.apiNotice = '';
-      this.apiVerifyResult = '';
-      this.apiVerifyType = '';
-      this.notifyApiSettingsChange(true);
-      this.render({ preserveScroll: true });
-      return;
-    }
-    if (target.dataset.action === 'add-platform' && this.apiTab === 'translate') {
-      this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
-      this.notifyApiSettingsChange(true);
-      this.render({ preserveScroll: true });
-      this.root.querySelector('[data-field="name"]')?.select();
-      return;
-    }
-    if (target.dataset.action === 'add-platform') {
-      const id = `platform-${Date.now()}`;
-      this.apiSettings.platforms.push({ id, name: '新API', baseURL: 'https://', apiKey: '', protocol: 'openai', imageModels: [], textModels: [] });
-      this.apiSettings.activePlatformId = id;
-      this.apiNotice = '';
-      this.apiVerifyResult = '';
-      this.apiVerifyType = '';
-      this.notifyApiSettingsChange(true);
-      this.render();
-      this.root.querySelector('[data-field="name"]')?.select();
-      return;
-    }
-    if (target.dataset.action === 'delete-platform') {
-      const platform = this.activePlatform();
-      if (!platform) return;
-      this.deleteConfirmation = { platformId: platform.id, anchor: getConfirmationAnchor(target) };
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'cancel-delete-platform') {
-      this.deleteConfirmation = null;
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'confirm-delete-platform') {
-      await this.confirmDeletePlatform();
-      return;
-    }
-    if (target.dataset.action === 'save-platform') {
-      await this.saveApiSettings();
-      return;
-    }
-    if (target.dataset.action === 'add-model') {
-      const platform = this.activePlatform();
-      const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
-      if (!platform) return;
-      platform[key].push('');
-      this.notifyApiSettingsChange(true);
-      this.render();
-      // 聚焦到新添加的输入框
-      requestAnimationFrame(() => {
-        const inputs = this.root.querySelectorAll(`input[data-model-input][data-model-type="${target.dataset.modelType}"]`);
-        inputs[inputs.length - 1]?.focus();
-      });
-      return;
-    }
-    if (target.dataset.action === 'fetch-models') {
-      await this.fetchModels(target);
-      return;
-    }
-    if (target.dataset.action === 'test-connection') {
-      await this.testConnection();
-      return;
-    }
-    if (target.dataset.action === 'detect-protocol') {
-      await this.detectProtocol();
-      return;
-    }
-    if (target.dataset.action === 'clear-models') {
-      const platform = this.activePlatform();
-      const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
-      if (!platform) return;
-      platform[key] = [];
-      this.notifyApiSettingsChange(true);
-      this.render();
-      return;
-    }
-    if (target.dataset.action === 'set-default-model') {
-      const platform = this.activePlatform();
-      const index = Number(target.dataset.modelIndex);
-      if (!platform || !Number.isInteger(index) || index <= 0) return;
-      platform.textModels.unshift(platform.textModels.splice(index, 1)[0]);
-      this.notifyApiSettingsChange(true);
-      this.render({ preserveScroll: true });
-      return;
-    }
-    if (target.dataset.action === 'delete-model') {
-      const platform = this.activePlatform();
-      const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
-      if (!platform) return;
-      platform[key].splice(Number(target.dataset.modelIndex), 1);
-      this.notifyApiSettingsChange(true);
-      this.render({ preserveScroll: true });
-      return;
+
+    const actions = {
+      'close': () => this.close(),
+      'backdrop': () => this.close(),
+      'sponsor': () => { this.sponsorOpen = true; this.render(); },
+      'close-sponsor': () => { this.sponsorOpen = false; this.render(); },
+      'close-sponsor-backdrop': () => { if (event.target === target) { this.sponsorOpen = false; this.render(); } },
+      'choose-storage-directory': () => { this.storageConfirmation = { action: 'directory' }; this.render(); },
+      'confirm-storage-action': async () => {
+        const action = this.storageConfirmation?.action;
+        this.storageConfirmation = null;
+        this.render();
+        if (action === 'directory') await this.chooseStorageDirectory();
+        if (action === 'import') await this.importStorage(this.storageFile);
+      },
+      'cancel-storage-action': () => { this.storageConfirmation = null; this.storageFile = null; this.render(); },
+      'export-storage': () => this.exportStorage(),
+      'import-storage': () => this.root.querySelector('[data-storage-import]')?.click(),
+      'page': () => { this.page = target.dataset.page; this.render(); },
+      'api-tab': () => { this.apiTab = target.dataset.tab; this.apiVerifyResult = ""; this.apiVerifyType = ""; this.render(); },
+      'select-platform': () => {
+        this.apiSettings.activePlatformId = target.dataset.platformId;
+        this.apiNotice = '';
+        this.apiVerifyResult = '';
+        this.apiVerifyType = '';
+        this.notifyApiSettingsChange(true);
+        this.render({ preserveScroll: true });
+      },
+      'add-platform': () => {
+        if (this.apiTab === 'translate') {
+          this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
+          this.notifyApiSettingsChange(true);
+          this.render({ preserveScroll: true });
+          this.root.querySelector('[data-field="name"]')?.select();
+        } else {
+          const id = `platform-${Date.now()}`;
+          this.apiSettings.platforms.push({ id, name: '新API', baseURL: 'https://', apiKey: '', protocol: 'openai', imageModels: [], textModels: [] });
+          this.apiSettings.activePlatformId = id;
+          this.apiNotice = '';
+          this.apiVerifyResult = '';
+          this.apiVerifyType = '';
+          this.notifyApiSettingsChange(true);
+          this.render();
+          this.root.querySelector('[data-field="name"]')?.select();
+        }
+      },
+      'delete-platform': () => {
+        const platform = this.activePlatform();
+        if (!platform) return;
+        this.deleteConfirmation = { platformId: platform.id, anchor: getConfirmationAnchor(target) };
+        this.render();
+      },
+      'cancel-delete-platform': () => { this.deleteConfirmation = null; this.render(); },
+      'confirm-delete-platform': () => this.confirmDeletePlatform(),
+      'save-platform': () => this.saveApiSettings(),
+      'add-model': () => {
+        const platform = this.activePlatform();
+        const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
+        if (!platform) return;
+        platform[key].push('');
+        this.notifyApiSettingsChange(true);
+        this.render();
+        requestAnimationFrame(() => {
+          const inputs = this.root.querySelectorAll(`input[data-model-input][data-model-type="${target.dataset.modelType}"]`);
+          inputs[inputs.length - 1]?.focus();
+        });
+      },
+      'fetch-models': () => this.fetchModels(target),
+      'test-connection': () => this.testConnection(),
+      'detect-protocol': () => this.detectProtocol(),
+      'clear-models': () => {
+        const platform = this.activePlatform();
+        const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
+        if (!platform) return;
+        platform[key] = [];
+        this.notifyApiSettingsChange(true);
+        this.render();
+      },
+      'set-default-model': () => {
+        const platform = this.activePlatform();
+        const index = Number(target.dataset.modelIndex);
+        if (!platform || !Number.isInteger(index) || index <= 0) return;
+        platform.textModels.unshift(platform.textModels.splice(index, 1)[0]);
+        this.notifyApiSettingsChange(true);
+        this.render({ preserveScroll: true });
+      },
+      'delete-model': () => {
+        const platform = this.activePlatform();
+        const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
+        if (!platform) return;
+        platform[key].splice(Number(target.dataset.modelIndex), 1);
+        this.notifyApiSettingsChange(true);
+        this.render({ preserveScroll: true });
+      }
+    };
+
+    const handler = actions[target.dataset.action];
+    if (handler) {
+      try { await handler(); } catch (err) { console.error("settings action 失败:", err); }
     }
   }
 
