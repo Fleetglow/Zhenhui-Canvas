@@ -127,8 +127,7 @@ export class SettingsPanel {
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !this.root.classList.contains('is-open')) return;
       if (this.modelSelector) {
-        this.modelSelector = null;
-        document.querySelector('.model-selector-backdrop')?.remove();
+        this.closeModelSelector();
       } else if (this.sponsorOpen) {
         this.sponsorOpen = false;
         this.render();
@@ -371,10 +370,18 @@ export class SettingsPanel {
     this.sponsorOpen = false;
     this.deleteConfirmation = null;
     this.storageConfirmation = null;
-    this.modelSelector = null;
-    document.querySelector('.model-selector-backdrop')?.remove();
+    this.closeModelSelector();
     this.root.classList.remove('is-open');
     this.returnFocus?.focus?.();
+  }
+
+  closeModelSelector() {
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
+    this.modelSelector = null;
+    document.querySelector('.model-selector-backdrop')?.remove();
   }
 
   async handleClick(event) {
@@ -717,6 +724,10 @@ export class SettingsPanel {
 
   renderModelSelector({ preserveScroll = false } = {}) {
     if (!this.modelSelector) return;
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
     const scrollTop = preserveScroll
       ? document.querySelector('.model-selector-body')?.scrollTop ?? 0
       : 0;
@@ -828,8 +839,7 @@ export class SettingsPanel {
       const action = target.dataset.action;
       
       if (action === 'close-model-selector' || (action === 'close-model-selector-backdrop' && backdropClick)) {
-        this.modelSelector = null;
-        backdrop.remove();
+        this.closeModelSelector();
       } else if (action === 'toggle-all-models') {
         const filteredModels = this.getFilteredModels();
         const allSelected = filteredModels.every(m => selectedModels.has(m.name));
@@ -859,6 +869,13 @@ export class SettingsPanel {
         nextInput?.setSelectionRange(nextInput.value.length, nextInput.value.length);
       });
     };
+    const debouncedSearch = (input) => {
+      if (this._searchTimer) clearTimeout(this._searchTimer);
+      this._searchTimer = setTimeout(() => {
+        this._searchTimer = null;
+        applySearch(input);
+      }, 150);
+    };
     searchInput?.addEventListener('compositionstart', () => { isComposing = true; });
     searchInput?.addEventListener('compositionend', (e) => {
       isComposing = false;
@@ -866,7 +883,7 @@ export class SettingsPanel {
     });
     searchInput?.addEventListener('input', (e) => {
       if (isComposing || e.isComposing) return;
-      applySearch(e.target);
+      debouncedSearch(e.target);
     });
   }
 
@@ -894,13 +911,16 @@ export class SettingsPanel {
     const modelsToAdd = allModels.filter((model) => selectedModels.has(model.name));
     if (!textOnly) platform.imageModels = [];
     platform.textModels = [];
+    const imageSet = new Set();
+    const textSet = new Set();
     for (const model of modelsToAdd) {
       const category = modelCategories[model.name];
-      if (!textOnly && category === 'image') platform.imageModels.push(model.name);
-      else if (category === 'text') platform.textModels.push(model.name);
+      if (!textOnly && category === 'image') imageSet.add(model.name);
+      else if (category === 'text') textSet.add(model.name);
     }
-    this.modelSelector = null;
-    document.querySelector('.model-selector-backdrop')?.remove();
+    if (!textOnly) platform.imageModels = [...imageSet];
+    platform.textModels = [...textSet];
+    this.closeModelSelector();
     this.notifyApiSettingsChange(true);
     this.render({ preserveScroll: true });
   }

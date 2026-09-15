@@ -1499,13 +1499,15 @@ function calcMinimapBounds() {
 function scheduleMinimapRender() {
   if (minimapRenderQueued) return;
   minimapRenderQueued = true;
-  requestAnimationFrame(() => {
+  scheduleFrame(() => {
     minimapRenderQueued = false;
     renderMinimap();
   });
 }
 
 state.requestMinimapRender = scheduleMinimapRender;
+
+let minimapNodeCache = new Map();
 
 function renderMinimap() {
   const content = document.getElementById('minimap-content');
@@ -1523,20 +1525,49 @@ function renderMinimap() {
   minimapState = { bounds, scale, ox, oy, cw, ch };
 
   const nodeMap = state.nodeManager?.nodes;
-  let nodeHtml = '';
+  const newCache = new Map();
   if (nodeMap && nodeMap.size > 0) {
-    nodeHtml = Array.from(nodeMap.entries()).map(([id, node]) => {
+    nodeMap.forEach((node, id) => {
       const r = getNodeRect(node);
       const left   = ox + (r.x - bounds.x) * scale;
       const top    = oy + (r.y - bounds.y) * scale;
       const width  = Math.max(3, r.w * scale);
       const height = Math.max(3, r.h * scale);
       const isSelected = state.selectedNodeIds?.has?.(id) || state.selectedNodeId === id;
-      return `<div class="minimap-node${isSelected ? ' selected' : ''}" style="left:${left}px;top:${top}px;width:${width}px;height:${height}px"></div>`;
-    }).join('');
+      const hash = `${left.toFixed(1)},${top.toFixed(1)},${width.toFixed(1)},${height.toFixed(1)},${isSelected}`;
+      const old = minimapNodeCache.get(id);
+      if (old?.hash === hash) {
+        newCache.set(id, old);
+        return;
+      }
+
+      let el = old?.el;
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'minimap-node';
+        el.dataset.nodeId = id;
+        content.appendChild(el);
+      }
+      el.className = `minimap-node${isSelected ? ' selected' : ''}`;
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
+      el.style.width = `${width}px`;
+      el.style.height = `${height}px`;
+      newCache.set(id, { hash, el });
+    });
   }
 
-  content.innerHTML = nodeHtml + '<div id="minimap-viewport"></div>';
+  minimapNodeCache.forEach((entry, id) => {
+    if (!newCache.has(id)) entry.el.remove();
+  });
+  minimapNodeCache = newCache;
+
+  let vp = document.getElementById('minimap-viewport');
+  if (!vp) {
+    vp = document.createElement('div');
+    vp.id = 'minimap-viewport';
+    content.appendChild(vp);
+  }
   updateMinimapViewport();
 }
 
@@ -1573,11 +1604,30 @@ function centerViewportOnWorldPoint(point) {
   updateTransform();
 }
 
+// ===== RAF 合并调度器 =====
+let frameCallbacks = [];
+let frameScheduled = false;
+
+function scheduleFrame(fn) {
+  frameCallbacks.push(fn);
+  if (frameScheduled) return;
+  frameScheduled = true;
+  requestAnimationFrame(() => {
+    frameScheduled = false;
+    const cbs = frameCallbacks.splice(0);
+    cbs.forEach(fn => {
+      try { fn(); }
+      catch (err) { console.error('scheduleFrame callback 失败:', err); }
+    });
+  });
+}
+
 // ===== 更新变换 =====
 let canvasResizeFrame = 0;
 function resizeCanvas() {
   if (!state.app || canvasResizeFrame) return;
-  canvasResizeFrame = requestAnimationFrame(() => {
+  canvasResizeFrame = 1;
+  scheduleFrame(() => {
     canvasResizeFrame = 0;
     const container = document.getElementById('canvas-container');
     const width = Math.max(1, container.clientWidth);
@@ -1595,7 +1645,7 @@ function resizeCanvas() {
 function updateTransform() {
   if (state.transformPending) return;
   state.transformPending = true;
-  requestAnimationFrame(() => {
+  scheduleFrame(() => {
     state.transformPending = false;
     state.world.position.set(state.position.x, state.position.y);
     state.world.scale.set(state.scale);
@@ -2576,7 +2626,7 @@ function showContextMenu(x, y, { fromNodeId = null, toNodeId = null } = {}) {
   menu.style.top = y + 'px';
 
   // 防止菜单超出视口
-  requestAnimationFrame(() => {
+  scheduleFrame(() => {
     const r = menu.getBoundingClientRect();
     if (r.right > window.innerWidth) menu.style.left = (x - r.width) + 'px';
     if (r.bottom > window.innerHeight) menu.style.top = (y - r.height) + 'px';

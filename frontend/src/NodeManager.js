@@ -3,6 +3,7 @@
 
 import { icons as svgIcons } from './icons.js';
 import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
+import { escapeHtml } from './utils.js';
 import { readSetting } from './SettingsPanel.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { zip } from 'fflate';
@@ -39,14 +40,6 @@ function numberToken(value) {
 function canvasImageSrc(url) {
   if (!url || /^(?:data|blob):/i.test(url)) return url;
   return `${url}${url.includes('?') ? '&' : '?'}canvas=1`;
-}
-
-function escapeHtml(value) {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function escapeHtmlWithBreaks(value) {
