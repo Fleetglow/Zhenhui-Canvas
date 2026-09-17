@@ -2412,8 +2412,10 @@ function continueKnifeCut(e) {
 // 结束切割
 function endKnifeCut(e) {
   if (!state.isKnifeCutting) return false;
+  // cleanupKnifeMode() 会重置 state.knifeChanged，需先缓存，否则下方判断恒为假、保存永不触发
+  const knifeChanged = state.knifeChanged;
   cleanupKnifeMode();
-  if (state.knifeChanged) {
+  if (knifeChanged) {
     scheduleProjectSave();
   }
   return true;
