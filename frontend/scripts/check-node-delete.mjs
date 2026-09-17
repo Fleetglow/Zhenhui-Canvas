@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 const here = dirname(fileURLToPath(import.meta.url));
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
 const connectionManagerSource = readFileSync(join(here, '..', 'src', 'ConnectionManager.js'), 'utf8');
-const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
+const eventRouterSource = readFileSync(join(here, '..', 'src', 'EventRouter.js'), 'utf8');
 
 assert.match(
   nodeManagerSource,
@@ -27,9 +27,9 @@ assert.match(
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('keydown'[\s\S]*?\bDelete\b[\s\S]*?\bBackspace\b[\s\S]*?state\.nodeManager\?\.deleteSelectedNode\(\)/,
-  'main should delete the selected node on Delete or Backspace'
+  eventRouterSource,
+  /on\(document, 'keydown'[\s\S]*?\bDelete\b[\s\S]*?\bBackspace\b[\s\S]*?state\.nodeManager\?\.deleteSelectedNode\(\)/,
+  'EventRouter should delete the selected node on Delete or Backspace'
 );
 
 console.log('node delete hooks are wired');

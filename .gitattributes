@@ -1,0 +1,5 @@
+# 换行符统一：入库一律归一化为 LF，检出按平台（Windows 得 CRLF）
+* text=auto
+# .bat/.cmd 必须 CRLF，否则 cmd.exe 可能解析异常
+*.bat text eol=crlf
+*.cmd text eol=crlf

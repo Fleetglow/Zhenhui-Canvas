@@ -3,6 +3,7 @@
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from typing import Any, Dict, Optional, List, Union, Set
@@ -36,9 +37,13 @@ from models import (
     ProjectCreateRequest, ProjectUpdateRequest, WorkspaceCreateRequest, WorkspaceUpdateRequest
 )
 from utils import (
-    AppConfig, encrypt_api_key, decrypt_api_key, is_encrypted,
+    AppConfig, ApiError, encrypt_api_key, decrypt_api_key, is_encrypted,
     upstream_error_message, raise_for_upstream, zip_member_path
 )
+from middleware.error_handler import (
+    api_error_handler, http_exception_handler, validation_error_handler, general_exception_handler
+)
+from api import generation, agent, asset
 
 # 初始化配置（替代全局变量）
 config = AppConfig.load()
@@ -106,6 +111,7 @@ def set_data_dir(path: Path, persist=True):
     TEMPLATE_ASSET_DIR = config.template_asset_dir
     TRASH_DIR = config.trash_dir
     ASSET_TYPES = config.asset_types
+    reindex_job_stores()
 
 
 def _project_id():
@@ -315,28 +321,51 @@ def image_media_type(filename: str) -> str:
 async def lifespan(_app):
     logger.info("甄绘画布后端启动")
     logger.info(f"数据目录: {DATA_DIR}")
-    persist_task = gc_task = None
+    gc_task = None
     _app.state.http_client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0),
         limits=httpx.Limits(max_connections=100, max_keepalive_connections=20)
     )
+    _app.state.generation_jobs = generation_jobs
+    _app.state.generation_tasks = generation_tasks
+    _app.state.cleanup_generation_jobs = cleanup_generation_jobs
+    _app.state.load_generation_job = load_generation_job
+    _app.state.ensure_job_slot = ensure_job_slot
+    _app.state.running_job_count = running_job_count
+    _app.state.persist_generation_job = persist_generation_job
+    _app.state.run_generation_job = run_generation_job
+    _app.state.public_generation_job = public_generation_job
+    _app.state.generate_image_result = generate_image_result
+    _app.state.agent_chat_jobs = agent_chat_jobs
+    _app.state.agent_chat_tasks = agent_chat_tasks
+    _app.state.load_agent_chat_job = load_agent_chat_job
+    _app.state.persist_agent_chat_job = persist_agent_chat_job
+    _app.state.run_agent_chat_job = run_agent_chat_job
+    _app.state.public_agent_chat_job = public_agent_chat_job
+    _app.state.asset_path = asset_path
+    _app.state.read_upload_limited = read_upload_limited
+    _app.state.sniff_image_mime = sniff_image_mime
+    _app.state.image_media_type = image_media_type
+    _app.state.ASSET_TYPES = ASSET_TYPES
+    _app.state.IMAGE_MIME_EXTENSIONS = IMAGE_MIME_EXTENSIONS
+    _app.state._read_index = _read_index
+    _app.state._write_index = _write_index
+    _app.state._require_indexed_project = _require_indexed_project
+    _app.state.request_agent_with_fallback = request_agent_with_fallback
     try:
         await restore_generation_jobs()
         await restore_agent_chat_jobs()
+        reindex_job_stores()
         gc_task = asyncio.create_task(_job_gc_loop())
-        persist_task = asyncio.create_task(persist_loop())
         yield
     finally:
-        if persist_task:
-            persist_task.cancel()
         if gc_task:
             gc_task.cancel()
         running = [task for task in generation_tasks.values() if task and not task.done()]
         running += [task for task in agent_chat_tasks.values() if task and not task.done()]
         for task in running:
             task.cancel()
-        await asyncio.gather(*(item for item in (persist_task, gc_task, *running) if item), return_exceptions=True)
-        await flush_dirty_projects()
+        await asyncio.gather(*(item for item in (gc_task, *running) if item), return_exceptions=True)
         client = getattr(_app.state, "http_client", None)
         if client:
             await client.aclose()
@@ -344,14 +373,21 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Mace Canvas API", version="0.1.0", lifespan=lifespan)
+
+app.include_router(generation.router)
+app.include_router(agent.router)
+app.include_router(asset.router)
+
 generation_jobs: Dict[str, Dict[str, Any]] = {}
 generation_tasks: Dict[str, asyncio.Task] = {}
 agent_chat_jobs: Dict[str, Dict[str, Any]] = {}
 agent_chat_tasks: Dict[str, asyncio.Task] = {}
 
-# 持久化节流
-dirty_projects: Set[str] = set()
-persist_lock = asyncio.Lock()
+# job_id -> project_id 反向索引：按 job_id 查询时直接定位项目，避免遍历所有项目的任务文件
+agent_chat_job_projects: Dict[str, str] = {}
+generation_job_projects: Dict[str, str] = {}
+
+
 
 class BodyTooLargeError(Exception):
     pass
@@ -413,36 +449,15 @@ app.add_middleware(
 )
 app.add_middleware(RequestSizeLimitMiddleware)
 
-@app.exception_handler(RequestValidationError)
-async def validation_error_handler(_request: Request, error: RequestValidationError):
-    # 不记 input 原值——ImageGenerateRequest 的 referenceImages 含 base64 data URL，单条即可打爆日志轮转
-    details = [{"loc": e.get("loc"), "type": e.get("type"), "msg": e.get("msg")} for e in error.errors()]
-    logger.warning(f"请求参数验证失败: {_request.url.path}, errors={details}")
-    return JSONResponse(status_code=422, content={"detail": "请求参数无效"})
-
-
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException):
-    if exc.status_code == 502:
-        # 上游失败（key 错、额度尽、模型下线）是常态业务错误，不淹没真正的服务端 bug
-        logger.warning(
-            f"上游错误: {request.url.path}, "
-            f"query={dict(request.query_params)}, "
-            f"detail={exc.detail}"
-        )
-    elif exc.status_code >= 500:
-        logger.error(f"服务器错误: {request.url.path}, status={exc.status_code}, detail={exc.detail}")
-    elif exc.status_code == 404:
-        logger.debug(f"资源不存在: {request.url.path}")
-    elif exc.status_code >= 400:
-        logger.warning(f"客户端错误: {request.url.path}, status={exc.status_code}, detail={exc.detail}")
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=getattr(exc, "headers", None))
-
-
-@app.exception_handler(Exception)
-async def general_exception_handler(_request: Request, exc: Exception):
-    logger.error(f"未处理异常: {_request.url.path}, error={exc}", exc_info=True)
-    return JSONResponse(status_code=500, content={"detail": "服务器内部错误"})
+# ==================== 全局错误处理（统一响应体：error + detail 同值） ====================
+# 注册 StarletteHTTPException 与 HTTPException 两个键：FastAPI 默认已为自己的 HTTPException 注册了
+# 只返回 detail 的 handler，异常查找按 MRO 精确匹配优先，仅注册父类会被默认实现抢先命中。
+app.add_exception_handler(RequestValidationError, validation_error_handler)
+app.add_exception_handler(HTTPException, http_exception_handler)
+app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+app.add_exception_handler(ApiError, api_error_handler)
+app.add_exception_handler(Exception, general_exception_handler)
+# ==================== 全局错误处理结束 ====================
 
 
 def project_dict(project: ProjectModel):
@@ -723,6 +738,20 @@ def extract_chat_content(raw):
     return {"content": content.strip(), "thinking": thinking}
 
 
+class ModelUnavailableError(HTTPException):
+    """上游明确拒绝该模型（403/404），可换同平台其他候选模型重试"""
+
+    def __init__(self, model, status):
+        super().__init__(status_code=502, detail=f"模型 {model} 在上游不可用（HTTP {status}），请在 API 配置中更换模型")
+
+
+def text_model_candidates(platform, requested):
+    """首选调用方指定（或平台默认）的模型，其余按平台已配置顺序跟随"""
+    configured = [str(item).strip() for item in platform.get("textModels", []) if str(item).strip()]
+    requested = str(requested or "").strip()
+    return [requested, *(model for model in configured if model != requested)] if requested else configured
+
+
 async def request_openai_text(platform, model: str, prompt: str, system_prompt: str = ""):
     base_url = platform["baseURL"].rstrip("/")
     url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
@@ -733,6 +762,8 @@ async def request_openai_text(platform, model: str, prompt: str, system_prompt: 
             headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
             json={"model": model, "messages": messages},
         )
+        if response.status_code in {403, 404}:
+            raise ModelUnavailableError(model, response.status_code)
         if response.status_code >= 400:
             raise HTTPException(status_code=502, detail=f"文本生成上游返回 HTTP {response.status_code}")
         raw = response.json()
@@ -771,6 +802,8 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
                 keyword in error_text for keyword in ("image", "vision", "multimodal", "modality", "图片", "视觉")
             ):
                 raise HTTPException(status_code=400, detail="当前文本模型不支持图片输入，请选择视觉模型")
+            if response.status_code in {403, 404}:
+                raise ModelUnavailableError(model, response.status_code)
             raise HTTPException(status_code=502, detail=f"图像理解上游返回 HTTP {response.status_code}")
         raw = response.json()
     except HTTPException:
@@ -790,6 +823,22 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
         raise HTTPException(status_code=502, detail=f"图像理解请求通信异常（{type(error).__name__}）")
     result = extract_chat_content(raw)
     return result["content"] if isinstance(result, dict) else result
+
+
+async def request_text_with_fallback(platform, prompt, system_prompt="", requested=None):
+    """仅用于翻译/优化：平台未由用户逐节点指定模型，首选失效时按配置顺序换下一个候选。
+
+    文本节点(含图片理解)不走这里——用户显式选了模型就必须用它，失效时直接报错，
+    否则会出现「选了 claude 实际调 gpt」这类静默换模型。
+    """
+    last_error = None
+    for model in text_model_candidates(platform, requested):
+        try:
+            return await request_openai_text(platform, model, prompt, system_prompt)
+        except ModelUnavailableError as error:
+            logger.warning(f"翻译优化模型不可用，自动改用下一个候选: {model}")
+            last_error = error
+    raise last_error
 
 
 AGENT_TOOLS = {
@@ -1354,6 +1403,10 @@ def write_agent_chat_job_store(project_id: str, jobs: Dict[str, Any]):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
+    agent_chat_job_projects.update(dict.fromkeys(jobs, project_id))
+    for old_key in list(agent_chat_job_projects.keys()):
+        if old_key not in jobs and agent_chat_job_projects.get(old_key) == project_id:
+            agent_chat_job_projects.pop(old_key, None)
 
 
 def persist_agent_chat_job(job_id: str):
@@ -1368,18 +1421,22 @@ def persist_agent_chat_job(job_id: str):
     write_agent_chat_job_store(project_id, store)
 
 
-def load_agent_chat_job(job_id: str):
-    if job_id in agent_chat_jobs:
-        return agent_chat_jobs[job_id]
-    if not PROJECTS_DIR.is_dir():
+def load_persisted_job(job_id: str, index: Dict[str, str], cache: Dict[str, Any], read_store):
+    """借助 job_id -> project_id 索引读取单个任务的持久化记录，只读一个文件"""
+    project_id = index.get(job_id)
+    if not project_id:
         return None
-    for path in PROJECTS_DIR.glob("*/agent-chat-tasks.json"):
-        project_id = path.parent.name
-        store = read_agent_chat_job_store(project_id)
-        if isinstance(store.get(job_id), dict):
-            agent_chat_jobs[job_id] = store[job_id]
-            return agent_chat_jobs[job_id]
-    return None
+    job = read_store(project_id).get(job_id)
+    if not isinstance(job, dict):
+        index.pop(job_id, None)
+        return None
+    cache[job_id] = job
+    return job
+
+
+def load_agent_chat_job(job_id: str):
+    job = agent_chat_jobs.get(job_id)
+    return job if job else load_persisted_job(job_id, agent_chat_job_projects, agent_chat_jobs, read_agent_chat_job_store)
 
 
 def public_agent_chat_job(job):
@@ -1450,50 +1507,11 @@ async def restore_agent_chat_jobs():
             persist_agent_chat_job(job_id)
 
 
-@app.post("/api/agent/chat/jobs/{job_id}")
-async def create_agent_chat_job(job_id: str, request: AgentChatRequest):
-    if not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", job_id):
-        raise HTTPException(status_code=400, detail="无效的 Agent 任务 ID")
-    job = load_agent_chat_job(job_id)
-    if not job:
-        ensure_job_slot()
-        payload = request.model_dump() if hasattr(request, "model_dump") else request.dict()
-        agent_chat_jobs[job_id] = {
-            "jobId": job_id,
-            "projectId": request.projectId,
-            "status": "generating",
-            "request": payload,
-            "startedAt": time.time(),
-        }
-        persist_agent_chat_job(job_id)
-        agent_chat_tasks[job_id] = asyncio.create_task(run_agent_chat_job(job_id, request))
-    return public_agent_chat_job(agent_chat_jobs[job_id])
-
-
-@app.get("/api/agent/chat/jobs/{job_id}")
-async def get_agent_chat_job(job_id: str):
-    job = load_agent_chat_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Agent 任务不存在")
-    return public_agent_chat_job(job)
-
-
-@app.delete("/api/agent/chat/jobs/{job_id}")
-async def cancel_agent_chat_job(job_id: str):
-    job = load_agent_chat_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Agent 任务不存在")
-    job.update({"status": "cancelled", "error": "任务已取消", "completedAt": time.time()})
-    task = agent_chat_tasks.get(job_id)
-    if task:
-        task.cancel()
-    persist_agent_chat_job(job_id)
-    return public_agent_chat_job(job)
-
-
-@app.post("/api/agent/chat")
-async def agent_chat(request: AgentChatRequest):
-    return await request_agent_with_fallback(request)
+# Agent 对话路由已迁移至 api/agent.py
+# @app.post("/api/agent/chat/jobs/{job_id}")
+# @app.get("/api/agent/chat/jobs/{job_id}")
+# @app.delete("/api/agent/chat/jobs/{job_id}")
+# @app.post("/api/agent/chat")
 
 
 def strip_prompt_layout_directives(text: str) -> str:
@@ -1507,7 +1525,7 @@ async def translate_optimize(request: TranslateOptimizeRequest):
         system_prompt = """你是翻译助手。根据输入内容的主要语言和语义判断合适的目标语言：中文通常译为英文，英文和其他语言通常译为中文；中英文混合内容由你自行判断最自然、最有用的目标语言。保留原意、格式、专有名词和必要的换行。只输出翻译结果，不要解释。"""
     else:
         system_prompt = """你是文本与 AI 生图提示词专家。根据输入内容判断最佳优化方式：普通文本应润色得更清晰、自然、精炼并保留原意；涉及画面、风格、主体或创作意图的内容应扩写为具体、连贯、可直接用于 AI 生图的提示词。不得输出画幅比例、横竖版方向或构图说明。只输出优化结果，不要解释。"""
-    text = await request_openai_text(platform, model, request.text, system_prompt)
+    text = await request_text_with_fallback(platform, request.text, system_prompt, model)
     return {"success": True, "text": text if request.action == "translate" else strip_prompt_layout_directives(text)}
 
 
@@ -1599,6 +1617,10 @@ def write_generation_job_store(project_id: str, jobs: Dict[str, Any]):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
+    generation_job_projects.update(dict.fromkeys(jobs, project_id))
+    for old_key in list(generation_job_projects.keys()):
+        if old_key not in jobs and generation_job_projects.get(old_key) == project_id:
+            generation_job_projects.pop(old_key, None)
 
 
 def write_project_generation_jobs(project_id: str):
@@ -1619,48 +1641,30 @@ def persist_generation_job(job_id: str):
     project_id = str(job.get("projectId") or "") if job else ""
     if not job or not project_id:
         return
-    write_project_generation_jobs(project_id)
-
-
-def mark_generation_job_dirty(job_id: str):
-    job = generation_jobs.get(job_id)
-    project_id = str(job.get("projectId") or "") if job else ""
-    if project_id:
-        dirty_projects.add(project_id)
-
-
-async def flush_dirty_projects():
-    async with persist_lock:
-        if not dirty_projects:
-            return
-        projects = list(dirty_projects)
-        dirty_projects.clear()
-        for project_id in projects:
-            try:
-                write_project_generation_jobs(project_id)
-            except Exception as error:
-                logger.error(f"刷盘失败 project={project_id}: {error}")
-                dirty_projects.add(project_id)
-
-
-async def persist_loop():
-    while True:
-        await asyncio.sleep(0.3 if dirty_projects else 2)
-        await flush_dirty_projects()
+    try:
+        write_project_generation_jobs(project_id)
+    except Exception as error:
+        logger.error(f"写盘失败 job={job_id} project={project_id}: {error}")
+        raise
 
 
 def load_generation_job(job_id: str):
-    if job_id in generation_jobs:
-        return generation_jobs[job_id]
+    job = generation_jobs.get(job_id)
+    return job if job else load_persisted_job(job_id, generation_job_projects, generation_jobs, read_generation_job_store)
+
+
+def reindex_job_stores():
+    """重建 job_id -> project_id 索引（启动、切换数据目录、导入/还原项目数据后调用）"""
+    agent_chat_job_projects.clear()
+    generation_job_projects.clear()
     if not PROJECTS_DIR.is_dir():
-        return None
-    for path in PROJECTS_DIR.glob("*/agent-tasks.json"):
-        project_id = path.parent.name
-        store = read_generation_job_store(project_id)
-        if isinstance(store.get(job_id), dict):
-            generation_jobs[job_id] = store[job_id]
-            return generation_jobs[job_id]
-    return None
+        return
+    for basename, index, read_store in (
+        ("agent-chat-tasks.json", agent_chat_job_projects, read_agent_chat_job_store),
+        ("agent-tasks.json", generation_job_projects, read_generation_job_store),
+    ):
+        for path in PROJECTS_DIR.glob(f"*/{basename}"):
+            index.update(dict.fromkeys(read_store(path.parent.name), path.parent.name))
 
 
 def public_generation_job(job):
@@ -1709,13 +1713,20 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
     try:
         async def add_task(index, task_id):
             generation_jobs[job_id].setdefault("upstreamTasks", {})[str(index)] = task_id
-            mark_generation_job_dirty(job_id)
+            try:
+                persist_generation_job(job_id)
+            except Exception as write_error:
+                logger.error(f"写盘失败阻止任务启动 job={job_id} index={index}: {write_error}")
+                raise
 
         async def add_image(image):
             images = generation_jobs[job_id].setdefault("images", [])
             images[:] = [item for item in images if number_or_none(item.get("index")) != number_or_none(image.get("index"))]
             images.append(image)
-            mark_generation_job_dirty(job_id)
+            try:
+                persist_generation_job(job_id)
+            except Exception as write_error:
+                logger.error(f"图片写盘失败 job={job_id} image_index={image.get('index')}: {write_error}")
 
         existing = {int(image["index"]): image for image in generation_jobs[job_id].get("images", []) if isinstance(image, dict) and str(image.get("index", "")).isdigit()}
         result = await generate_image_result(request, add_image, add_task, resume_tasks, existing)
@@ -1726,6 +1737,10 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
             generation_jobs[job_id].update({"success": False, "error": "任务已取消", "completedAt": time.time()})
         else:
             generation_jobs[job_id]["interruptedAt"] = time.time()
+        try:
+            persist_generation_job(job_id)
+        except Exception as write_error:
+            logger.error(f"CancelledError写盘失败 job={job_id}: {write_error}")
         raise
     except Exception as error:
         generation_jobs[job_id].update({
@@ -1736,7 +1751,10 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
     finally:
         if generation_jobs[job_id].get("status") != "generating":
             generation_jobs[job_id]["completedAt"] = time.time()
-        mark_generation_job_dirty(job_id)
+        try:
+            persist_generation_job(job_id)
+        except Exception as write_error:
+            logger.error(f"finally块写盘失败 job={job_id}: {write_error}")
         generation_tasks.pop(job_id, None)
 
 
@@ -1764,68 +1782,14 @@ async def restore_generation_jobs():
                 generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request, job.get("upstreamTasks", {})))
             except Exception as error:
                 job.update({"success": False, "status": "error", "error": str(error), "completedAt": time.time()})
-                mark_generation_job_dirty(job_id)
+                persist_generation_job(job_id)
 
 
-@app.post("/api/generate/image")
-async def generate_image(request: ImageGenerateRequest):
-    logger.info(f"图片生成请求: platform={request.platformId}, model={request.model}, count={request.count}, size={request.width}x{request.height}")
-    try:
-        result = await generate_image_result(request)
-        logger.info(f"图片生成成功: count={len(result.get('images', []))}")
-        return result
-    except HTTPException:
-        raise
-    except Exception as error:
-        logger.error(f"图片生成失败: {error}", exc_info=True)
-        raise
-
-
-@app.post("/api/generate/image/jobs/{job_id}")
-async def create_generation_job(job_id: str, request: ImageGenerateRequest):
-    if not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", job_id):
-        raise HTTPException(status_code=400, detail="无效的生成任务 ID")
-    logger.info(f"创建图片生成任务: job_id={job_id}, platform={request.platformId}, model={request.model}")
-    cleanup_generation_jobs()
-    job = load_generation_job(job_id)
-    if not job:
-        ensure_job_slot()
-        payload = request.model_dump() if hasattr(request, "model_dump") else request.dict()
-        generation_jobs[job_id] = {
-            "success": True,
-            "jobId": job_id,
-            "projectId": request.projectId,
-            "status": "generating",
-            "images": [],
-            "upstreamTasks": {},
-            "request": payload,
-            "startedAt": time.time(),
-        }
-        mark_generation_job_dirty(job_id)
-        generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request))
-    return public_generation_job(generation_jobs[job_id])
-
-
-@app.get("/api/generate/image/jobs/{job_id}")
-async def get_generation_job(job_id: str):
-    cleanup_generation_jobs()
-    job = load_generation_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="生成任务不存在")
-    return public_generation_job(job)
-
-
-@app.delete("/api/generate/image/jobs/{job_id}")
-async def cancel_generation_job(job_id: str):
-    job = load_generation_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="生成任务不存在")
-    task = generation_tasks.get(job_id)
-    if task:
-        task.cancel()
-    job.update({"success": False, "status": "cancelled", "error": "任务已取消", "completedAt": time.time()})
-    mark_generation_job_dirty(job_id)
-    return public_generation_job(job)
+# 图片生成路由已迁移至 api/generation.py
+# @app.post("/api/generate/image")
+# @app.post("/api/generate/image/jobs/{job_id}")
+# @app.get("/api/generate/image/jobs/{job_id}")
+# @app.delete("/api/generate/image/jobs/{job_id}")
 
 # 图片理解：使用配置平台的 OpenAI 兼容视觉模型
 @app.post("/api/image-to-text")
@@ -2029,6 +1993,7 @@ def _swap_imported_project_dirs(staging: Path):
     _replace_directory(ASSET_DIR, staging / "assets")
     _replace_directory(TEMPLATES_DIR, staging / "templates")
     _write_index(json.loads((staging / "projects.json").read_text(encoding="utf-8")))
+    reindex_job_stores()
 
 
 def _restore_backup(backup: Path, includeConfig: bool, includeProject: bool):
@@ -2504,44 +2469,14 @@ async def project_stream(request: Request, clientId: str = "", projectId: str = 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-@app.post("/api/assets")
-async def save_asset(file: UploadFile = File(...), name: str = Form(...), kind: str = Form(...), projectId: Optional[str] = Form(None)):
-    if projectId:
-        _require_indexed_project(projectId)
-    if kind not in ASSET_TYPES:
-        raise HTTPException(status_code=400, detail="无效的图片资源类型")
-    content = await read_upload_limited(file)
-    mime = sniff_image_mime(content, file.content_type)
-    if not mime:
-        raise HTTPException(status_code=400, detail="不支持的图片格式")
-    extension = IMAGE_MIME_EXTENSIONS[mime]
-    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(name).stem).strip("-")[:40] or kind
-    filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
-    target = asset_path(kind, filename, projectId)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(".tmp")
-    temporary.write_bytes(content)
-    temporary.replace(target)
-    url = f"/api/projects/{projectId}/assets/{kind}/{filename}" if projectId else f"/api/assets/{kind}/{filename}"
-    return {"url": url, "filename": filename}
-
-@app.get("/api/assets/{kind}/{filename}")
-async def get_asset(kind: str, filename: str):
-    target = asset_path(kind, filename)
-    if not target.is_file():
-        target = asset_path(kind, filename, _read_index()["activeProjectId"])
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="图片资源不存在")
-    return FileResponse(target, media_type=image_media_type(filename))
-
-@app.delete("/api/assets/{kind}/{filename}")
-async def delete_asset(kind: str, filename: str):
-    target = asset_path(kind, filename)
-    if not target.is_file():
-        target = asset_path(kind, filename, _read_index()["activeProjectId"])
-    if target.is_file():
-        target.unlink()
-    return {"success": True}
+# 资源管理路由已迁移至 api/asset.py
+# @app.post("/api/assets")
+# @app.get("/api/assets/{kind}/{filename}")
+# @app.delete("/api/assets/{kind}/{filename}")
+# @app.get("/api/projects/{project_id}/assets/{kind}/{filename}")
+# @app.delete("/api/projects/{project_id}/assets/{kind}/{filename}")
+# @app.post("/api/templates/assets")
+# @app.get("/api/templates/assets/{filename}")
 
 # 启动服务
 if __name__ == "__main__":

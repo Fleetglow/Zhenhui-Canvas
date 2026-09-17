@@ -1,7 +1,24 @@
 """错误处理工具模块"""
 import json
+import re
 
 from fastapi import HTTPException
+
+# 仅遮 Bearer / token= / "token": / sk-；不碰 task_id、baseURL
+_SECRET_RE = (
+    (re.compile(r'(?i)Bearer\s+\S+'), 'Bearer ***'),
+    (re.compile(r'\bsk-[A-Za-z0-9_-]{8,}'), 'sk-***'),
+    (re.compile(r'(?i)(\btoken\s*[:=]\s*)\S{8,}'), r'\1***'),
+    (re.compile(r'(?i)("token"\s*:\s*")[^"]{8,}'), r'\1***'),
+)
+
+
+def mask_secrets(text):
+    if not isinstance(text, str) or not text:
+        return text
+    for pattern, repl in _SECRET_RE:
+        text = pattern.sub(repl, text)
+    return text
 
 
 def upstream_error_message(payload, fallback="上游服务未返回具体错误", _depth=0):
@@ -15,18 +32,23 @@ def upstream_error_message(payload, fallback="上游服务未返回具体错误"
     if _depth > 5:  # 防恶意嵌套
         return fallback
     if isinstance(payload, str):
-        return payload.strip() or fallback
-    if isinstance(payload, list):
+        msg = payload.strip() or fallback
+    elif isinstance(payload, list):
         messages = [upstream_error_message(item, "", _depth + 1) for item in payload]
-        return "；".join(message for message in messages if message) or fallback
-    if isinstance(payload, dict):
+        msg = "；".join(message for message in messages if message) or fallback
+    elif isinstance(payload, dict):
+        msg = fallback
         for key in ("detail", "error", "message", "msg"):
             if key in payload:
                 message = upstream_error_message(payload[key], "", _depth + 1)
                 if message:
-                    return message
-        return json.dumps(payload, ensure_ascii=False)
-    return fallback
+                    msg = message
+                    break
+        else:
+            msg = json.dumps(payload, ensure_ascii=False)
+    else:
+        msg = fallback
+    return mask_secrets(msg) if _depth == 0 else msg
 
 
 def raise_for_upstream(response, label):

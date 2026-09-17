@@ -8,28 +8,30 @@ const here = dirname(fileURLToPath(import.meta.url));
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
 const connectionManagerSource = readFileSync(join(here, '..', 'src', 'ConnectionManager.js'), 'utf8');
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
-const htmlSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
+const routerSource = readFileSync(join(here, '..', 'src', 'EventRouter.js'), 'utf8');
+const eventSource = readFileSync(join(here, '..', 'src', 'NodeEventHandler.js'), 'utf8');
+const htmlSource = readFileSync(join(here, '..', 'canvas.html'), 'utf8');
 
 assert.match(
-  nodeManagerSource,
+  eventSource,
   /const inputPort = container\.querySelector\('\.canvas-node-port-in'\);[\s\S]*?const outputPort = container\.querySelector\('\.canvas-node-port-out'\);/,
   'NodeManager should find both node ports'
 );
 
 assert.match(
-  nodeManagerSource,
+  eventSource,
   /outputPort\?\.addEventListener\('pointerdown'[\s\S]*?e\.preventDefault\(\);[\s\S]*?e\.stopPropagation\(\);[\s\S]*?startDrawConnection\(id\)/,
   'output pointerdown should start a connection without dragging the node'
 );
 
 assert.match(
-  nodeManagerSource,
+  eventSource,
   /inputPort\?\.addEventListener\('pointerdown'[\s\S]*?startDrawConnection\(id, 'input'\)[\s\S]*?outputPort\?\.addEventListener\('pointerup'[\s\S]*?drawingConnection\?\.toNodeId/,
   'input pointerdown should start a reverse connection and output pointerup should finish it'
 );
 
 assert.match(
-  nodeManagerSource,
+  eventSource,
   /inputPort\?\.addEventListener\('pointerup'[\s\S]*?e\.preventDefault\(\);[\s\S]*?e\.stopPropagation\(\);[\s\S]*?finishDrawConnection\(id\)/,
   'input pointerup should finish the active connection without dragging the node'
 );
@@ -48,7 +50,7 @@ assert.match(
 
 assert.match(
   connectionManagerSource,
-  /canConnectTypes\(fromType, toType\)[\s\S]*?fromType === 'preview'[\s\S]*?toType === 'preview'[\s\S]*?generation[\s\S]*?img2img/,
+  /canConnectTypes\(fromType, toType\)[\s\S]*?fromType === 'preview'[\s\S]*?toType === 'preview'[\s\S]*?image-generation/,
   'connection type compatibility should keep the current preview rules'
 );
 
@@ -198,14 +200,14 @@ assert.match(
 );
 
 assert.match(
-  mainSource,
-  /canvas\.addEventListener\('dblclick'[\s\S]*?getNodeAt\(point\.wx, point\.wy\)[\s\S]*?removeConnectionAt\(point\.wx, point\.wy\)[\s\S]*?showContextMenu\(e\.clientX, e\.clientY\)/,
+  routerSource,
+  /on\(canvas, 'dblclick'[\s\S]*?getNodeAt\(point\.wx, point\.wy\)[\s\S]*?removeConnectionAt\(point\.wx, point\.wy\)[\s\S]*?showContextMenu\(e\.clientX, e\.clientY\)/,
   'double-click should remove a hit connection before opening the normal creation menu'
 );
 
 assert.match(
   mainSource,
-  /showContextMenu\(x, y, \{ fromNodeId = null, toNodeId = null \} = \{\}\)[\s\S]*?inputMenuTypes = new Set\(\['generation', 'text'\]\)[\s\S]*?canConnectTypes\(nodeType, toNode\.type\)[\s\S]*?pendingConnectionCreate = \{ fromNodeId, toNodeId, canvasX, canvasY \}/,
+  /showContextMenu\(x, y, \{ fromNodeId = null, toNodeId = null \} = \{\}\)[\s\S]*?inputMenuTypes = new Set\(\['image-generation', 'text'\]\)[\s\S]*?canConnectTypes\(nodeType, toNode\.type\)[\s\S]*?pendingConnectionCreate = \{ fromNodeId, toNodeId, canvasX, canvasY \}/,
   'input-origin creation menu should show only generation and text sources'
 );
 
@@ -216,38 +218,26 @@ assert.match(
 );
 
 assert.match(
-  mainSource,
-  /createTextToImageChain\(canvasX, canvasY\)[\s\S]*?createSingleNodeAt\('text'[\s\S]*?createSingleNodeAt\([\s\S]*?'generation'[\s\S]*?DEFAULT_NODE_WIDTH \+ COMPOUND_NODE_GAP[\s\S]*?createConnection\(textId, generationId\)/,
-  'text-to-image should create and connect a horizontal text-to-generation chain'
-);
-
-assert.match(
-  mainSource,
-  /createImageToImageChain\(canvasX, canvasY\)[\s\S]*?createSingleNodeAt\('generation'[\s\S]*?createSingleNodeAt\([\s\S]*?'generation'[\s\S]*?DEFAULT_NODE_WIDTH \+ COMPOUND_NODE_GAP[\s\S]*?createConnection\(sourceGenerationId, targetGenerationId\)/,
-  'image-to-image should create and connect two horizontal generation nodes'
-);
-
-assert.match(
-  mainSource,
-  /const createdId = createNodeAt\(type, x, y\)[\s\S]*?createConnection\(pending\.fromNodeId, createdId\)[\s\S]*?createConnection\(createdId, pending\.toNodeId\)[\s\S]*?closeContextMenu\(\)/,
+  routerSource,
+  /const createdId = this\.callbacks\.createNodeAt\(type, x, y\)[\s\S]*?createConnection\(pending\.fromNodeId, createdId\)[\s\S]*?createConnection\(createdId, pending\.toNodeId\)[\s\S]*?closeContextMenu\(\)/,
   'choosing a filtered menu item should auto-connect in either direction'
 );
 
 assert.match(
-  mainSource,
+  routerSource,
   /state\.connectionManager\?\.selectConnectionAt\(point\.wx, point\.wy\)[\s\S]*?state\.nodeManager\?\.deselectAll\(\)/,
   'clicking a connection should select it and clear node selection'
 );
 
 assert.match(
-  mainSource,
+  routerSource,
   /e\.key !== 'Delete'[\s\S]*?deleteSelectedConnection\(\)[\s\S]*?deleteSelectedNode\(\)/,
   'Delete should remove a selected connection before checking node selection'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('keydown'[\s\S]*?e\.key === 'Escape'[\s\S]*?cancelDrawConnection\(\)/,
+  routerSource,
+  /on\(document, 'keydown'[\s\S]*?e\.key === 'Escape'[\s\S]*?cancelDrawConnection\(\)/,
   'Escape should cancel the temporary connection'
 );
 

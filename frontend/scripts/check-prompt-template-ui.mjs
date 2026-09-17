@@ -3,13 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { PromptTemplateLibrary } from '../src/PromptTemplateLibrary.js';
 import { DEFAULT_GROUP_ID, addGroup, createPromptTemplateState, saveTemplate } from '../src/promptTemplateState.js';
 
-const [component, css, icons, html, main, nodeManager] = await Promise.all([
+const [component, css, icons, html, main, nodeManager, eventRouter] = await Promise.all([
   readFile(new URL('../src/PromptTemplateLibrary.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/prompt-template-library.css', import.meta.url), 'utf8'),
   readFile(new URL('../src/icons.js', import.meta.url), 'utf8'),
   readFile(new URL('../canvas.html', import.meta.url), 'utf8'),
   readFile(new URL('../src/main.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/NodeManager.js', import.meta.url), 'utf8'),
+  readFile(new URL('../src/EventRouter.js', import.meta.url), 'utf8'),
 ]);
 
 for (const token of ['role="dialog"', 'aria-modal="true"', 'prompt-template-dialog', 'prompt-group-dialog']) {
@@ -30,7 +31,7 @@ assert.match(css, /\.prompt-delete-popover\s*\{[^}]*background:\s*var\(--Panel-s
 assert.ok(css.includes('var(--Colors-Neutral-Neutral-Alpha-4'));
 assert.ok(html.includes('/src/prompt-template-library.css'));
 assert.ok(main.includes('new PromptTemplateLibrary'));
-assert.match(main, /closest\?\.\('\.canvas-text-template/);
+assert.match(eventRouter, /closest\?\.\('\.canvas-text-template/);
 assert.ok(nodeManager.includes('getNodePrompt(id)'));
 assert.ok(nodeManager.includes('setNodePrompt(id, value)'));
 assert.match(component, /replace\([^\n]+\$1="currentColor"/);
@@ -192,7 +193,7 @@ assert.match(main, /onPersistState:\s*savePromptTemplates/);
 assert.match(main, /onPersistImage:\s*persistTemplateImage/);
 assert.match(component, /delete-group'[\s\S]{0,180}requestDeleteGroup/);
 assert.ok(css.includes('.prompt-delete-popover'));
-assert.match(main, /deleteSelectedNode\(\)/);
+assert.match(eventRouter, /deleteSelectedNode\(\)/);
 assert.match(component, /type="radio"[\s\S]{0,320}value="delete-templates"/);
 assert.match(component, /type="radio"[\s\S]{0,320}value="move-to-default"/);
 assert.match(component, /data-role="delete-group-strategy"/);

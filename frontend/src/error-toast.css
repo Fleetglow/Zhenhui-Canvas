@@ -1,0 +1,41 @@
+/* 错误提示样式 */
+.error-toast-container {
+  position: fixed;
+  top: 24px;
+  right: 24px;
+  z-index: 10000;
+  pointer-events: none;
+}
+
+.error-toast {
+  background: var(--Colors-Red-Red-9, #E5484D);
+  color: #FFFFFF;
+  padding: 12px 20px;
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(229, 72, 77, 0.2);
+  font-size: 14px;
+  line-height: 1.5;
+  max-width: 400px;
+  word-wrap: break-word;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+  pointer-events: auto;
+}
+
+.error-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (max-width: 640px) {
+  .error-toast-container {
+    top: 16px;
+    right: 16px;
+    left: 16px;
+  }
+  
+  .error-toast {
+    max-width: none;
+  }
+}

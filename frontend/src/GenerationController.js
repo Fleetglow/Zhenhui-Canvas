@@ -1,0 +1,361 @@
+import { apiErrorMessage, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
+import { isGenerationNode } from './constants.js';
+
+export class GenerationController {
+  constructor({ nodeManager, state }) {
+    this.nodeManager = nodeManager;
+    this.state = state;
+    this.timers = new Map();
+    this.tickerRunning = false;
+  }
+
+  clearGenerationTimer(id) {
+    const timers = this.timers.get(id);
+    if (!timers) return;
+    timers.controller?.abort();
+    this.timers.delete(id);
+  }
+
+  startGenerationTimer(node, controller, batchId, previewIds) {
+    this.timers.set(node.id, { controller });
+    if (this.tickerRunning) return;
+    this.tickerRunning = true;
+    const tick = () => {
+      if (!this.timers.size) {
+        this.tickerRunning = false;
+        return;
+      }
+      for (const id of this.timers.keys()) {
+        const n = this.nodeManager.nodes.get(id);
+        if (!n || !isGenerationNode(n)) continue;
+        const data = this.nodeManager.ensureGenerationData(n);
+        if (data.status !== 'generating') continue;
+        const elapsed = this.generationElapsed(data);
+        this.nodeManager.updateGenerationElapsed(n, data.generationBatchId, data.generationPreviewIds, elapsed);
+      }
+      setTimeout(tick, 500);
+    };
+    tick();
+  }
+
+  generationElapsed(data) {
+    if (!data?.generationStartedAt) return Number(data?.elapsed) || 0;
+    return Math.max(0, (Date.now() - Number(data.generationStartedAt)) / 1000);
+  }
+
+  recordGenerationFailure(node, data, batchId, startedAt, error) {
+    const message = localizeGenerationError(error?.message || String(error || '上游生图接口错误，请重试'));
+    const createdAt = Date.now();
+    data.elapsed = startedAt ? Math.max(0, (Date.now() - Number(startedAt)) / 1000) : this.generationElapsed(data);
+    data.status = 'error';
+    data.error = message;
+    data.generationJobId = '';
+    data.generationStartedAt = 0;
+    data.generationRequest = null;
+    data.generationSnapshot = null;
+    const resultCount = data.results.length || Math.max(1, Number(data.count) || 1);
+    data.results = Array.from({ length: resultCount }, (_, index) => {
+      const existing = data.results[index];
+      return existing?.status === 'success' ? existing : {
+        id: `${batchId}-error-${index}`,
+        index,
+        status: 'error',
+        elapsed: data.elapsed,
+        error: message,
+      };
+    });
+    const snapshot = this.nodeManager.getGenerationSnapshot(node, data, createdAt);
+    this.state.generationLog?.add({
+      ...snapshot,
+      batchId,
+      resultIndex: null,
+      resultCount,
+      status: 'failed',
+      error: message,
+      outputs: [],
+    });
+    this.nodeManager.applyGenerationRatio(node);
+    this.nodeManager.refreshGenerationNode(node);
+  }
+
+  async pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, create = false) {
+    const node = this.nodeManager.nodes.get(id);
+    const data = node && this.nodeManager.ensureGenerationData(node);
+    if (!node || !data?.generationJobId) return;
+    let createJob = create;
+    while (!controller.signal.aborted && this.nodeManager.nodes.has(id)) {
+      const url = `/api/generate/image/jobs/${encodeURIComponent(data.generationJobId)}`;
+      const response = await fetch(url, {
+        method: createJob ? 'POST' : 'GET',
+        headers: createJob ? { 'Content-Type': 'application/json' } : undefined,
+        signal: controller.signal,
+        body: createJob ? JSON.stringify(request) : undefined,
+      });
+      if (!response.ok && response.status !== 404) {
+        throw new Error(await responseErrorMessage(response, `图片生成请求失败（HTTP ${response.status}）`));
+      }
+      if (response.status === 404) {
+        throw new Error('生成任务不存在，请手动重试');
+      }
+      const payload = await response.json().catch(() => ({}));
+      if (Array.isArray(payload.images) && payload.images.length) {
+        await this.applyGenerationProgress(id, controller, payload.images, batchId, previewIds, snapshot);
+      }
+      if (payload.status === 'generating') {
+        createJob = false;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (payload.status === 'success' && Array.isArray(payload.images)) {
+        await this.finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot);
+        return;
+      }
+      throw new Error(apiErrorMessage(payload, '图片生成响应无效'));
+    }
+  }
+
+  async applyGenerationProgress(id, controller, images, batchId, previewIds, snapshot) {
+    const node = this.nodeManager.nodes.get(id);
+    const data = node && this.nodeManager.ensureGenerationData(node);
+    if (!node || !data || this.timers.get(id)?.controller !== controller) return;
+    let changed = false;
+    for (const image of images) {
+      const index = Number(image.index);
+      if (!Number.isInteger(index) || data.results[index]?.status === 'success') continue;
+      const url = this.state.persistImageUrl ? await this.state.persistImageUrl(image.url, 'output') : image.url;
+      if (!this.nodeManager.nodes.has(id) || controller.signal.aborted || this.timers.get(id)?.controller !== controller) return;
+      const result = {
+        id: `${batchId}-${index}`,
+        index,
+        status: 'success',
+        elapsed: Math.max(0, Number(image.elapsed) || this.generationElapsed(data)),
+        url,
+        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
+        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
+        receivedAt: Date.now(),
+        meta: snapshot,
+      };
+      data.results[index] = result;
+      const log = this.state.generationLog?.add({
+        ...snapshot,
+        batchId,
+        resultIndex: result.index,
+        resultCount: data.results.length,
+        outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
+      });
+      if (log) result.logId = log.id;
+      changed = true;
+    }
+    if (!changed) return;
+    this.nodeManager.applyGenerationRatio(node);
+    this.nodeManager.refreshGenerationNode(node);
+    this.nodeManager.updateFloatingToolbar();
+    this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
+    this.nodeManager.scheduleHistory();
+    void this.state.saveProject?.();
+  }
+
+  async finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot) {
+    const node = this.nodeManager.nodes.get(id);
+    const data = node && this.nodeManager.ensureGenerationData(node);
+    if (!node || !data || this.timers.get(id)?.controller !== controller) return;
+    const outputUrls = await Promise.all(payload.images.map(async (image) => {
+      const existing = data.results[Number(image.index)];
+      if (existing?.status === 'success' && existing.url) return existing.url;
+      return this.state.persistImageUrl ? this.state.persistImageUrl(image.url, 'output') : image.url;
+    }));
+    if (!this.nodeManager.nodes.has(id) || controller.signal.aborted || this.timers.get(id)?.controller !== controller) return;
+
+    this.timers.delete(id);
+    data.elapsed = this.generationElapsed(data);
+    data.status = 'success';
+    data.error = '';
+    data.generationJobId = '';
+    data.generationStartedAt = 0;
+    data.generationRequest = null;
+    data.generationSnapshot = null;
+    const createdAt = Date.now();
+    data.selectedResultIndex = -1;
+    data.results = payload.images.map((image, position) => {
+      const index = Number(image.index);
+      const existing = data.results[index];
+      return existing?.status === 'success' ? existing : {
+        id: `${id}-${createdAt}-${index}`,
+        index,
+        status: 'success',
+        elapsed: Math.max(0, Number(image.elapsed) || data.elapsed),
+        url: outputUrls[position],
+        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
+        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
+        receivedAt: createdAt,
+        meta: snapshot,
+      };
+    });
+    [...data.results].reverse().forEach((result) => {
+      if (result.logId) return;
+      const log = this.state.generationLog?.add({
+        ...snapshot,
+        batchId,
+        resultIndex: result.index,
+        resultCount: data.results.length,
+        outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
+      });
+      if (log) result.logId = log.id;
+    });
+    this.nodeManager.applyGenerationRatio(node);
+    this.nodeManager.refreshGenerationNode(node);
+    this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
+    this.nodeManager.scheduleHistory();
+    
+    if (typeof window.playSuccessSound === 'function') {
+      window.playSuccessSound();
+    }
+  }
+
+  async stopGeneration(id) {
+    const node = this.nodeManager.nodes.get(id);
+    if (!node || !isGenerationNode(node)) return false;
+    const data = this.nodeManager.ensureGenerationData(node);
+    const jobId = data.generationJobId;
+    this.clearGenerationTimer(node.id);
+    if (jobId) {
+      try { await fetch(`/api/generate/image/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); } catch {}
+    }
+    data.results = (data.results || []).filter((result) => result?.status === 'success');
+    data.status = data.results.length ? 'success' : 'idle';
+    data.error = '';
+    data.generationJobId = '';
+    data.generationStartedAt = 0;
+    data.generationRequest = null;
+    data.generationSnapshot = null;
+    this.nodeManager.applyGenerationRatio(node);
+    this.nodeManager.refreshGenerationNode(node);
+    this.nodeManager.scheduleHistory();
+    void this.state.saveProject?.(true);
+    return true;
+  }
+
+  resumeGenerations() {
+    this.nodeManager.nodes.forEach((node) => {
+      if (!isGenerationNode(node)) return;
+      const data = this.nodeManager.ensureGenerationData(node);
+      if (data.status !== 'generating' || !data.generationJobId || !data.generationRequest) return;
+      const batchId = data.generationBatchId || `${node.id}-${data.generationStartedAt || Date.now()}`;
+      const previewIds = [...new Set([
+        ...(Array.isArray(data.generationPreviewIds) ? data.generationPreviewIds : []),
+        ...this.nodeManager.prepareGenerationPreviewTargets(node),
+      ])];
+      data.generationBatchId = batchId;
+      data.generationPreviewIds = previewIds;
+      data.elapsed = this.generationElapsed(data);
+      if (!data.results.length) {
+        data.results = Array.from({ length: Math.max(1, Number(data.count) || 1) }, (_, index) => ({
+          id: `${batchId}-generating-${index}`,
+          index,
+          status: 'generating',
+          elapsed: data.elapsed,
+        }));
+      } else {
+        data.results.forEach((result) => {
+          if (result?.status === 'generating') result.elapsed = data.elapsed;
+        });
+      }
+      this.nodeManager.applyGenerationRatio(node);
+      this.nodeManager.refreshGenerationNode(node);
+      this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
+      this.clearGenerationTimer(node.id);
+      const controller = new AbortController();
+      this.startGenerationTimer(node, controller, batchId, previewIds);
+      this.pollGenerationJob(node.id, controller, data.generationRequest, batchId, previewIds, data.generationSnapshot || this.nodeManager.getGenerationSnapshot(node, data, Date.now()))
+        .catch((error) => {
+          if (error?.name === 'AbortError' || controller.signal.aborted || !this.nodeManager.nodes.has(node.id)) return;
+          if (this.timers.get(node.id)?.controller === controller) this.clearGenerationTimer(node.id);
+          this.recordGenerationFailure(node, data, batchId, data.generationStartedAt, error);
+          this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
+          this.nodeManager.scheduleHistory();
+        });
+    });
+  }
+
+  async runGeneration(id) {
+    const node = this.nodeManager.nodes.get(id);
+    if (!node || !isGenerationNode(node)) return;
+    this.clearGenerationTimer(id);
+    const data = this.nodeManager.ensureGenerationData(node);
+    const startedAt = Date.now();
+    const batchId = `${id}-${startedAt}`;
+    let previewIds = [];
+    let controller = null;
+    try {
+      const configError = this.nodeManager.generationConfigError(data);
+      if (configError) throw new Error(configError);
+      controller = new AbortController();
+      this.timers.set(id, { controller });
+      const automaticRatio = await this.nodeManager.resolveAutomaticGenerationRatio(node);
+      if (!this.nodeManager.nodes.has(id) || controller.signal.aborted || this.timers.get(id)?.controller !== controller) return;
+      if (automaticRatio) {
+        data.automaticRatioWidth = automaticRatio.width;
+        data.automaticRatioHeight = automaticRatio.height;
+        this.nodeManager.calculateGenerationSize(node);
+      }
+      previewIds = this.nodeManager.prepareGenerationPreviewTargets(node);
+      const previousSuccessResults = (data.results || []).filter((result) => result?.status === 'success' && result.url && !result.logId);
+      if (previousSuccessResults.length > 0) {
+        const oldSnapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
+        previousSuccessResults.forEach((result) => {
+          const log = this.state.generationLog?.add({
+            ...oldSnapshot,
+            batchId: data.generationBatchId || `${id}-${Date.now()}`,
+            resultIndex: result.index,
+            resultCount: data.results.length,
+            outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
+          });
+          if (log) result.logId = log.id;
+        });
+      }
+      data.generationDisplayWidth = 0;
+      data.status = 'generating';
+      data.elapsed = 0;
+      const snapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
+      const request = {
+        projectId: this.state.projectId,
+        platformId: data.platformId,
+        model: data.model,
+        prompt: snapshot.prompt,
+        count: Number(data.count),
+        width: Number(data.customWidth),
+        height: Number(data.customHeight),
+        quality: data.quality,
+        size: data.ratio === '自动' && !automaticRatio ? 'auto' : undefined,
+        referenceImages: snapshot.refs.map((ref) => ref.url),
+      };
+      data.generationJobId = globalThis.crypto?.randomUUID?.() || `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      data.generationStartedAt = startedAt;
+      data.generationBatchId = batchId;
+      data.generationPreviewIds = previewIds;
+      data.generationRequest = request;
+      data.generationSnapshot = snapshot;
+      data.results = Array.from({ length: Math.max(1, Number(data.count) || 1) }, (_, index) => ({
+        id: `${batchId}-generating-${index}`,
+        index,
+        status: 'generating',
+        elapsed: 0,
+      }));
+      data.error = '';
+      this.nodeManager.applyGenerationRatio(node);
+      this.nodeManager.refreshGenerationNode(node);
+      this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
+      this.startGenerationTimer(node, controller, batchId, previewIds);
+      this.nodeManager.scheduleHistory();
+      await this.state.saveProject?.(true);
+      await this.pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, true);
+    } catch (error) {
+      if (controller?.signal.aborted || (controller && this.timers.get(id)?.controller !== controller) || (controller && !this.nodeManager.nodes.has(id))) return;
+      if (error?.name === 'AbortError') return;
+      if (controller && this.timers.get(id)?.controller === controller) this.clearGenerationTimer(id);
+      this.recordGenerationFailure(node, data, batchId, startedAt, error);
+      this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
+      this.nodeManager.scheduleHistory();
+    }
+  }
+}

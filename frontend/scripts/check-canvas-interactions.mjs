@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
+const routerSource = readFileSync(join(here, '..', 'src', 'EventRouter.js'), 'utf8');
+const eventSource = readFileSync(join(here, '..', 'src', 'NodeEventHandler.js'), 'utf8');
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
 const connectionManagerSource = readFileSync(join(here, '..', 'src', 'ConnectionManager.js'), 'utf8');
-const htmlSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
+const htmlSource = readFileSync(join(here, '..', 'canvas.html'), 'utf8');
 
 assert.doesNotMatch(htmlSource, /node-glow|glow-opacity|glow-x|glow-y|node-glow-toggle/);
 assert.doesNotMatch(mainSource, /NODE_GLOW|nodeGlow|ActiveGlow|activeGlow|glow-opacity|glow-x|glow-y/);
@@ -50,43 +52,48 @@ assert.match(
 
 assert.match(
   mainSource,
-  /function importImageFiles\(files, canvasX, canvasY\)[\s\S]*?createSingleNodeAt\('generation'[\s\S]*?setGenerationNodeImageFromFile/,
+  /async function importImageFiles\(files, canvasX, canvasY\)[\s\S]*?createSingleNodeAt\('image-generation'[\s\S]*?setGenerationNodeImage\(id, image\)/,
   'each imported image should create and populate a generation node'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('copy',[\s\S]*?copySelectedNodes\(\)[\s\S]*?setData\(NODE_CLIPBOARD_TYPE, '1'\)[\s\S]*?NODE_CLIPBOARD_TEXT/,
+  routerSource,
+  /on\(document, 'copy',[\s\S]*?copySelectedNodes\(\)[\s\S]*?setData\(this\.callbacks\.NODE_CLIPBOARD_TYPE, '1'\)[\s\S]*?NODE_CLIPBOARD_TEXT/,
   'copied nodes should replace stale system clipboard images with an internal marker'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('paste',[\s\S]*?containsNodes[\s\S]*?imageFilesFromTransfer\(transfer\)[\s\S]*?importImageFiles\(files, point\.x, point\.y\)[\s\S]*?containsNodes && state\.nodeManager\?\.pasteCopiedNodes/,
+  routerSource,
+  /on\(document, 'paste',[\s\S]*?containsNodes[\s\S]*?imageFilesFromTransfer\(transfer\)[\s\S]*?importImageFiles\(files, point\.x, point\.y\)[\s\S]*?containsNodes && this\.state\.nodeManager\?\.pasteCopiedNodes/,
   'external images and internal node copies should use distinct paste paths'
 );
 assert.match(
-  nodeSource,
-  /textEditor\?\.addEventListener\('paste',[\s\S]*?contentEditable !== 'true'[\s\S]*?preventDefault\(\)[\s\S]*?getData\('text\/plain'\)[\s\S]*?execCommand\('insertText'[\s\S]*?node\.data\.text = textEditor\.textContent/,
+  eventSource,
+  /textEditor\?\.addEventListener\('paste',[\s\S]*?contentEditable !== 'true'[\s\S]*?preventDefault\(\)[\s\S]*?getData\('text\/plain'\)[\s\S]*?execCommand\('insertHTML'[\s\S]*?node\.data\.text = textEditorValue\(textEditor\)/,
   'text editor paste should discard HTML and files and keep plain text only'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('dragover',[\s\S]*?dataTransfer\?\.types[\s\S]*?dropEffect = 'copy'/,
+  routerSource,
+  /on\(document, 'dragover',[\s\S]*?dataTransfer\?\.types[\s\S]*?dropEffect = 'copy'/,
   'external file drags over the canvas should advertise copy behavior'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('drop',[\s\S]*?getCanvasPointFromEvent\(event\)[\s\S]*?importImageFiles\(files, point\.wx, point\.wy\)/,
+  routerSource,
+  /on\(document, 'drop',[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?importImageFiles\(files, point\.wx, point\.wy\)/,
   'dropped image files should create nodes at the canvas drop point'
 );
 
 assert.match(
   nodeManagerSource,
-  /async setGenerationNodeImageFromFile\(id, file\)[\s\S]*?persistAsset\?\.\(dataUrl, 'input', file\.name\)[\s\S]*?applyIdleImageRatio[\s\S]*?refreshGenerationNode/,
+  /async setGenerationNodeImageFromFile\(id, file, replaceResults = false\)[\s\S]*?prepareGenerationImageFile\(file\)[\s\S]*?setGenerationNodeImage\(id, image, replaceResults\)/,
   'generation node image imports should reuse persisted assets and idle image sizing'
+);
+assert.match(
+  nodeManagerSource,
+  /prepareGenerationImageFile\(file, persist = true\)[\s\S]*?persistAsset\?\.\(dataUrl, 'input', file\.name\)/,
+  'imported image files should be persisted as input assets'
 );
 
 assert.match(
@@ -138,8 +145,8 @@ assert.match(
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('keydown'[\s\S]*?isTextEditingTarget\(e\.target\)[\s\S]*?e\.key\.toLowerCase\(\) === 'z'[\s\S]*?e\.shiftKey \? redoCanvas\(\) : undoCanvas\(\)[\s\S]*?e\.key\.toLowerCase\(\) === 'y'[\s\S]*?redoCanvas\(\)/,
+  routerSource,
+  /on\(document, 'keydown'[\s\S]*?isTextEditingTarget\(e\.target\)[\s\S]*?e\.key\.toLowerCase\(\) === 'z'[\s\S]*?e\.shiftKey \? this\.callbacks\.redoCanvas\(\) : this\.callbacks\.undoCanvas\(\)[\s\S]*?e\.key\.toLowerCase\(\) === 'y'[\s\S]*?this\.callbacks\.redoCanvas\(\)/,
   'Ctrl+Z/Y should operate canvas history only outside native text editing'
 );
 
@@ -156,8 +163,8 @@ assert.match(
 );
 
 assert.match(
-  nodeManagerSource,
-  /addEventListener\('input'[\s\S]*?this\.scheduleHistory\(400\)/,
+  eventSource,
+  /textEditor\?\.addEventListener\('input'[\s\S]*?this\.nm\.scheduleHistory\(400\)/,
   'continuous text input should be grouped into a debounced history entry'
 );
 
@@ -175,14 +182,8 @@ assert.match(
 
 assert.match(
   connectionManagerSource,
-  /createConnection\(fromNodeId, toNodeId, captureHistory = true\)[\s\S]*?if \(captureHistory\) this\.state\.scheduleHistoryCapture\?\.\(\)[\s\S]*?removeConnection\(fromNodeId, toNodeId\)[\s\S]*?this\.state\.scheduleHistoryCapture\?\.\(\)/,
+  /createConnection\(fromNodeId, toNodeId, captureHistory = true\)[\s\S]*?if \(captureHistory\) \{[\s\S]*?this\.state\.scheduleHistoryCapture\?\.\(\)[\s\S]*?removeConnection\(fromNodeId, toNodeId\)[\s\S]*?this\.state\.scheduleHistoryCapture\?\.\(\)/,
   'connection creation and removal should participate in canvas history'
-);
-
-assert.match(
-  htmlSource,
-  /shortcut-name">撤销<\/span>[\s\S]*?<kbd>Ctrl<\/kbd><kbd>Z<\/kbd>[\s\S]*?shortcut-name">反撤销<\/span>[\s\S]*?<kbd>Ctrl<\/kbd><kbd>Y<\/kbd>/,
-  'shortcut help should list canvas undo and redo'
 );
 
 assert.match(
@@ -240,8 +241,8 @@ assert.match(
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('wheel', handleCanvasWheel, \{ passive: false, capture: true \}\)/,
+  routerSource,
+  /on\(document, 'wheel', this\.callbacks\.handleCanvasWheel, \{ passive: false, capture: true \}\)/,
   'wheel zoom should be captured at document level so DOM nodes do not block canvas zoom'
 );
 
@@ -258,32 +259,32 @@ assert.match(
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('pointerdown', handleDocumentPointerDown, \{ capture: true \}\)/,
+  routerSource,
+  /on\(document, 'pointerdown',[\s\S]*?handleDocumentPointerDown\(e\)[\s\S]*?\{ capture: true \}\)/,
   'pointer panning should be captured at document level so DOM nodes do not block Space panning'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('keydown'[\s\S]*?e\.code === 'Space'[\s\S]*?state\.isSpacePanning = true/,
+  routerSource,
+  /on\(document, 'keydown'[\s\S]*?e\.code === 'Space'[\s\S]*?state\.isSpacePanning = true/,
   'keydown should enable Space panning outside text editing'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('keydown'[\s\S]*?\(e\.ctrlKey \|\| e\.metaKey\)[\s\S]*?e\.key\.toLowerCase\(\) === 'a'[\s\S]*?state\.nodeManager\?\.selectAllNodes\(\)/,
+  routerSource,
+  /on\(document, 'keydown'[\s\S]*?\(e\.ctrlKey \|\| e\.metaKey\)[\s\S]*?e\.key\.toLowerCase\(\) === 'a'[\s\S]*?state\.nodeManager\?\.selectAllNodes\(\)/,
   'Ctrl+A should select all nodes outside text editing'
 );
 
 assert.match(
-  mainSource,
-  /document\.addEventListener\('keyup'[\s\S]*?e\.code === 'Space'[\s\S]*?state\.isSpacePanning = false/,
+  routerSource,
+  /on\(document, 'keyup'[\s\S]*?e\.code === 'Space'[\s\S]*?state\.isSpacePanning = false/,
   'keyup should disable Space panning'
 );
 
 assert.match(
-  mainSource,
-  /canvas\.addEventListener\('pointerdown'[\s\S]*?e\.button === 1[\s\S]*?e\.button === 0[\s\S]*?beginPan\(e, true\)/,
+  routerSource,
+  /on\(canvas, 'pointerdown'[\s\S]*?e\.button === 1[\s\S]*?e\.button === 0[\s\S]*?beginPan\(e, true\)/,
   'pointerdown should start panning with middle button and blank left drag'
 );
 
@@ -294,32 +295,32 @@ assert.match(
 );
 
 assert.match(
-  mainSource,
-  /canvas\.addEventListener\('pointerdown'[\s\S]*?e\.shiftKey[\s\S]*?beginBoxSelect\(e\)/,
+  routerSource,
+  /on\(canvas, 'pointerdown'[\s\S]*?e\.shiftKey[\s\S]*?beginBoxSelect\(e\)/,
   'Shift-left blank drag should start box selection instead of panning'
 );
 
 assert.match(
-  mainSource,
-  /canvas\.addEventListener\('pointermove'[\s\S]*?state\.isBoxSelecting[\s\S]*?updateBoxSelect\(e\)/,
+  routerSource,
+  /on\(canvas, 'pointermove'[\s\S]*?state\.isBoxSelecting[\s\S]*?updateBoxSelect\(e\)/,
   'pointermove should update the active box selection rectangle'
 );
 
 assert.match(
-  mainSource,
-  /canvas\.addEventListener\('pointerup'[\s\S]*?finishBoxSelect\(e\)/,
+  routerSource,
+  /on\(canvas, 'pointerup'[\s\S]*?finishBoxSelect\(e\)/,
   'pointerup should finish box selection'
 );
 
 assert.match(
-  mainSource,
-  /canvas\.addEventListener\('contextmenu'[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?getNodeAt\(point\.wx, point\.wy\)[\s\S]*?if \(clickedNode\) return;[\s\S]*?showContextMenu/,
+  routerSource,
+  /on\(canvas, 'contextmenu'[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?getNodeAt\(point\.wx, point\.wy\)[\s\S]*?if \(clickedNode\) return;[\s\S]*?showContextMenu/,
   'context menu should only open on blank canvas space'
 );
 
 assert.match(
-  mainSource,
-  /canvas\.addEventListener\('dblclick'[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?getNodeAt\(point\.wx, point\.wy\)[\s\S]*?showContextMenu/,
+  routerSource,
+  /on\(canvas, 'dblclick'[\s\S]*?getCanvasPointFromEvent\(e\)[\s\S]*?getNodeAt\(point\.wx, point\.wy\)[\s\S]*?showContextMenu/,
   'double-click create menu should only open on blank canvas space'
 );
 
@@ -360,7 +361,7 @@ assert.match(
 );
 
 assert.match(
-  nodeManagerSource,
+  eventSource,
   /container\.addEventListener\('pointerdown'[\s\S]*?e\.shiftKey[\s\S]*?toggleNodeSelection\(id\)[\s\S]*?startDrag/,
   'node pointerdown should allow Shift selection while preserving drag'
 );

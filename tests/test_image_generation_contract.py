@@ -447,9 +447,9 @@ class ImageGenerationContractTest(unittest.TestCase):
         })
 
         self.assertEqual(response.status_code, 502, response.text)
-        self.assertEqual(response.json(), {
-            "detail": "图像理解上游未返回有效 JSON（Content-Type: text/html）",
-        })
+        payload = response.json()
+        self.assertEqual(payload["detail"], "图像理解上游未返回有效 JSON（Content-Type: text/html）")
+        self.assertEqual(payload["error"], payload["detail"])
         self.assertNotIn("gateway error", response.text)
 
     def test_image_to_text_reports_text_only_model(self):
@@ -466,7 +466,9 @@ class ImageGenerationContractTest(unittest.TestCase):
         })
 
         self.assertEqual(response.status_code, 400, response.text)
-        self.assertEqual(response.json(), {"detail": "当前文本模型不支持图片输入，请选择视觉模型"})
+        payload = response.json()
+        self.assertEqual(payload["detail"], "当前文本模型不支持图片输入，请选择视觉模型")
+        self.assertEqual(payload["error"], payload["detail"])
 
 
     def test_image_to_text_reports_invalid_image_index(self):
@@ -483,7 +485,9 @@ class ImageGenerationContractTest(unittest.TestCase):
         })
 
         self.assertEqual(response.status_code, 400, response.text)
-        self.assertEqual(response.json(), {"detail": "第 2 张图片地址无效或图片超过 50MB"})
+        payload = response.json()
+        self.assertEqual(payload["detail"], "第 2 张图片地址无效或图片超过 50MB")
+        self.assertEqual(payload["error"], payload["detail"])
         self.assertFalse(any(item["path"] == "/v1/chat/completions" for item in FakeImageUpstream.requests))
 
 
@@ -646,7 +650,16 @@ class ImageGenerationContractTest(unittest.TestCase):
         })
 
         self.assertEqual(response.status_code, 422)
-        self.assertEqual(response.json(), {"detail": "请求参数无效"})
+        payload = response.json()
+        self.assertEqual(payload["detail"], "请求参数无效")
+        self.assertEqual(payload["error"], payload["detail"])
+        self.assertIsInstance(payload.get("details"), list)
+        self.assertTrue(payload["details"])
+        for item in payload["details"]:
+            self.assertIn("loc", item)
+            self.assertIn("type", item)
+            self.assertIn("msg", item)
+            self.assertNotIn("input", item)
         self.assertNotIn("must-not-appear-in-error", response.text)
 
     def test_missing_platform_is_rejected(self):

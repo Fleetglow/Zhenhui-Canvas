@@ -5,6 +5,7 @@
 import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
 import { ConnectionManager } from './ConnectionManager.js';
+import { GenerationController } from './GenerationController.js';
 import { icons as svgIcons } from './icons.js';
 import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
 import { ImageLightbox } from './ImageLightbox.js';
@@ -12,6 +13,8 @@ import { GenerationLog } from './GenerationLog.js';
 import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
 import { mergePrompt } from './promptTemplateState.js';
 import { AgentPanel } from './AgentPanel.js';
+import { errorHandler } from './ErrorHandler.js';
+import { EventRouter } from './EventRouter.js';
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
@@ -874,6 +877,9 @@ function updateNodeCardRadius(enabled = readSetting('nodeCardRadius')) {
 
 // ===== 初始化 PixiJS =====
 async function init() {
+  // 初始化错误处理器
+  errorHandler.init();
+
   await loadGeneralSettings();
   if (!readSetting('loadRecent') && !new URLSearchParams(location.search).get('projectId')) {
     location.replace('/');
@@ -934,6 +940,8 @@ async function init() {
   state.onDeleteImage = deleteImageEverywhere;
   state.onDeleteLog = deleteLogEverywhere;
   state.nodeManager = new NodeManager(state);
+  const generationController = new GenerationController({ nodeManager: state.nodeManager, state });
+  state.nodeManager.generationController = generationController;
   state.connectionManager = new ConnectionManager(state);
   state.imageLightbox = new ImageLightbox({
     icons: {
@@ -2029,543 +2037,66 @@ function startEditProjectName() {
 
 
 function bindEvents() {
-  const canvas = state.app.canvas;
-  let projectNameClickTime = 0;
-  document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'Backslash') {
-      e.preventDefault();
-      toggleCanvasUi();
-    }
-  });
-
-  document.addEventListener('click', async (e) => {
-    const logo = e.target.closest?.('.logo-icon');
-    if (logo) {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleCanvasUi();
-      return;
-    }
-    // 如果点击的是项目名称输入框，不做任何处理，让编辑状态保持
-    if (e.target.closest?.('.project-name-input')) {
-      return;
-    }
-    const backButton = e.target.closest?.('.project-back-btn');
-    if (backButton) {
-      e.preventDefault();
-      e.stopPropagation();
-      openProjectHome();
-      return;
-    }
-    const nameDisplay = e.target.closest?.('.project-name-display');
-    if (nameDisplay && !nameDisplay.parentElement.querySelector('.project-name-input')) {
-      const now = Date.now();
-      if (now - projectNameClickTime < 400) {
-        e.preventDefault();
-        e.stopPropagation();
-        startEditProjectName();
-        projectNameClickTime = 0;
-      } else {
-        projectNameClickTime = now;
-      }
-      return;
-    }
-  });
-  document.addEventListener('click', (e) => {
-    const templateButton = e.target.closest?.('.canvas-text-template, [data-action="open-prompt-library"]');
-    if (!templateButton || templateButton.disabled) return;
-    e.preventDefault(); e.stopPropagation();
-    const nodeId = Number(templateButton.closest('.canvas-node')?.dataset.nodeId);
-    if (Number.isFinite(nodeId)) state.promptTemplateLibrary.open({ target: { nodeId }, trigger: templateButton });
-  });
-
-  // 滚轮缩放
-  document.addEventListener('wheel', handleCanvasWheel, { passive: false, capture: true });
-  document.addEventListener('pointerdown', (e) => {
-    unlockAudio(); // 首次用户交互时解锁音频
-    handleDocumentPointerDown(e);
-  }, { capture: true });
-  document.addEventListener('pointermove', handleDocumentPointerMove, { capture: true });
-  document.addEventListener('pointerup', handleDocumentPointerUp, { capture: true });
-  document.addEventListener('pointercancel', handleDocumentPointerUp, { capture: true });
-
-  // 阻止所有图片的 Alt + 左键保存行为
-  document.addEventListener('dragstart', (e) => {
-    if (e.target.closest?.('.agent-results')) return;
-    if (e.target.tagName === 'IMG') {
-      e.preventDefault();
-      return false;
-    }
-  }, true);
-
-  // 监听 DOM 变化，给新添加的图片设置 draggable="false"
-  const imgObserver = new MutationObserver((mutations) => {
-    for (const mutation of mutations) {
-      for (const node of mutation.addedNodes) {
-        if (node.nodeType !== 1) continue;
-        if (node.tagName === 'IMG' && !node.closest?.('.agent-results')) {
-          node.draggable = false;
-        }
-        node.querySelectorAll?.('img:not(.agent-results img)').forEach((img) => img.draggable = false);
-      }
-    }
-  });
-  imgObserver.observe(document.body, { childList: true, subtree: true });
-
-  // 初始化已存在的图片
-  document.querySelectorAll('img').forEach((img) => {
-    if (!img.closest('.agent-results')) img.draggable = false;
-  });
-
-  document.addEventListener('copy', (event) => {
-    if (isTextEditingTarget(event.target) || isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
-    if (!state.nodeManager?.copySelectedNodes()) return;
-    event.preventDefault();
-    event.clipboardData?.setData(NODE_CLIPBOARD_TYPE, '1');
-    event.clipboardData?.setData('text/plain', NODE_CLIPBOARD_TEXT);
-  });
-
-  document.addEventListener('paste', async (event) => {
-    if (isTextEditingTarget(event.target) || isTextEditingTarget(document.activeElement)) return;
-    const transfer = event.clipboardData;
-    const hasFiles = [...(transfer?.files || [])].length > 0 || [...(transfer?.items || [])].some((item) => item.kind === 'file');
-    const containsNodes = transfer?.getData(NODE_CLIPBOARD_TYPE) === '1' || transfer?.getData('text/plain') === NODE_CLIPBOARD_TEXT;
-    const files = imageFilesFromTransfer(transfer);
-    const rect = canvas.getBoundingClientRect();
-    const point = state.lastPointerWorld || {
-      x: (rect.width / 2 - state.position.x) / state.scale,
-      y: (rect.height / 2 - state.position.y) / state.scale,
-    };
-    if (files.length) {
-      event.preventDefault();
-      await importImageFiles(files, point.x, point.y);
-    } else if (!hasFiles && containsNodes && state.nodeManager?.pasteCopiedNodes(point.x, point.y)) {
-      event.preventDefault();
-      scheduleMinimapRender();
-    }
-  });
-
-  document.addEventListener('dragover', (event) => {
-    const types = [...(event.dataTransfer?.types || [])];
-    if (!types.includes('Files') && !state.agentPanel?.draggingImage) return;
-    event.preventDefault();
-    if (isCanvasPointerTarget(event.target) && event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-  });
-
-  document.addEventListener('drop', async (event) => {
-    const agentImage = state.agentPanel?.draggingImage;
-    if (![...(event.dataTransfer?.types || [])].includes('Files') && !agentImage) return;
-    event.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const blocked = event.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu, #agent-panel');
-    if (blocked || event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
-    const point = getCanvasPointFromEvent(event);
-    if (agentImage?.url) {
-      state.agentPanel.draggingImage = null;
-      await state.nodeManager.createPreviewDerivedNode(agentImage, agentImage.meta ? 'split' : 'send', {
-        naturalWidth: Number(agentImage.width) || 0,
-        naturalHeight: Number(agentImage.height) || 0,
-        position: { x: point.wx, y: point.wy },
-        focus: false,
-      });
-      return;
-    }
-    const files = imageFilesFromTransfer(event.dataTransfer);
-    if (!files.length) return;
-    await importImageFiles(files, point.wx, point.wy);
-  });
-
-  // 中键/右键平移（用 pointerdown 判断按键）
-  canvas.addEventListener('pointerdown', (e) => {
-    if (state.isPanning) return;
-    if (e.button === 1) {
-      beginPan(e);
-      return;
-    }
-
-    if (e.button === 0 && state.isSpacePanning) {
-      beginPan(e);
-      return;
-    }
-
-    if (e.button !== 0) return;
-
-    // Ctrl + 左键 = 切割模式（优先级最高）
-    if (e.ctrlKey && startKnifeCut(e)) return;
-
-    const point = getCanvasPointFromEvent(e);
-    const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
-    if (clickedNode) return;
-    if (state.connectionManager?.selectConnectionAt(point.wx, point.wy)) {
-      e.preventDefault();
-      state.nodeManager?.finishTextEditing();
-      state.nodeManager?.deselectAll();
-      return;
-    }
-
-    if (e.shiftKey || state.interactionMode === 'select') {
-      beginBoxSelect(e);
-      return;
-    }
-
-    beginPan(e, true);
-  });
-
-  canvas.addEventListener('pointermove', (e) => {
-    if (state.isKnifeCutting) {
-      continueKnifeCut(e);
-      return;
-    }
-
-    if (state.isBoxSelecting) {
-      updateBoxSelect(e);
-      return;
-    }
-
-    if (state.isPanning && state.dragStartPos && !state.isSpacePanning) {
-      const dx = e.clientX - state.dragStartPos.x;
-      const dy = e.clientY - state.dragStartPos.y;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.didPan = true;
-      state.position.x = state.dragStartCanvasPos.x + dx;
-      state.position.y = state.dragStartCanvasPos.y + dy;
-      updateTransform();
-    }
-
-    // 节点拖拽（DOM 事件，需手动转世界坐标）
-    if (state.nodeManager?.dragging) {
-      const rect = canvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const wx = (sx - state.position.x) / state.scale;
-      const wy = (sy - state.position.y) / state.scale;
-      state.nodeManager.updateDrag(wx, wy);
-      updateMinimapViewport();
-    }
-  });
-
-  canvas.addEventListener('pointerup', (e) => {
-    if (endKnifeCut(e)) return;
-
-    if (finishBoxSelect(e)) return;
-
-    if (state.nodeManager?.dragging) {
-      state.nodeManager.endDrag();
-      scheduleMinimapRender();
-    }
-
-    const { wasPanning, didPan } = finishPan(e);
-    if (wasPanning && !didPan && e.button === 0 && !e.shiftKey) return;
-  });
-
-  canvas.addEventListener('pointerupoutside', (e) => {
-    if (endKnifeCut(e)) return;
-
-    if (finishBoxSelect(e)) return;
-
-    if (state.nodeManager?.dragging) {
-      state.nodeManager.endDrag();
-      scheduleMinimapRender();
-    }
-    finishPan(e);
-  });
-
-  // 右键菜单（阻止浏览器默认，显示自定义菜单）
-  canvas.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    const point = getCanvasPointFromEvent(e);
-    const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
-    if (clickedNode) return;
-    showContextMenu(e.clientX, e.clientY);
-  });
-
-  // 双击空白处创建节点；双击连线时优先断开
-  canvas.addEventListener('dblclick', (e) => {
-    const point = getCanvasPointFromEvent(e);
-    const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
-    if (clickedNode) return;
-    if (state.connectionManager?.removeConnectionAt(point.wx, point.wy)) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    showContextMenu(e.clientX, e.clientY);
-  });
-
-  // 点击其他地方关闭菜单
-  document.addEventListener('click', (e) => {
-    if (suppressContextMenuCloseClick) {
+  const router = new EventRouter(state, {
+    handleCanvasWheel,
+    unlockAudio,
+    handleDocumentPointerDown,
+    handleDocumentPointerMove,
+    handleDocumentPointerUp,
+    getCanvasPointFromEvent,
+    beginPan,
+    startKnifeCut,
+    continueKnifeCut,
+    endKnifeCut,
+    beginBoxSelect,
+    updateBoxSelect,
+    finishBoxSelect,
+    finishPan,
+    updateTransform,
+    updateMinimapViewport,
+    scheduleMinimapRender,
+    showContextMenu,
+    closeContextMenu,
+    imageFilesFromTransfer,
+    importImageFiles,
+    isCanvasPointerTarget,
+    isTextEditingTarget,
+    toggleCanvasUi,
+    openProjectHome,
+    startEditProjectName,
+    undoCanvas,
+    redoCanvas,
+    toggleInteractionMode,
+    readSetting,
+    focusSelection,
+    resizeCanvas,
+    toggleTheme,
+    toggleColorPanel,
+    closeColorPanel,
+    getCurrentHsv,
+    setCanvasBgFromHsv,
+    setCanvasBgColor,
+    resetCanvasBgColor,
+    toggleMinimap,
+    toggleGrid,
+    toggleSnap,
+    resetViewTo100,
+    minimapToCanvas,
+    centerViewportOnWorldPoint,
+    createNodeAt,
+    NODE_CLIPBOARD_TYPE,
+    NODE_CLIPBOARD_TEXT,
+    getPendingConnectionCreate: () => pendingConnectionCreate,
+    consumeContextMenuCloseSuppression: () => {
+      if (!suppressContextMenuCloseClick) return false;
       suppressContextMenuCloseClick = false;
-      return;
-    }
-    const menu = document.getElementById('context-menu');
-    if (!menu.contains(e.target)) closeContextMenu();
+      return true;
+    },
+    updateMapButtons,
   });
 
-  // 菜单项点击
-  document.addEventListener('keydown', (e) => {
-    if (state.isKnifeCutting) return;
-    if (isTextEditingTarget(e.target) || isTextEditingTarget(document.activeElement)) return;
-    const modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
-    if (modifier && e.key.toLowerCase() === 'z') {
-      const changed = e.shiftKey ? redoCanvas() : undoCanvas();
-      if (changed) e.preventDefault();
-      return;
-    }
-    if (modifier && e.key.toLowerCase() === 'y') {
-      if (redoCanvas()) e.preventDefault();
-      return;
-    }
-    if (modifier && e.key.toLowerCase() === 'a') {
-      if (state.nodeManager?.selectAllNodes()) {
-        e.preventDefault();
-        scheduleMinimapRender();
-      }
-      return;
-    }
-    if (e.code === 'Space') {
-      e.preventDefault();
-      state.isSpacePanning = true;
-      canvas.style.cursor = 'grab';
-      return;
-    }
-    if (e.key === 'h' || e.key === 'H') {
-      if (state.interactionMode !== 'pan') toggleInteractionMode();
-      return;
-    }
-    if (e.key === 'v' || e.key === 'V') {
-      if (state.interactionMode !== 'select') toggleInteractionMode();
-      return;
-    }
-    const xDelete = readSetting('xDelete') && (e.key === 'x' || e.key === 'X') && !e.ctrlKey && !e.metaKey;
-    if (e.key !== 'Delete' && e.key !== 'Backspace' && !xDelete) return;
-    if (state.connectionManager?.deleteSelectedConnection()) {
-      e.preventDefault();
-      return;
-    }
-    if (state.nodeManager?.deleteSelectedNode()) {
-      e.preventDefault();
-      scheduleMinimapRender();
-    }
-  });
-
-  document.addEventListener('keyup', (e) => {
-    if (e.code === 'Space') {
-      state.isSpacePanning = false;
-      if (!state.isPanning) canvas.style.cursor = 'grab';
-    }
-  });
-
-  document.querySelectorAll('.menu-item').forEach(item => {
-    item.addEventListener('click', () => {
-      const type = item.dataset.nodeType;
-      const menu = document.getElementById('context-menu');
-      const pending = pendingConnectionCreate;
-      const x = pending?.canvasX ?? (parseInt(menu.dataset.x) || 0);
-      const y = pending?.canvasY ?? (parseInt(menu.dataset.y) || 0);
-      const createdId = createNodeAt(type, x, y);
-      if (pending && createdId != null) {
-        if (pending.fromNodeId != null) state.connectionManager?.createConnection(pending.fromNodeId, createdId);
-        else if (pending.toNodeId != null) state.connectionManager?.createConnection(createdId, pending.toNodeId);
-      }
-      closeContextMenu();
-    });
-  });
-
-  document.querySelector('[data-action="toggle-theme"]')?.addEventListener('click', toggleTheme);
-
-  // ===== 节点对齐/分布工具栏 =====
-  const layoutToolbar = document.getElementById('layout-toolbar');
-  layoutToolbar?.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-  });
-  layoutToolbar?.addEventListener('click', (e) => {
-    const button = e.target.closest('[data-layout-action]');
-    if (!button) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (state.nodeManager?.applyLayoutAction(button.dataset.layoutAction)) scheduleMinimapRender();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
-    if (isTextEditingTarget(e.target) || isTextEditingTarget(document.activeElement)) return;
-    const action = {
-      KeyA: 'left',
-      KeyD: 'right',
-      KeyW: 'top',
-      KeyS: 'bottom',
-      KeyH: 'center-x',
-      KeyV: 'center-y',
-      KeyQ: 'arrange',
-    }[e.code];
-    if (!action) return;
-    e.preventDefault();
-    if (state.nodeManager?.applyLayoutAction(action)) scheduleMinimapRender();
-  });
-  document.querySelector('[data-action="open-generation-log"]')?.addEventListener('click', (event) => {
-    state.generationLog?.open(event.currentTarget);
-  });
-  document.querySelector('[data-action="open-settings"]')?.addEventListener('click', (event) => {
-    state.settingsPanel?.open(event.currentTarget);
-  });
   updateThemeButton();
-
-
-  // ===== 画布背景色设置面板 =====
-  document.querySelector('[data-action="open-color-panel"]')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleColorPanel();
-  });
-  document.querySelector('#color-panel .color-panel-close')?.addEventListener('click', closeColorPanel);
-  document.getElementById('color-panel')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-  });
-  const preview = document.getElementById('color-preview');
-  const hueBar = document.getElementById('color-hue');
-  const pickPreviewColor = (e, commit = false) => {
-    if (!preview) return;
-    const rect = preview.getBoundingClientRect();
-    const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const v = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    const hsv = getCurrentHsv();
-    setCanvasBgFromHsv({ h: hsv.h, s, v }, { skipRecent: !commit });
-  };
-  const pickHueColor = (e, commit = false) => {
-    if (!hueBar) return;
-    const rect = hueBar.getBoundingClientRect();
-    const h = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * 360;
-    const hsv = getCurrentHsv();
-    setCanvasBgFromHsv({ h, s: hsv.s, v: hsv.v }, { skipRecent: !commit });
-  };
-  preview?.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    preview.setPointerCapture(e.pointerId);
-    pickPreviewColor(e, false);
-  });
-  preview?.addEventListener('pointermove', (e) => {
-    if (!preview.hasPointerCapture(e.pointerId)) return;
-    pickPreviewColor(e, false);
-  });
-  preview?.addEventListener('pointerup', (e) => {
-    if (preview.hasPointerCapture(e.pointerId)) preview.releasePointerCapture(e.pointerId);
-    pickPreviewColor(e, true);
-  });
-  hueBar?.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    hueBar.setPointerCapture(e.pointerId);
-    pickHueColor(e, false);
-  });
-  hueBar?.addEventListener('pointermove', (e) => {
-    if (!hueBar.hasPointerCapture(e.pointerId)) return;
-    pickHueColor(e, false);
-  });
-  hueBar?.addEventListener('pointerup', (e) => {
-    if (hueBar.hasPointerCapture(e.pointerId)) hueBar.releasePointerCapture(e.pointerId);
-    pickHueColor(e, true);
-  });
-  document.getElementById('color-input')?.addEventListener('input', (e) => {
-    setCanvasBgColor(e.target.value, { skipRecent: true });
-  });
-  document.getElementById('color-input')?.addEventListener('blur', (e) => {
-    setCanvasBgColor(e.target.value);
-  });
-  document.getElementById('color-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      setCanvasBgColor(e.target.value);
-      e.target.blur();
-    }
-  });
-  document.querySelector('#color-panel .color-input-reset')?.addEventListener('click', resetCanvasBgColor);
-  document.getElementById('color-presets')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const swatch = e.target.closest('.color-swatch');
-    if (!swatch) return;
-    setCanvasBgColor(swatch.dataset.color);
-  });
-  document.getElementById('color-recent-list')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const swatch = e.target.closest('.color-swatch');
-    if (!swatch) return;
-    setCanvasBgColor(swatch.dataset.color, { skipRecent: true });
-  });
-  // 点击外部关闭面板
-  document.addEventListener('click', (e) => {
-    const panel = document.getElementById('color-panel');
-    if (!panel || !panel.classList.contains('open')) return;
-    if (panel.contains(e.target)) return;
-    if (e.target.closest('[data-action="open-color-panel"]')) return;
-    closeColorPanel();
-  });
-
-
-  // ===== 地图控件按钮 =====
-  document.querySelector('[data-action="toggle-map"]')?.addEventListener('click', toggleMinimap);
-  document.querySelector('[data-action="toggle-grid"]')?.addEventListener('click', toggleGrid);
-  document.querySelector('[data-action="toggle-snap"]')?.addEventListener('click', toggleSnap);
-  document.querySelector('[data-action="toggle-mode"]')?.addEventListener('click', toggleInteractionMode);
-  document.getElementById('zoom-display')?.addEventListener('click', resetViewTo100);
-  updateMapButtons();
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      state.connectionManager?.cancelDrawConnection();
-      closeContextMenu();
-      closeColorPanel();
-      return;
-    }
-    if (isTextEditingTarget(e.target)) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === 'f' || e.key === 'F') {
-      e.preventDefault();
-      focusSelection();
-    }
-  });
-
-  // 画布栏尺寸变化：合并到单帧，立即恢复当前背景，避免 Pixi resize 暴露黑色 backing buffer。
-  const container = document.getElementById('canvas-container');
-  const resizeObserver = new ResizeObserver(() => resizeCanvas());
-  resizeObserver.observe(container);
-  window.addEventListener('resize', resizeCanvas);
-
-  // ===== 小地图点击/拖动平移 =====
-  const minimapContent = document.getElementById('minimap-content');
-  let minimapDragging = false;
-
-  function handleMinimapPointer(e) {
-    e.preventDefault();
-    e.stopPropagation();
-    const rect = minimapContent.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    const canvasPos = minimapToCanvas(mx, my);
-    if (!canvasPos) return;
-    centerViewportOnWorldPoint(canvasPos);
-    // 重绘小地图节点（因为视口变了，bounds 可能变了）
-    scheduleMinimapRender();
-  }
-
-  if (minimapContent) {
-    minimapContent.style.cursor = 'crosshair';
-
-    minimapContent.addEventListener('mousedown', (e) => {
-      minimapDragging = true;
-      handleMinimapPointer(e);
-    });
-
-    minimapContent.addEventListener('mousemove', (e) => {
-      if (minimapDragging) {
-        handleMinimapPointer(e);
-      }
-    });
-
-    minimapContent.addEventListener('mouseup', () => {
-      minimapDragging = false;
-    });
-
-    minimapContent.addEventListener('mouseleave', () => {
-      minimapDragging = false;
-    });
-  }
+  router.bind();
 }
 
 // ===== 显示创建菜单 =====
@@ -2921,22 +2452,5 @@ init().then(() => {
     document.addEventListener(eventType, preventAltClick, true);
   });
 
-  document.addEventListener('dragstart', (e) => {
-    if (e.target.closest?.('.agent-results')) return;
-    if (e.target.tagName === 'IMG') {
-      e.preventDefault();
-    }
-  }, true);
-
-  // 给所有现有和未来的图片添加 draggable=false
-  const protectImages = () => {
-    document.querySelectorAll('img').forEach(img => {
-      if (!img.closest('.agent-results')) img.draggable = false;
-    });
-  };
-  protectImages();
-  
-  // 监听 DOM 变化，保护新添加的图片
-  const observer = new MutationObserver(() => protectImages());
-  observer.observe(document.body, { childList: true, subtree: true });
+  // 图片拖拽保护与 MutationObserver 已由 EventRouter.bindCanvasInteraction 统一处理
 }).catch(console.error);

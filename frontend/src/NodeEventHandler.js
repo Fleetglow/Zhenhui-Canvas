@@ -1,0 +1,788 @@
+// NodeEventHandler - 节点事件绑定
+
+
+import { NODE_W, NODE_H, PREVIEW_COLUMNS, isGenerationNode, isPreviewNode } from './constants.js';
+import { escapeHtml } from './utils.js';
+
+function renderTextTokens(value) {
+  return escapeHtml(value)
+    .replace(/\{\{(?=[^{}\n]*\S)([^{}\n]+)\}\}/g, '<mark class="canvas-variable-token">$1</mark>')
+    .replace(/\n/g, '<br>');
+}
+
+function textEditorValue(editor) {
+  const copy = editor.cloneNode(true);
+  copy.querySelectorAll('.canvas-variable-token').forEach((token) => token.replaceWith(`{{${token.textContent}}}`));
+  copy.querySelectorAll('br').forEach((item) => item.replaceWith('\n'));
+  copy.querySelectorAll('div, p').forEach((item) => item.before('\n'));
+  return (copy.textContent || '').replace(/^\n|\n$/g, '');
+}
+
+export class NodeEventHandler {
+  constructor(nodeManager) {
+    this.nm = nodeManager;
+  }
+
+  bindEvents(container, id) {
+    container.addEventListener('contextmenu', (event) => {
+      const node = this.nm.nodes.get(id);
+      const data = node && isGenerationNode(node) ? this.nm.ensureGenerationData(node) : null;
+      const tile = event.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
+      if (!data || !tile || !container.contains(tile) || data.results?.filter((result) => result?.status === 'success' && result.url).length < 2) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.nm.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
+    }, true);
+    const resizeHandle = container.querySelector('.canvas-node-resize-handle');
+    const textEditor = container.querySelector('.canvas-text-editor');
+    const paramsPanel = container.querySelector('.text-node-params-panel');
+    const promptEditor = container.querySelector('.text-node-prompt-editor');
+    const promptBox = container.querySelector('.text-node-prompt-box');
+    const promptResize = container.querySelector('.text-node-prompt-resize');
+    const generationPanel = container.querySelector('.generation-node-params-panel');
+    const generationPromptEditor = container.querySelector('.generation-prompt-editor');
+    const generationPromptBox = container.querySelector('.generation-prompt-box');
+    const generationPromptResize = container.querySelector('.generation-prompt-resize');
+    const inputPort = container.querySelector('.canvas-node-port-in');
+    const outputPort = container.querySelector('.canvas-node-port-out');
+    const idleShell = container.querySelector('.generation-idle-shell');
+    const idleFileInput = container.querySelector('.generation-idle-file-input');
+
+    inputPort?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const node = this.nm.nodes.get(id);
+      if (!node || (!isGenerationNode(node) && node.type !== 'text')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.nm.state.connectionManager?.startDrawConnection(id, 'input');
+    });
+
+    outputPort?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.nm.state.connectionManager?.startDrawConnection(id);
+    });
+
+    inputPort?.addEventListener('pointerup', (e) => {
+      const connectionManager = this.nm.state.connectionManager;
+      if (connectionManager?.drawingConnection?.fromNodeId == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      connectionManager.finishDrawConnection(id);
+    });
+
+    outputPort?.addEventListener('pointerup', (e) => {
+      const connectionManager = this.nm.state.connectionManager;
+      if (connectionManager?.drawingConnection?.toNodeId == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      connectionManager.finishDrawConnection(id);
+    });
+
+    textEditor?.addEventListener('copy', (event) => {
+      const selection = window.getSelection();
+      if (!selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      if (!textEditor.contains(range.commonAncestorContainer)) return;
+      const copy = document.createElement('div');
+      copy.append(range.cloneContents());
+      event.preventDefault();
+      event.clipboardData?.setData('text/plain', textEditorValue(copy));
+    });
+
+    textEditor?.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.nm.startTextEditing(id, e);
+    });
+    textEditor?.addEventListener('paste', (event) => {
+      if (textEditor.contentEditable !== 'true') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      document.execCommand('insertHTML', false, renderTextTokens(text));
+      const node = this.nm.nodes.get(id);
+      if (node) node.data.text = textEditorValue(textEditor);
+      textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
+      this.nm.scheduleHistory(400);
+    });
+
+    idleFileInput?.addEventListener('click', (e) => e.stopPropagation());
+    idleFileInput?.addEventListener('change', async (e) => {
+      const [file] = e.target.files || [];
+      e.target.value = '';
+      if (file) await this.nm.setGenerationNodeImageFromFile(id, file);
+    });
+
+    container.querySelector('.generation-idle-image-remove')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const node = this.nm.nodes.get(id);
+      if (!node) return;
+      const data = this.nm.ensureGenerationData(node);
+      data.image = null;
+      data.idleImageRatio = null;
+      data.idleImageWidth = null;
+      data.idleImageHeight = null;
+      node.w = NODE_W;
+      node.h = NODE_H;
+      this.nm.refreshGenerationNode(node);
+      this.nm.scheduleHistory();
+    });
+
+    container.querySelectorAll('.generation-result-delete').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.removeGenerationResult(id, Number(button.dataset.resultIndex));
+      });
+    });
+
+
+    container.querySelectorAll('.preview-columns-button').forEach((button) => {
+      button.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        event.stopPropagation();
+        if (!this.nm.selectedIds.has(id)) this.nm.selectNode(id, event.shiftKey);
+      });
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const node = this.nm.nodes.get(id);
+        if (!isPreviewNode(node)) return;
+        const current = Math.max(1, Number(node.data.columns) || PREVIEW_COLUMNS);
+        const next = button.dataset.previewColumns === 'increment' ? current + 1 : current - 1;
+        this.nm.setPreviewColumns(id, next);
+      });
+    });
+
+    container.querySelectorAll('.preview-image-delete').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.removePreviewImage(id, Number(button.dataset.imageIndex));
+      });
+    });
+
+    const previewGrid = container.querySelector('.preview-image-grid');
+    container.querySelectorAll('.preview-image-tile').forEach((tile) => {
+      tile.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || event.target.closest('.preview-image-delete')) return;
+        event.stopPropagation();
+        this.nm.selectNode(id, event.shiftKey);
+      });
+      tile.addEventListener('click', (event) => {
+        if (event.detail > 1 || event.target.closest('.preview-image-delete')) return;
+        event.stopPropagation();
+        clearTimeout(this.nm.previewClickTimer);
+        const imageId = tile.dataset.imageId;
+        this.nm.previewClickTimer = setTimeout(() => this.nm.openPreviewImage(id, imageId, false, tile), 250);
+      });
+      tile.addEventListener('dblclick', (event) => {
+        if (event.target.closest('.preview-image-delete')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        clearTimeout(this.nm.previewClickTimer);
+        this.nm.previewClickTimer = null;
+        this.nm.openPreviewImage(id, tile.dataset.imageId, true, tile);
+      });
+      tile.addEventListener('contextmenu', (event) => {
+        const node = this.nm.nodes.get(id);
+        const results = node ? this.nm.ensureGenerationData(node).results : [];
+        if (!tile.classList.contains('generation-tile-success') || results.filter((result) => result?.status === 'success' && result.url).length < 2) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
+      });
+      tile.addEventListener('dragstart', (event) => {
+        event.stopPropagation();
+        clearTimeout(this.nm.previewClickTimer);
+        this.nm.previewClickTimer = null;
+        tile.classList.add('is-dragging');
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', tile.dataset.imageId || '');
+        }
+      });
+      tile.addEventListener('dragend', (event) => {
+        event.stopPropagation();
+        if (tile.dataset.dropAccepted === 'true') this.nm.commitPreviewImageOrder(id, previewGrid);
+        delete tile.dataset.dropAccepted;
+        previewGrid?.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
+        const node = this.nm.nodes.get(id);
+        if (node) this.nm.refreshNode(node);
+      });
+    });
+    previewGrid?.addEventListener('dragover', (event) => {
+      const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
+      if (!draggingTile) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      previewGrid.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
+      const targetTile = event.target.closest('.preview-image-tile:not(.is-dragging)');
+      if (!targetTile) {
+        const last = [...previewGrid.querySelectorAll('.preview-image-tile:not(.is-dragging)')].at(-1);
+        if (last) last.classList.add('is-drop-after');
+        previewGrid.appendChild(draggingTile);
+        return;
+      }
+      const targetRect = targetTile.getBoundingClientRect();
+      const beforeTarget = event.clientX < targetRect.left + targetRect.width / 2;
+      targetTile.classList.add(beforeTarget ? 'is-drop-before' : 'is-drop-after');
+      previewGrid.insertBefore(draggingTile, beforeTarget ? targetTile : targetTile.nextSibling);
+    });
+    previewGrid?.addEventListener('drop', (event) => {
+      const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
+      if (!draggingTile) return;
+      event.preventDefault();
+      event.stopPropagation();
+      draggingTile.dataset.dropAccepted = 'true';
+    });
+
+    container.querySelectorAll('.preview-image-media img').forEach((image) => {
+      const tile = image.closest('.preview-image-tile');
+      const updateLoadState = (failed) => {
+        const node = this.nm.nodes.get(id);
+        const previewImage = node?.data.images?.find((item) => String(item.id) === image.dataset.imageId);
+        if (previewImage) previewImage.loadError = failed;
+        tile?.classList.toggle('is-error', failed);
+      };
+      image.addEventListener('load', () => updateLoadState(false), { once: true });
+      image.addEventListener('error', () => updateLoadState(true), { once: true });
+      if (image.complete) updateLoadState(!image.naturalWidth);
+    });
+
+    container.querySelectorAll('.generation-tile-success img').forEach((image) => {
+      const updateResolution = () => {
+        if (!image.naturalWidth || !image.naturalHeight) return;
+        const index = Number(image.dataset.resultIndex);
+        const node = this.nm.nodes.get(id);
+        const result = node && this.nm.ensureGenerationData(node).results[index];
+        if (result) {
+          result.width = image.naturalWidth;
+          result.height = image.naturalHeight;
+        }
+        const label = image.closest('.generation-tile-success')?.querySelector('.generation-result-resolution');
+        if (label) label.textContent = `${image.naturalWidth} × ${image.naturalHeight}`;
+      };
+      if (image.complete) updateResolution();
+      else image.addEventListener('load', updateResolution, { once: true });
+    });
+
+    textEditor?.addEventListener('keydown', (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'b') return;
+      const selection = window.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range || range.collapsed || !textEditor.contains(range.commonAncestorContainer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const tokens = [...textEditor.querySelectorAll('.canvas-variable-token')]
+        .filter((item) => range.intersectsNode(item));
+      if (tokens.length === 1 && range.toString() === tokens[0].textContent) {
+        const text = tokens[0].textContent;
+        const textNode = document.createTextNode(text);
+        tokens[0].replaceWith(textNode);
+        range.selectNode(textNode);
+      } else {
+        const text = range.toString();
+        if (!text || text.includes('\n')) return;
+        const mark = document.createElement('mark');
+        mark.className = 'canvas-variable-token';
+        mark.textContent = text;
+        range.deleteContents();
+        range.insertNode(mark);
+        range.selectNode(mark);
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const node = this.nm.nodes.get(id);
+      if (node) node.data.text = textEditorValue(textEditor);
+      this.nm.scheduleHistory(400);
+    });
+
+    textEditor?.addEventListener('input', () => {
+      const node = this.nm.nodes.get(id);
+      if (node) {
+        node.data.text = textEditorValue(textEditor);
+      }
+      textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
+      this.nm.scheduleHistory(400);
+    });
+
+    promptEditor?.addEventListener('input', () => {
+      const node = this.nm.nodes.get(id);
+      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
+      promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
+      this.nm.scheduleHistory(400);
+    });
+
+    promptEditor?.addEventListener('paste', (event) => {
+      if (promptEditor.contentEditable !== 'true') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      if (!document.execCommand('insertText', false, text)) {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount) return;
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      const node = this.nm.nodes.get(id);
+      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
+      promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
+      this.nm.scheduleHistory(400);
+    });
+
+    generationPromptEditor?.addEventListener('paste', (event) => {
+      if (generationPromptEditor.contentEditable !== 'true') return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData('text/plain') || '';
+      if (!text) return;
+      if (!document.execCommand('insertText', false, text)) {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount) return;
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      const node = this.nm.nodes.get(id);
+      if (node) node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
+      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
+      this.nm.scheduleHistory(400);
+    });
+    generationPromptEditor?.addEventListener('drop', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+
+    generationPromptEditor?.addEventListener('input', () => {
+      const node = this.nm.nodes.get(id);
+      if (node && this.nm.hasConnectedTextInput(node)) {
+        node.data.prompt = '';
+        generationPromptEditor.textContent = '';
+      } else if (node) {
+        node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
+      }
+      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
+      this.nm.scheduleHistory(400);
+    });
+
+    paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    paramsPanel?.addEventListener('click', (event) => {
+      const button = event.target.closest('.generation-input-remove');
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.nm.removeGenerationInput(id, button.dataset.inputKey);
+      if (!String(button.dataset.inputKey).startsWith('local:')) this.nm.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+    });
+    generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    generationPanel?.addEventListener('click', (event) => {
+      const button = event.target.closest('.generation-input-remove');
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.nm.removeGenerationInput(id, button.dataset.inputKey);
+      if (!String(button.dataset.inputKey).startsWith('local:')) this.nm.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+    });
+
+    const bindInputSorting = (panel) => {
+      const list = panel?.querySelector('.generation-input-list');
+      if (!list) return;
+      const clearDropIndicator = () => list.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
+      list.addEventListener('pointerover', (event) => {
+        const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
+        if (item && !item.contains(event.relatedTarget)) this.nm.showInputTextPreview(item);
+      });
+      list.addEventListener('pointerout', (event) => {
+        const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
+        if (item && !item.contains(event.relatedTarget)) this.nm.hideInputTextPreview();
+      });
+      list.addEventListener('pointerdown', (event) => {
+          const item = event.target.closest('.generation-input-item');
+          this.nm.hideInputTextPreview();
+          if (!item || event.button !== 0 || event.target.closest('.generation-input-remove')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const startX = event.clientX;
+          const startY = event.clientY;
+          const pointerId = event.pointerId;
+          let sorting = false;
+          let dropBefore;
+          const move = (moveEvent) => {
+            if (moveEvent.pointerId !== pointerId) return;
+            if (!sorting && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
+            moveEvent.preventDefault();
+            moveEvent.stopPropagation();
+            if (!sorting) {
+              sorting = true;
+              item.classList.add('is-dragging');
+              list.classList.add('is-sorting');
+            }
+            const listRect = list.getBoundingClientRect();
+            if (moveEvent.clientX < listRect.left + 24) list.scrollLeft -= 8;
+            else if (moveEvent.clientX > listRect.right - 24) list.scrollLeft += 8;
+            clearDropIndicator();
+            const kind = item.dataset.inputKind;
+            const siblings = [...list.querySelectorAll(`.generation-input-item[data-input-kind="${kind}"]:not(.is-dragging)`)];
+            const target = siblings.find((sibling) => {
+              const rect = sibling.getBoundingClientRect();
+              return moveEvent.clientX < rect.left + rect.width / 2;
+            });
+            if (target) {
+              target.classList.add('is-drop-before');
+              dropBefore = target;
+              return;
+            }
+            const last = siblings.at(-1);
+            if (last) {
+              last.classList.add('is-drop-after');
+              dropBefore = last.nextSibling;
+              return;
+            }
+            const boundary = kind === 'text'
+              ? list.querySelector('.generation-input-item[data-input-kind="image"]')
+              : [...list.querySelectorAll('.generation-input-item[data-input-kind="text"]')].at(-1);
+            if (boundary) boundary.classList.add(kind === 'text' ? 'is-drop-before' : 'is-drop-after');
+            dropBefore = kind === 'text' && boundary ? boundary : null;
+          };
+          const finish = (finishEvent) => {
+            if (finishEvent.pointerId !== pointerId) return;
+            document.removeEventListener('pointermove', move, true);
+            document.removeEventListener('pointerup', finish, true);
+            document.removeEventListener('pointercancel', finish, true);
+            if (!sorting) return;
+            const rect = list.getBoundingClientRect();
+            const droppedInside = finishEvent.type === 'pointerup'
+              && finishEvent.clientX >= rect.left && finishEvent.clientX <= rect.right
+              && finishEvent.clientY >= rect.top && finishEvent.clientY <= rect.bottom;
+            if (droppedInside && dropBefore !== undefined) {
+              list.insertBefore(item, dropBefore);
+              this.nm.commitGenerationInputOrder(id, list);
+            }
+            clearDropIndicator();
+            list.classList.remove('is-sorting');
+            const node = this.nm.nodes.get(id);
+            if (node) this.nm.refreshNode(node);
+          };
+          document.addEventListener('pointermove', move, true);
+          document.addEventListener('pointerup', finish, true);
+          document.addEventListener('pointercancel', finish, true);
+      });
+    };
+    bindInputSorting(paramsPanel);
+    bindInputSorting(generationPanel);
+
+    promptResize?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const node = this.nm.nodes.get(id);
+      if (!node || !promptBox) return;
+      this.nm.startPromptResize(id, promptBox, e.clientY);
+      promptResize.setPointerCapture?.(e.pointerId);
+      const move = (ev) => {
+        this.nm.updatePromptResize(ev.clientY);
+      };
+      const done = (ev) => {
+        this.nm.endPromptResize();
+        promptResize.removeEventListener('pointermove', move);
+        promptResize.removeEventListener('pointerup', done);
+        promptResize.removeEventListener('pointercancel', done);
+        if (promptResize.hasPointerCapture?.(ev.pointerId)) promptResize.releasePointerCapture(ev.pointerId);
+      };
+      promptResize.addEventListener('pointermove', move);
+      promptResize.addEventListener('pointerup', done);
+      promptResize.addEventListener('pointercancel', done);
+    });
+
+    generationPromptResize?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const node = this.nm.nodes.get(id);
+      if (!node || !generationPromptBox) return;
+      this.nm.startPromptResize(id, generationPromptBox, e.clientY);
+      generationPromptResize.setPointerCapture?.(e.pointerId);
+      const move = (event) => this.nm.updatePromptResize(event.clientY);
+      const done = (event) => {
+        this.nm.endPromptResize();
+        generationPromptResize.removeEventListener('pointermove', move);
+        generationPromptResize.removeEventListener('pointerup', done);
+        generationPromptResize.removeEventListener('pointercancel', done);
+        if (generationPromptResize.hasPointerCapture?.(event.pointerId)) generationPromptResize.releasePointerCapture(event.pointerId);
+      };
+      generationPromptResize.addEventListener('pointermove', move);
+      generationPromptResize.addEventListener('pointerup', done);
+      generationPromptResize.addEventListener('pointercancel', done);
+    });
+
+    container.querySelector('.canvas-text-llm-toggle')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.nm.toggleTextParams(id);
+    });
+
+    container.querySelectorAll('.generation-error-copy').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.copyGenerationError(button.dataset.errorText, button);
+      });
+    });
+
+    container.querySelectorAll('.text-node-param-btn').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.toggleTextMenu(id, button.dataset.textMenu);
+      });
+    });
+
+    container.querySelectorAll('.text-node-param-option').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.setTextOption(id, button.dataset.textKey, button.dataset.textValue);
+      });
+    });
+
+    container.querySelector('.text-node-run-btn')?.addEventListener('mouseenter', (event) => {
+      const button = event.currentTarget;
+      if (!button.classList.contains('is-loading') || !button.hasAttribute('data-stop-ready') || !this.nm.textGenerationControllers.has(id)) return;
+      button.classList.add('is-stop');
+      button.innerHTML = `<span>${this.nm.inlineIcon('stop')}</span>`;
+      button.setAttribute('aria-label', '停止');
+    });
+
+    container.querySelector('.text-node-run-btn')?.addEventListener('mouseleave', (event) => {
+      const button = event.currentTarget;
+      if (!button.classList.contains('is-loading') || !button.classList.contains('is-stop')) return;
+      button.classList.remove('is-stop');
+      button.innerHTML = '<span class="text-node-loading-icon" aria-hidden="true"></span>';
+      button.setAttribute('aria-label', '取消');
+    });
+
+    container.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.nm.textGenerationControllers.has(id)) this.nm.clearTextGeneration(id);
+      else this.nm.runTextGeneration(id);
+    });
+
+    container.querySelectorAll('.generation-run-btn').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.runGeneration(id);
+      });
+    });
+
+    container.querySelectorAll('.generation-param-trigger').forEach((button) => {
+      button.addEventListener('pointerdown', (event) => event.stopPropagation());
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.toggleGenerationMenu(id, button.dataset.menu);
+      });
+    });
+
+    container.querySelectorAll('.generation-param-option, .generation-param-toggle').forEach((button) => {
+      button.addEventListener('pointerdown', (event) => event.stopPropagation());
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.setGenerationOption(id, button.dataset.key, button.dataset.value);
+      });
+    });
+
+    container.querySelectorAll('.generation-param-input').forEach((input) => {
+      input.addEventListener('change', (event) => {
+        event.stopPropagation();
+        this.nm.setGenerationOption(id, input.dataset.key, input.value);
+      });
+    });
+
+    container.querySelector('.generation-fit-image')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.nm.fitGenerationRatioToFirstImage(id);
+    });
+
+    resizeHandle?.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const node = this.nm.nodes.get(id);
+      if (node) this.nm.fitPreviewSize(node);
+    });
+
+    resizeHandle?.addEventListener('pointerdown', (e) => {
+      if (this.nm.state.isSpacePanning) return;
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (!this.nm.selectedIds.has(id) || this.nm.selectedIds.size !== 1) {
+        this.nm.selectNode(id);
+      }
+
+      const node = this.nm.nodes.get(id);
+      const point = this.nm.clientToWorld(e.clientX, e.clientY);
+      this.nm.startResize(id, node.w, node.h, point.x, point.y);
+      container.classList.add('resizing');
+      resizeHandle.setPointerCapture?.(e.pointerId);
+      this.nm.hideFloatingToolbar();
+    });
+
+    resizeHandle?.addEventListener('pointermove', (e) => {
+      if (!this.nm.resizing || this.nm.resizing.id !== id) return;
+      const point = this.nm.clientToWorld(e.clientX, e.clientY);
+      this.nm.updateResize(point.x, point.y);
+    });
+
+    const finishResize = (e) => {
+      if (!this.nm.resizing || this.nm.resizing.id !== id) return;
+      this.nm.endResize();
+      container.classList.remove('resizing');
+      if (resizeHandle.hasPointerCapture?.(e.pointerId)) resizeHandle.releasePointerCapture(e.pointerId);
+      this.nm.updateFloatingToolbar();
+    };
+
+    resizeHandle?.addEventListener('pointerup', finishResize);
+    resizeHandle?.addEventListener('pointercancel', finishResize);
+
+    container.addEventListener('pointerdown', (e) => {
+      if (this.nm.state.isSpacePanning) return;
+      if (e.button !== 0) return;
+      if (e.target.closest('.generation-error-copy, .generation-error-text, .canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
+        e.stopPropagation();
+        return;
+      }
+      const generationResultTile = e.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
+      if (generationResultTile) {
+        const resultIndex = Number(generationResultTile.dataset.resultIndex);
+        const node = this.nm.nodes.get(id);
+        if (node?.data?.results?.length > 1) {
+          const selected = node.data.selectedResultIndex === resultIndex;
+          node.data.selectedResultIndex = selected ? -1 : resultIndex;
+          container.querySelectorAll('.generation-result-tile.is-selected').forEach((tile) => tile.classList.remove('is-selected'));
+          generationResultTile.classList.toggle('is-selected', !selected);
+          this.nm.scheduleHistory();
+        }
+        const now = performance.now();
+        const previous = this.nm.lastGenerationResultPointerDown;
+        const isDoubleClick = previous.id === id && previous.index === resultIndex && now - previous.time <= 360;
+        this.nm.lastGenerationResultPointerDown = { id, index: resultIndex, time: now };
+        if (isDoubleClick) {
+          this.nm.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
+          e.preventDefault();
+          e.stopPropagation();
+          this.nm.openGenerationResult(id, resultIndex, generationResultTile);
+          return;
+        }
+      }
+      const isTextEditorTarget = Boolean(e.target.closest('.canvas-text-editor'));
+      if (isTextEditorTarget && !container.classList.contains('text-editing')) {
+        const now = performance.now();
+        const isDoubleClick = this.nm.lastTextPointerDown.id === id && now - this.nm.lastTextPointerDown.time <= 360;
+        this.nm.lastTextPointerDown = { id, time: now };
+        if (isDoubleClick) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.nm.startTextEditing(id, e);
+          return;
+        }
+      }
+      const isIdleShellTarget = Boolean(e.target.closest('.generation-idle-shell'));
+      if (isIdleShellTarget && !e.target.closest('.generation-idle-image-remove')) {
+        const now = performance.now();
+        const isDoubleClick = this.nm.lastTextPointerDown.id === id && now - this.nm.lastTextPointerDown.time <= 360;
+        this.nm.lastTextPointerDown = { id, time: now };
+        if (isDoubleClick) {
+          e.preventDefault();
+          e.stopPropagation();
+          const idleNode = this.nm.nodes.get(id);
+          const idleData = idleNode ? this.nm.ensureGenerationData(idleNode) : null;
+          if (idleData?.image) {
+            this.nm.state.imageLightbox?.open({
+              nodeId: id,
+              imageId: 'idle',
+              images: [{
+                id: 'idle',
+                url: idleData.image,
+                width: Number(idleData.idleImageWidth) || 1,
+                height: Number(idleData.idleImageHeight) || 1,
+                elapsed: 0,
+                meta: idleData.idleMeta || null,
+              }],
+              compare: false,
+              trigger: e.currentTarget,
+            });
+          } else {
+            setTimeout(() => idleFileInput?.click(), 0);
+          }
+          return;
+        }
+      }
+      if (container.classList.contains('text-editing') && isTextEditorTarget) {
+        e.stopPropagation();
+        return;
+      }
+      e.target.closest('.generation-tile-success, .generation-idle-preview')?.classList.add('is-drag-source');
+      e.preventDefault();
+      e.stopPropagation();
+      this.nm.state.connectionManager?.clearSelection();
+
+      if (e.shiftKey) {
+        this.nm.toggleNodeSelection(id);
+      } else if (!this.nm.selectedIds.has(id)) {
+        this.nm.selectNode(id);
+      }
+
+      let dragId = id;
+      if (e.altKey) dragId = this.nm.duplicateSelectedNodes().get(id) || id;
+      const node = this.nm.nodes.get(dragId);
+      const point = this.nm.clientToWorld(e.clientX, e.clientY);
+      this.nm.startDrag(dragId, node.x, node.y, point.x, point.y);
+      node.container.classList.add('dragging');
+      container.setPointerCapture?.(e.pointerId);
+    });
+
+    container.addEventListener('pointermove', (e) => {
+      if (!this.nm.dragging) return;
+      const point = this.nm.clientToWorld(e.clientX, e.clientY);
+      this.nm.updateDrag(point.x, point.y);
+    });
+
+    const finish = (e) => {
+      if (!this.nm.dragging) return;
+      const dragContainer = this.nm.dragging.container;
+      this.nm.endDrag();
+      dragContainer?.classList.remove('dragging');
+      container.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));
+      if (container.hasPointerCapture?.(e.pointerId)) container.releasePointerCapture(e.pointerId);
+    };
+
+    container.addEventListener('pointerup', finish);
+    container.addEventListener('pointercancel', finish);
+    container.addEventListener('pointerenter', () => container.classList.add('hover'));
+    container.addEventListener('pointerleave', () => container.classList.remove('hover'));
+  }
+
+}

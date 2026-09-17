@@ -3,10 +3,13 @@
 
 import { icons as svgIcons } from './icons.js';
 import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
+import { NodeEventHandler } from './NodeEventHandler.js';
 import { escapeHtml } from './utils.js';
 import { readSetting } from './SettingsPanel.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
+import { apiErrorMessage, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { zip } from 'fflate';
+import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, PREVIEW_SECTION_GAP, PREVIEW_HEADER_HEIGHT, isGenerationNode, isPreviewNode, isTextNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS } from './constants.js';
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -62,68 +65,6 @@ function textEditorValue(editor) {
 
 function cloneSerializable(value) {
   return JSON.parse(JSON.stringify(value));
-}
-
-function repairMojibake(value) {
-  const text = String(value || '').trim();
-  if (!/[ÃÂÐÏÍÎÓÇÊ]/.test(text) || typeof TextDecoder === 'undefined') return text;
-  try {
-    const bytes = Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff);
-    const repaired = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
-    return /[\u3400-\u9fff]/.test(repaired) ? repaired : text;
-  } catch {
-    return text;
-  }
-}
-
-function apiErrorMessage(payload, fallback = '请求失败') {
-  if (!payload) return fallback;
-  if (typeof payload === 'string') return repairMojibake(payload) || fallback;
-  if (Array.isArray(payload)) {
-    const messages = payload.map((item) => apiErrorMessage(item, '')).filter(Boolean);
-    return messages.find((message) => /[\u3400-\u9fff]/.test(message)) || messages.join('；') || fallback;
-  }
-  if (typeof payload === 'object') {
-    const messages = ['detail', 'error', 'message', 'msg']
-      .map((key) => apiErrorMessage(payload[key], ''))
-      .filter(Boolean);
-    return messages.find((message) => /[\u3400-\u9fff]/.test(message)) || messages[0] || (() => {
-      try {
-        return JSON.stringify(payload) || fallback;
-      } catch {
-        return fallback;
-      }
-    })();
-  }
-  return fallback;
-}
-
-async function responseErrorMessage(response, fallback = '请求失败') {
-  try {
-    return apiErrorMessage(await response.clone().json(), fallback);
-  } catch {
-    try {
-      return apiErrorMessage(await response.text(), fallback);
-    } catch {
-      return fallback;
-    }
-  }
-}
-
-function localizeGenerationError(message) {
-  const original = String(message || '上游生图接口错误，请重试').trim();
-  const normalized = original.toLowerCase();
-  const mappings = [
-    [/insufficient (?:balance|quota)|quota exceeded|billing hard limit|credit balance/, '余额或额度不足'],
-    [/rate limit|too many requests/, '请求过于频繁，请稍后重试'],
-    [/model[_ ]?not[_ ]?found|model does not exist|no access to model/, '模型不存在或无权访问'],
-    [/unauthorized|invalid api key|incorrect api key|authentication failed/, 'API Key 无效或已过期'],
-    [/content policy|safety policy|moderation|sensitive content/, '内容未通过安全审核'],
-    [/invalid image size|unsupported (?:image )?size|size not supported|invalid dimensions/, '图片尺寸不受支持'],
-    [/timed? out|timeout/, '请求超时，请稍后重试'],
-  ];
-  const localized = mappings.find(([pattern]) => pattern.test(normalized))?.[1];
-  return localized && !original.includes(localized) ? `${localized}\n原始信息：${original}` : original;
 }
 
 function cssVar(name, fallback) {
@@ -189,30 +130,6 @@ function readThemeColors() {
   };
 }
 
-const NODE_W = 300;
-const NODE_H = 200;
-const GENERATION_MIN_LONG_SIDE = 200;
-const GENERATION_MIN_SHORT_SIDE = 160;
-const GENERATION_MULTI_COLUMNS = 2;
-const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 8;
-const PREVIEW_COLUMNS = 4;
-const PREVIEW_MIN_COLUMNS = 2;
-const PREVIEW_TILE_SIZE = 180;
-const PREVIEW_GAP = 8;
-const PREVIEW_PADDING = 12;
-const PREVIEW_SECTION_GAP = 12;
-const PREVIEW_HEADER_HEIGHT = 28;
-
-const IMAGE_GENERATION_TYPE = 'image-generation';
-
-function isGenerationNode(node) {
-  return node?.type === IMAGE_GENERATION_TYPE;
-}
-
-function isPreviewNode(node) {
-  return node?.type === 'preview';
-}
-
 function readTextNodeStyle(theme) {
   return {
     radius: theme.radius12,
@@ -227,43 +144,12 @@ function readTextNodeStyle(theme) {
   };
 }
 
-const NODE_CONFIG = {
-  text:      { w: NODE_W, h: NODE_H, label: '文本', icon: 'text' },
-  [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'img2img' },
-  preview:   { w: 512, h: 264, label: '预览', icon: 'preview' },
-};
-
-const TEXT_DEFAULTS = {
-  platformId: '',
-  platform: '',
-  model: '',
-};
 
 const LOCAL_REDRAW_PROMPT = `对输入图像进行局部重绘。第一张参考图是原图，第二张参考图是黑白遮罩：白色区域需要重绘，黑色区域必须保持原图不变。
 重绘时保持原图的透视、光线、材质、镜头语言和整体风格一致，不要添加边框、水印或无关文字。
 用户重绘要求：请根据遮罩区域自然补全并优化画面。`;
 
 const EXPAND_PROMPT = '保持原图内容不变，扩展并填充白色空白区域';
-const GENERATION_DEFAULTS = {
-  platformId: '',
-  platform: '',
-  model: '',
-  count: 1,
-  quality: '自动',
-  resolution: '1K',
-  ratio: '3:4',
-  fitImage: false,
-  customRatioWidth: 3,
-  customRatioHeight: 4,
-  automaticRatioWidth: 3,
-  automaticRatioHeight: 4,
-  customWidth: 1008,
-  customHeight: 1344,
-  alignTo16: true,
-  elapsed: 0,
-  results: [],
-  error: '',
-};
 
 const GENERATION_SETTING_KEYS = ['platformId', 'platform', 'model', 'count', 'quality', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'automaticRatioWidth', 'automaticRatioHeight', 'customWidth', 'customHeight', 'alignTo16'];
 
@@ -307,6 +193,7 @@ const PARAM_ICONS = {
 export class NodeManager {
   constructor(state) {
     this.state = state;
+    this.generationController = null;
     this.theme = readThemeColors();
     this.textNodeStyle = readTextNodeStyle(this.theme);
     this.layer = document.getElementById('node-layer');
@@ -335,8 +222,6 @@ export class NodeManager {
     this.multiSelectionResizing = null;
     this.promptResizing = null;
     this.editingTextNodeId = null;
-    this.generationTimers = new Map();
-    this.generationTickerRunning = false;
     this.textGenerationControllers = new Map();
     this.textGenerationTimers = new Map();
     this.openGenerationMenu = null;
@@ -354,13 +239,14 @@ export class NodeManager {
     this.lastTextPointerDown = { id: null, time: 0 };
     this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
     this.clipboard = { nodes: [], connections: [] };
+    this.eventHandler = new NodeEventHandler(this);
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.floating-toolbar')) this.closeFloatingEditMenu();
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
-      // 点击工具条按钮或图片时不清除选中状态
       const clickedToolbarOrTile = event.target.closest('.generation-result-tile.generation-tile-success, .floating-toolbar');
       if (!clickedToolbarOrTile) this.clearGenerationResultSelection();
+      // 必须使用捕获阶段：节点内 pointerdown 处理器普遍调用 stopPropagation，冒泡阶段会被拦截
     }, true);
     this.floatingToolbar = this.createFloatingToolbar();
     this.imageAnnotationEditor = new ImageAnnotationEditor({ icon: (name) => this.inlineIcon(name) });
@@ -1403,7 +1289,9 @@ export class NodeManager {
     this.textGenerationTimers.clear();
     Array.from(this.textGenerationControllers.values()).forEach((controller) => controller.abort());
     this.textGenerationControllers.clear();
-    Array.from(this.generationTimers.keys()).forEach((id) => this.clearGenerationTimer(id));
+    if (this.generationController) {
+      Array.from(this.generationController.timers.keys()).forEach((id) => this.generationController.clearGenerationTimer(id));
+    }
     this.deselectAll(false);
     this.layer?.replaceChildren();
     this.nodes.clear();
@@ -1418,7 +1306,7 @@ export class NodeManager {
       const data = {
         text: '',
         prompt: '',
-        promptHeight: isGeneration ? 151 : 116,
+        promptHeight: isGeneration ? 120 : 116,
         image: null,
         status: 'idle',
         ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
@@ -1467,7 +1355,7 @@ export class NodeManager {
       minW: isGeneration ? 300 : type === 'preview' ? 300 : cfg.w,
       minH: isGeneration ? 200 : cfg.h,
       data: {
-        text: '', prompt: '', promptHeight: isGeneration ? 151 : 116,
+        text: '', prompt: '', promptHeight: isGeneration ? 120 : 116,
         ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
         ...(isGeneration ? { count: 1 } : {}),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
@@ -1491,7 +1379,7 @@ export class NodeManager {
     const cfg = NODE_CONFIG[type];
     const isGeneration = isGenerationNode({ type });
     const data = {
-      text: '', prompt: '', promptHeight: isGeneration ? 151 : 116, image: null, status: 'idle',
+      text: '', prompt: '', promptHeight: isGeneration ? 120 : 116, image: null, status: 'idle',
       ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
       ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
       ...cloneSerializable(saved.data || {}),
@@ -1695,7 +1583,7 @@ export class NodeManager {
       const mediaWidth = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio);
       const mediaHeight = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio);
       return `
-        <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" data-image-id="${escapeHtml(image.id)}">
+        <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" draggable="true" data-image-id="${escapeHtml(image.id)}">
           <div class="preview-image-media" style="width:${mediaWidth}px;height:${mediaHeight}px">
             <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}" draggable="false" data-image-id="${escapeHtml(image.id)}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">
           </div>
@@ -2783,7 +2671,7 @@ export class NodeManager {
         ${stage}
         <div class="generation-node-params-panel">
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
-          <div class="generation-prompt-box" style="height:${data.promptHeight || 151}px">
+          <div class="generation-prompt-box" style="height:${data.promptHeight || 120}px">
             <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtmlWithBreaks(data.prompt)}</div>
             <button class="generation-prompt-resize" type="button" aria-label="调整提示词高度"></button>
           </div>
@@ -2856,7 +2744,7 @@ export class NodeManager {
     this.updateFloatingToolbar();
   }
 
-  updateGenerationElapsed(node, batchId = node.data?.generationBatchId, previewIds = node.data?.generationPreviewIds || [], elapsed = this.generationElapsed(node.data)) {
+  updateGenerationElapsed(node, batchId = node.data?.generationBatchId, previewIds = node.data?.generationPreviewIds || [], elapsed = this.generationController?.generationElapsed(node.data) || 0) {
     node.container?.querySelectorAll('.generation-time-badge.is-generating').forEach((element) => {
       element.textContent = this.formatGenerationElapsed(elapsed);
     });
@@ -2879,7 +2767,7 @@ export class NodeManager {
     const data = this.ensureGenerationData(node);
     if (!Number.isInteger(index) || index < 0 || index >= data.results.length) return;
     if (data.results.length <= 1) {
-      this.clearGenerationTimer(id);
+      this.generationController?.clearGenerationTimer(id);
       data.status = 'idle';
       data.elapsed = 0;
       data.results = [];
@@ -2900,71 +2788,20 @@ export class NodeManager {
     this.scheduleHistory();
   }
 
-  clearGenerationTimer(id) {
-    const timers = this.generationTimers.get(id);
-    if (!timers) return;
-    timers.controller?.abort();
-    this.generationTimers.delete(id);
-  }
-
   async stopGeneration(id) {
     const node = this.nodes.get(Number(id));
     if (!node) return false;
     if (node.type === 'text') return this.clearTextGeneration(node.id);
     if (!isGenerationNode(node)) return false;
-    const data = this.ensureGenerationData(node);
-    const jobId = data.generationJobId;
-    this.clearGenerationTimer(node.id);
-    if (jobId) {
-      try { await fetch(`/api/generate/image/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); } catch {}
-    }
-    data.results = (data.results || []).filter((result) => result?.status === 'success');
-    data.status = data.results.length ? 'success' : 'idle';
-    data.error = '';
-    data.generationJobId = '';
-    data.generationStartedAt = 0;
-    data.generationRequest = null;
-    data.generationSnapshot = null;
-    this.applyGenerationRatio(node);
-    this.refreshGenerationNode(node);
-    this.scheduleHistory();
-    void this.state.saveProject?.(true);
-    return true;
+    return this.generationController?.stopGeneration(id) || false;
   }
 
-  recordGenerationFailure(node, data, batchId, startedAt, error) {
-    const message = localizeGenerationError(error?.message || String(error || '上游生图接口错误，请重试'));
-    const createdAt = Date.now();
-    data.elapsed = startedAt ? Math.max(0, (Date.now() - Number(startedAt)) / 1000) : this.generationElapsed(data);
-    data.status = 'error';
-    data.error = message;
-    data.generationJobId = '';
-    data.generationStartedAt = 0;
-    data.generationRequest = null;
-    data.generationSnapshot = null;
-    const resultCount = data.results.length || Math.max(1, Number(data.count) || 1);
-    data.results = Array.from({ length: resultCount }, (_, index) => {
-      const existing = data.results[index];
-      return existing?.status === 'success' ? existing : {
-        id: `${batchId}-error-${index}`,
-        index,
-        status: 'error',
-        elapsed: data.elapsed,
-        error: message,
-      };
-    });
-    const snapshot = this.getGenerationSnapshot(node, data, createdAt);
-    this.state.generationLog?.add({
-      ...snapshot,
-      batchId,
-      resultIndex: null,
-      resultCount,
-      status: 'failed',
-      error: message,
-      outputs: [],
-    });
-    this.applyGenerationRatio(node);
-    this.refreshGenerationNode(node);
+  resumeGenerations() {
+    this.generationController?.resumeGenerations();
+  }
+
+  async runGeneration(id) {
+    return this.generationController?.runGeneration(id);
   }
 
   clearTextGeneration(id) {
@@ -2998,6 +2835,8 @@ export class NodeManager {
       if (useImageToText && imageInputs.length > 32) throw new Error('图片描述最多支持 32 张图片');
       if (!hasImageInput && !prompt) throw new Error('请输入文本生成提示词');
       node.data.textError = '';
+      // 重试时立即消掉上一次的红色报错，不等请求返回（此路径不重建节点 DOM，故手动移除）
+      node.container?.querySelector('.text-node-run-error:not(.text-node-image-limit-error)')?.remove();
       if (button) {
         button.classList.add('is-loading');
         button.innerHTML = '<span class="text-node-loading-icon" aria-hidden="true"></span>';
@@ -3067,301 +2906,9 @@ export class NodeManager {
     }
   }
 
-  generationElapsed(data) {
-    const startedAt = Number(data?.generationStartedAt);
-    return startedAt ? Math.max(0, (Date.now() - startedAt) / 1000) : Math.max(0, Number(data?.elapsed) || 0);
-  }
 
-  startGenerationTimer(node, controller, batchId, previewIds) {
-    this.generationTimers.set(node.id, { controller, batchId, previewIds });
-    this.updateGenerationElapsed(node, batchId, previewIds, this.generationElapsed(this.ensureGenerationData(node)));
-    this.ensureGenerationTicker();
-  }
 
-  ensureGenerationTicker() {
-    if (this.generationTickerRunning) return;
-    this.generationTickerRunning = true;
-    const tick = () => {
-      for (const [nodeId, timer] of this.generationTimers) {
-        const node = this.nodes.get(nodeId);
-        if (!node || timer.controller?.signal.aborted) {
-          this.clearGenerationTimer(nodeId);
-          continue;
-        }
-        const data = this.ensureGenerationData(node);
-        this.updateGenerationElapsed(node, timer.batchId, timer.previewIds, this.generationElapsed(data));
-      }
-      if (this.generationTimers.size === 0) {
-        this.generationTickerRunning = false;
-        return;
-      }
-      setTimeout(tick, 500);
-    };
-    setTimeout(tick, 500);
-  }
 
-  async pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, create = false) {
-    const node = this.nodes.get(id);
-    const data = node && this.ensureGenerationData(node);
-    if (!node || !data?.generationJobId) return;
-    let createJob = create;
-    while (!controller.signal.aborted && this.nodes.has(id)) {
-      const url = `/api/generate/image/jobs/${encodeURIComponent(data.generationJobId)}`;
-      const response = await fetch(url, {
-        method: createJob ? 'POST' : 'GET',
-        headers: createJob ? { 'Content-Type': 'application/json' } : undefined,
-        signal: controller.signal,
-        body: createJob ? JSON.stringify(request) : undefined,
-      });
-      if (!response.ok) {
-        if (!createJob && response.status === 404 && request) {
-          createJob = true;
-          continue;
-        }
-        throw new Error(await responseErrorMessage(response, `图片生成请求失败（HTTP ${response.status}）`));
-      }
-      const payload = await response.json().catch(() => ({}));
-      if (Array.isArray(payload.images) && payload.images.length) {
-        await this.applyGenerationProgress(id, controller, payload.images, batchId, previewIds, snapshot);
-      }
-      if (payload.status === 'generating') {
-        createJob = false;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        continue;
-      }
-      if (payload.status === 'success' && Array.isArray(payload.images)) {
-        await this.finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot);
-        return;
-      }
-      throw new Error(apiErrorMessage(payload, '图片生成响应无效'));
-    }
-  }
-
-  async applyGenerationProgress(id, controller, images, batchId, previewIds, snapshot) {
-    const node = this.nodes.get(id);
-    const data = node && this.ensureGenerationData(node);
-    if (!node || !data || this.generationTimers.get(id)?.controller !== controller) return;
-    let changed = false;
-    for (const image of images) {
-      const index = Number(image.index);
-      if (!Number.isInteger(index) || data.results[index]?.status === 'success') continue;
-      const url = this.state.persistImageUrl ? await this.state.persistImageUrl(image.url, 'output') : image.url;
-      if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
-      const result = {
-        id: `${batchId}-${index}`,
-        index,
-        status: 'success',
-        elapsed: Math.max(0, Number(image.elapsed) || this.generationElapsed(data)),
-        url,
-        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
-        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
-        receivedAt: Date.now(),
-        meta: snapshot,
-      };
-      data.results[index] = result;
-      // 立即添加到日志
-      const log = this.state.generationLog?.add({
-        ...snapshot,
-        batchId,
-        resultIndex: result.index,
-        resultCount: data.results.length,
-        outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
-      });
-      if (log) result.logId = log.id;
-      changed = true;
-    }
-    if (!changed) return;
-    this.applyGenerationRatio(node);
-    this.refreshGenerationNode(node);
-    this.updateFloatingToolbar();
-    this.syncGenerationResultsToPreviews(node, batchId, previewIds);
-    this.scheduleHistory();
-    void this.state.saveProject?.();
-  }
-
-  async finishGenerationSuccess(id, controller, payload, batchId, previewIds, snapshot) {
-    const node = this.nodes.get(id);
-    const data = node && this.ensureGenerationData(node);
-    if (!node || !data || this.generationTimers.get(id)?.controller !== controller) return;
-    const outputUrls = await Promise.all(payload.images.map(async (image) => {
-      const existing = data.results[Number(image.index)];
-      if (existing?.status === 'success' && existing.url) return existing.url;
-      return this.state.persistImageUrl ? this.state.persistImageUrl(image.url, 'output') : image.url;
-    }));
-    if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
-
-    this.generationTimers.delete(id);
-    data.elapsed = this.generationElapsed(data);
-    data.status = 'success';
-    data.error = '';
-    data.generationJobId = '';
-    data.generationStartedAt = 0;
-    data.generationRequest = null;
-    data.generationSnapshot = null;
-    const createdAt = Date.now();
-    data.selectedResultIndex = -1;
-    data.results = payload.images.map((image, position) => {
-      const index = Number(image.index);
-      const existing = data.results[index];
-      return existing?.status === 'success' ? existing : {
-        id: `${id}-${createdAt}-${index}`,
-        index,
-        status: 'success',
-        elapsed: Math.max(0, Number(image.elapsed) || data.elapsed),
-        url: outputUrls[position],
-        width: Math.max(1, Number(image.width) || Number(data.customWidth) || 1),
-        height: Math.max(1, Number(image.height) || Number(data.customHeight) || 1),
-        receivedAt: createdAt,
-        meta: snapshot,
-      };
-    });
-    [...data.results].reverse().forEach((result) => {
-      // 只为还没有 logId 的结果添加日志
-      if (result.logId) return;
-      const log = this.state.generationLog?.add({
-        ...snapshot,
-        batchId,
-        resultIndex: result.index,
-        resultCount: data.results.length,
-        outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
-      });
-      if (log) result.logId = log.id;
-    });
-    this.applyGenerationRatio(node);
-    this.refreshGenerationNode(node);
-    this.syncGenerationResultsToPreviews(node, batchId, previewIds);
-    this.scheduleHistory();
-    
-    // 触发成功音效
-    if (typeof window.playSuccessSound === 'function') {
-      window.playSuccessSound();
-    }
-  }
-
-  resumeGenerations() {
-    this.nodes.forEach((node) => {
-      if (!isGenerationNode(node)) return;
-      const data = this.ensureGenerationData(node);
-      if (data.status !== 'generating' || !data.generationJobId || !data.generationRequest) return;
-      const batchId = data.generationBatchId || `${node.id}-${data.generationStartedAt || Date.now()}`;
-      const previewIds = [...new Set([
-        ...(Array.isArray(data.generationPreviewIds) ? data.generationPreviewIds : []),
-        ...this.prepareGenerationPreviewTargets(node),
-      ])];
-      data.generationBatchId = batchId;
-      data.generationPreviewIds = previewIds;
-      data.elapsed = this.generationElapsed(data);
-      if (!data.results.length) {
-        data.results = Array.from({ length: Math.max(1, Number(data.count) || 1) }, (_, index) => ({
-          id: `${batchId}-generating-${index}`,
-          index,
-          status: 'generating',
-          elapsed: data.elapsed,
-        }));
-      } else {
-        data.results.forEach((result) => {
-          if (result?.status === 'generating') result.elapsed = data.elapsed;
-        });
-      }
-      this.applyGenerationRatio(node);
-      this.refreshGenerationNode(node);
-      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
-      this.clearGenerationTimer(node.id);
-      const controller = new AbortController();
-      this.startGenerationTimer(node, controller, batchId, previewIds);
-      this.pollGenerationJob(node.id, controller, data.generationRequest, batchId, previewIds, data.generationSnapshot || this.getGenerationSnapshot(node, data, Date.now()))
-        .catch((error) => {
-          if (error?.name === 'AbortError' || controller.signal.aborted || !this.nodes.has(node.id)) return;
-          if (this.generationTimers.get(node.id)?.controller === controller) this.clearGenerationTimer(node.id);
-          this.recordGenerationFailure(node, data, batchId, data.generationStartedAt, error);
-          this.syncGenerationResultsToPreviews(node, batchId, previewIds);
-          this.scheduleHistory();
-        });
-    });
-  }
-
-  async runGeneration(id) {
-    const node = this.nodes.get(id);
-    if (!node || !isGenerationNode(node)) return;
-    this.clearGenerationTimer(id);
-    const data = this.ensureGenerationData(node);
-    const startedAt = Date.now();
-    const batchId = `${id}-${startedAt}`;
-    let previewIds = [];
-    let controller = null;
-    try {
-      const configError = this.generationConfigError(data);
-      if (configError) throw new Error(configError);
-      controller = new AbortController();
-      this.generationTimers.set(id, { controller });
-      const automaticRatio = await this.resolveAutomaticGenerationRatio(node);
-      if (!this.nodes.has(id) || controller.signal.aborted || this.generationTimers.get(id)?.controller !== controller) return;
-      if (automaticRatio) {
-        data.automaticRatioWidth = automaticRatio.width;
-        data.automaticRatioHeight = automaticRatio.height;
-        this.calculateGenerationSize(node);
-      }
-      previewIds = this.prepareGenerationPreviewTargets(node);
-      // 在开始新生成任务前，将之前已完成的结果添加到日志
-      const previousSuccessResults = (data.results || []).filter((result) => result?.status === 'success' && result.url && !result.logId);
-      if (previousSuccessResults.length > 0) {
-        const oldSnapshot = this.getGenerationSnapshot(node, data, Date.now());
-        previousSuccessResults.forEach((result) => {
-          const log = this.state.generationLog?.add({
-            ...oldSnapshot,
-            batchId: data.generationBatchId || `${id}-${Date.now()}`,
-            resultIndex: result.index,
-            resultCount: data.results.length,
-            outputs: [{ id: result.id, url: result.url, width: result.width, height: result.height, elapsed: result.elapsed, receivedAt: result.receivedAt }],
-          });
-          if (log) result.logId = log.id;
-        });
-      }
-      data.generationDisplayWidth = 0;
-      data.status = 'generating';
-      data.elapsed = 0;
-      const snapshot = this.getGenerationSnapshot(node, data, Date.now());
-      const request = {
-        projectId: this.state.projectId,
-        platformId: data.platformId,
-        model: data.model,
-        prompt: snapshot.prompt,
-        count: Number(data.count),
-        width: Number(data.customWidth),
-        height: Number(data.customHeight),
-        quality: data.quality,
-        size: data.ratio === '自动' && !automaticRatio ? 'auto' : undefined,
-        referenceImages: snapshot.refs.map((ref) => ref.url),
-      };
-      data.generationJobId = globalThis.crypto?.randomUUID?.() || `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      data.generationStartedAt = startedAt;
-      data.generationBatchId = batchId;
-      data.generationPreviewIds = previewIds;
-      data.generationRequest = request;
-      data.generationSnapshot = snapshot;
-      data.results = Array.from({ length: Math.max(1, Number(data.count) || 1) }, (_, index) => ({
-        id: `${batchId}-generating-${index}`,
-        index,
-        status: 'generating',
-        elapsed: 0,
-      }));
-      data.error = '';
-      this.applyGenerationRatio(node);
-      this.refreshGenerationNode(node);
-      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
-      this.startGenerationTimer(node, controller, batchId, previewIds);
-      this.scheduleHistory();
-      await this.state.saveProject?.(true);
-      await this.pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, true);
-    } catch (error) {
-      if (controller?.signal.aborted || (controller && this.generationTimers.get(id)?.controller !== controller) || (controller && !this.nodes.has(id))) return;
-      if (error?.name === 'AbortError') return;
-      if (controller && this.generationTimers.get(id)?.controller === controller) this.clearGenerationTimer(id);
-      this.recordGenerationFailure(node, data, batchId, startedAt, error);
-      this.syncGenerationResultsToPreviews(node, batchId, previewIds);
-      this.scheduleHistory();
-    }
-  }
 
   closeGenerationMenu() {
     if (!this.openGenerationMenu) return;
@@ -3636,7 +3183,7 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!node) return false;
 
-    this.clearGenerationTimer(id);
+    this.generationController?.clearGenerationTimer(id);
     if (this.openGenerationMenu?.startsWith(`${id}:`)) this.closeGenerationMenu();
     this.state.connectionManager?.removeConnectionsForNode(id);
     if (this.dragging?.id === id) this.dragging = null;
@@ -4116,765 +3663,7 @@ export class NodeManager {
     }
   }
   bindEvents(container, id) {
-    container.addEventListener('contextmenu', (event) => {
-      const node = this.nodes.get(id);
-      const data = node && isGenerationNode(node) ? this.ensureGenerationData(node) : null;
-      const tile = event.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
-      if (!data || !tile || !container.contains(tile) || data.results?.filter((result) => result?.status === 'success' && result.url).length < 2) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
-    }, true);
-    const resizeHandle = container.querySelector('.canvas-node-resize-handle');
-    const textEditor = container.querySelector('.canvas-text-editor');
-    const paramsPanel = container.querySelector('.text-node-params-panel');
-    const promptEditor = container.querySelector('.text-node-prompt-editor');
-    const promptBox = container.querySelector('.text-node-prompt-box');
-    const promptResize = container.querySelector('.text-node-prompt-resize');
-    const generationPanel = container.querySelector('.generation-node-params-panel');
-    const generationPromptEditor = container.querySelector('.generation-prompt-editor');
-    const generationPromptBox = container.querySelector('.generation-prompt-box');
-    const generationPromptResize = container.querySelector('.generation-prompt-resize');
-    const inputPort = container.querySelector('.canvas-node-port-in');
-    const outputPort = container.querySelector('.canvas-node-port-out');
-    const idleShell = container.querySelector('.generation-idle-shell');
-    const idleFileInput = container.querySelector('.generation-idle-file-input');
-
-    inputPort?.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      const node = this.nodes.get(id);
-      if (!node || (!isGenerationNode(node) && node.type !== 'text')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.state.connectionManager?.startDrawConnection(id, 'input');
-    });
-
-    outputPort?.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.state.connectionManager?.startDrawConnection(id);
-    });
-
-    inputPort?.addEventListener('pointerup', (e) => {
-      const connectionManager = this.state.connectionManager;
-      if (connectionManager?.drawingConnection?.fromNodeId == null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      connectionManager.finishDrawConnection(id);
-    });
-
-    outputPort?.addEventListener('pointerup', (e) => {
-      const connectionManager = this.state.connectionManager;
-      if (connectionManager?.drawingConnection?.toNodeId == null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      connectionManager.finishDrawConnection(id);
-    });
-
-    textEditor?.addEventListener('copy', (event) => {
-      const selection = window.getSelection();
-      if (!selection?.rangeCount) return;
-      const range = selection.getRangeAt(0);
-      if (!textEditor.contains(range.commonAncestorContainer)) return;
-      const copy = document.createElement('div');
-      copy.append(range.cloneContents());
-      event.preventDefault();
-      event.clipboardData?.setData('text/plain', textEditorValue(copy));
-    });
-
-    textEditor?.addEventListener('dblclick', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.startTextEditing(id, e);
-    });
-    textEditor?.addEventListener('paste', (event) => {
-      if (textEditor.contentEditable !== 'true') return;
-      event.preventDefault();
-      event.stopPropagation();
-      const text = event.clipboardData?.getData('text/plain') || '';
-      if (!text) return;
-      document.execCommand('insertHTML', false, renderTextTokens(text));
-      const node = this.nodes.get(id);
-      if (node) node.data.text = textEditorValue(textEditor);
-      textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
-      this.scheduleHistory(400);
-    });
-
-    idleFileInput?.addEventListener('click', (e) => e.stopPropagation());
-    idleFileInput?.addEventListener('change', async (e) => {
-      const [file] = e.target.files || [];
-      e.target.value = '';
-      if (file) await this.setGenerationNodeImageFromFile(id, file);
-    });
-
-    container.querySelector('.generation-idle-image-remove')?.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const node = this.nodes.get(id);
-      if (!node) return;
-      const data = this.ensureGenerationData(node);
-      data.image = null;
-      data.idleImageRatio = null;
-      data.idleImageWidth = null;
-      data.idleImageHeight = null;
-      node.w = NODE_W;
-      node.h = NODE_H;
-      this.refreshGenerationNode(node);
-      this.scheduleHistory();
-    });
-
-    container.querySelectorAll('.generation-result-delete').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.removeGenerationResult(id, Number(button.dataset.resultIndex));
-      });
-    });
-
-
-    container.querySelectorAll('.preview-columns-button').forEach((button) => {
-      button.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0) return;
-        event.stopPropagation();
-        if (!this.selectedIds.has(id)) this.selectNode(id, event.shiftKey);
-      });
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const node = this.nodes.get(id);
-        if (!isPreviewNode(node)) return;
-        const current = Math.max(1, Number(node.data.columns) || PREVIEW_COLUMNS);
-        const next = button.dataset.previewColumns === 'increment' ? current + 1 : current - 1;
-        this.setPreviewColumns(id, next);
-      });
-    });
-
-    container.querySelectorAll('.preview-image-delete').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.removePreviewImage(id, Number(button.dataset.imageIndex));
-      });
-    });
-
-    const previewGrid = container.querySelector('.preview-image-grid');
-    container.querySelectorAll('.preview-image-tile').forEach((tile) => {
-      tile.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0 || event.target.closest('.preview-image-delete')) return;
-        event.stopPropagation();
-        this.selectNode(id, event.shiftKey);
-      });
-      tile.addEventListener('click', (event) => {
-        if (event.detail > 1 || event.target.closest('.preview-image-delete')) return;
-        event.stopPropagation();
-        clearTimeout(this.previewClickTimer);
-        const imageId = tile.dataset.imageId;
-        this.previewClickTimer = setTimeout(() => this.openPreviewImage(id, imageId, false, tile), 250);
-      });
-      tile.addEventListener('dblclick', (event) => {
-        if (event.target.closest('.preview-image-delete')) return;
-        event.preventDefault();
-        event.stopPropagation();
-        clearTimeout(this.previewClickTimer);
-        this.previewClickTimer = null;
-        this.openPreviewImage(id, tile.dataset.imageId, true, tile);
-      });
-      tile.addEventListener('contextmenu', (event) => {
-        const node = this.nodes.get(id);
-        const results = node ? this.ensureGenerationData(node).results : [];
-        if (!tile.classList.contains('generation-tile-success') || results.filter((result) => result?.status === 'success' && result.url).length < 2) return;
-        event.preventDefault();
-        event.stopPropagation();
-        this.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
-      });
-      tile.addEventListener('dragstart', (event) => {
-        event.stopPropagation();
-        clearTimeout(this.previewClickTimer);
-        this.previewClickTimer = null;
-        tile.classList.add('is-dragging');
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = 'move';
-          event.dataTransfer.setData('text/plain', tile.dataset.imageId || '');
-        }
-      });
-      tile.addEventListener('dragend', (event) => {
-        event.stopPropagation();
-        if (tile.dataset.dropAccepted === 'true') this.commitPreviewImageOrder(id, previewGrid);
-        delete tile.dataset.dropAccepted;
-        previewGrid?.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
-        const node = this.nodes.get(id);
-        if (node) this.refreshNode(node);
-      });
-    });
-    previewGrid?.addEventListener('dragover', (event) => {
-      const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
-      if (!draggingTile) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      previewGrid.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
-      const targetTile = event.target.closest('.preview-image-tile:not(.is-dragging)');
-      if (!targetTile) {
-        const last = [...previewGrid.querySelectorAll('.preview-image-tile:not(.is-dragging)')].at(-1);
-        if (last) last.classList.add('is-drop-after');
-        previewGrid.appendChild(draggingTile);
-        return;
-      }
-      const targetRect = targetTile.getBoundingClientRect();
-      const beforeTarget = event.clientX < targetRect.left + targetRect.width / 2;
-      targetTile.classList.add(beforeTarget ? 'is-drop-before' : 'is-drop-after');
-      previewGrid.insertBefore(draggingTile, beforeTarget ? targetTile : targetTile.nextSibling);
-    });
-    previewGrid?.addEventListener('drop', (event) => {
-      const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
-      if (!draggingTile) return;
-      event.preventDefault();
-      event.stopPropagation();
-      draggingTile.dataset.dropAccepted = 'true';
-    });
-
-    container.querySelectorAll('.preview-image-media img').forEach((image) => {
-      const tile = image.closest('.preview-image-tile');
-      const updateLoadState = (failed) => {
-        const node = this.nodes.get(id);
-        const previewImage = node?.data.images?.find((item) => String(item.id) === image.dataset.imageId);
-        if (previewImage) previewImage.loadError = failed;
-        tile?.classList.toggle('is-error', failed);
-      };
-      image.addEventListener('load', () => updateLoadState(false), { once: true });
-      image.addEventListener('error', () => updateLoadState(true), { once: true });
-      if (image.complete) updateLoadState(!image.naturalWidth);
-    });
-
-    container.querySelectorAll('.generation-tile-success img').forEach((image) => {
-      const updateResolution = () => {
-        if (!image.naturalWidth || !image.naturalHeight) return;
-        const index = Number(image.dataset.resultIndex);
-        const node = this.nodes.get(id);
-        const result = node && this.ensureGenerationData(node).results[index];
-        if (result) {
-          result.width = image.naturalWidth;
-          result.height = image.naturalHeight;
-        }
-        const label = image.closest('.generation-tile-success')?.querySelector('.generation-result-resolution');
-        if (label) label.textContent = `${image.naturalWidth} × ${image.naturalHeight}`;
-      };
-      if (image.complete) updateResolution();
-      else image.addEventListener('load', updateResolution, { once: true });
-    });
-
-    textEditor?.addEventListener('keydown', (event) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'b') return;
-      const selection = window.getSelection();
-      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-      if (!range || range.collapsed || !textEditor.contains(range.commonAncestorContainer)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const tokens = [...textEditor.querySelectorAll('.canvas-variable-token')]
-        .filter((item) => range.intersectsNode(item));
-      if (tokens.length === 1 && range.toString() === tokens[0].textContent) {
-        const text = tokens[0].textContent;
-        const textNode = document.createTextNode(text);
-        tokens[0].replaceWith(textNode);
-        range.selectNode(textNode);
-      } else {
-        const text = range.toString();
-        if (!text || text.includes('\n')) return;
-        const mark = document.createElement('mark');
-        mark.className = 'canvas-variable-token';
-        mark.textContent = text;
-        range.deleteContents();
-        range.insertNode(mark);
-        range.selectNode(mark);
-      }
-      selection.removeAllRanges();
-      selection.addRange(range);
-      const node = this.nodes.get(id);
-      if (node) node.data.text = textEditorValue(textEditor);
-      this.scheduleHistory(400);
-    });
-
-    textEditor?.addEventListener('input', () => {
-      const node = this.nodes.get(id);
-      if (node) {
-        node.data.text = textEditorValue(textEditor);
-      }
-      textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
-      this.scheduleHistory(400);
-    });
-
-    promptEditor?.addEventListener('input', () => {
-      const node = this.nodes.get(id);
-      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
-      promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
-      this.scheduleHistory(400);
-    });
-
-    promptEditor?.addEventListener('paste', (event) => {
-      if (promptEditor.contentEditable !== 'true') return;
-      event.preventDefault();
-      event.stopPropagation();
-      const text = event.clipboardData?.getData('text/plain') || '';
-      if (!text) return;
-      if (!document.execCommand('insertText', false, text)) {
-        const selection = window.getSelection();
-        if (!selection?.rangeCount) return;
-        const range = selection.getRangeAt(0);
-        range.deleteContents();
-        const textNode = document.createTextNode(text);
-        range.insertNode(textNode);
-        range.setStartAfter(textNode);
-        range.collapse(true);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      const node = this.nodes.get(id);
-      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
-      promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
-      this.scheduleHistory(400);
-    });
-
-    generationPromptEditor?.addEventListener('paste', (event) => {
-      if (generationPromptEditor.contentEditable !== 'true') return;
-      event.preventDefault();
-      event.stopPropagation();
-      const text = event.clipboardData?.getData('text/plain') || '';
-      if (!text) return;
-      if (!document.execCommand('insertText', false, text)) {
-        const selection = window.getSelection();
-        if (!selection?.rangeCount) return;
-        const range = selection.getRangeAt(0);
-        range.deleteContents();
-        const textNode = document.createTextNode(text);
-        range.insertNode(textNode);
-        range.setStartAfter(textNode);
-        range.collapse(true);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      const node = this.nodes.get(id);
-      if (node) node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
-      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
-      this.scheduleHistory(400);
-    });
-    generationPromptEditor?.addEventListener('drop', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
-
-    generationPromptEditor?.addEventListener('input', () => {
-      const node = this.nodes.get(id);
-      if (node && this.hasConnectedTextInput(node)) {
-        node.data.prompt = '';
-        generationPromptEditor.textContent = '';
-      } else if (node) {
-        node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
-      }
-      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
-      this.scheduleHistory(400);
-    });
-
-    paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
-    paramsPanel?.addEventListener('click', (event) => {
-      const button = event.target.closest('.generation-input-remove');
-      if (!button) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.removeGenerationInput(id, button.dataset.inputKey);
-      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
-    });
-    generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
-    generationPanel?.addEventListener('click', (event) => {
-      const button = event.target.closest('.generation-input-remove');
-      if (!button) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.removeGenerationInput(id, button.dataset.inputKey);
-      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
-    });
-
-    const bindInputSorting = (panel) => {
-      const list = panel?.querySelector('.generation-input-list');
-      if (!list) return;
-      const clearDropIndicator = () => list.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
-      list.addEventListener('pointerover', (event) => {
-        const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
-        if (item && !item.contains(event.relatedTarget)) this.showInputTextPreview(item);
-      });
-      list.addEventListener('pointerout', (event) => {
-        const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
-        if (item && !item.contains(event.relatedTarget)) this.hideInputTextPreview();
-      });
-      list.addEventListener('pointerdown', (event) => {
-          const item = event.target.closest('.generation-input-item');
-          this.hideInputTextPreview();
-          if (!item || event.button !== 0 || event.target.closest('.generation-input-remove')) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const startX = event.clientX;
-          const startY = event.clientY;
-          const pointerId = event.pointerId;
-          let sorting = false;
-          let dropBefore;
-          const move = (moveEvent) => {
-            if (moveEvent.pointerId !== pointerId) return;
-            if (!sorting && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
-            moveEvent.preventDefault();
-            moveEvent.stopPropagation();
-            if (!sorting) {
-              sorting = true;
-              item.classList.add('is-dragging');
-              list.classList.add('is-sorting');
-            }
-            const listRect = list.getBoundingClientRect();
-            if (moveEvent.clientX < listRect.left + 24) list.scrollLeft -= 8;
-            else if (moveEvent.clientX > listRect.right - 24) list.scrollLeft += 8;
-            clearDropIndicator();
-            const kind = item.dataset.inputKind;
-            const siblings = [...list.querySelectorAll(`.generation-input-item[data-input-kind="${kind}"]:not(.is-dragging)`)];
-            const target = siblings.find((sibling) => {
-              const rect = sibling.getBoundingClientRect();
-              return moveEvent.clientX < rect.left + rect.width / 2;
-            });
-            if (target) {
-              target.classList.add('is-drop-before');
-              dropBefore = target;
-              return;
-            }
-            const last = siblings.at(-1);
-            if (last) {
-              last.classList.add('is-drop-after');
-              dropBefore = last.nextSibling;
-              return;
-            }
-            const boundary = kind === 'text'
-              ? list.querySelector('.generation-input-item[data-input-kind="image"]')
-              : [...list.querySelectorAll('.generation-input-item[data-input-kind="text"]')].at(-1);
-            if (boundary) boundary.classList.add(kind === 'text' ? 'is-drop-before' : 'is-drop-after');
-            dropBefore = kind === 'text' && boundary ? boundary : null;
-          };
-          const finish = (finishEvent) => {
-            if (finishEvent.pointerId !== pointerId) return;
-            document.removeEventListener('pointermove', move, true);
-            document.removeEventListener('pointerup', finish, true);
-            document.removeEventListener('pointercancel', finish, true);
-            if (!sorting) return;
-            const rect = list.getBoundingClientRect();
-            const droppedInside = finishEvent.type === 'pointerup'
-              && finishEvent.clientX >= rect.left && finishEvent.clientX <= rect.right
-              && finishEvent.clientY >= rect.top && finishEvent.clientY <= rect.bottom;
-            if (droppedInside && dropBefore !== undefined) {
-              list.insertBefore(item, dropBefore);
-              this.commitGenerationInputOrder(id, list);
-            }
-            clearDropIndicator();
-            list.classList.remove('is-sorting');
-            const node = this.nodes.get(id);
-            if (node) this.refreshNode(node);
-          };
-          document.addEventListener('pointermove', move, true);
-          document.addEventListener('pointerup', finish, true);
-          document.addEventListener('pointercancel', finish, true);
-      });
-    };
-    bindInputSorting(paramsPanel);
-    bindInputSorting(generationPanel);
-
-    promptResize?.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const node = this.nodes.get(id);
-      if (!node || !promptBox) return;
-      this.startPromptResize(id, promptBox, e.clientY);
-      promptResize.setPointerCapture?.(e.pointerId);
-      const move = (ev) => {
-        this.updatePromptResize(ev.clientY);
-      };
-      const done = (ev) => {
-        this.endPromptResize();
-        promptResize.removeEventListener('pointermove', move);
-        promptResize.removeEventListener('pointerup', done);
-        promptResize.removeEventListener('pointercancel', done);
-        if (promptResize.hasPointerCapture?.(ev.pointerId)) promptResize.releasePointerCapture(ev.pointerId);
-      };
-      promptResize.addEventListener('pointermove', move);
-      promptResize.addEventListener('pointerup', done);
-      promptResize.addEventListener('pointercancel', done);
-    });
-
-    generationPromptResize?.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const node = this.nodes.get(id);
-      if (!node || !generationPromptBox) return;
-      this.startPromptResize(id, generationPromptBox, e.clientY);
-      generationPromptResize.setPointerCapture?.(e.pointerId);
-      const move = (event) => this.updatePromptResize(event.clientY);
-      const done = (event) => {
-        this.endPromptResize();
-        generationPromptResize.removeEventListener('pointermove', move);
-        generationPromptResize.removeEventListener('pointerup', done);
-        generationPromptResize.removeEventListener('pointercancel', done);
-        if (generationPromptResize.hasPointerCapture?.(event.pointerId)) generationPromptResize.releasePointerCapture(event.pointerId);
-      };
-      generationPromptResize.addEventListener('pointermove', move);
-      generationPromptResize.addEventListener('pointerup', done);
-      generationPromptResize.addEventListener('pointercancel', done);
-    });
-
-    container.querySelector('.canvas-text-llm-toggle')?.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.toggleTextParams(id);
-    });
-
-    container.querySelectorAll('.generation-error-copy').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.copyGenerationError(button.dataset.errorText, button);
-      });
-    });
-
-    container.querySelectorAll('.text-node-param-btn').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.toggleTextMenu(id, button.dataset.textMenu);
-      });
-    });
-
-    container.querySelectorAll('.text-node-param-option').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.setTextOption(id, button.dataset.textKey, button.dataset.textValue);
-      });
-    });
-
-    container.querySelector('.text-node-run-btn')?.addEventListener('mouseenter', (event) => {
-      const button = event.currentTarget;
-      if (!button.classList.contains('is-loading') || !button.hasAttribute('data-stop-ready') || !this.textGenerationControllers.has(id)) return;
-      button.classList.add('is-stop');
-      button.innerHTML = `<span>${this.inlineIcon('stop')}</span>`;
-      button.setAttribute('aria-label', '停止');
-    });
-
-    container.querySelector('.text-node-run-btn')?.addEventListener('mouseleave', (event) => {
-      const button = event.currentTarget;
-      if (!button.classList.contains('is-loading') || !button.classList.contains('is-stop')) return;
-      button.classList.remove('is-stop');
-      button.innerHTML = '<span class="text-node-loading-icon" aria-hidden="true"></span>';
-      button.setAttribute('aria-label', '取消');
-    });
-
-    container.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (this.textGenerationControllers.has(id)) this.clearTextGeneration(id);
-      else this.runTextGeneration(id);
-    });
-
-    container.querySelectorAll('.generation-run-btn').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.runGeneration(id);
-      });
-    });
-
-    container.querySelectorAll('.generation-param-trigger').forEach((button) => {
-      button.addEventListener('pointerdown', (event) => event.stopPropagation());
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.toggleGenerationMenu(id, button.dataset.menu);
-      });
-    });
-
-    container.querySelectorAll('.generation-param-option, .generation-param-toggle').forEach((button) => {
-      button.addEventListener('pointerdown', (event) => event.stopPropagation());
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.setGenerationOption(id, button.dataset.key, button.dataset.value);
-      });
-    });
-
-    container.querySelectorAll('.generation-param-input').forEach((input) => {
-      input.addEventListener('change', (event) => {
-        event.stopPropagation();
-        this.setGenerationOption(id, input.dataset.key, input.value);
-      });
-    });
-
-    container.querySelector('.generation-fit-image')?.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.fitGenerationRatioToFirstImage(id);
-    });
-
-    resizeHandle?.addEventListener('dblclick', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const node = this.nodes.get(id);
-      if (node) this.fitPreviewSize(node);
-    });
-
-    resizeHandle?.addEventListener('pointerdown', (e) => {
-      if (this.state.isSpacePanning) return;
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) {
-        this.selectNode(id);
-      }
-
-      const node = this.nodes.get(id);
-      const point = this.clientToWorld(e.clientX, e.clientY);
-      this.startResize(id, node.w, node.h, point.x, point.y);
-      container.classList.add('resizing');
-      resizeHandle.setPointerCapture?.(e.pointerId);
-      this.hideFloatingToolbar();
-    });
-
-    resizeHandle?.addEventListener('pointermove', (e) => {
-      if (!this.resizing || this.resizing.id !== id) return;
-      const point = this.clientToWorld(e.clientX, e.clientY);
-      this.updateResize(point.x, point.y);
-    });
-
-    const finishResize = (e) => {
-      if (!this.resizing || this.resizing.id !== id) return;
-      this.endResize();
-      container.classList.remove('resizing');
-      if (resizeHandle.hasPointerCapture?.(e.pointerId)) resizeHandle.releasePointerCapture(e.pointerId);
-      this.updateFloatingToolbar();
-    };
-
-    resizeHandle?.addEventListener('pointerup', finishResize);
-    resizeHandle?.addEventListener('pointercancel', finishResize);
-
-    container.addEventListener('pointerdown', (e) => {
-      if (this.state.isSpacePanning) return;
-      if (e.button !== 0) return;
-      if (e.target.closest('.generation-error-copy, .generation-error-text, .canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
-        e.stopPropagation();
-        return;
-      }
-      const generationResultTile = e.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
-      if (generationResultTile) {
-        const resultIndex = Number(generationResultTile.dataset.resultIndex);
-        const node = this.nodes.get(id);
-        if (node?.data?.results?.length > 1) {
-          const selected = node.data.selectedResultIndex === resultIndex;
-          node.data.selectedResultIndex = selected ? -1 : resultIndex;
-          container.querySelectorAll('.generation-result-tile.is-selected').forEach((tile) => tile.classList.remove('is-selected'));
-          generationResultTile.classList.toggle('is-selected', !selected);
-          this.scheduleHistory();
-        }
-        const now = performance.now();
-        const previous = this.lastGenerationResultPointerDown;
-        const isDoubleClick = previous.id === id && previous.index === resultIndex && now - previous.time <= 360;
-        this.lastGenerationResultPointerDown = { id, index: resultIndex, time: now };
-        if (isDoubleClick) {
-          this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
-          e.preventDefault();
-          e.stopPropagation();
-          this.openGenerationResult(id, resultIndex, generationResultTile);
-          return;
-        }
-      }
-      const isTextEditorTarget = Boolean(e.target.closest('.canvas-text-editor'));
-      if (isTextEditorTarget && !container.classList.contains('text-editing')) {
-        const now = performance.now();
-        const isDoubleClick = this.lastTextPointerDown.id === id && now - this.lastTextPointerDown.time <= 360;
-        this.lastTextPointerDown = { id, time: now };
-        if (isDoubleClick) {
-          e.preventDefault();
-          e.stopPropagation();
-          this.startTextEditing(id, e);
-          return;
-        }
-      }
-      const isIdleShellTarget = Boolean(e.target.closest('.generation-idle-shell'));
-      if (isIdleShellTarget && !e.target.closest('.generation-idle-image-remove')) {
-        const now = performance.now();
-        const isDoubleClick = this.lastTextPointerDown.id === id && now - this.lastTextPointerDown.time <= 360;
-        this.lastTextPointerDown = { id, time: now };
-        if (isDoubleClick) {
-          e.preventDefault();
-          e.stopPropagation();
-          const idleNode = this.nodes.get(id);
-          const idleData = idleNode ? this.ensureGenerationData(idleNode) : null;
-          if (idleData?.image) {
-            this.state.imageLightbox?.open({
-              nodeId: id,
-              imageId: 'idle',
-              images: [{
-                id: 'idle',
-                url: idleData.image,
-                width: Number(idleData.idleImageWidth) || 1,
-                height: Number(idleData.idleImageHeight) || 1,
-                elapsed: 0,
-                meta: idleData.idleMeta || null,
-              }],
-              compare: false,
-              trigger: e.currentTarget,
-            });
-          } else {
-            setTimeout(() => idleFileInput?.click(), 0);
-          }
-          return;
-        }
-      }
-      if (container.classList.contains('text-editing') && isTextEditorTarget) {
-        e.stopPropagation();
-        return;
-      }
-      e.target.closest('.generation-tile-success, .generation-idle-preview')?.classList.add('is-drag-source');
-      e.preventDefault();
-      e.stopPropagation();
-      this.state.connectionManager?.clearSelection();
-
-      if (e.shiftKey) {
-        this.toggleNodeSelection(id);
-      } else if (!this.selectedIds.has(id)) {
-        this.selectNode(id);
-      }
-
-      let dragId = id;
-      if (e.altKey) dragId = this.duplicateSelectedNodes().get(id) || id;
-      const node = this.nodes.get(dragId);
-      const point = this.clientToWorld(e.clientX, e.clientY);
-      this.startDrag(dragId, node.x, node.y, point.x, point.y);
-      node.container.classList.add('dragging');
-      container.setPointerCapture?.(e.pointerId);
-    });
-
-    container.addEventListener('pointermove', (e) => {
-      if (!this.dragging) return;
-      const point = this.clientToWorld(e.clientX, e.clientY);
-      this.updateDrag(point.x, point.y);
-    });
-
-    const finish = (e) => {
-      if (!this.dragging) return;
-      const dragContainer = this.dragging.container;
-      this.endDrag();
-      dragContainer?.classList.remove('dragging');
-      container.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));
-      if (container.hasPointerCapture?.(e.pointerId)) container.releasePointerCapture(e.pointerId);
-    };
-
-    container.addEventListener('pointerup', finish);
-    container.addEventListener('pointercancel', finish);
-    container.addEventListener('pointerenter', () => container.classList.add('hover'));
-    container.addEventListener('pointerleave', () => container.classList.remove('hover'));
+    this.eventHandler.bindEvents(container, id);
   }
 
   getNodeAt(wx, wy) {
