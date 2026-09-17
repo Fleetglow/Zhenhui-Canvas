@@ -395,14 +395,24 @@ class BodyTooLargeError(Exception):
 
 class RequestSizeLimitMiddleware:
     MAX_BODY = 100 * 1024 * 1024
+    # 按路径覆盖上限：存储导入需接收完整备份包，与 MAX_IMPORT_BYTES 保持一致，不受默认上限约束
+    PATH_LIMITS = {"/api/storage/import": MAX_IMPORT_BYTES}
 
     def __init__(self, app):
         self.app = app
+
+    @staticmethod
+    def _size_label(limit: int) -> str:
+        if limit >= 1024 ** 3:
+            return f"{limit // (1024 ** 3)}GB"
+        return f"{limit // (1024 ** 2)}MB"
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
             await self.app(scope, receive, send)
             return
+        limit = self.PATH_LIMITS.get(scope.get("path", ""), self.MAX_BODY)
+        too_large = f"请求体过大，最大允许 {self._size_label(limit)}"
         headers = dict(scope["headers"])
         raw = headers.get(b"content-length")
         if raw is not None:
@@ -411,8 +421,8 @@ class RequestSizeLimitMiddleware:
             except ValueError:
                 await JSONResponse(status_code=400, content={"detail": "无效的 Content-Length"})(scope, receive, send)
                 return
-            if size > self.MAX_BODY:
-                await JSONResponse(status_code=413, content={"detail": "请求体过大，最大允许 100MB"})(scope, receive, send)
+            if size > limit:
+                await JSONResponse(status_code=413, content={"detail": too_large})(scope, receive, send)
                 return
         received = 0
 
@@ -421,7 +431,7 @@ class RequestSizeLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body") or b"")
-                if received > self.MAX_BODY:
+                if received > limit:
                     raise BodyTooLargeError()
             return message
 
@@ -437,7 +447,7 @@ class RequestSizeLimitMiddleware:
             await self.app(scope, limited_receive, tracked_send)
         except BodyTooLargeError:
             if not started:
-                await JSONResponse(status_code=413, content={"detail": "请求体过大，最大允许 100MB"})(scope, receive, send)
+                await JSONResponse(status_code=413, content={"detail": too_large})(scope, receive, send)
 
 # 仅允许本机开发前端访问
 app.add_middleware(

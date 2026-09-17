@@ -2414,7 +2414,7 @@ function endKnifeCut(e) {
   if (!state.isKnifeCutting) return false;
   cleanupKnifeMode();
   if (state.knifeChanged) {
-    scheduleSave();
+    scheduleProjectSave();
   }
   return true;
 }
