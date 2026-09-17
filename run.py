@@ -44,6 +44,11 @@ def stop_old_server(port, allowed_names):
     name = process_name(pid)
     if name not in allowed_names:
         raise SystemExit(f"[ERROR] 端口 {port} 被 {name or '未知进程'}（PID {pid}）占用，请手动关闭。")
+    prompt = f"端口 {port} 被旧进程 {name}（PID {pid}）占用。结束该进程并继续启动? [y/N] "
+    if not sys.stdin or not sys.stdin.isatty():
+        raise SystemExit(f"[ERROR] {prompt.strip()}非交互环境无法确认，请手动关闭后重试。")
+    if input(prompt).strip().lower() != "y":
+        raise SystemExit("[ERROR] 已取消：请手动关闭占用端口的进程后重试。")
     print(f"Stopping old {name} on port {port} (PID {pid})...")
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False, stdout=subprocess.DEVNULL)
     for _ in range(30):

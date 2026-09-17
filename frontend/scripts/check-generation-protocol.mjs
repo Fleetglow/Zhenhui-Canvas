@@ -25,7 +25,11 @@ const resolveAutomaticRatio = frontendSource.match(/  async resolveAutomaticGene
 const restoreNodes = frontendSource.match(/  restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 const getGenerationInputs = frontendSource.match(/  getGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 
-assert.match(errorHandlerSource, /function apiErrorMessage\(payload, fallback = '请求失败'\)[\s\S]*?\['detail', 'error', 'message', 'msg'\][\s\S]*?payload\[key\]/);
+// [R8-stale] 原断言"apiErrorMessage 内联硬编码 ['detail','error','message','msg']"已过期：
+// 键序已抽成 ErrorHandler.js 顶部导出的单源常量 ERROR_MESSAGE_KEYS（ErrorHandler.js:4，
+// 由 R6 契约冻结引入）。意图不变：前端按固定键序取第一个可读错误信息。
+assert.match(errorHandlerSource, /export const ERROR_MESSAGE_KEYS = \['detail', 'error', 'message', 'msg'\];/);
+assert.match(errorHandlerSource, /function apiErrorMessage\(payload, fallback = '请求失败'\)[\s\S]*?ERROR_MESSAGE_KEYS[\s\S]*?payload\[key\]/);
 assert.match(errorHandlerSource, /function localizeGenerationError\(message\)[\s\S]*?余额或额度不足[\s\S]*?原始信息：/);
 assert.match(frontendSource, /generation-error-content[\s\S]*?generation-error-text[\s\S]*?generation-error-copy/);
 assert.match(frontendSource, /copyGenerationError\(text, button\)[\s\S]*?document\.execCommand\('copy'\)[\s\S]*?navigator\.clipboard\?\.writeText/);
@@ -84,6 +88,24 @@ assert.doesNotMatch(resolveAutomaticRatio, /automaticRatioWidth|automaticRatioHe
 assert.match(restoreNodes, /Array\.from\(this\.generationController\.timers\.keys\(\)\)\.forEach\(\(id\) => this\.generationController\.clearGenerationTimer\(id\)\)/);
 
 assert.match(frontendSource, /const hasConnectedText = this\.hasConnectedTextInput\(node\)[\s\S]*?当前提示词已由上游节点提供[\s\S]*?generation-param-utilities \[data-translation-action\], \.generation-param-utilities \[data-action="open-prompt-library"\]/);
-assert.match(connectionSource, /target\?\.type === 'image-generation' && source\?\.type === 'text'[\s\S]*?target\.data\.prompt = ''/);
+// [R8-stale] 原断言"建立连线时 target.data.prompt = ''"已过期：加载路径（updateParamPanels）
+// 刻意保留 data.prompt（getGenerationPrompt 优先连接文本，断开后旧 prompt 恢复），
+// 建立连线时清空会永久销毁用户输入，两处语义已统一为"保留"。意图不变：连接文本上游时
+// 编辑器显示清空仍由 updateParamPanels 处理。
+assert.doesNotMatch(connectionSource, /target\.data\.prompt = ''/);
+assert.match(connectionSource, /createConnection\(fromNodeId, toNodeId, captureHistory = true\)[\s\S]*?this\.state\.nodeManager\?\.updateParamPanels\(\)/);
+
+// [R27] 部分失败契约：成功/失败必须写入 result.index 对应的定长槽位。
+// 原实现"成功项 map 压实 + 失败项 push 尾部"会让瓦片顺序与原始序号错位（回归防护）。
+const finishSuccess = controllerSource.match(/  async finishGenerationSuccess\(id, controller, payload[\s\S]*?\n  \}/)?.[0] ?? '';
+assert.match(finishSuccess, /successResults\.forEach\(\(result\) => \{ nextResults\[result\.index\] = result; \}\)/);
+assert.match(finishSuccess, /failedResults\[index\] = \{/);
+assert.doesNotMatch(finishSuccess, /data\.results\.push\(/);
+assert.match(finishSuccess, /resultCount: data\.results\.length/);
+
+// [R31] 连线粗筛包围盒必须纳入贝塞尔控制点：反向连线（to.x < from.x）时
+// 控制点在端点 AABB 外，按端点建盒会误杀外凸段的合法命中（回归防护）。
+assert.match(connectionSource, /Math\.min\(from\.x, to\.x, from\.x \+ bboxControlOffset, to\.x - bboxControlOffset\)/);
+assert.match(connectionSource, /Math\.max\(from\.x, to\.x, from\.x \+ bboxControlOffset, to\.x - bboxControlOffset\)/);
 
 console.log('image generation frontend protocol is wired without provider credentials');

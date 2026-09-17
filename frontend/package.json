@@ -1,7 +1,10 @@
 {
-  "name": "mace-canvas",
+  "name": "zhenhui-canvas",
   "version": "0.1.0",
-  "description": "猫猫画布 - AI 创作无限画布工具",
+  "description": "甄绘画布 - AI 创作无限画布工具",
+  "engines": {
+    "node": ">=20.11"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +12,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "tokens": "node scripts/build-tokens.mjs",
+    "lint": "eslint src scripts",
+    "test": "node scripts/run-all-checks.mjs",
     "test:templates": "node scripts/check-prompt-template-state.mjs && node scripts/check-prompt-template-ui.mjs"
   },
   "dependencies": {
@@ -16,6 +21,7 @@
     "pixi.js": "^8.19.0"
   },
   "devDependencies": {
+    "eslint": "^9.39.5",
     "vite": "^5.0.0"
   }
 }

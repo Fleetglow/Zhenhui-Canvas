@@ -17,7 +17,7 @@ import {
 } from './promptTemplateState.js';
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
 
-const VIEW_MODE_STORAGE_KEY = 'mace-prompt-template-view';
+const VIEW_MODE_STORAGE_KEY = 'zhenhui-prompt-template-view';
 
 export class PromptTemplateLibrary {
   constructor({ icons, onApplyPrompt, onPersistImage = null, onPersistState = null }) {

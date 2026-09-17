@@ -16,7 +16,7 @@ export class GenerationController {
     this.timers.delete(id);
   }
 
-  startGenerationTimer(node, controller, batchId, previewIds) {
+  startGenerationTimer(node, controller) {
     this.timers.set(node.id, { controller });
     if (this.tickerRunning) return;
     this.tickerRunning = true;
@@ -176,7 +176,10 @@ export class GenerationController {
     data.generationSnapshot = null;
     const createdAt = Date.now();
     data.selectedResultIndex = -1;
-    data.results = payload.images.map((image, position) => {
+    // [R27] 部分失败契约：成功与失败都写入 result.index 对应的定长槽位，
+    // 避免「成功项压实 + 失败项追加」导致瓦片顺序与原始序号错位。
+    const failedList = Array.isArray(payload.failed) ? payload.failed : [];
+    const successResults = payload.images.map((image, position) => {
       const index = Number(image.index);
       const existing = data.results[index];
       return existing?.status === 'success' ? existing : {
@@ -191,7 +194,41 @@ export class GenerationController {
         meta: snapshot,
       };
     });
-    [...data.results].reverse().forEach((result) => {
+    const failedResults = [];
+    for (const item of failedList) {
+      const index = Number(item.index);
+      if (!Number.isInteger(index)) continue;
+      failedResults[index] = {
+        id: `${batchId}-error-${index}`,
+        index,
+        status: 'error',
+        elapsed: data.elapsed,
+        error: item.reason || '图片生成失败',
+      };
+    }
+    const slotCount = Math.max(
+      data.results.length,
+      ...successResults.map((result) => result.index + 1),
+      failedResults.length,
+      1,
+    );
+    const nextResults = new Array(slotCount);
+    successResults.forEach((result) => { nextResults[result.index] = result; });
+    failedResults.forEach((result, index) => { if (result) nextResults[index] = result; });
+    // 后端未提及的槽位（理论上不存在）兜底为失败占位，保证格子数与请求数一致
+    for (let index = 0; index < slotCount; index += 1) {
+      if (nextResults[index]) continue;
+      const existing = data.results[index];
+      nextResults[index] = existing?.status === 'success' ? existing : {
+        id: `${batchId}-error-${index}`,
+        index,
+        status: 'error',
+        elapsed: data.elapsed,
+        error: '图片生成失败',
+      };
+    }
+    data.results = nextResults;
+    [...data.results].filter((result) => result.status === 'success').reverse().forEach((result) => {
       if (result.logId) return;
       const log = this.state.generationLog?.add({
         ...snapshot,
@@ -202,6 +239,17 @@ export class GenerationController {
       });
       if (log) result.logId = log.id;
     });
+    if (failedList.length) {
+      this.state.generationLog?.add({
+        ...snapshot,
+        batchId,
+        resultIndex: null,
+        resultCount: data.results.length,
+        status: 'failed',
+        error: failedList.map((item) => `第 ${Number(item.index) + 1} 张：${item.reason || '生成失败'}`).join('；'),
+        outputs: [],
+      });
+    }
     this.nodeManager.applyGenerationRatio(node);
     this.nodeManager.refreshGenerationNode(node);
     this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
@@ -265,7 +313,7 @@ export class GenerationController {
       this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
       this.clearGenerationTimer(node.id);
       const controller = new AbortController();
-      this.startGenerationTimer(node, controller, batchId, previewIds);
+      this.startGenerationTimer(node, controller);
       this.pollGenerationJob(node.id, controller, data.generationRequest, batchId, previewIds, data.generationSnapshot || this.nodeManager.getGenerationSnapshot(node, data, Date.now()))
         .catch((error) => {
           if (error?.name === 'AbortError' || controller.signal.aborted || !this.nodeManager.nodes.has(node.id)) return;
@@ -345,7 +393,7 @@ export class GenerationController {
       this.nodeManager.applyGenerationRatio(node);
       this.nodeManager.refreshGenerationNode(node);
       this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
-      this.startGenerationTimer(node, controller, batchId, previewIds);
+      this.startGenerationTimer(node, controller);
       this.nodeManager.scheduleHistory();
       await this.state.saveProject?.(true);
       await this.pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, true);

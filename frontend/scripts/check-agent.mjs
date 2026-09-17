@@ -7,9 +7,23 @@ const here = dirname(fileURLToPath(import.meta.url));
 const frontend = readFileSync(join(here, "..", "src", "AgentPanel.js"), "utf8");
 const main = readFileSync(join(here, "..", "src", "main.js"), "utf8");
 const nodes = readFileSync(join(here, "..", "src", "NodeManager.js"), "utf8");
+// [R8-stale] stopGeneration 断言目标已从 NodeManager.js 迁至 GenerationController.js：
+// NodeManager.stopGeneration 现为委托壳（NodeManager.js:2791-2797，转调
+// generationController.stopGeneration），真正向 /api/generate/image/jobs 发 DELETE
+// 的实现下沉到 GenerationController.stopGeneration（GenerationController.js:215-222）。
+const generationController = readFileSync(join(here, "..", "src", "GenerationController.js"), "utf8");
+// [R8-stale] ResizeObserver 断言的目标已从 main.js 迁至 EventRouter.js（统一事件绑定），
+// 见 EventRouter.js:240 的 new ResizeObserver(() => this.callbacks.resizeCanvas())。
+const eventRouter = readFileSync(join(here, "..", "src", "EventRouter.js"), "utf8");
 const html = readFileSync(join(here, "..", "canvas.html"), "utf8");
 const backend = readFileSync(
   join(here, "..", "..", "backend", "main.py"),
+  "utf8",
+);
+// [R8-stale] agentSessions 类型注解已从 main.py 迁至 models/schemas.py
+// （Pydantic 模型抽离，schemas.py:97），断言目标随之迁移。
+const backendSchemas = readFileSync(
+  join(here, "..", "..", "backend", "models", "schemas.py"),
   "utf8",
 );
 
@@ -18,12 +32,17 @@ assert.match(frontend, /getElementById\(["']app-shell["']\)\?\.appendChild\(root
 assert.match(main, /agentSessions[\s\S]*?activeAgentSessionId/);
 assert.match(main, /new AgentPanel\(state, svgIcons\)/);
 assert.match(main, /function resizeCanvas\(\)[\s\S]*?backgroundColor[\s\S]*?renderer\.resize[\s\S]*?state\.app\.render\(\)/);
-assert.match(main, /new ResizeObserver\(\(\) => resizeCanvas\(\)\)/);
+// [R8-stale] 原断言 `main.js 内 new ResizeObserver(() => resizeCanvas())` 已过期：
+// ResizeObserver 已迁入 EventRouter 统一事件绑定（EventRouter.js:240，经
+// this.callbacks.resizeCanvas 回调 main.js:1653 的 resizeCanvas），意图不变。
+assert.match(eventRouter, /new ResizeObserver\(\(\) => this\.callbacks\.resizeCanvas\(\)\)/);
 assert.match(
   nodes,
   /send-to-agent[\s\S]*?attachNodes\(\[\.\.\.this\.selectedIds\]\)/,
 );
-assert.match(nodes, /async stopGeneration\(id\)[\s\S]*?method: 'DELETE'/);
+// [R8-stale] 原断言"NodeManager 内 async stopGeneration(id) 带 method: 'DELETE'"已过期：
+// 实现下沉至 GenerationController（意图不变：停止生成须对 job API 发 DELETE）。
+assert.match(generationController, /async stopGeneration\(id\)[\s\S]*?method: 'DELETE'/);
 
 for (const tool of [
   "create_node",
@@ -74,7 +93,11 @@ assert.match(frontend, /hasCanvasOperations\(message\)/);
 assert.match(frontend, /agent-chip-preview/);
 assert.match(frontend, /button.style.aspectRatio/);
 assert.match(backend, /generate_images[\s\S]*?不要创建画布节点/);
-assert.match(main, /draggingImage[\s\S]*?createPreviewDerivedNode\(agentImage, agentImage.meta \? 'split' : 'send'/);
+// [R8-stale] 原断言锚定 main.js 内 draggingImage + createPreviewDerivedNode(agentImage, ...)。
+// 拖放处理已统一迁入 EventRouter（与 ResizeObserver 同因，EventRouter.js:216-227）：
+// agentImage 取自 this.state.agentPanel?.draggingImage。意图不变：Agent 图拖入画布时
+// 按 meta 有无派生 split/send 预览节点。
+assert.match(eventRouter, /draggingImage[\s\S]*?createPreviewDerivedNode\(agentImage, agentImage\.meta \? 'split' : 'send'/);
 assert.match(nodes, /measureImageSize\(image\.url/);
 assert.match(nodes, /mode === 'split'/);
 assert.match(frontend, /fallbackTextModels[\s\S]*?orderedModels\(["']image["']\)/);
@@ -104,7 +127,9 @@ assert.match(backend, /agent-chat-tasks\.json/);
 assert.match(backend, /request_agent_with_fallback[\s\S]*?fallbackTextModels/);
 assert.match(backend, /@app\.post\("\/api\/agent\/chat"\)/);
 assert.match(backend, /AGENT_TOOLS[\s\S]*?parse_agent_payload/);
-assert.match(backend, /agentSessions: (?:List\[Dict|list\[dict)\[str, Any\]\]/);
+// [R8-stale] 原断言锚定 main.py 内 agentSessions 类型注解已过期：模型注解迁至
+// models/schemas.py:97（agentSessions: List[Dict[str, Any]]，Pydantic 字段抽离）。
+assert.match(backendSchemas, /agentSessions: (?:List\[Dict|list\[dict)\[str, Any\]\]/);
 assert.match(backend, /agent-tasks\.json/);
 assert.match(
   backend,

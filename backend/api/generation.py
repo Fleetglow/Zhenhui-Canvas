@@ -31,10 +31,8 @@ async def create_generation_job(job_id: str, request: ImageGenerateRequest, req:
     persist_generation_job = req.app.state.persist_generation_job
     run_generation_job = req.app.state.run_generation_job
     public_generation_job = req.app.state.public_generation_job
-    cleanup_generation_jobs = req.app.state.cleanup_generation_jobs
     load_generation_job = req.app.state.load_generation_job
     ensure_job_slot = req.app.state.ensure_job_slot
-    cleanup_generation_jobs()
     job = load_generation_job(job_id)
     if not job:
         ensure_job_slot()
@@ -61,9 +59,7 @@ async def create_generation_job(job_id: str, request: ImageGenerateRequest, req:
 @router.get("/jobs/{job_id}")
 async def get_generation_job(job_id: str, req: Request):
     public_generation_job = req.app.state.public_generation_job
-    cleanup_generation_jobs = req.app.state.cleanup_generation_jobs
     load_generation_job = req.app.state.load_generation_job
-    cleanup_generation_jobs()
     job = load_generation_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="生成任务不存在")

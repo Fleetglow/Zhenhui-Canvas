@@ -16,7 +16,7 @@ assert.doesNotMatch(mainSource, /NODE_GLOW|nodeGlow|ActiveGlow|activeGlow|glow-o
 
 assert.match(
   mainSource,
-  /const INTERACTION_MODE_STORAGE_KEY = 'mace-canvas-interaction-mode'/,
+  /const INTERACTION_MODE_STORAGE_KEY = 'zhenhui-canvas-interaction-mode'/,
   'interaction mode should use a stable local preference key'
 );
 
@@ -356,8 +356,27 @@ assert.match(
 
 assert.match(
   nodeManagerSource,
-  /deleteSelectedNode\(\)[\s\S]*?Array\.from\(this\.selectedIds\)[\s\S]*?for \(const id of ids\)[\s\S]*?this\.deleteNode\(id, false\)/,
+  /deleteSelectedNode\(\)\s*{[\s\S]*?Array\.from\(this\.selectedIds\)[\s\S]*?for \(const id of ids\)[\s\S]*?this\.deleteNode\(id, false\)[\s\S]*?return deleted;/,
   'deleteSelectedNode should delete every selected node'
+);
+
+// 以下 3 条合并自 check-node-delete.mjs（节点删除链路的完整契约）
+assert.match(
+  nodeManagerSource,
+  /deleteNode\(id, refresh = true\)\s*{[\s\S]*?this\.state\.connectionManager\?\.removeConnectionsForNode\(id\);[\s\S]*?node\.container\?\.remove\(\);[\s\S]*?this\.nodes\.delete\(id\);[\s\S]*?if \(refresh\) this\.requestMinimapRender\(\);[\s\S]*?return true;/,
+  'deleteNode should remove connections, remove DOM node, update node map, and refresh minimap'
+);
+
+assert.match(
+  connectionManagerSource,
+  /removeConnectionsForNode\(nodeId\)\s*{[\s\S]*?conn\.graphics\?\.destroy\(\);[\s\S]*?this\.connections = this\.connections\.filter/,
+  'ConnectionManager should remove all connections attached to a deleted node'
+);
+
+assert.match(
+  routerSource,
+  /on\(document, 'keydown'[\s\S]*?\bDelete\b[\s\S]*?\bBackspace\b[\s\S]*?state\.nodeManager\?\.deleteSelectedNode\(\)/,
+  'EventRouter should delete the selected node on Delete or Backspace'
 );
 
 assert.match(

@@ -1,4 +1,4 @@
-// Mace Canvas - 主入口 (PixiJS v8)
+// 主入口 (PixiJS v8)
 // 只负责画布渲染：网格、节点图形、连线
 // UI 层（工具栏、菜单等）由 HTML/CSS 实现
 
@@ -15,6 +15,9 @@ import { mergePrompt } from './promptTemplateState.js';
 import { AgentPanel } from './AgentPanel.js';
 import { errorHandler } from './ErrorHandler.js';
 import { EventRouter } from './EventRouter.js';
+import { migrateLegacyStorageKeys } from './utils.js';
+
+migrateLegacyStorageKeys();
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;
@@ -22,13 +25,13 @@ const DEFAULT_NODE_WIDTH = 300;
 const IMPORTED_NODE_GAP = 32;
 const SUPPORTED_IMAGE_FILE = /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i;
 const SUPPORTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp']);
-const NODE_CLIPBOARD_TYPE = 'application/x-mace-canvas-nodes';
-const NODE_CLIPBOARD_TEXT = 'mace-canvas:nodes';
-const INTERACTION_MODE_STORAGE_KEY = 'mace-canvas-interaction-mode';
-const MINIMAP_VISIBLE_KEY = 'mace-canvas-minimap-visible';
-const GRID_VISIBLE_KEY = 'mace-canvas-grid-visible';
-const SNAP_ENABLED_KEY = 'mace-canvas-snap-enabled';
-const PENDING_PROJECT_SAVE_KEY = 'mace-canvas-pending-project-save';
+const NODE_CLIPBOARD_TYPE = 'application/x-zhenhui-canvas-nodes';
+const NODE_CLIPBOARD_TEXT = 'zhenhui-canvas:nodes';
+const INTERACTION_MODE_STORAGE_KEY = 'zhenhui-canvas-interaction-mode';
+const MINIMAP_VISIBLE_KEY = 'zhenhui-canvas-minimap-visible';
+const GRID_VISIBLE_KEY = 'zhenhui-canvas-grid-visible';
+const SNAP_ENABLED_KEY = 'zhenhui-canvas-snap-enabled';
+const PENDING_PROJECT_SAVE_KEY = 'zhenhui-canvas-pending-project-save';
 
 function readInteractionMode() {
   try {
@@ -806,7 +809,7 @@ function applyBoxSelectTheme() {
 }
 
 function applyStoredTheme() {
-  const storedTheme = localStorage.getItem('mace-canvas-theme');
+  const storedTheme = localStorage.getItem('zhenhui-canvas-theme');
   if (storedTheme === 'dark') {
     document.documentElement.dataset.theme = 'dark';
   } else {
@@ -1019,13 +1022,15 @@ function drawGrid() {
     return;
   }
 
-  const { grid } = readCanvasColors();
   const width = state.app.screen.width;
   const height = state.app.screen.height;
-  const cacheKey = `${grid.color}:${grid.alpha}`;
   const offsetX = ((state.position.x % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
   const offsetY = ((state.position.y % GRID_SIZE) + GRID_SIZE) % GRID_SIZE;
 
+  // [R31] 网格颜色只由主题决定（--Background-Grid 仅在两份主题 CSS 中定义，
+  // JS 运行时不改写），用主题标识做缓存键，readCanvasColors 的 getComputedStyle
+  // 读取移到缓存未命中之后，滚动/缩放高频重绘不再重复读取。
+  const cacheKey = `grid:${getCurrentThemeKey()}`;
   if (state.gridCacheKey === cacheKey && state.gridSprite) {
     state.gridSprite.visible = true;
     state.gridSprite.width = width;
@@ -1033,6 +1038,8 @@ function drawGrid() {
     state.gridSprite.tilePosition.set(offsetX, offsetY);
     return;
   }
+
+  const { grid } = readCanvasColors();
 
   state.gridSprite?.destroy({ texture: true, textureSource: true });
 
@@ -1088,10 +1095,10 @@ const PRESET_COLORS = {
 
 function loadCanvasBgState() {
   try {
-    state.canvasBgLight = localStorage.getItem('mace-canvas-bg-light') || null;
-    state.canvasBgDark = localStorage.getItem('mace-canvas-bg-dark') || null;
-    const recentLight = localStorage.getItem('mace-canvas-bg-recent-light');
-    const recentDark = localStorage.getItem('mace-canvas-bg-recent-dark');
+    state.canvasBgLight = localStorage.getItem('zhenhui-canvas-bg-light') || null;
+    state.canvasBgDark = localStorage.getItem('zhenhui-canvas-bg-dark') || null;
+    const recentLight = localStorage.getItem('zhenhui-canvas-bg-recent-light');
+    const recentDark = localStorage.getItem('zhenhui-canvas-bg-recent-dark');
     state.recentColorsLight = recentLight ? JSON.parse(recentLight) : [];
     state.recentColorsDark = recentDark ? JSON.parse(recentDark) : [];
   } catch {
@@ -1121,10 +1128,10 @@ function getCurrentRecentColors() {
 function setCurrentRecentColors(colors) {
   if (getCurrentThemeKey() === 'dark') {
     state.recentColorsDark = colors;
-    localStorage.setItem('mace-canvas-bg-recent-dark', JSON.stringify(colors));
+    localStorage.setItem('zhenhui-canvas-bg-recent-dark', JSON.stringify(colors));
   } else {
     state.recentColorsLight = colors;
-    localStorage.setItem('mace-canvas-bg-recent-light', JSON.stringify(colors));
+    localStorage.setItem('zhenhui-canvas-bg-recent-light', JSON.stringify(colors));
   }
 }
 
@@ -1214,10 +1221,10 @@ function setCanvasBgColor(hex, { skipRecent = false } = {}) {
   const theme = getCurrentThemeKey();
   if (theme === 'dark') {
     state.canvasBgDark = normalized;
-    localStorage.setItem('mace-canvas-bg-dark', normalized);
+    localStorage.setItem('zhenhui-canvas-bg-dark', normalized);
   } else {
     state.canvasBgLight = normalized;
-    localStorage.setItem('mace-canvas-bg-light', normalized);
+    localStorage.setItem('zhenhui-canvas-bg-light', normalized);
   }
 
   if (!skipRecent) addToRecentColors(normalized);
@@ -1229,10 +1236,10 @@ function resetCanvasBgColor() {
   const theme = getCurrentThemeKey();
   if (theme === 'dark') {
     state.canvasBgDark = null;
-    localStorage.removeItem('mace-canvas-bg-dark');
+    localStorage.removeItem('zhenhui-canvas-bg-dark');
   } else {
     state.canvasBgLight = null;
-    localStorage.removeItem('mace-canvas-bg-light');
+    localStorage.removeItem('zhenhui-canvas-bg-light');
   }
   applyThemeToCanvas();
   updateColorPanel();
@@ -1314,10 +1321,10 @@ function toggleTheme() {
   const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   if (nextTheme === 'dark') {
     document.documentElement.dataset.theme = 'dark';
-    localStorage.setItem('mace-canvas-theme', 'dark');
+    localStorage.setItem('zhenhui-canvas-theme', 'dark');
   } else {
     delete document.documentElement.dataset.theme;
-    localStorage.setItem('mace-canvas-theme', 'light');
+    localStorage.setItem('zhenhui-canvas-theme', 'light');
   }
   updateThemeButton();
   state.nodeManager?.refreshTheme();
@@ -1941,25 +1948,8 @@ async function openProjectHome() {
   location.href = '/?home=1';
 }
 
-function showProjectDeleteConfirmation() {
-  document.querySelector('.project-delete-popover')?.remove();
-  const trigger = document.querySelector('[data-project-action="delete"]');
-  if (!trigger) return;
-  const rect = trigger.getBoundingClientRect();
-  const popover = document.createElement('section');
-  popover.className = 'project-delete-popover';
-  popover.style.left = `${Math.min(window.innerWidth - 296, Math.max(8, rect.right - 280))}px`;
-  popover.style.top = `${rect.bottom + 8}px`;
-  popover.setAttribute('role', 'alertdialog');
-  popover.innerHTML = '<h3>删除项目</h3><p>输入输出素材将移动到回收目录，不会立即删除。</p><div class="project-confirm-actions"><button class="danger" data-project-confirm="delete">删除</button><button class="cancel" data-project-confirm="cancel">取消</button></div>';
-  document.body.appendChild(popover);
-}
-
-function newProjectName() {
-  const now = new Date();
-  const pad = (value) => String(value).padStart(2, '0');
-  return `新建项目 ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-}
+// [R34] showProjectDeleteConfirmation / newProjectName 已删除：仅定义无调用，
+// project-home.js 有各自的实现（project-home.js:45）。
 
 async function renameProject(newName) {
   if (!state.projectId || !newName?.trim()) return false;
@@ -2037,7 +2027,10 @@ function startEditProjectName() {
 
 
 function bindEvents() {
-  const router = new EventRouter(state, {
+  // [R34] 存到 state.router 使其可 unbind()（此前局部变量无法解绑，事件重绑场景会叠加监听器）
+  // 重入防御：重复调用 bindEvents 前先解绑旧 router，避免监听器叠加
+  state.router?.unbind();
+  state.router = new EventRouter(state, {
     handleCanvasWheel,
     unlockAudio,
     handleDocumentPointerDown,
@@ -2096,7 +2089,7 @@ function bindEvents() {
   });
 
   updateThemeButton();
-  router.bind();
+  state.router.bind();
 }
 
 // ===== 显示创建菜单 =====
@@ -2354,6 +2347,8 @@ function renderKnifeTrail() {
   path.setAttribute('fill', 'none');
   path.setAttribute('opacity', '0.88');
   path.style.filter = 'drop-shadow(0 0 6px rgba(239,68,68,0.35))';
+  // knife-cut.css 的 .knife-trail-path 负责圆角线帽/连接；上面保留属性值作为样式表未加载时的兜底
+  path.classList.add('knife-trail-path');
   state.knifeSvg.appendChild(path);
 }
 

@@ -116,3 +116,52 @@ class WorkspaceUpdateRequest(BaseModel):
     name: Optional[str] = None
     projectIds: Optional[List[str]] = None
     pinned: Optional[bool] = None
+
+
+class GeneralSettingsModel(BaseModel):
+    """PUT /api/settings/general 请求体。键集合与 main.py GENERAL_SETTINGS 一一对应，
+    前端开关（SettingsPanel.renderGeneral 的 9 个 data-setting name）已逐键核对。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    loadRecent: bool = True
+    preserveConnections: bool = True
+    showGenerationTime: bool = True
+    wheelZoom: bool = True
+    nodeHoverMotion: bool = False
+    nodeCardRadius: bool = True
+    connectionFlow: bool = True
+    xDelete: bool = False
+    outputToPreview: bool = False
+
+
+class PromptTemplateGroupModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    isDefault: bool = False
+    order: int = 0
+
+
+class PromptTemplateItemModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    groupId: str = Field(min_length=1)
+    content: str = Field(min_length=1)
+    image: str = ""
+    updatedAt: int = 0
+
+
+class PromptTemplatesPayloadModel(BaseModel):
+    """PUT /api/prompt-templates 请求体，结构与前端 promptTemplateState.createPromptTemplateState 对应。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = 1
+    groups: List[PromptTemplateGroupModel] = Field(default_factory=list)
+    templates: List[PromptTemplateItemModel] = Field(default_factory=list)
+    nextTemplateId: int = 100
+    nextGroupId: int = 100

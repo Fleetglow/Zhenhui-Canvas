@@ -184,7 +184,7 @@ assert.match(
   'deleting a connection or node should destroy animation graphics'
 );
 
-assert.doesNotMatch(mainSource, /setupConnectionAnimationPreview|mace-connection-animation/);
+assert.doesNotMatch(mainSource, /setupConnectionAnimationPreview|zhenhui-connection-animation/);
 assert.doesNotMatch(htmlSource, /connection-animation/);
 
 assert.match(

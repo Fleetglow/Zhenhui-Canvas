@@ -1,15 +1,15 @@
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
 
 const SETTINGS = {
-  loadRecent: ['mace-load-recent-project', true],
-  preserveConnections: ['mace-copy-preserve-connections', true],
-  showGenerationTime: ['mace-show-generation-time', true],
-  wheelZoom: ['mace-wheel-zoom', true],
-  nodeHoverMotion: ['mace-node-hover-motion', false],
-  nodeCardRadius: ['mace-node-card-radius', true],
-  connectionFlow: ['mace-connection-flow', true],
-  xDelete: ['mace-x-delete', false],
-  outputToPreview: ['mace-output-to-preview', false],
+  loadRecent: ['zhenhui-load-recent-project', true],
+  preserveConnections: ['zhenhui-copy-preserve-connections', true],
+  showGenerationTime: ['zhenhui-show-generation-time', true],
+  wheelZoom: ['zhenhui-wheel-zoom', true],
+  nodeHoverMotion: ['zhenhui-node-hover-motion', false],
+  nodeCardRadius: ['zhenhui-node-card-radius', true],
+  connectionFlow: ['zhenhui-connection-flow', true],
+  xDelete: ['zhenhui-x-delete', false],
+  outputToPreview: ['zhenhui-output-to-preview', false],
 };
 
 function defaultApiSettings() {
@@ -246,7 +246,7 @@ export class SettingsPanel {
       const response = await fetch(`/api/storage/export?includeConfig=${includeConfig}&includeProject=${includeProject}`, { method: 'POST' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
-      this.storageNotice = data.cancelled ? '' : `数据已导出到：${data.path}`;
+      this.storageNotice = data.cancelled ? '' : `数据已导出到：${data.path}${data.notice ? `。${data.notice}` : ''}`;
     } catch (error) {
       this.storageNotice = `导出失败：${error.message}`;
     } finally {
@@ -278,7 +278,14 @@ export class SettingsPanel {
       if (imported.config) parts.push('配置');
       if (imported.project) parts.push(`项目（${imported.projectCount || 0} 个）`);
       this.storageNotice = parts.length > 0 ? `已导入：${parts.join('、')}，正在刷新` : '数据已导入，正在刷新';
-      this.reloadProject();
+      if (data.notice) {
+        // 密钥恢复提示必须送达（如跨机导入需重填 API Key）：延迟刷新给用户阅读时间
+        this.storageNotice += `。${data.notice}`;
+        this.render();
+        setTimeout(() => this.reloadProject(), 6000);
+      } else {
+        this.reloadProject();
+      }
     } catch (error) {
       this.storageNotice = `导入失败：${error.message}`;
       this.storageBusy = false;

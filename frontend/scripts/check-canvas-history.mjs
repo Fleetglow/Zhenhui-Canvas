@@ -20,6 +20,10 @@ const state = {
       model.restoredSelection = ids.filter((id) => existing.has(id));
       this.selectedIds = new Set(model.restoredSelection);
     },
+    // [R8-stale] main.js 的 restoreCanvasHistory 在恢复快照后调用
+    // state.nodeManager?.resumeGenerations()（续接被历史回滚中断的生成任务），
+    // sandbox stub 需提供该方法 —— 属脚手架缺 stub，不是产品缺陷。
+    resumeGenerations: () => {},
   },
   connectionManager: {
     serializeConnections: () => clone(model.connections),
@@ -31,6 +35,13 @@ const context = vm.createContext({
   state,
   setTimeout,
   clearTimeout,
+  // [R8-stale] main.js:176 新增 `window.playSuccessSound = ...`（成功音效），
+  // 落在本脚本的 VM 切片区间内，sandbox 需提供 window 全局才能执行该赋值。
+  // 这是测试脚手架缺 global，不是产品缺陷；window 仅被赋值，空对象即可。
+  window: {},
+  // [R8-stale] 同理：切片区间内 main.js:174 的 CLIENT_ID 使用 crypto.randomUUID，
+  // sandbox 需提供 Node 22 自带的 WebCrypto 全局。
+  crypto,
   scheduleMinimapRender: () => { model.minimapRenders += 1; },
   console,
 });

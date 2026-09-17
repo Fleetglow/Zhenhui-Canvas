@@ -6,7 +6,7 @@
 
 - **无限画布** — 基于 PixiJS 的流畅缩放、平移和节点管理
 - **AI 图像生成** — 文生图、图生图、局部重绘、图像扩展
-- **多模型支持** — OpenAI、Anthropic Claude、Gemini、通义千问等
+- **多模型支持** — 经 OpenAI 兼容 / APIMart 协议接入任意兼容网关
 - **智能对话面板** — 内置 Agent 助手，支持画布操作和项目管理
 - **提示词模板库** — 预设风格模板，快速生成创意
 - **图像标注编辑** — 区域标记、蒙版编辑、局部重绘
@@ -16,8 +16,9 @@
 
 ### 环境要求
 
-- Python 3.8+
-- Node.js 16+
+- **操作系统：仅支持 Windows**（依赖 `%APPDATA%`、Windows DPAPI 加密、`SHGetKnownFolderPath` 以及 `netstat`/`taskkill` 命令）
+- Python 3.10+
+- Node.js 20.11+
 - npm
 
 ### 安装
@@ -33,7 +34,7 @@ npm install
 cd ..
 
 # 安装后端依赖
-pip install fastapi uvicorn httpx pydantic
+pip install -r backend/requirements.txt
 ```
 
 ### 启动
@@ -48,7 +49,7 @@ python run.py
 
 访问 http://127.0.0.1:3004/
 
-首次使用需在右上角设置面板配置 API 密钥（支持 OpenAI、Claude、Gemini、通义千问等）。
+首次使用需在右上角设置面板配置 API 密钥（经 OpenAI 兼容 / APIMart 协议接入任意兼容网关）。API 密钥在本地加密存储（Windows DPAPI，绑定当前用户账户）。
 
 ## 使用指南
 
@@ -82,9 +83,9 @@ python run.py
 
 ### 项目管理
 
-- **保存项目** — 自动保存到 `文档/ZhenHui Canvas/project.json`
+- **保存项目** — 自动保存到数据目录下的 `projects/<项目ID>/project.json`，索引记录在 `projects.json`
 - **加载项目** — 启动时自动加载上次项目
-- **导出项目** — 右上角设置 → 导出项目为 ZIP
+- **导出数据包** — 右上角设置 → 通过系统「另存为」对话框导出数据包（含 `settings.json`、`projects.json`、模板和图像资源）
 
 ## 技术架构
 
@@ -102,30 +103,35 @@ python run.py
 
 ### 核心模块
 
-```
-frontend/src/
-├── Canvas.js              # 画布核心逻辑
-├── NodeManager.js         # 节点管理和渲染
-├── ConnectionManager.js   # 节点连接系统
-├── AgentPanel.js          # Agent 对话面板
-├── GenerationLog.js       # 生成日志和历史
-├── ImageLightbox.js       # 图像预览
-└── ImageAnnotationEditor.js  # 图像标注编辑器
+完整的前端模块清单见 `frontend/src/`。后端结构：
 
+```
 backend/
-└── main.py                # FastAPI 后端服务
+├── main.py            # FastAPI 应用入口与路由
+├── api/               # API 路由模块
+├── middleware/        # 中间件（错误处理等）
+├── models/            # 数据模型
+├── utils/             # 工具模块（配置、加密、文件等）
+├── migrations.py      # 项目数据迁移入口
+├── requirements.txt   # Python 依赖（安装入口，宽松下限）
+└── requirements.lock  # 运行时直接依赖的精确版本锁定
 ```
 
 ## 配置
 
 ### 数据目录
 
-默认数据目录：`文档/ZhenHui Canvas/`
+默认数据目录：`%APPDATA%\ZhenHui Canvas\`
 
 包含：
-- `project.json` — 画布项目数据
+- `projects.json` — 项目索引
+- `projects/<项目ID>/` — 各项目的画布数据（`project.json` 等）
 - `settings.json` — 用户设置
-- `outputs/` — 生成的图像输出
+- `assets/input/` — 上传的输入图像
+- `assets/output/` — 生成的图像输出
+- `templates/` — 提示词模板
+- `backups/` — 自动备份
+- `trash/` — 回收站
 
 可通过应用设置面板修改数据目录位置。
 
@@ -144,12 +150,23 @@ backend/
 ```
 ZhenHui Canvas/
 ├── frontend/           # 前端源码
-│   ├── src/           # JavaScript 模块
+│   ├── src/           # JavaScript 模块与样式（含生成的设计 token CSS）
+│   ├── scripts/       # check-*.mjs 契约校验脚本与 build-tokens.mjs
+│   ├── tokens/        # Figma 变量源（tokens/figma）与生成规则
 │   ├── public/        # 静态资源
-│   ├── canvas.html    # 主页面
+│   ├── index.html     # 项目首页
+│   ├── canvas.html    # 画布主页面
 │   └── package.json
 ├── backend/           # 后端服务
-│   └── main.py
+│   ├── main.py
+│   ├── api/
+│   ├── middleware/
+│   ├── models/
+│   ├── utils/
+│   ├── migrations.py
+│   ├── requirements.txt
+│   └── requirements.lock
+├── tests/             # 后端 pytest 用例（conftest.py 负责数据目录隔离）
 ├── run.py             # 启动脚本
 └── run.bat            # Windows 启动脚本
 ```
@@ -166,6 +183,8 @@ cd backend
 python main.py
 ```
 
+> `run.py` / `run.bat` 走 `npm run dev` 开发模式，**不产出 `frontend/dist/`**；如需发布构建请手动执行下方的 `npm run build`。
+
 ### 构建
 
 ```bash
@@ -175,13 +194,37 @@ npm run build
 
 构建产物输出到 `frontend/dist/`
 
+### 测试
+
+```bash
+# 前端契约校验（聚合执行 scripts/ 下全部 check-*.mjs，逐条输出 PASS/FAIL）
+cd frontend
+npm test
+
+# 前端 lint
+npm run lint
+
+# 模板相关子集
+npm run test:templates
+
+# 设计 token 重新生成（仅在修改 frontend/tokens/figma 后需要）
+npm run tokens
+```
+
+```bash
+# 后端 pytest（tests/conftest.py 会把数据目录隔离到临时目录，不写真实用户目录）
+python -m pytest tests -q
+```
+
+### 日志与健康检查
+
+- **日志文件** — `%APPDATA%\ZhenHui Canvas\zhenhui-canvas.log`，单文件上限 2MB，保留 3 个轮转文件
+- **健康检查** — `GET /api/health` 返回服务运行状态
+
 ## 许可证
 
-MIT License
+MIT License，详见根目录 [`LICENSE`](LICENSE) 文件。
 
-## 贡献
-
-欢迎提交 Issue 和 Pull Request。
 
 ## 致谢
 

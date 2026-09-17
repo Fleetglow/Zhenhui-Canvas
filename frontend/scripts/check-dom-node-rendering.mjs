@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 const here = dirname(fileURLToPath(import.meta.url));
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
-const htmlSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
+const htmlSource = readFileSync(join(here, '..', 'canvas.html'), 'utf8');
 
 assert.doesNotMatch(
   nodeManagerSource,

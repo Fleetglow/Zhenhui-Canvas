@@ -463,6 +463,8 @@ export class NodeEventHandler {
             dropBefore = kind === 'text' && boundary ? boundary : null;
           };
           const finish = (finishEvent) => {
+            // 只响应发起拖拽的那个指针：其他指针（触屏双指/触控板混用）先抬起时
+            // 不能移除监听器、不能清场，否则进行中的拖拽会被静默中止并残留 is-sorting 样式。
             if (finishEvent.pointerId !== pointerId) return;
             document.removeEventListener('pointermove', move, true);
             document.removeEventListener('pointerup', finish, true);

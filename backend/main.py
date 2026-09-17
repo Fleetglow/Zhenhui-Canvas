@@ -1,4 +1,3 @@
-# Mace Canvas Backend
 # FastAPI 后端服务
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
@@ -34,7 +33,8 @@ from models import (
     ImageGenerateRequest, TextGenerateRequest, TranslateOptimizeRequest,
     ImageToTextRequest, AgentChatRequest, AgentSettingsModel, ApiSettingsModel,
     PlatformValidationDraft, ProjectModel,
-    ProjectCreateRequest, ProjectUpdateRequest, WorkspaceCreateRequest, WorkspaceUpdateRequest
+    ProjectCreateRequest, ProjectUpdateRequest, WorkspaceCreateRequest, WorkspaceUpdateRequest,
+    GeneralSettingsModel, PromptTemplatesPayloadModel
 )
 from utils import (
     AppConfig, ApiError, encrypt_api_key, decrypt_api_key, is_encrypted,
@@ -44,6 +44,10 @@ from middleware.error_handler import (
     api_error_handler, http_exception_handler, validation_error_handler, general_exception_handler
 )
 from api import generation, agent, asset
+from migrations import (
+    ensure_legacy_index, migrate_project_assets, migrate_prompt_template_assets,
+    upgrade_project, upgrade_prompt_templates
+)
 
 # 初始化配置（替代全局变量）
 config = AppConfig.load()
@@ -148,60 +152,11 @@ def _default_index():
             "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名项目", "createdAt": now, "updatedAt": now}]}
 
 
-def _migrate_projects():
-    if PROJECT_INDEX_FILE.exists():
-        return
-    index = _default_index()
-    project_id = index["activeProjectId"]
-    target = _project_path(project_id)
-    dest = target / "project.json"
-    target.mkdir(parents=True, exist_ok=True)
-    if PROJECT_FILE.exists():
-        shutil.copy2(PROJECT_FILE, dest)
-    elif not dest.exists():
-        dest.write_text(json.dumps({"version": 1, "nodes": [], "connections": []}, ensure_ascii=False, indent=2), encoding="utf-8")
-    _write_index(index)
-    PROJECT_FILE.unlink(missing_ok=True)
-
-
-def _move_project_assets(source):
-    if not source.is_dir():
-        return
-    for kind in ASSET_TYPES:
-        old_kind = source / kind
-        if not old_kind.is_dir():
-            continue
-        target = ASSET_DIR / kind
-        target.mkdir(parents=True, exist_ok=True)
-        for asset in old_kind.iterdir():
-            if not (target / asset.name).exists():
-                shutil.move(str(asset), str(target / asset.name))
-        try:
-            old_kind.rmdir()
-        except OSError:
-            pass
-    try:
-        source.rmdir()
-    except OSError:
-        pass
-
-
-def _migrate_project_assets(index):
-    for project in index.get("projects", []):
-        project_id = project["id"]
-        nested = PROJECTS_DIR / "projects" / project_id
-        target = _project_path(project_id)
-        if (nested / "project.json").is_file() and not (target / "project.json").exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(nested), str(target))
-        _move_project_assets(target / "assets")
-        _move_project_assets(ASSET_DIR / project_id)
-
-
 def _read_index():
-    _migrate_projects()
+    ensure_legacy_index(PROJECT_FILE, PROJECT_INDEX_FILE, _project_path, _default_index, _write_index)
     index = json.loads(PROJECT_INDEX_FILE.read_text(encoding="utf-8"))
-    _migrate_project_assets(index)
+    index = upgrade_project(index)  # [R5] 集中迁移入口（本期 MIGRATIONS 为空，恒等）
+    migrate_project_assets(index, PROJECTS_DIR, _project_path, ASSET_DIR, ASSET_TYPES)
     changed = False
     if not index.get("defaultWorkspaceId") and index.get("workspaces"):
         index["defaultWorkspaceId"] = next((item["id"] for item in index["workspaces"] if item["name"] == "默认工作空间"), index["workspaces"][0]["id"])
@@ -264,6 +219,7 @@ IMAGE_MIME_EXTENSIONS = {
 IMAGE_EXT_MIME = {ext: mime for mime, ext in IMAGE_MIME_EXTENSIONS.items()}
 IMAGE_EXT_MIME["jpeg"] = "image/jpeg"
 MAX_ASSET_BYTES = 50 * 1024 * 1024
+MAX_ASSET_MB = MAX_ASSET_BYTES // (1024 * 1024)
 PROBE_TIMEOUT = 15.0
 MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
 MAX_IMPORT_RATIO = 100
@@ -305,11 +261,11 @@ async def read_upload_limited(file: UploadFile, limit: int = MAX_ASSET_BYTES) ->
             break
         total += len(chunk)
         if total > limit:
-            raise HTTPException(status_code=400, detail="图片为空或超过 50MB")
+            raise HTTPException(status_code=400, detail=f"图片为空或超过 {MAX_ASSET_MB}MB")
         chunks.append(chunk)
     content = b"".join(chunks)
     if not content:
-        raise HTTPException(status_code=400, detail="图片为空或超过 50MB")
+        raise HTTPException(status_code=400, detail=f"图片为空或超过 {MAX_ASSET_MB}MB")
     return content
 
 
@@ -328,7 +284,6 @@ async def lifespan(_app):
     )
     _app.state.generation_jobs = generation_jobs
     _app.state.generation_tasks = generation_tasks
-    _app.state.cleanup_generation_jobs = cleanup_generation_jobs
     _app.state.load_generation_job = load_generation_job
     _app.state.ensure_job_slot = ensure_job_slot
     _app.state.running_job_count = running_job_count
@@ -372,7 +327,7 @@ async def lifespan(_app):
         logger.info("甄绘画布后端关闭")
 
 
-app = FastAPI(title="Mace Canvas API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="ZhenHui Canvas API", version="0.1.0", lifespan=lifespan)
 
 app.include_router(generation.router)
 app.include_router(agent.router)
@@ -391,6 +346,15 @@ generation_job_projects: Dict[str, str] = {}
 
 class BodyTooLargeError(Exception):
     pass
+
+
+def _error_body(message: str) -> dict:
+    """统一错误响应体：error 与 detail 同值，兼容新旧前端（见 middleware/error_handler.py）。
+
+    本模块的 RequestSizeLimitMiddleware 位于 CORS 中间件**外层**，无法复用
+    exception_handler 注册表，故直接构造响应体，但必须遵守同一双键契约。
+    """
+    return {"error": message, "detail": message}
 
 
 class RequestSizeLimitMiddleware:
@@ -419,10 +383,10 @@ class RequestSizeLimitMiddleware:
             try:
                 size = int(raw)
             except ValueError:
-                await JSONResponse(status_code=400, content={"detail": "无效的 Content-Length"})(scope, receive, send)
+                await JSONResponse(status_code=400, content=_error_body("无效的 Content-Length"))(scope, receive, send)
                 return
             if size > limit:
-                await JSONResponse(status_code=413, content={"detail": too_large})(scope, receive, send)
+                await JSONResponse(status_code=413, content=_error_body(too_large))(scope, receive, send)
                 return
         received = 0
 
@@ -447,7 +411,7 @@ class RequestSizeLimitMiddleware:
             await self.app(scope, limited_receive, tracked_send)
         except BodyTooLargeError:
             if not started:
-                await JSONResponse(status_code=413, content={"detail": too_large})(scope, receive, send)
+                await JSONResponse(status_code=413, content=_error_body(too_large))(scope, receive, send)
 
 # 仅允许本机开发前端访问
 app.add_middleware(
@@ -458,6 +422,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(RequestSizeLimitMiddleware)
+# 注意：RequestSizeLimitMiddleware 由 add_middleware 注册在 CORS **外层**，其 400/413 响应
+# 不带 CORS 头。这是**已知且可接受**的现象，不要当 bug 修：
+#   - 本应用定位单机单用户；前端经 Vite dev server 反代 /api（同源），浏览器请求不跨域，
+#     因而该响应无需 CORS 头即可被前端正常读取；
+#   - 若将来改为前端跨域直连后端，则需把 RequestSizeLimitMiddleware 移到 CORS 内层，
+#     该调整涉及中间件顺序，需另行评估。
 
 # ==================== 全局错误处理（统一响应体：error + detail 同值） ====================
 # 注册 StarletteHTTPException 与 HTTPException 两个键：FastAPI 默认已为自己的 HTTPException 注册了
@@ -538,14 +508,16 @@ def normalize_settings(payload):
     }
     return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general, "agentSettings": agent}
 
-def load_settings(path: Optional[Path] = None) -> Dict[str, Any]:
+def load_settings(path: Optional[Path] = None, decrypt: bool = True) -> Dict[str, Any]:
+    """读取设置。decrypt=False 时保留 enc:v2 密文（用于导出/备份，避免明文落盘；不写盘、无副作用）。"""
     if path is None:
         path = SETTINGS_FILE
     if not path.exists():
         return default_settings()
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))
-        _decrypt_api_keys(settings)
+        if decrypt:
+            _decrypt_api_keys(settings)
         return normalize_settings(settings)
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"设置读取失败：{error}") from error
@@ -1135,31 +1107,62 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
         return {"type": "b64", "value": images[0]["b64_json"]}
     raise HTTPException(status_code=502, detail="无法识别 OpenAI 生图返回格式")
 
+def atomic_write_bytes(path, content: bytes):
+    """[R14] 先写 .part 临时文件再 replace，避免半写文件被读到"""
+    temporary = path.with_name(path.name + ".part")
+    temporary.write_bytes(content)
+    temporary.replace(path)
+
+
 def save_base64_image_to_output(value: str, project_id: Optional[str] = None):
     try:
         content = base64.b64decode(value, validate=True)
     except (ValueError, binascii.Error) as error:
         raise HTTPException(status_code=502, detail="OpenAI 返回的图片数据无效") from error
     if not content or len(content) > MAX_ASSET_BYTES:
-        raise HTTPException(status_code=502, detail="OpenAI 返回的图片为空或超过 50MB")
-    extension = "jpg" if content.startswith(b"\xff\xd8\xff") else "webp" if content.startswith(b"RIFF") and content[8:12] == b"WEBP" else "png"
+        raise HTTPException(status_code=502, detail=f"OpenAI 返回的图片为空或超过 {MAX_ASSET_MB}MB")
+    extension = IMAGE_MIME_EXTENSIONS.get(sniff_image_mime(content), "png")  # [R14] 扩展名统一由魔数嗅探
     filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"
     output_dir = project_assets(project_id) / "output" if project_id else ASSET_DIR / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / filename).write_bytes(content)
+    atomic_write_bytes(output_dir / filename, content)  # [R14] tmp+replace 原子写
     return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
 async def download_image_to_output(url: str, width: int, height: int, project_id: Optional[str] = None):
-    """下载图片到本地 output 目录"""
-    filename = f"generated_{uuid.uuid4().hex[:10]}.png"
+    """下载图片到本地 output 目录。
+
+    流式读取 + 累计超限即断：上限检查发生在下载过程中而非完成后，
+    防止异常大的上游响应（或恶意 Content-Length）先把整个响应体装进内存。
+    """
+    too_large = HTTPException(status_code=502, detail=f"生成图片下载为空或超过 {MAX_ASSET_MB}MB")
+
+    async def _download_limited():
+        chunks = []
+        received = 0
+        async with app.state.http_client.stream("GET", url) as response:
+            if not response.is_success:
+                await response.aread()  # 错误体体积小，读出后才能提取上游错误信息
+                raise_for_upstream(response, "生成图片下载失败")
+            declared = response.headers.get("Content-Length") or ""
+            if declared.isdigit() and int(declared) > MAX_ASSET_BYTES:
+                raise too_large
+            async for chunk in response.aiter_bytes():
+                received += len(chunk)
+                if received > MAX_ASSET_BYTES:
+                    raise too_large
+                chunks.append(chunk)
+        return b"".join(chunks), (response.headers.get("Content-Type") or "")
+
+    content, content_type = await _download_limited()
+    if not content:
+        raise too_large
+    mime = sniff_image_mime(content) or sniff_image_mime(content, content_type)
+    extension = IMAGE_MIME_EXTENSIONS.get(mime, "png")  # [R14] 魔数优先、声明兜底
+    filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"
     output_dir = project_assets(project_id) / "output" if project_id else ASSET_DIR / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / filename
-    
-    response = await app.state.http_client.get(url)
-    raise_for_upstream(response, "生成图片下载失败")
-    output_path.write_bytes(response.content)
-    
+    atomic_write_bytes(output_path, content)  # [R14] tmp+replace 原子写
     return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
 async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536, project_id: Optional[str] = None):
@@ -1385,7 +1388,7 @@ async def generate_text(request: TextGenerateRequest):
             else:
                 image_url = original_url
             if not image_url:
-                raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 50MB")
+                raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 {MAX_ASSET_MB}MB")
             image_urls.append(image_url)
         return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
     else:
@@ -1600,10 +1603,19 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None, on
         return result
 
     completed = await asyncio.gather(*(generate_one(index) for index in range(request.count)), return_exceptions=True)
-    results = [result for result in completed if isinstance(result, dict)]
-    errors = [result for result in completed if isinstance(result, Exception)]
-    if errors: raise errors[0]
-    return {"success": True, "images": sorted(results, key=lambda image: image["index"])}
+    # [R27] 部分失败契约：全失败才抛异常；部分成功时返回 images + failed 明细
+    results: list = []
+    failed: list = []
+    for index, outcome in enumerate(completed):
+        if isinstance(outcome, Exception):
+            reason = outcome.detail if isinstance(outcome, HTTPException) else str(outcome)
+            failed.append({"index": index, "reason": str(reason) or "图片生成失败"})
+        else:
+            results.append(outcome)
+    if failed and not results:
+        first_error = next((item for item in completed if isinstance(item, Exception)), None)
+        raise first_error if first_error is not None else HTTPException(status_code=502, detail="图片生成失败")
+    return {"success": True, "images": sorted(results, key=lambda image: image["index"]), "failed": failed}
 
 
 def generation_job_store(project_id: str):
@@ -1824,32 +1836,9 @@ async def image_to_text(request: ImageToTextRequest):
         elif not image_url.startswith(("http://", "https://")):
             image_url = ""
         if not image_url:
-            raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 50MB")
+            raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 {MAX_ASSET_MB}MB")
         image_urls.append(image_url)
     return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
-
-def _migrate_prompt_template_assets(payload):
-    changed = False
-    for template in payload.get("templates", []) if isinstance(payload, dict) else []:
-        if not isinstance(template, dict):
-            continue
-        image = str(template.get("image") or "")
-        match = re.match(r"^/api/(?:projects/[a-f0-9]{32}/)?assets/input/([^/?#]+)", image)
-        if not match:
-            continue
-        filename = unquote(match.group(1))
-        if filename != Path(filename).name:
-            continue
-        source = ASSET_DIR / "input" / filename
-        target = TEMPLATE_ASSET_DIR / filename
-        if source.is_file() and not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(source), str(target))
-        if target.is_file():
-            template["image"] = f"/api/templates/assets/{filename}"
-            changed = True
-    return changed
-
 
 def _read_prompt_templates():
     for path in (PROMPT_TEMPLATES_FILE, DATA_DIR / "prompt-templates.json"):
@@ -1860,7 +1849,7 @@ def _read_prompt_templates():
         except (OSError, ValueError):
             continue
         if isinstance(candidate, dict):
-            return candidate
+            return upgrade_prompt_templates(candidate)  # [R5] 模板走独立迁移入口，防项目迁移误伤
     try:
         index = _read_index()
     except (OSError, ValueError):
@@ -1877,14 +1866,14 @@ def _read_prompt_templates():
             continue
         templates = project_payload.get("promptTemplates")
         if isinstance(templates, dict):
-            return templates
+            return upgrade_prompt_templates(templates)  # [R5] 模板走独立迁移入口
     return None
 
 
 def _write_prompt_templates(payload):
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="模板库数据无效")
-    _migrate_prompt_template_assets(payload)
+    migrate_prompt_template_assets(payload, ASSET_DIR, TEMPLATE_ASSET_DIR)  # [R5]
     TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
     temporary = PROMPT_TEMPLATES_FILE.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1910,8 +1899,11 @@ def archive_paths(include_config: bool, include_project: bool, destination):
     manifest = {"version": 2, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
     destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
     if include_config:
-        # 导出解密后的明文：备份可能恢复到其他机器，密文绑定本机 .key 会导致 key 失效
-        settings = load_settings() if SETTINGS_FILE.exists() else default_settings()
+        # 导出保留密文（decrypt=False 保留既有 enc:v2；_encrypt_in_place 补加密旧版
+        # settings.json 遗留的明文键），避免明文 API Key 落盘到备份包；
+        # 密文绑定本机 .key，跨机恢复时解不开，需在设置中重新填写 API Key。
+        settings = load_settings(decrypt=False) if SETTINGS_FILE.exists() else default_settings()
+        _encrypt_in_place(settings)
         destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
     if include_project:
         templates = _read_prompt_templates()
@@ -2034,8 +2026,8 @@ async def get_prompt_templates():
 
 
 @app.put("/api/prompt-templates")
-async def put_prompt_templates(request: Request):
-    _write_prompt_templates(await request.json())
+async def put_prompt_templates(payload: PromptTemplatesPayloadModel):
+    _write_prompt_templates(payload.model_dump())
     return {"success": True}
 
 
@@ -2135,7 +2127,11 @@ async def export_storage(includeConfig: bool = True, includeProject: bool = True
             archive_paths(includeConfig, includeProject, archive)
     except OSError as error:
         raise HTTPException(status_code=500, detail=f"导出失败：{error}") from error
-    return {"success": True, "path": str(target)}
+    result = {"success": True, "path": str(target)}
+    if includeConfig:
+        result["notice"] = "API Key 随包加密（enc:v2），仅本机可还原；跨机恢复需重新填写 API Key"
+        logger.info("导出数据包：API Key 以 enc:v2 密文写入，跨机需重填")
+    return result
 
 
 @app.post("/api/storage/import")
@@ -2148,6 +2144,7 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
     applied_config = False
     applied_project = False
     written = 0
+    undecryptable = []
     try:
         with source.open("wb") as target:
             async for chunk in request.stream():
@@ -2223,6 +2220,9 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
     result = {"success": True, "imported": {}, **storage_layout()}
     if includeConfig:
         result["imported"]["config"] = True
+        if undecryptable:
+            result["notice"] = f"以下 API Key 无法在本机解密（备份密钥 .key 不匹配），需在设置中重新填写：{'、'.join(undecryptable)}"
+            result["undecryptable"] = undecryptable
     if includeProject:
         index = _read_index()
         result["imported"]["project"] = True
@@ -2325,7 +2325,8 @@ async def update_project(project_id: str, request: ProjectUpdateRequest):
     if request.workspaceId and request.workspaceId != project["workspaceId"]:
         target = next((item for item in index["workspaces"] if item["id"] == request.workspaceId), None)
         if not target: raise HTTPException(status_code=404, detail="工作空间不存在")
-        old = next(item for item in index["workspaces"] if item["id"] == project["workspaceId"])
+        old = next((item for item in index["workspaces"] if item["id"] == project["workspaceId"]), None)
+        if old is None: raise HTTPException(status_code=400, detail="源工作空间不存在，无法移动项目")
         old["projectIds"] = [item for item in old["projectIds"] if item != project_id]
         target["projectIds"].append(project_id)
         project["workspaceId"] = target["id"]
@@ -2360,7 +2361,8 @@ async def delete_project(project_id: str):
 async def load_project_by_id(project_id: str):
     path = _require_indexed_project(project_id) / "project.json"
     if not path.exists(): return project_dict(ProjectModel())
-    return project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
+    payload = upgrade_project(json.loads(path.read_text(encoding="utf-8")))  # [R5] /api/project 的 load_project 委托至此，共用同一入口
+    return project_dict(ProjectModel(**payload))
 
 @app.put("/api/projects/{project_id}")
 async def save_project_by_id(project_id: str, project: ProjectModel, request: Request):
@@ -2371,11 +2373,22 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
         try: existing = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError): pass
     payload = project_dict(project)
-    existing_revision = int(existing.get("revision", 0) or 0)
-    client_revision = int(payload.get("revision") or 0)
-    if existing_revision and client_revision < existing_revision:
+    # [R11] 区分"字段缺失"(legacy 无基线) 与显式 revision=0：仅存量文件带 revision 时才判过期。
+    # 前端回显服务端 revision（main.js :306 发送 / :479 回填，409 时重载），不自增，< 判定安全。
+    # 版本值统一走安全转换：磁盘残留脏数据或客户端传非数字时回退默认值，不抛 ValueError→500。
+    def _safe_int(value, default=None):
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    existing_revision = _safe_int(existing.get("revision"))
+    client_revision = _safe_int(payload.get("revision"), 0)
+    if existing_revision is not None and client_revision < existing_revision:
         raise HTTPException(status_code=409, detail="项目已在其他窗口更新")
-    payload["revision"] = existing_revision + 1
+    payload["revision"] = (existing_revision or 0) + 1
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
@@ -2404,9 +2417,9 @@ async def get_general_settings():
     return {"settings": load_settings().get("generalSettings", dict(GENERAL_SETTINGS)), "initialized": isinstance(raw.get("generalSettings"), dict)}
 
 @app.put("/api/settings/general")
-async def update_general_settings(settings: Dict[str, bool], request: Request):
+async def update_general_settings(settings: GeneralSettingsModel, request: Request):
     current = load_settings()
-    general = {key: bool(settings.get(key, default)) for key, default in GENERAL_SETTINGS.items()}
+    general = settings.model_dump()
     current["generalSettings"] = general
     _write_settings(current)
     await broadcast_general_settings(general, request.headers.get("X-Client-Id"))
@@ -2479,14 +2492,10 @@ async def project_stream(request: Request, clientId: str = "", projectId: str = 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-# 资源管理路由已迁移至 api/asset.py
+# 部分资源管理路由已迁移至 api/asset.py（共 3 条；projects/templates 资源路由仍在下方）
 # @app.post("/api/assets")
 # @app.get("/api/assets/{kind}/{filename}")
 # @app.delete("/api/assets/{kind}/{filename}")
-# @app.get("/api/projects/{project_id}/assets/{kind}/{filename}")
-# @app.delete("/api/projects/{project_id}/assets/{kind}/{filename}")
-# @app.post("/api/templates/assets")
-# @app.get("/api/templates/assets/{filename}")
 
 # 启动服务
 if __name__ == "__main__":

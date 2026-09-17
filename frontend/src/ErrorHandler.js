@@ -1,3 +1,8 @@
+// 后端错误响应契约：同时返回 error 与 detail（两者同值），前端按此顺序取第一个可读信息。
+// 单一来源常量——新增/调整错误键只改这里，避免多处硬编码漂移。
+// 契约校验：frontend/scripts/check-error-contract.mjs
+export const ERROR_MESSAGE_KEYS = ['detail', 'error', 'message', 'msg'];
+
 export function repairMojibake(value) {
   const text = String(value || '').trim();
   if (!/[ÃÂÐÏÍÎÓÇÊ]/.test(text) || typeof TextDecoder === 'undefined') return text;
@@ -18,7 +23,7 @@ export function apiErrorMessage(payload, fallback = '请求失败') {
     return messages.find((message) => /[\u3400-\u9fff]/.test(message)) || messages.join('；') || fallback;
   }
   if (typeof payload === 'object') {
-    const messages = ['detail', 'error', 'message', 'msg']
+    const messages = ERROR_MESSAGE_KEYS
       .map((key) => apiErrorMessage(payload[key], ''))
       .filter(Boolean);
     return messages.find((message) => /[\u3400-\u9fff]/.test(message)) || messages[0] || (() => {
@@ -160,7 +165,10 @@ class ErrorHandler {
     
     try {
       const data = await response.json();
-      message = data.error || data.detail || message;
+      const contractMessage = ERROR_MESSAGE_KEYS
+        .map((key) => (data && data[key]))
+        .find((value) => typeof value === 'string' && value);
+      message = contractMessage || message;
       
       // 技术细节输出到控制台
       if (data.code || data.details) {

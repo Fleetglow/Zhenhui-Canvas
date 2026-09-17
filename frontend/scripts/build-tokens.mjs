@@ -1,4 +1,4 @@
-// Figma Tokens → CSS + JS 转换脚本 (ES Module)
+// Figma Tokens → CSS 转换脚本 (ES Module)
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -25,7 +25,7 @@ function toCSSVarName(parts) {
     .join('-')
     .replace(/[/.]+/g, '-')
     .replace(/\s+/g, '-')
-    .replace(/[^a-zA-Z0-9\-]/g, '')
+    .replace(/[^a-zA-Z0-9-]/g, '')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
 }
@@ -206,36 +206,6 @@ function generateCSS(tokens, selector = ':root', resolveTokens = tokens) {
   return lines.join('\n');
 }
 
-// ===== 生成 JS 模块 =====
-function generateJS(tokens, exportName = 'tokens', resolveTokens = tokens) {
-  const obj = {};
-
-  for (const [tokenPath, token] of Object.entries(tokens)) {
-    const parts = tokenPath.split('.');
-    let current = obj;
-
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i].replace(/\//g, '');
-      if (i === parts.length - 1) {
-        const value = extractTokenValue(token, resolveTokens, true);
-        current[p] = value;
-      } else {
-        if (!current[p]) current[p] = {};
-        current = current[p];
-      }
-    }
-  }
-
-  return `// Auto-generated from Figma Tokens - DO NOT EDIT MANUALLY
-// Generated: ${new Date().toISOString()}
-
-export const ${exportName} = ${JSON.stringify(obj, null, 2)
-    .replace(/"([a-zA-Z0-9_$]+)":/g, '$1:')};
-
-export default ${exportName};
-`;
-}
-
 // ===== 执行生成 =====
 
 // 1. Light Theme CSS
@@ -264,15 +234,7 @@ fs.writeFileSync(
 );
 console.log('✅ Generated: src/design-tokens-radius.css');
 
-// 4. JS Token 模块
-const jsContent = generateJS(allLight, 'tokens', mergedLight);
-fs.writeFileSync(
-  path.join(OUTPUT_DIR, 'src/design-tokens.js'),
-  jsContent
-);
-console.log('✅ Generated: src/design-tokens.js');
-
-// 5. 打印关键 token 预览
+// 4. 打印关键 token 预览
 console.log('\n=== 关键颜色预览 ===');
 const previewPaths = [
   'Custom.Canvas Background',

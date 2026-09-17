@@ -195,7 +195,10 @@ assert.match(eventSource, /generation-result-tile\.generation-tile-success\[data
 const generationBodyMarkup = source.match(/  renderGenerationBody\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
 assert.doesNotMatch(generationBodyMarkup.slice(0, generationBodyMarkup.indexOf('generation-node-params-panel')), /generation-input-list|canvas-generate-button/);
 assert.match(controllerSource, /data\.status = 'generating';[\s\S]*?data\.results = Array\.from\(\{ length: Math\.max\(1, Number\(data\.count\) \|\| 1\) \}, \(_, index\) => \(\{[\s\S]*?status: 'generating'[\s\S]*?this\.nodeManager\.applyGenerationRatio\(node\);[\s\S]*?this\.nodeManager\.refreshGenerationNode\(node\);/);
-assert.match(controllerSource, /data\.results = payload\.images\.map\([\s\S]*?status: 'success'[\s\S]*?this\.nodeManager\.applyGenerationRatio\(node\);[\s\S]*?this\.nodeManager\.refreshGenerationNode\(node\);/);
+// [R8-stale] 原断言"data.results = payload.images.map(...)"已过期：该实现把成功项按数组
+// 顺序压实、失败项追加到尾部，导致部分失败时瓦片顺序与原始 result.index 错位。
+// 意图不变（finish 成功路径写入 results 并刷新节点），实现改为按 result.index 填定长槽位。
+assert.match(controllerSource, /const successResults = payload\.images\.map\(\(image, position\) => \{[\s\S]*?status: 'success'[\s\S]*?nextResults\[result\.index\] = result;[\s\S]*?data\.results = nextResults;[\s\S]*?this\.nodeManager\.applyGenerationRatio\(node\);[\s\S]*?this\.nodeManager\.refreshGenerationNode\(node\);/);
 assert.match(controllerSource, /recordGenerationFailure\(node, data, batchId, startedAt, error\)[\s\S]*?const resultCount = data\.results\.length \|\| Math\.max\(1, Number\(data\.count\) \|\| 1\)[\s\S]*?data\.results = Array\.from\(\{ length: resultCount \}, \(_, index\) => \{[\s\S]*?status: 'error'[\s\S]*?resultCount,/);
 assert.doesNotMatch(source, /previewState|setGenerationPreview|GENERATION_PLACEHOLDER_IMAGES|generated-placeholders/);
 assert.match(constantsSource, /const GENERATION_MIN_LONG_SIDE = 200;/);

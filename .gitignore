@@ -1,10 +1,18 @@
-# Mace Canvas - 猫猫画布
+# 甄绘画布 - ZhenHui Canvas
 # 无限画布 AI 创作工具
 
 # 依赖目录
 node_modules/
+
+# Python
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
 
 # 构建输出
 dist/
@@ -16,65 +24,37 @@ build/
 
 # 日志
 *.log
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# 操作系统
-.DS_Store
-Thumbs.db
-
-# 项目文件
-*.tmp
-
-
-
-# Git 工作树
-.worktrees/
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-*.so
-*.egg
-*.egg-info/
-dist/
-build/
-
-# Node
-node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Build outputs
-frontend/dist/
-
-# Logs
-*.log
-
-# Temporary files
+# 临时文件
 *.tmp
-*.swp
-*.bak
-*.old
 .tmp/
 frontend/.tmp/
+*.swp
+*.swo
+*.sublime-*
+*.bak
+*.old
 
-# OS
-.DS_Store
-Thumbs.db
-Desktop.ini
+# 测试覆盖率 / pytest 产物
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
 
 # IDE
 .vscode/
 .idea/
-*.sublime-*
+
+# 操作系统
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Git 工作树
+.worktrees/
 
 # Pi agent artifacts
 .pi/
@@ -82,7 +62,14 @@ Desktop.ini
 .learnings/
 .codegraph/
 
+# 旧数据目录（已迁出仓库，防止复活后被被动追踪）
+.mace/
+
+# 本地工作产出（含密钥的审查报告等，严禁入库）
+deliverables/
+
 # WorkBuddy 会话数据
 .workbuddy/
+
 # Project data and runtime
 AGENTS.md

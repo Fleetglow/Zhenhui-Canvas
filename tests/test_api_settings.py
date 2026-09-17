@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
-spec = importlib.util.spec_from_file_location("mace_canvas_backend", BACKEND)
+spec = importlib.util.spec_from_file_location("zhenhui_canvas_backend", BACKEND)
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
 

@@ -6,7 +6,10 @@ import assert from 'node:assert/strict';
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
 const iconsSource = readFileSync(join(here, '..', 'src', 'icons.js'), 'utf8');
-const indexSource = readFileSync(join(here, '..', 'index.html'), 'utf8');
+const indexSource = readFileSync(join(here, '..', 'canvas.html'), 'utf8');
+// [R8-stale] 节点 DOM 事件绑定已从 NodeManager.js 迁入 NodeEventHandler.js
+// （统一事件路由），文本节点参数面板的点击处理在 NodeEventHandler.js:386-393。
+const eventHandlerSource = readFileSync(join(here, '..', 'src', 'NodeEventHandler.js'), 'utf8');
 
 function cssBlock(selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -43,9 +46,14 @@ assert.match(
   'text node should read Theme Radius and Spacing CSS variables'
 );
 
+// [R8-stale] 原断言"text 节点样式块含 text:{icon:'text'} 子对象"已过期：
+// readTextNodeStyle 已精简为纯几何 token（NodeManager.js:133-145，不再携带 icon 映射），
+// 工具栏图标改由 renderNodeBody 直出 inlineIcon（:1528-1538：
+// template → translate → optimize → divider → model/LLM）。
+// 意图保留：文本节点使用 Figma 对齐的 template/translate/optimize 图标键。
 assert.match(
   source,
-  /text:\s*\{[\s\S]*?icon:\s*'text'[\s\S]*?inlineIcon\('template'\)[\s\S]*?inlineIcon\('translate'\)[\s\S]*?inlineIcon\('optimize'\)/,
+  /renderNodeBody\(node\)[\s\S]*?node\.type === 'text'[\s\S]*?inlineIcon\('template'\)[\s\S]*?inlineIcon\('translate'\)[\s\S]*?inlineIcon\('optimize'\)/,
   'text node should use the Figma-matched text, template, translate, and optimize icon keys'
 );
 
@@ -81,10 +89,18 @@ assert.match(
   'text node placeholder should be top-left aligned at 16px, not centered'
 );
 
+// [R8-stale] 原断言要求占位 ::before 自带 left/top: calc(var(--Spacing-16) * 1px)。
+// 现实现（canvas.html:959-968）::before 定位为 left: 0; top: 0，16px 顶左内缩改由
+// 外层 .canvas-text-wrapper 的 padding 提供（canvas.html:928），视觉意图不变。
 assert.match(
   indexSource,
-  /\.canvas-text-editor\.is-empty::before[\s\S]*?content:\s*attr\(data-placeholder\)[\s\S]*?left:\s*calc\(var\(--Spacing-16\) \* 1px\)[\s\S]*?top:\s*calc\(var\(--Spacing-16\) \* 1px\)/,
-  'empty text editor should render its placeholder at the 16px top-left inset'
+  /\.canvas-text-editor\.is-empty::before\s*\{[^}]*?content:\s*attr\(data-placeholder\)[^}]*?left:\s*0;[^}]*?top:\s*0;/,
+  'empty text editor should render its placeholder anchored to the top-left of the editor'
+);
+assert.match(
+  indexSource,
+  /\.canvas-text-wrapper\s*\{[^}]*?padding:\s*calc\(var\(--Spacing-16\) \* 1px\) 8px 0 calc\(var\(--Spacing-16\) \* 1px\);/,
+  'the 16px top-left inset of the placeholder is provided by the text wrapper padding'
 );
 
 assert.match(
@@ -93,15 +109,21 @@ assert.match(
   'text node parameter panel should render connected input previews'
 );
 
+// [R8-stale] 原断言锚定 NodeManager.js 内 paramsPanel 点击绑定。事件绑定已统一迁入
+// NodeEventHandler.js:386-393：点击 .generation-input-remove 时对非 local: 输入
+// 移除源连线。意图不变：输入预览应允许移除其来源连线。
 assert.match(
-  source,
+  eventHandlerSource,
   /paramsPanel\?\.addEventListener\('click'[\s\S]*?generation-input-remove[\s\S]*?removeConnection\(/,
   'text node input previews should allow removing their source connections'
 );
 
+// [R8-stale] 原断言要求 .text-node-input-list 自带 min-height/flex 0 0 48px 已过期：
+// 48px 紧凑行现由子项 .generation-input-item 的 width/height/flex 决定
+// （canvas.html:1024-1027），意图不变：输入预览行保持 48px 紧凑高度。
 assert.match(
   indexSource,
-  /\.text-node-params-panel \.text-node-input-list[\s\S]*?min-height:\s*48px[\s\S]*?flex:\s*0 0 48px/,
+  /\.text-node-params-panel \.generation-input-item\s*\{[^}]*?width:\s*48px;[^}]*?height:\s*48px;[^}]*?flex:\s*0 0 48px;/,
   'text node input previews should use the compact 48px preview row'
 );
 
@@ -117,10 +139,19 @@ assert.match(
   'text node parameters should use explicit LLM button state instead of opening by selection'
 );
 
+// [R8-stale] 原断言要求 textParamsOpen 判定含 !isEditing 已过期：编辑中关闭面板
+// 改由 startTextEditing 清空 openTextParamsNodeId 实现（NodeManager.js:3537-3543），
+// 行为等价；isEditing 现仅服务于编辑态本身（:3105）。意图不变：面板仅随
+// LLM toggle 开启、编辑开始即关闭。
 assert.match(
   source,
-  /updateParamPanels\(\)[\s\S]*?textParamsOpen = isTextNode && !isEditing && node\.id === this\.openTextParamsNodeId[\s\S]*?classList\.toggle\('text-params-open', textParamsOpen\)/,
-  'text parameter panel should only open for the selected LLM toggle and close while editing'
+  /updateParamPanels\(\)[\s\S]*?textParamsOpen = isTextNode && node\.id === this\.openTextParamsNodeId[\s\S]*?classList\.toggle\('text-params-open', textParamsOpen\)/,
+  'text parameter panel should only open for the selected LLM toggle'
+);
+assert.match(
+  source,
+  /startTextEditing\(id, mouseEvent = null\)\s*\{[\s\S]*?this\.openTextParamsNodeId = null;[\s\S]*?this\.editingTextNodeId = id;/,
+  'text parameter panel must close when text editing starts'
 );
 
 assert.match(
@@ -178,7 +209,11 @@ assertCssRule('.canvas-text-node-content', /display:\s*flex;/, 'text node conten
 assertCssRule('.canvas-text-node-content', /flex-direction:\s*column;/, 'text node content should stack placeholder and toolbar vertically');
 assertCssRule('.canvas-text-node-content', /padding:\s*0;/, 'text node content should let the body and toolbar own their Figma padding separately');
 
-assertCssRule('.canvas-text-editor', /padding:\s*calc\(var\(--Spacing-16\) \* 1px\);/, 'text node editor should use the Figma 16px body padding');
+// [R8-stale] 原断言要求 .canvas-text-editor 自带 16px padding 已过期：编辑体内边距
+// 由外层 .canvas-text-wrapper 提供（canvas.html:928，16px 顶/左 + 8px 右），editor
+// 自身不再设 padding、宽度扣除右侧 8px。意图不变：正文 16px Figma 内边距。
+assertCssRule('.canvas-text-wrapper', /padding:\s*calc\(var\(--Spacing-16\) \* 1px\) 8px 0 calc\(var\(--Spacing-16\) \* 1px\);/, 'text node editor body padding (16px top/left, 8px right) is owned by the wrapper');
+assertCssRule('.canvas-text-editor', /width:\s*calc\(100% - 8px\);/, 'text node editor should reserve the wrapper right gutter');
 assertCssRule('.canvas-text-editor', /font-size:\s*calc\(var\(--Typography-Font-size-14\) \* 1px\);/, 'text node editor should use the Figma 14px font token');
 assertCssRule('.canvas-text-editor', /line-height:\s*calc\(var\(--Typography-Line-height-20\) \* 1px\);/, 'text node editor should use the Figma 20px line-height token');
 assertCssRule('.canvas-text-editor', /color:\s*var\(--Text-Sub\);/, 'entered text should use the Text/Sub semantic color token');
@@ -231,9 +266,13 @@ assert.match(
   'node background should use the Theme hover and selected border token matching the Figma text node'
 );
 
+// [R8-stale] 原断言 isTextNode 含 'text2img' 类型、局部变量名 isGenerationNode 已过期：
+// text2img 节点类型已移除（text 节点自带 LLM 生成），局部变量改名 isImageGenerationNode
+// 以避免与导入的 isGenerationNode 函数撞名（NodeManager.js:3103-3117）。
+// 意图不变：连线增删后刷新节点的输入预览列表。
 assert.match(
   source,
-  /updateParamPanels\(\)[\s\S]*?const isTextNode = node\.type === 'text' \|\| node\.type === 'text2img'[\s\S]*?if \(isGenerationNode \|\| isTextNode\)[\s\S]*?renderGenerationInputs\(node\)/,
+  /updateParamPanels\(\)[\s\S]*?const isTextNode = node\.type === 'text';[\s\S]*?if \(isImageGenerationNode \|\| isTextNode\)[\s\S]*?renderGenerationInputs\(node\)/,
   'text node input previews should refresh when connections change'
 );
 

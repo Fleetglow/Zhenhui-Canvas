@@ -1675,10 +1675,22 @@ export class AgentPanel {
   }
 
   loadReferenceImageDimensions(refs) {
+    // [R32] 每张参考图 15s 超时兜底：onload/onerror 均不触发时不再永久挂起自动比例解析。
+    // 任一分支兑现后取消定时器并丢弃图片加载，避免批量参考图堆积悬挂的 Image 与 timer。
     return Promise.all(refs.map((ref, index) => new Promise((resolve) => {
       const image = new Image();
-      image.onload = () => resolve({ index: index + 1, width: image.naturalWidth, height: image.naturalHeight });
-      image.onerror = () => resolve(null);
+      const timer = setTimeout(() => {
+        image.onload = null;
+        image.onerror = null;
+        image.src = '';
+        resolve(null);
+      }, 15000);
+      const settle = (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      };
+      image.onload = () => settle({ index: index + 1, width: image.naturalWidth, height: image.naturalHeight });
+      image.onerror = () => settle(null);
       image.src = ref.url;
     }))).then((images) => images.filter(Boolean));
   }
@@ -1738,6 +1750,8 @@ export class AgentPanel {
       if (payload.status === "cancelled")
         throw new DOMException("已停止", "AbortError");
       if (payload.status === "success" && Array.isArray(payload.images)) {
+        // [R27] 部分失败契约：记录后端返回的 failed 明细，供 generateImages 汇总提示
+        job.failed = Array.isArray(payload.failed) ? payload.failed : [];
         const images = [];
         for (const [index, item] of payload.images.entries()) {
           const url = this.state.persistImageUrl
@@ -1814,7 +1828,8 @@ export class AgentPanel {
           job,
           this.controllers.get(session.id) || new AbortController(),
         );
-        return { images, model: candidate };
+        // [R27] 部分失败契约：failed 非空时随结果返回，由计划行渲染失败提示
+        return { images, failed: job.failed || [], model: candidate };
       } catch (error) {
         if (error?.name === "AbortError") throw error;
         lastError = error?.message || "图片生成失败";
@@ -2593,7 +2608,10 @@ export class AgentPanel {
       const elapsed = Number.isFinite(result?.elapsedMs)
         ? ` · ${(result.elapsedMs / 1000).toFixed(1)}s`
         : "";
-      row.textContent = `${OPERATION_LABELS[operation.tool] || operation.tool} · ${this.operationDetail(operation)}${model}${elapsed}`;
+      const partialFailed = result?.failed?.length
+        ? ` · ${result.failed.length} 张失败`
+        : "";
+      row.textContent = `${OPERATION_LABELS[operation.tool] || operation.tool} · ${this.operationDetail(operation)}${model}${elapsed}${partialFailed}`;
       list.appendChild(row);
     });
     (message.results || [])

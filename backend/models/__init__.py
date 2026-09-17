@@ -13,6 +13,10 @@ from .schemas import (
     ProjectUpdateRequest,
     WorkspaceCreateRequest,
     WorkspaceUpdateRequest,
+    GeneralSettingsModel,
+    PromptTemplatesPayloadModel,
+    PromptTemplateGroupModel,
+    PromptTemplateItemModel,
 )
 
 __all__ = [
@@ -29,4 +33,8 @@ __all__ = [
     'ProjectUpdateRequest',
     'WorkspaceCreateRequest',
     'WorkspaceUpdateRequest',
+    'GeneralSettingsModel',
+    'PromptTemplatesPayloadModel',
+    'PromptTemplateGroupModel',
+    'PromptTemplateItemModel',
 ]

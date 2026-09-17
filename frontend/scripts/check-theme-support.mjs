@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
-const indexSource = readFileSync(join(root, 'index.html'), 'utf8');
+// [R8-stale] 原读取 target index.html 有误：本脚本断言的主题/图标/项目控件样式
+// 全部定义在 canvas.html（画布主页面），index.html 是 37 行的项目首页。
+const indexSource = readFileSync(join(root, 'canvas.html'), 'utf8');
 const mainSource = readFileSync(join(root, 'src', 'main.js'), 'utf8');
 const nodeManagerSource = readFileSync(join(root, 'src', 'NodeManager.js'), 'utf8');
 const iconsSource = readFileSync(join(root, 'src', 'icons.js'), 'utf8');
@@ -28,7 +30,7 @@ function assertCssRule(selector, pattern, message) {
 assert.match(
   indexSource,
   /href="\/src\/design-tokens-dark\.css"/,
-  'index.html should load dark design tokens'
+  'canvas.html should load dark design tokens'
 );
 
 assert.match(
@@ -103,9 +105,11 @@ assert.match(
   'DOM icons should render at full opacity by default'
 );
 
+// [R8-stale] 原锚定 .project-name-btn 已随结构重组改名 .project-back-btn
+// （canvas.html:2845，panel 内现在是"返回项目首页"按钮），意图不变。
 assert.doesNotMatch(
   indexSource,
-  /\.project-name-btn\s+\.ui-icon\s*\{[^}]*opacity:/,
+  /\.project-back-btn\s+\.ui-icon\s*\{[^}]*opacity:/,
   'project name icons should not override the full-opacity icon default'
 );
 
@@ -115,9 +119,13 @@ assert.doesNotMatch(
   'new Figma project controls should not put the whole logo/name group in a panel'
 );
 
+// [R8-stale] 原断言锚定 <div class="logo-icon"> 与 <button class="project-name-btn">。
+// 现结构（canvas.html:2840-2850）：logo 改为 <button class="logo-icon">（可聚焦控件），
+// panel 内按钮改名 <button class="project-back-btn">。结构意图不变：
+// 松散 logo + panel 包裹 + 内部按钮。
 assert.match(
   indexSource,
-  /<div id="project-controls">\s*[\s\S]*?<div class="logo-icon">[\s\S]*?<div class="project-name-panel panel">[\s\S]*?<button class="project-name-btn"/,
+  /<div id="project-controls">\s*[\s\S]*?<button class="logo-icon"[\s\S]*?<div class="project-name-panel panel">[\s\S]*?<button class="project-back-btn"/,
   'project controls should match the corrected structure: loose logo plus panel wrapper plus inner button'
 );
 
@@ -126,12 +134,15 @@ assertCssRule('#project-controls', /padding:\s*0;/, 'project controls outer wrap
 assertCssRule('#project-controls', /height:\s*40px;/, 'project controls should keep the 40px Figma height');
 assertCssRule('.project-name-panel', /height:\s*40px;/, 'project name panel should be 40px tall');
 assertCssRule('.project-name-panel', /padding:\s*4px;/, 'project name panel should own the Figma 4px padding');
-assertCssRule('.project-name-btn', /height:\s*100%;/, 'project name inner button should fill the padded panel height');
-assertCssRule('.project-name-btn', /gap:\s*calc\(var\(--Spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px gap');
-assertCssRule('.project-name-btn', /padding:\s*0 calc\(var\(--Spacing-8\) \* 1px\);/, 'project name inner button should use the Figma 8px horizontal padding');
-assertCssRule('.project-name-btn', /border:\s*0;/, 'project name inner button should not own the panel border');
-assertCssRule('.project-name-btn', /background:\s*transparent;/, 'project name inner button should only show background on hover');
-assertCssRule('.project-name-btn', /border-radius:\s*var\(--Radius-8\);/, 'project name inner button should use the Figma 8px radius');
+// [R8-stale] 原 .project-name-btn 的 height:100%/gap/padding 断言已随结构重组过期：
+// 按钮改名 .project-back-btn 且为固定 32px（40px 面板 − 4px×2 padding，语义等同
+// "填满 padding 后高度"）；按钮内部 8px 间距改由 .project-name-display 的
+// 8px 水平 padding 承担（canvas.html:1530 附近）。
+assertCssRule('.project-back-btn', /height:\s*32px;/, 'project back button should fill the padded panel height (40px minus 4px padding)');
+assertCssRule('.project-name-display', /padding:\s*0 calc\(var\(--Spacing-8\) \* 1px\);/, 'project name display should carry the Figma 8px horizontal inset');
+assertCssRule('.project-back-btn', /border:\s*0;/, 'project name inner button should not own the panel border');
+assertCssRule('.project-back-btn', /background:\s*transparent;/, 'project name inner button should only show background on hover');
+assertCssRule('.project-back-btn', /border-radius:\s*var\(--Radius-8\);/, 'project name inner button should use the Figma 8px radius');
 assertCssRule('#toolbar', /padding:\s*4px;/, 'right toolbar should use the requested 4px padding');
 
 assert.doesNotMatch(
@@ -142,7 +153,7 @@ assert.doesNotMatch(
 
 assert.match(
   indexSource,
-  /\.project-name-btn:hover\s*\{\s*background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\);\s*\}/,
+  /\.project-back-btn:hover\s*\{\s*background:\s*var\(--Colors-Neutral-Neutral-Alpha-3\);\s*\}/,
   'project name hover should use the theme-aware panel border light variable'
 );
 
@@ -166,7 +177,7 @@ assert.match(
 
 assert.doesNotMatch(
   indexSource,
-  /\.(project-name-btn|menu-item):hover\s*\{\s*background:\s*rgba\(0,\s*0,\s*0,\s*0\.04\)/,
+  /\.(project-back-btn|menu-item):hover\s*\{\s*background:\s*rgba\(0,\s*0,\s*0,\s*0\.04\)/,
   'project panel and creation menu hover colors should not be hardcoded light-mode rgba values'
 );
 

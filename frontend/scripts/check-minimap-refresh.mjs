@@ -19,9 +19,12 @@ assert.match(
   'endDrag should request a minimap render before clearing drag state'
 );
 
+// [R8-stale] 原断言锚定 updateDrag 内的字面量 `node.container.style.left = \`${newX}px\``
+// 已过期：updateDrag 重构为 items.forEach 内直接写 node.x/node.y（NodeManager.js:3294-3301，
+// 不再有 newX 中间变量）。意图不变：拖动过程中位置更新后仍触发 requestMinimapRender（:3304）。
 assert.match(
   source,
-  /updateDrag\([^)]*\)\s*{(?:(?!\n  endDrag\(\)).)*node\.container\.style\.left = `\$\{newX\}px`;(?:(?!\n  endDrag\(\)).)*this\.requestMinimapRender\(\);/s,
+  /updateDrag\([^)]*\)\s*{(?:(?!\n  endDrag\(\)).)*node\.container\.style\.left = `\$\{node\.x\}px`;(?:(?!\n  endDrag\(\)).)*this\.requestMinimapRender\(\);/s,
   'updateDrag should request a minimap render during node movement'
 );
 

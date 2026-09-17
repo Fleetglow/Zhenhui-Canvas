@@ -22,7 +22,7 @@ tokens/
 
 修改或重新导出 Figma 变量后运行：
 
-在 `mace-canvas/frontend` 目录运行：
+在 `ZhenHui Canvas/frontend` 目录运行：
 
 ```bash
 npm run tokens
@@ -34,7 +34,6 @@ npm run tokens
 src/design-tokens.css
 src/design-tokens-dark.css
 src/design-tokens-radius.css
-src/design-tokens.js
 ```
 
 这些生成物不要手工编辑。

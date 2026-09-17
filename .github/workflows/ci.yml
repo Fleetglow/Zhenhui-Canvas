@@ -1,0 +1,41 @@
+# [R4-CI] 最小 CI：backend pytest + frontend lint/test。
+# 前置：本地预检全绿（pytest 67+、npm test 29/29、eslint 0 error）后才接入，避免 CI 第一天就红。
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    # 后端硬依赖 Windows 专属能力（DPAPI 加密、SHGetKnownFolderPath、taskkill），
+    # 在 ubuntu 上只能测到回退分支，DPAPI 真路径零覆盖 —— 必须跑在 windows-latest 上。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install backend deps
+        run: pip install -r backend/requirements.txt pytest pytest-cov
+      - name: Run backend tests
+        run: pytest tests -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.11"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend deps
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Frontend checks
+        run: npm test

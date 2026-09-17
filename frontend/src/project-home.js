@@ -1,5 +1,8 @@
 import { icons } from './icons.js';
 import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
+import { migrateLegacyStorageKeys } from './utils.js';
+
+migrateLegacyStorageKeys();
 
 let index;
 let settingsPanel;
@@ -26,7 +29,7 @@ const toggleTheme = () => {
   const dark = document.documentElement.dataset.theme !== 'dark';
   if (dark) document.documentElement.dataset.theme = 'dark';
   else delete document.documentElement.dataset.theme;
-  localStorage.setItem('mace-canvas-theme', dark ? 'dark' : 'light');
+  localStorage.setItem('zhenhui-canvas-theme', dark ? 'dark' : 'light');
   updateThemeButton();
 };
 
@@ -470,7 +473,7 @@ document.addEventListener('drop', async (event) => {
 });
 
 window.addEventListener('storage', (event) => {
-  if (event.key !== 'mace-canvas-theme') return;
+  if (event.key !== 'zhenhui-canvas-theme') return;
   if (event.newValue === 'dark') document.documentElement.dataset.theme = 'dark';
   else delete document.documentElement.dataset.theme;
   updateThemeButton();

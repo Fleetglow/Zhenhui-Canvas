@@ -1,4 +1,4 @@
-// Mace Canvas - DOM/SVG node manager
+// DOM/SVG node manager
 // Nodes are rendered as HTML and inline SVG so text/icons stay sharp at any zoom.
 
 import { icons as svgIcons } from './icons.js';
@@ -1408,7 +1408,7 @@ export class NodeManager {
   }
 
   preserveCopiedConnections() {
-    return localStorage.getItem('mace-copy-preserve-connections') !== '0';
+    return localStorage.getItem('zhenhui-copy-preserve-connections') !== '0';
   }
 
   selectedSnapshots() {
@@ -2657,8 +2657,6 @@ export class NodeManager {
       const selectedIndex = Number.isInteger(savedIndex) && savedIndex >= 0 && results[savedIndex]?.status === 'success'
         ? savedIndex
         : -1;
-      if (savedIndex !== selectedIndex) {
-      }
       // 不修改 data.selectedResultIndex，只用于渲染
       const aspectRatio = this.getGenerationDisplayRatio(node);
       stage = `<div class="generation-multi-grid" style="--tile-aspect-ratio:${aspectRatio}">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index, index === selectedIndex)).join('')}</div>`;
@@ -3114,14 +3112,21 @@ export class NodeManager {
       node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(textParamsOpen));
       if (isImageGenerationNode || isTextNode) {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
+          // [R30] 输入签名缓存：进度 tick 高频调用本方法，输入未变时跳过 innerHTML
+          // 重建（重建会导致图片重新加载闪烁）。签名挂在 dataset 上，DOM 销毁即清理。
+          const signature = JSON.stringify(this.getGenerationInputs(node));
+          if (list.dataset.inputSignature === signature) return;
+          list.dataset.inputSignature = signature;
           list.innerHTML = this.renderGenerationInputs(node);
         });
       }
       if (isImageGenerationNode) {
         const hasConnectedText = this.hasConnectedTextInput(node);
         const editor = node.container?.querySelector('.generation-prompt-editor');
-        if (hasConnectedText && node.data.prompt) node.data.prompt = '';
         editor?.classList.toggle('is-empty', hasConnectedText || !node.data.prompt?.trim());
+        // 有上游文本时只清空编辑器**显示**，刻意保留 node.data.prompt：
+        // 生成取值 getGenerationPrompt 优先连接文本，断开后旧 prompt 可恢复显示并继续生效；
+        // （连接建立时的清空逻辑见 ConnectionManager，applyImageGenerationSettings 仍处理显式清除）
         if (hasConnectedText && editor) editor.innerHTML = '';
         editor?.setAttribute('contenteditable', String(!hasConnectedText));
         editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');

@@ -11,8 +11,16 @@ function pointSegmentDistanceSquared(px, py, ax, ay, bx, by) {
   return (px - x) ** 2 + (py - y) ** 2;
 }
 
+// [R31] 按主题缓存 token 描边：键 = 主题标识 + token。网格/连线颜色由 CSS 变量
+// 决定、只随主题变化，主题切换后 dataset.theme 改变使缓存键失效、自动重读，
+// 免去每条连线重绘时的 getComputedStyle 读取，无需接主题切换事件钩子。
+const strokeCache = new Map();
+
 function readTokenStroke(token, fallback) {
   if (typeof document === 'undefined') return fallback;
+  const cacheKey = `${document.documentElement.dataset.theme || 'light'}:${token}`;
+  const cached = strokeCache.get(cacheKey);
+  if (cached) return cached;
   const value = getComputedStyle(document.documentElement)
     .getPropertyValue(token)
     .trim();
@@ -20,10 +28,12 @@ function readTokenStroke(token, fallback) {
   if (!rgba) return fallback;
   const [r, g, b, a] = rgba[1].split(',').map((part) => Number(part.trim()));
   if (![r, g, b].every(Number.isFinite)) return fallback;
-  return {
+  const stroke = {
     color: (r << 16) + (g << 8) + b,
     alpha: Number.isFinite(a) ? a : 1,
   };
+  strokeCache.set(cacheKey, stroke);
+  return stroke;
 }
 
 function readConnectionStroke() {
@@ -66,7 +76,7 @@ function drawCurveRange(graphics, from, to, start, end, steps = 12) {
 
 const ANIMATION_DURATION = 1500;
 
-// Mace Canvas - connection manager (PixiJS v8)
+// connection manager (PixiJS v8)
 // Manages node-to-node Bezier connections.
 export class ConnectionManager {
   constructor(state) {
@@ -265,10 +275,11 @@ export class ConnectionManager {
     const conn = { fromNodeId, toNodeId };
     this.connections.push(conn);
     this.redrawConnection(conn);
-    const target = this.state.nodeManager?.nodes?.get(toNodeId);
-    const source = this.state.nodeManager?.nodes?.get(fromNodeId);
-    if (target?.type === 'image-generation' && source?.type === 'text') target.data.prompt = '';
+    // 刻意不清空 target.data.prompt：生成取值优先连接文本，断开后旧 prompt 应可恢复
+    // （与 updateParamPanels 的保留语义一致；此前在建立连线时清空会永久销毁用户输入）。
+    // 编辑器显示的清空由紧随其后的 updateParamPanels 处理。
     this.state.nodeManager?.updateParamPanels();
+    const target = this.state.nodeManager?.nodes?.get(toNodeId);
     if (captureHistory && target?.type === 'image-generation') void this.state.nodeManager.fitGenerationRatioToFirstImage(target.id);
     if (captureHistory) {
       this.state.scheduleHistoryCapture?.();
@@ -303,6 +314,19 @@ export class ConnectionManager {
     const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
     const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
     if (!from || !to) return false;
+
+    // [R31] 包围盒粗筛：三次贝塞尔控制点为 from.x+dx / to.x-dx（dx=|Δx|/2）。
+    // 反向连线（to.x < from.x）时控制点落在端点包围盒外、曲线向外鼓出，
+    // 故 x 轴范围必须纳入两个控制点，否则外凸段的合法命中会被提前拒绝。
+    const bboxControlOffset = Math.abs(to.x - from.x) * 0.5;
+    if (
+      x < Math.min(from.x, to.x, from.x + bboxControlOffset, to.x - bboxControlOffset) - threshold ||
+      x > Math.max(from.x, to.x, from.x + bboxControlOffset, to.x - bboxControlOffset) + threshold ||
+      y < Math.min(from.y, to.y) - threshold ||
+      y > Math.max(from.y, to.y) + threshold
+    ) {
+      return false;
+    }
 
     const controlOffset = Math.abs(to.x - from.x) * 0.5;
     const thresholdSquared = threshold * threshold;

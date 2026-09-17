@@ -7,6 +7,27 @@ export function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+// 品牌更名（mace → zhenhui）后的一次性存储键迁移：
+// 旧 `mace*` 键在新 `zhenhui*` 键缺失时搬入新键；旧键保留不删，避免任何数据丢失。
+// 必须在页面入口最早处调用（早于任何 localStorage 读取），否则升级用户的草稿/偏好读不到。
+export function migrateLegacyStorageKeys() {
+  try {
+    const legacyKeys = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('mace')) legacyKeys.push(key);
+    }
+    legacyKeys.forEach((oldKey) => {
+      const newKey = `zhenhui${oldKey.slice('mace'.length)}`;
+      if (localStorage.getItem(newKey) != null) return;
+      const value = localStorage.getItem(oldKey);
+      if (value != null) localStorage.setItem(newKey, value);
+    });
+  } catch {
+    // localStorage 不可用（隐私模式等）时静默跳过，与各读取点的容错一致
+  }
+}
+
 export function getConfirmationAnchor(trigger, width = 280, estimatedHeight = 156) {
   const rect = trigger.getBoundingClientRect();
   const margin = 8;

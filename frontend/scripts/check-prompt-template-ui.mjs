@@ -105,7 +105,7 @@ assert.match(css, /\.prompt-template-tooltip-layer\s*\{[^}]*position:\s*fixed[^}
 assert.match(css, /\.prompt-template-tooltip-layer\.is-visible\s*\{[^}]*opacity:\s*1/s);
 assert.match(css, /\.prompt-template-backdrop,[\s\S]{0,80}\.prompt-layer-backdrop\s*\{[^}]*background:\s*var\(--modal-backdrop\)[^}]*backdrop-filter:\s*var\(--modal-backdrop-blur\)/s);
 assert.match(css, /scrollbar-color:\s*var\(--Colors-Neutral-Neutral-Alpha-8\)\s+var\(--Colors-Neutral-Neutral-Alpha-3\)/);
-assert.match(css, /::-webkit-scrollbar-thumb[^\{]*\{[^}]*background:\s*var\(--Colors-Neutral-Neutral-Alpha-8\)/s);
+assert.match(css, /::-webkit-scrollbar-thumb[^{]*\{[^}]*background:\s*var\(--Colors-Neutral-Neutral-Alpha-8\)/s);
 assert.match(css, /\.prompt-template-top-actions\s*\{[^}]*flex-shrink:\s*0/s);
 assert.match(component, /name="name"[^>]*maxlength="\$\{MAX_TEMPLATE_NAME_LENGTH\}"/);
 assert.equal(component.match(/maxlength="\$\{MAX_GROUP_NAME_LENGTH\}"/g)?.length, 2);
