@@ -182,6 +182,31 @@ def _write_index(index):
 PROJECT_SUBSCRIBERS: set = set()
 GENERAL_SETTINGS_SUBSCRIBERS: set = set()
 
+# [R33] SSE 队列上限：防止慢消费者导致内存只增不减
+SSE_QUEUE_MAXSIZE = 32
+
+
+def push_latest(queue, serialized: str):
+    """[R33] 有界 SSE 队列背压：满时丢最旧、保最新。
+
+    两条流同步的都是「最新状态快照」（设置 / 项目），慢消费者堆积的中间态无重放
+    价值，丢中间态保最新态是正确语义；用 put_nowait 不阻塞生产端，避免单个慢
+    客户端拖住整个广播循环。
+    """
+    try:
+        queue.put_nowait(serialized)
+        return
+    except asyncio.QueueFull:
+        pass
+    try:
+        queue.get_nowait()
+    except asyncio.QueueEmpty:
+        pass
+    try:
+        queue.put_nowait(serialized)
+    except asyncio.QueueFull:
+        pass
+
 
 async def broadcast_general_settings(settings, exclude: str | None = None):
     serialized = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
@@ -190,7 +215,7 @@ async def broadcast_general_settings(settings, exclude: str | None = None):
         if getattr(queue, "client_id", None) == exclude:
             continue
         try:
-            await queue.put(serialized)
+            push_latest(queue, serialized)
         except Exception:
             dead.append(queue)
     for queue in dead:
@@ -203,7 +228,7 @@ async def broadcast_project(serialized: str, exclude: str | None = None, project
         if getattr(queue, "client_id", None) == exclude or (project_id and getattr(queue, "project_id", project_id) != project_id):
             continue
         try:
-            await queue.put(serialized)
+            push_latest(queue, serialized)
         except Exception:
             dead.append(queue)
     for queue in dead:
@@ -2428,7 +2453,7 @@ async def update_general_settings(settings: GeneralSettingsModel, request: Reque
 
 @app.get("/api/settings/general/stream")
 async def general_settings_stream(request: Request, clientId: str = ""):
-    queue = asyncio.Queue()
+    queue = asyncio.Queue(maxsize=SSE_QUEUE_MAXSIZE)
     queue.client_id = clientId
     GENERAL_SETTINGS_SUBSCRIBERS.add(queue)
 
@@ -2471,7 +2496,7 @@ async def save_project(project: ProjectModel, request: Request):
 
 @app.get("/api/project/stream")
 async def project_stream(request: Request, clientId: str = "", projectId: str = ""):
-    queue: asyncio.Queue = asyncio.Queue()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=SSE_QUEUE_MAXSIZE)
     queue.client_id = clientId
     queue.project_id = projectId
     PROJECT_SUBSCRIBERS.add(queue)
