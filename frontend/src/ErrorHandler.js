@@ -3,12 +3,44 @@
 // 契约校验：frontend/scripts/check-error-contract.mjs
 export const ERROR_MESSAGE_KEYS = ['detail', 'error', 'message', 'msg'];
 
+// Windows-1252 在 0x80–0x9F 区间映射到引号/连字符/省略号等符号（latin1 该区间是控制字符）。
+// 中文 UTF-8 字节的第二、三字节常落在此区间，故还原字节时必须按 cp1252 反查——
+// 直接 `charCodeAt(0) & 0xff` 会把这些符号截断成错误的控制字节，解码必然失败。
+const CP1252_BYTE_BY_CODE = new Map([
+  [0x20ac, 0x80], [0x201a, 0x82], [0x0192, 0x83], [0x201e, 0x84], [0x2026, 0x85],
+  [0x2020, 0x86], [0x2021, 0x87], [0x02c6, 0x88], [0x2030, 0x89], [0x0160, 0x8a],
+  [0x2039, 0x8b], [0x0152, 0x8c], [0x017d, 0x8e], [0x2018, 0x91], [0x2019, 0x92],
+  [0x201c, 0x93], [0x201d, 0x94], [0x2022, 0x95], [0x2013, 0x96], [0x2014, 0x97],
+  [0x02dc, 0x98], [0x2122, 0x99], [0x0161, 0x9a], [0x203a, 0x9b], [0x0153, 0x9c],
+  [0x017e, 0x9e], [0x0178, 0x9f],
+]);
+
+// 把「被误读为单字节字符」的文本还原成原始字节序列；出现无法映射的字符时返回 null。
+function mojibakeBytes(text) {
+  const bytes = [];
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    const byte = CP1252_BYTE_BY_CODE.get(code) ?? (code <= 0xff ? code : null);
+    if (byte === null) return null;
+    bytes.push(byte);
+  }
+  return Uint8Array.from(bytes);
+}
+
+// 修复「UTF-8 被按单字节编码误读」产生的乱码（如 '中文' → 'ä¸æ–‡'）。
+// 判定不依赖特定触发字符集：改为「整串可映射为字节 + 严格解码成功 + 结果含中日韩字符」
+// 三重校验。原先用 /[ÃÂÐÏÍÎÓÇÊ]/ 作前置 guard 是失效的——真实乱码由 0xE4–0xE9 起始的
+// 字节组成，与那个字符集完全不相交，导致修复逻辑从未执行。
 export function repairMojibake(value) {
   const text = String(value || '').trim();
-  if (!/[ÃÂÐÏÍÎÓÇÊ]/.test(text) || typeof TextDecoder === 'undefined') return text;
+  if (!text || typeof TextDecoder === 'undefined') return text;
+  // 纯 ASCII 不含乱码，早退
+  if (!/[\u0080-\uffff]/.test(text)) return text;
+  const bytes = mojibakeBytes(text);
+  if (!bytes) return text;
   try {
-    const bytes = Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff);
     const repaired = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+    // 仅当解出的结果确实含中日韩字符时才采信，避免把普通文本误判为乱码
     return /[\u3400-\u9fff]/.test(repaired) ? repaired : text;
   } catch {
     return text;

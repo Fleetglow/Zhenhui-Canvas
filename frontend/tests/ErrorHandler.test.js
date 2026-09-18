@@ -44,12 +44,31 @@ describe('repairMojibake', () => {
     expect(repairMojibake('ÃÂ')).toBe('ÃÂ');
   });
 
-  // ⚠ 回归哨兵：这是对当前实现缺陷的行为固化（见交付说明「发现的实现问题」）。
-  // 真正的 UTF-8->latin1 中文乱码不含触发字符集中的任何字符，故不会被修复。
-  // 若日后修复了该缺陷，本用例会失败——届时请更新为断言修复后的结果。
-  it('【已知缺陷哨兵】UTF-8 中文乱码（latin1 渲染）当前不会被修复', () => {
+  // 【2026-09-18 修复】原实现的前置 guard /[ÃÂÐÏÍÎÓÇÊ]/ 与真实乱码字符集
+  // （0xE4–0xE9 起始）完全不相交，修复逻辑从未执行。现改为「整串可映射为字节 +
+  // 严格解码成功 + 结果含中日韩字符」三重校验。本用例由「缺陷哨兵」翻转为「修复验证」。
+  it('修复 UTF-8 中文乱码（latin1 渲染）', () => {
     const realMojibake = Buffer.from('中文测试', 'utf8').toString('latin1');
-    expect(repairMojibake(realMojibake)).toBe(realMojibake);
+    expect(repairMojibake(realMojibake)).toBe('中文测试');
+  });
+
+  it('修复 Windows-1252 渲染的乱码（0x80–0x9F 区间符号需反查）', () => {
+    // '文' 的 UTF-8 字节 E6 96 87：0x96 在 cp1252 中是 U+2013，0x87 是 U+0087
+    expect(repairMojibake('\u00e6\u2013\u0087')).toBe('文');
+    // '一' 的 UTF-8 字节 E4 B8 80：0x80 在 cp1252 中是 U+20AC
+    expect(repairMojibake('\u00e4\u00b8\u20ac')).toBe('一');
+  });
+
+  it('仅含 CJK 标点时按设计不修复（校验限定在 CJK 汉字区）', () => {
+    // '。' 是 U+3002，落在 CJK 标点区（U+3000–303F），不在校验正则 \u3400-\u9fff 内。
+    // 真实错误消息必然含基本区汉字，故此为记录性边界；若将来需支持纯标点，需同步放宽校验。
+    const punctuationMojibake = '\u00e3\u20ac\u201a';
+    expect(repairMojibake(punctuationMojibake)).toBe(punctuationMojibake);
+  });
+
+  it('含无法映射字符时原样返回（不误判普通文本）', () => {
+    expect(repairMojibake('中文abc')).toBe('中文abc');
+    expect(repairMojibake('\u{1d49c}中文')).toBe('\u{1d49c}中文');
   });
 });
 
