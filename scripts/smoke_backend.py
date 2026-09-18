@@ -41,6 +41,11 @@ class SmokeFailure(Exception):
 
 
 def log(message: str) -> None:
+    # Windows runner 默认 stdout 是 cp1252，print 中文字符会抛 UnicodeEncodeError；
+    # PYTHONIOENCODING 只影响子进程环境，父进程在这里也要显式 reconfigure。
+    # reconfigure 是 Python 3.7+ 的 API，本仓库基线 Python 3.10 满足。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(message, flush=True)
 
 
