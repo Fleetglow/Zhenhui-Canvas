@@ -116,7 +116,12 @@ class NodeModel(BaseModel):
 
     id: Optional[Union[int, str]] = None
     type: str = ""
-    data: NodeDataModel = Field(default_factory=NodeDataModel)
+    # [F-02 回归] data 必须允许 null：`{"data": null}` 是存量/第三方写入可能出现的形态，
+    # 且不含任何 XSS 向量（没有 promptHeight 就没有注入面）。若沿用非 Optional，GET 会把它
+    # 判成「项目损坏」→ 隔离原文件 + 返回空项目，用户会看到自己的项目突然变空
+    # （实测：GET 200 但 nodes=[] 且生成 project.json.corrupt-*）。
+    # 非 dict 的 data（[] / "x"）仍然拒绝：那种节点结构本身就是坏的。
+    data: Optional[NodeDataModel] = None
 
 
 class ConnectionModel(BaseModel):

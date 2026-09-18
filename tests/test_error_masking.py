@@ -116,6 +116,41 @@ def test_third_party_log_filter_is_attached():
         assert any(isinstance(item, backend._MaskingFilter) for item in filters), name
 
 
+def test_masking_filter_is_attached_to_every_root_handler():
+    """[R-2 加固] 必须同时挂在 handler 上。
+
+    logger 级 filter 对「子 logger 传播上来的记录」不生效（只在父 handler 上执行），
+    只挂 logger 会漏掉 `httpx._client` 这类子 logger，也漏掉 `error_handler` 那条
+    未过 mask_secrets 的「未处理异常」日志。
+    """
+    assert backend.log_handlers, "至少应有一个日志 handler"
+    for handler in backend.log_handlers:
+        assert any(isinstance(item, backend._MaskingFilter) for item in handler.filters), handler
+
+
+def test_filter_masks_records_emitted_from_another_logger():
+    """未处理异常日志由 `middleware.error_handler` 的 logger 产生，靠 handler 级过滤器兜住。"""
+    import io
+    import logging
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler.addFilter(backend._MaskingFilter())
+    child = logging.getLogger("zhc_masking_test_child")
+    child.propagate = False
+    child.addHandler(handler)
+    try:
+        child.error("未处理异常: /api/x, error=connect url='https://alice:s3cr3tP@api.example.com'")
+    finally:
+        child.removeHandler(handler)
+
+    rendered = stream.getvalue()
+    assert "s3cr3tP" not in rendered
+    assert "alice" not in rendered
+    assert "api.example.com" in rendered
+
+
 def test_third_party_log_filter_masks_credentials_in_url_object():
     """httpx 把 URL **对象**（不是 str）当 %s 参数传进来，只判 isinstance(str) 会漏。"""
     import logging

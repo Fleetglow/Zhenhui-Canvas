@@ -101,6 +101,13 @@ class _MaskingFilter(logging.Filter):
 _third_party_masking = _MaskingFilter()
 for _logger_name in ("httpx", "httpcore"):
     logging.getLogger(_logger_name).addFilter(_third_party_masking)
+# [R-2 加固] logger 级 Filter 只对该 logger **直接 emit** 的记录生效：子 logger
+# （如将来 httpx 改用 `httpx._client`）向上传播时会绕过父 logger 的 filter，只在父 handler
+# 上执行。把同一个过滤器挂到每个 handler，则无论哪个 logger 产生、无论是否跨层级传播都覆盖。
+# 顺带堵掉 `middleware/error_handler.py` 那条未过 mask_secrets 的「未处理异常」日志
+# （其 error 里可能带 `url='https://user:pass@host'`）。
+for _handler in log_handlers:
+    _handler.addFilter(_third_party_masking)
 logger = logging.getLogger(__name__)
 if _log_file_error is not None:
     logger.warning("[P0-7] 日志文件不可写（%s）：%s；日志仅输出到控制台", log_file, _log_file_error)

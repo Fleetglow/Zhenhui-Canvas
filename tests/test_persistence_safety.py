@@ -1,9 +1,12 @@
 import importlib.util
 import json
+import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
+
+from fastapi.testclient import TestClient
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 spec = importlib.util.spec_from_file_location("zhenhui_canvas_persistence_backend", BACKEND)
@@ -161,6 +164,80 @@ class PersistenceSafetyTest(unittest.TestCase):
             # 降级目录必须真的可用：写入索引并读回
             config.project_index_file.write_text('{"projects": []}', encoding="utf-8")
             self.assertEqual(json.loads(config.project_index_file.read_text(encoding="utf-8")), {"projects": []})
+
+
+class ProjectSchemaToleranceTest(unittest.TestCase):
+    """[F-02 回归] P0-3 的内层校验不能把「无害的存量形态」判成项目损坏。
+
+    实测过的旧行为：`{"data": null}` 的节点 → GET 返回 200 但 nodes=[]，且原文件被改名成
+    `project.json.corrupt-*`（用户视角 = 项目突然变空）。data 为 null 不含任何 XSS 向量。
+    """
+
+    def test_node_with_null_data_passes_inner_validation(self):
+        project = backend.ProjectModel(
+            version=1,
+            nodes=[{"id": 1, "type": "prompt", "data": None}],
+            connections=[],
+        )
+        # 校验器只校验不回写：原始 dict（含 data=None）原样保留
+        self.assertIsNone(project.nodes[0]["data"])
+
+    def test_non_dict_data_is_still_rejected(self):
+        """非 dict 的 data（[] / "x"）结构本身就是坏的，仍然拒绝。"""
+        for bad in ([], "x", 3):
+            with self.assertRaises(ValueError):
+                backend.ProjectModel(nodes=[{"id": 1, "type": "prompt", "data": bad}])
+
+    def test_prompt_height_injection_is_still_rejected(self):
+        """[P0-3] 放宽 data 不能给注入开口子：非数字字符串的 promptHeight 必须继续被拦。"""
+        with self.assertRaises(ValueError):
+            backend.ProjectModel(
+                nodes=[{"id": 1, "type": "prompt", "data": {"promptHeight": '116px" onmouseover="x'}}]
+            )
+
+    def test_numeric_string_prompt_height_is_tolerated(self):
+        """前端历史形态 `"120"`（数字字符串）走 pydantic 宽松转换，不应 422。"""
+        project = backend.ProjectModel(
+            nodes=[{"id": 1, "type": "prompt", "data": {"promptHeight": "120"}}]
+        )
+        # 同样不回写：磁盘上的原始字符串保持原样
+        self.assertEqual(project.nodes[0]["data"]["promptHeight"], "120")
+
+    def test_get_project_with_null_data_is_not_quarantined(self):
+        """端到端：`data: null` 的项目 GET 要返回原节点，且**不能**生成 .corrupt-* 隔离文件。"""
+        project_id = "d" * 32
+        index_file = backend.PROJECT_INDEX_FILE
+        original_index = index_file.read_text(encoding="utf-8") if index_file.exists() else None
+        project_dir = backend.PROJECTS_DIR / project_id
+        project_dir.mkdir(parents=True, exist_ok=True)
+        (project_dir / "project.json").write_text(json.dumps({
+            "version": 1,
+            "revision": 0,
+            "nodes": [{"id": 1, "type": "prompt", "data": None}],
+            "connections": [],
+        }, ensure_ascii=False), encoding="utf-8")
+        index = backend._read_index()
+        index.setdefault("projects", []).append({
+            "id": project_id,
+            "workspaceId": index.get("defaultWorkspaceId", ""),
+            "name": "F-02 回归",
+            "createdAt": "2026-01-01T00:00:00",
+            "updatedAt": "2026-01-01T00:00:00",
+            "lastOpenedAt": "2026-01-01T00:00:00",
+        })
+        backend._write_index(index)
+        try:
+            with TestClient(backend.app, base_url="http://127.0.0.1") as client:
+                response = client.get(f"/api/projects/{project_id}")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(len(response.json()["nodes"]), 1)
+            self.assertEqual(list(project_dir.glob("*.corrupt-*")), [], "不得把 data=null 判成损坏并隔离")
+        finally:
+            shutil.rmtree(project_dir, ignore_errors=True)
+            if original_index is None:
+                index_file.unlink(missing_ok=True)
+            else:
+                index_file.write_text(original_index, encoding="utf-8")
 
 
 if __name__ == "__main__":
