@@ -8,12 +8,13 @@
 //   - no-undef:      "error" —— 未定义即报错（门禁核心）
 //   - no-unused-vars:"warn"  —— 未使用变量仅告警（历史代码噪音，不阻断门禁）
 //
-// 覆盖范围：src/ 与 scripts/ 两个目录。
+// 覆盖范围：src/、scripts/、tests/ 三个目录。
 //
 // globals 白名单策略：
 //   本仓库是「Vite + 原生 ES 模块（无框架）」：
 //     - src/     运行在浏览器 → 需要浏览器全局（window/document/...）
 //     - scripts/ 运行在 Node  → 需要 Node 全局（process/console/...）
+//     - tests/   运行在 Node（vitest environment: 'node'）→ 需要 Node 全局
 //   PixiJS 8 通过 `import * as PIXI from 'pixi.js'` 引入（ESM），故 PIXI 不作为
 //   全局；但为兼容脚本中可能出现的全局引用，仍白名单化 PIXI，避免误报。
 //   白名单以「实际报出的 no-undef」为准收敛，不做无差别全量浏览器 API 罗列。
@@ -154,6 +155,23 @@ export default [
       ecmaVersion: 'latest',
       sourceType: 'module',
       globals: { ...nodeGlobals, ...browserGlobals },
+    },
+    rules: {
+      'no-undef': 'error',
+      'no-unused-vars': 'warn',
+      'no-empty': 'warn',
+      'no-regex-spaces': 'warn',
+      'no-useless-escape': 'warn',
+    },
+  },
+  {
+    // 单元测试跑在 Node 环境（vitest 配置 environment: 'node'），需要 Node 全局
+    // （典型如 Buffer —— 构造 mojibake 输入时使用）。无需浏览器全局。
+    files: ['tests/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: nodeGlobals,
     },
     rules: {
       'no-undef': 'error',

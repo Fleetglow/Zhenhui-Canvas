@@ -12,8 +12,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "tokens": "node scripts/build-tokens.mjs",
-    "lint": "eslint src scripts",
-    "test": "node scripts/run-all-checks.mjs",
+    "lint": "eslint src scripts tests",
+    "test": "node scripts/run-all-checks.mjs && vitest run",
+    "test:checks": "node scripts/run-all-checks.mjs",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
     "test:templates": "node scripts/check-prompt-template-state.mjs && node scripts/check-prompt-template-ui.mjs"
   },
   "dependencies": {
@@ -22,6 +25,7 @@
   },
   "devDependencies": {
     "eslint": "^9.39.5",
-    "vite": "^5.0.0"
+    "vite": "^5.0.0",
+    "vitest": "^3.2.7"
   }
 }
