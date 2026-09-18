@@ -5,17 +5,15 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from typing import Any, Dict, Optional, List, Union, Set
+from typing import Any, Dict, Optional, List, Union
 from pathlib import Path
 import asyncio
 import base64
 import binascii
 import copy
 import httpx
-import io
 import json
 import logging
-import os
 import re
 import shutil
 import sys
@@ -1908,11 +1906,11 @@ def _write_prompt_templates(payload):
         if (match := re.match(r"^/api/templates/assets/([^/?#]+)", str(template.get("image") or "")))
         and match.group(1) == Path(match.group(1)).name
     }
-    for asset in TEMPLATE_ASSET_DIR.glob("*"):
-        if asset.is_file() and asset.name not in refs:
-            target = TEMPLATES_DIR / "trash" / "assets" / asset.name
+    for asset_file in TEMPLATE_ASSET_DIR.glob("*"):
+        if asset_file.is_file() and asset_file.name not in refs:
+            target = TEMPLATES_DIR / "trash" / "assets" / asset_file.name
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(asset), str(target))
+            shutil.move(str(asset_file), str(target))
 
 
 def storage_layout():

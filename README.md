@@ -18,7 +18,7 @@
 
 - **操作系统：仅支持 Windows**（依赖 `%APPDATA%`、Windows DPAPI 加密、`SHGetKnownFolderPath` 以及 `netstat`/`taskkill` 命令）
 - Python 3.10+
-- Node.js 20.11+
+- Node.js 22+（检查脚本需在 Node 下加载前端源码，`pixi.js` 8 依赖 Node 21+ 才有的 `navigator` 全局）
 - npm
 
 ### 安装

@@ -74,6 +74,16 @@ for (const file of checkFiles) {
     ? `${ms}ms`
     : `exit=${exitCode}${markerHit ? ' (output marker matched)' : ''} ${ms}ms`;
   console.log(`  ${label}  ${file}  ${detail}`);
+  // [CI-FIX] 失败时透传子进程输出。CI 日志记录的是本聚合器的 stdout；不透传的话
+  // 远端只能看到 "exit=1"，看不到真实的 AssertionError / ReferenceError 报错
+  // （首次 CI 运行的排查就卡在这里，只能靠本地假设反推）。
+  if (!ok) {
+    const lines = output.trim().split('\n');
+    if (lines.length && lines[0]) {
+      lines.slice(0, 30).forEach((line) => console.log(`        | ${line}`));
+      if (lines.length > 30) console.log('        | …（输出已截断）');
+    }
+  }
 }
 
 const passed = checkFiles.length - failed;

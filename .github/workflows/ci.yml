@@ -1,5 +1,6 @@
-# [R4-CI] 最小 CI：backend pytest + frontend lint/test。
-# 前置：本地预检全绿（pytest 67+、npm test 29/29、eslint 0 error）后才接入，避免 CI 第一天就红。
+# [R4-CI] 最小 CI：backend ruff + pytest，frontend lint + test。
+# 前置：本地预检全绿（ruff 0 问题、pytest 70+、npm test 25/25、eslint 0 error）后才接入，避免 CI 第一天就红。
+# [A17] 后端静态检查（ruff）接入，规则集见仓库根 ruff.toml：只抓真实缺陷，不做风格现代化改造。
 name: CI
 
 on:
@@ -17,7 +18,9 @@ jobs:
         with:
           python-version: "3.10"
       - name: Install backend deps
-        run: pip install -r backend/requirements.txt pytest pytest-cov
+        run: pip install -r backend/requirements.txt pytest pytest-cov ruff
+      - name: Lint backend (ruff)
+        run: ruff check .
       - name: Run backend tests
         run: pytest tests -q
 
@@ -30,7 +33,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20.11"
+          # [CI-FIX] 必须 >= 22：check-*.mjs 会在 Node 下 import 前端源码，
+          # 而 pixi.js 8 在模块加载时无条件访问 navigator 全局 —— Node 20 没有该全局，
+          # 会抛 ReferenceError: navigator is not defined（Node 21+ 才提供）。
+          # 首次 CI 运行即暴露此问题（check-connection-restore / check-connections 双双失败）。
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend deps
