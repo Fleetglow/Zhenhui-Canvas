@@ -19,6 +19,17 @@ const state = {
     openGenerationMenu: '7:resolution',
     openGenerationParamsNodeId: 7,
     forceOpenGenerationParams: true,
+    // [R16-2] applyProject 现通过显式契约读写浮层状态（不再直读私有字段）
+    getUiState() {
+      return {
+        openGenerationMenu: this.openGenerationMenu,
+        openGenerationParamsNodeId: this.openGenerationParamsNodeId,
+        forceOpenGenerationParams: this.forceOpenGenerationParams,
+      };
+    },
+    setUiState(uiState = {}) {
+      Object.assign(this, uiState);
+    },
     refreshTheme() {},
     restoreNodes() {
       restores += 1;

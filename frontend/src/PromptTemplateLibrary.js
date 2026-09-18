@@ -133,7 +133,7 @@ export class PromptTemplateLibrary {
       </button>
     `;
     const cards = templates.map((template) => `
-      <div class="prompt-template-grid-card" role="button" tabindex="0" data-action="select-template" data-template-id="${template.id}">
+      <div class="prompt-template-grid-card" role="button" tabindex="0" data-action="select-template" data-template-id="${escapeHtml(template.id)}">
         <span class="prompt-template-grid-image${template.image ? ' has-image' : ''}">
           ${template.image ? `<img src="${escapeHtml(template.image)}" alt="" />` : `<span class="prompt-template-grid-placeholder">${this.icon('image')}</span>`}
           <span class="prompt-template-grid-overlay">${this.icon('eye')}<span>查看详情</span></span>
@@ -143,8 +143,8 @@ export class PromptTemplateLibrary {
           <span>${escapeHtml(template.content)}</span>
         </span>
         <span class="prompt-template-grid-actions">
-          <button class="prompt-secondary-button" type="button" data-action="apply-template" data-mode="append" data-template-id="${template.id}">追加</button>
-          <button class="prompt-primary-button primary-bubble-effect" type="button" data-action="apply-template" data-mode="replace" data-template-id="${template.id}">替换</button>
+          <button class="prompt-secondary-button" type="button" data-action="apply-template" data-mode="append" data-template-id="${escapeHtml(template.id)}">追加</button>
+          <button class="prompt-primary-button primary-bubble-effect" type="button" data-action="apply-template" data-mode="replace" data-template-id="${escapeHtml(template.id)}">替换</button>
         </span>
       </div>
     `).join('');
@@ -483,7 +483,7 @@ export class PromptTemplateLibrary {
     const all = `<button type="button" class="prompt-category${this.ui.groupId === 'all' ? ' is-active' : ''}" data-action="select-category" data-group-id="all"><span class="prompt-category-name">全部</span><span class="prompt-category-count">${this.state.templates.length}</span></button>`;
     const groups = [...this.state.groups]
       .sort((a, b) => a.order - b.order)
-      .map((group) => `<button type="button" class="prompt-category${this.ui.groupId === group.id ? ' is-active' : ''}" data-action="select-category" data-group-id="${group.id}"><span class="prompt-category-name">${escapeHtml(group.name)}</span><span class="prompt-category-count">${counts.get(group.id) || 0}</span></button>`)
+      .map((group) => `<button type="button" class="prompt-category${this.ui.groupId === group.id ? ' is-active' : ''}" data-action="select-category" data-group-id="${escapeHtml(group.id)}"><span class="prompt-category-name">${escapeHtml(group.name)}</span><span class="prompt-category-count">${counts.get(group.id) || 0}</span></button>`)
       .join('');
     return all + groups;
   }
@@ -533,7 +533,7 @@ export class PromptTemplateLibrary {
     const items = this.visibleTemplates().map((template) => {
       const group = this.state.groups.find((item) => item.id === template.groupId);
       return `
-        <button type="button" class="prompt-template-list-item${template.id === this.ui.selectedTemplateId ? ' is-selected' : ''}" data-action="select-template" data-template-id="${template.id}">
+        <button type="button" class="prompt-template-list-item${template.id === this.ui.selectedTemplateId ? ' is-selected' : ''}" data-action="select-template" data-template-id="${escapeHtml(template.id)}">
           <strong>${escapeHtml(template.name)}</strong>
           <span>${escapeHtml(group?.name || '未分组')}</span>
         </button>
@@ -599,7 +599,7 @@ export class PromptTemplateLibrary {
       ? `<span class="prompt-template-image-preview"><img src="${escapeHtml(values.image)}" alt="模板图片预览" /></span>`
       : `<span class="prompt-image-empty-icon" aria-hidden="true">+</span><span>上传图片</span>`;
     const group = this.state.groups.find((item) => item.id === values.groupId) || this.state.groups[0];
-    const groupOptions = this.state.groups.map((item) => `<button class="prompt-template-group-option${item.id === group?.id ? ' is-selected' : ''}" type="button" data-action="select-template-group" data-group-id="${item.id}"><span>${escapeHtml(item.name)}</span><span class="prompt-template-group-dot${item.id === group?.id ? ' is-visible' : ''}"></span></button>`).join('');
+    const groupOptions = this.state.groups.map((item) => `<button class="prompt-template-group-option${item.id === group?.id ? ' is-selected' : ''}" type="button" data-action="select-template-group" data-group-id="${escapeHtml(item.id)}"><span>${escapeHtml(item.name)}</span><span class="prompt-template-group-dot${item.id === group?.id ? ' is-visible' : ''}"></span></button>`).join('');
     return `
       <form class="prompt-template-form" data-role="template-form">
         <div class="prompt-template-form-grid">
@@ -670,7 +670,7 @@ export class PromptTemplateLibrary {
       const editing = this.ui.editingGroupId === group.id;
       const renameFormId = `prompt-group-rename-${group.id}`;
       return `
-        <div class="prompt-group-row" draggable="${group.isDefault ? 'false' : 'true'}" data-group-id="${group.id}">
+        <div class="prompt-group-row" draggable="${group.isDefault ? 'false' : 'true'}" data-group-id="${escapeHtml(group.id)}">
           <div class="prompt-group-label">
             <span class="prompt-group-drag${group.isDefault ? ' is-disabled' : ''}" title="${group.isDefault ? '默认分组固定在首位' : '拖拽排序'}">${this.icon('sort')}</span>
             ${editing ? `<form id="${renameFormId}" data-role="rename-group-form" class="prompt-group-rename"><input name="name" value="${escapeHtml(group.name)}" maxlength="${MAX_GROUP_NAME_LENGTH}" aria-label="分组名称" /></form>` : `<span class="prompt-group-name">${escapeHtml(group.name)}</span>`}
@@ -680,10 +680,10 @@ export class PromptTemplateLibrary {
             ${editing ? `
               <button class="prompt-inline-icon" type="submit" form="${renameFormId}" data-action="confirm-edit-group" aria-label="确认编辑分组" title="确认">${this.icon('check')}</button>
               <button class="prompt-inline-icon" type="button" data-action="cancel-edit-group" aria-label="取消编辑分组" title="取消">${this.icon('cancel')}</button>
-              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${group.id}" aria-label="删除分组" title="删除" ${group.isDefault ? 'disabled' : ''}>${this.icon('delete')}</button>
+              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${escapeHtml(group.id)}" aria-label="删除分组" title="删除" ${group.isDefault ? 'disabled' : ''}>${this.icon('delete')}</button>
             ` : `
-              <button class="prompt-inline-icon" type="button" data-action="edit-group" data-group-id="${group.id}" aria-label="编辑分组" title="编辑" ${group.isDefault ? 'disabled' : ''}>${this.icon('edit')}</button>
-              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${group.id}" aria-label="删除分组" title="删除" ${group.isDefault ? 'disabled' : ''}>${this.icon('delete')}</button>
+              <button class="prompt-inline-icon" type="button" data-action="edit-group" data-group-id="${escapeHtml(group.id)}" aria-label="编辑分组" title="编辑" ${group.isDefault ? 'disabled' : ''}>${this.icon('edit')}</button>
+              <button class="prompt-inline-icon" type="button" data-action="delete-group" data-group-id="${escapeHtml(group.id)}" aria-label="删除分组" title="删除" ${group.isDefault ? 'disabled' : ''}>${this.icon('delete')}</button>
             `}
           </div>
         </div>

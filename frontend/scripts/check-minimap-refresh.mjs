@@ -28,15 +28,18 @@ assert.match(
   'updateDrag should request a minimap render during node movement'
 );
 
+// [R16] 断言目标随实现迁移：镜像赋值已收敛到唯一入口 setSelection
+// （NodeManager.js 的 setSelection 内），原字面量 `state.selectedNodeId = id/null`
+// 不再出现在调用点。意图不变：选中/清空后仍同步镜像并触发 minimap 重绘。
 assert.match(
   source,
-  /selectNode\([^)]*\)\s*{[\s\S]*?this\.state\.selectedNodeId = id;[\s\S]*?this\.requestMinimapRender\(\);/,
+  /selectNode\([^)]*\)\s*{[\s\S]*?this\.setSelection\(this\.selectedIds, \{ active: this\.selectedId \}\);[\s\S]*?this\.requestMinimapRender\(\);/,
   'selectNode should sync selection state for minimap styling'
 );
 
 assert.match(
   source,
-  /deselectAll\(refresh = true\)\s*{[\s\S]*?this\.state\.selectedNodeId = null;[\s\S]*?this\.state\.selectedNodeIds = new Set\(\);[\s\S]*?if \(refresh\) this\.requestMinimapRender\(\);/,
+  /deselectAll\(refresh = true\)\s*{[\s\S]*?this\.setSelection\(this\.selectedIds, \{ active: this\.selectedId \}\);[\s\S]*?if \(refresh\) this\.requestMinimapRender\(\);/,
   'deselectAll should sync selection state for minimap styling'
 );
 

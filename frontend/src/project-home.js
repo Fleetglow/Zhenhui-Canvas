@@ -1,6 +1,7 @@
 import { icons } from './icons.js';
-import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
-import { migrateLegacyStorageKeys } from './utils.js';
+import { SettingsPanel } from './SettingsPanel.js';
+import { connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './settingsStore.js';
+import { escapeHtml, migrateLegacyStorageKeys } from './utils.js';
 
 migrateLegacyStorageKeys();
 
@@ -261,7 +262,7 @@ function showProjectMoveMenu(trigger, project) {
   menu.style.left = `${Math.max(8, rect.right - 208)}px`;
   menu.style.top = `${Math.min(innerHeight - 260, Math.max(8, rect.top - 8))}px`;
   const workspaces = orderedWorkspaces();
-  menu.innerHTML = `<div class="project-move-title">移动到</div>${workspaces.map((item) => `<button data-move-workspace-id="${item.id}"${item.id === project.workspaceId ? ' disabled' : ''}>${icons.folder}<span class="project-move-name"></span><span class="project-move-count">${item.projectIds?.length || 0}</span></button>`).join('')}<button class="project-move-new" data-project-action="new-workspace-and-move">${icons['template-add']}<span>新建工作空间</span></button>`;
+  menu.innerHTML = `<div class="project-move-title">移动到</div>${workspaces.map((item) => `<button data-move-workspace-id="${escapeHtml(item.id)}"${item.id === project.workspaceId ? ' disabled' : ''}>${icons.folder}<span class="project-move-name"></span><span class="project-move-count">${item.projectIds?.length || 0}</span></button>`).join('')}<button class="project-move-new" data-project-action="new-workspace-and-move">${icons['template-add']}<span>新建工作空间</span></button>`;
   menu.querySelectorAll('[data-move-workspace-id]').forEach((button, position) => { button.querySelector('.project-move-name').textContent = workspaces[position].name; });
   document.body.appendChild(menu);
 }

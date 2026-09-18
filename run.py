@@ -71,9 +71,12 @@ frontend = subprocess.Popen(
     cwd=FRONTEND,
 )
 
+backend_failed = False
 try:
     while backend.poll() is None and frontend.poll() is None:
         time.sleep(0.2)
+    # [P0-7] 循环因后端退出而结束时记录退出码；此前只静默继续，用户只看到页面连不上。
+    backend_failed = backend.poll() not in (0, None)
 except KeyboardInterrupt:
     pass
 finally:
@@ -85,3 +88,9 @@ finally:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
             process.kill()
+
+if backend_failed:
+    raise SystemExit(
+        f"[ERROR] 后端进程异常退出（退出码 {backend.returncode}），应用无法使用。\n"
+        "        请查看上方日志，或 %APPDATA%\\ZhenHui Canvas\\zhenhui-canvas.log。"
+    )

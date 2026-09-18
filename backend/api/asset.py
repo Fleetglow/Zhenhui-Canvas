@@ -34,10 +34,8 @@ async def save_asset(
     stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(name).stem).strip("-")[:40] or kind
     filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
     target = asset_path(kind, filename, projectId)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(".tmp")
-    temporary.write_bytes(content)
-    temporary.replace(target)
+    # [P0-4] 复用统一原子写（唯一 tmp 名），不再用固定 .tmp 与并发写互相踩踏
+    req.app.state.atomic_write_bytes(target, content)
     url = f"/api/projects/{projectId}/assets/{kind}/{filename}" if projectId else f"/api/assets/{kind}/{filename}"
     return {"url": url, "filename": filename}
 

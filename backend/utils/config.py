@@ -1,11 +1,15 @@
 """应用配置管理"""
 import ctypes
 import json
+import logging
 import os
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -35,6 +39,11 @@ class AppConfig:
     # 常量
     asset_types: set = field(default_factory=lambda: {"input", "output"})
 
+    # [P0-7] 数据目录降级标志：配置的数据目录不可达/损坏时回退到默认目录，
+    # 由 /api/storage 暴露给前端提示用户，而不是在 import 期抛异常导致应用起不来。
+    degraded: bool = False
+    degraded_reason: str = ""
+
     @classmethod
     def load(cls, custom_data_dir: Optional[Path] = None) -> "AppConfig":
         """加载配置"""
@@ -47,8 +56,9 @@ class AppConfig:
 
         if custom_data_dir:
             data_dir = custom_data_dir
+            degraded_reason = ""
         else:
-            data_dir = cls._load_configured_data_dir(location_file, default_data_dir)
+            data_dir, degraded_reason = cls._load_configured_data_dir(location_file, default_data_dir)
 
         return cls(
             root_dir=root_dir,
@@ -66,6 +76,8 @@ class AppConfig:
             prompt_templates_file=data_dir / "templates" / "prompt-templates.json",
             template_asset_dir=data_dir / "templates" / "assets",
             trash_dir=data_dir / "trash" / "projects",
+            degraded=bool(degraded_reason),
+            degraded_reason=degraded_reason,
         )
 
     @staticmethod
@@ -86,28 +98,37 @@ class AppConfig:
             return Path.home() / "Documents"
 
     @staticmethod
-    def _load_configured_data_dir(location_file: Path, default_dir: Path) -> Path:
-        """加载已配置的数据目录"""
-        if not location_file.exists():
-            return default_dir
-        try:
-            raw = json.loads(location_file.read_text(encoding="utf-8")).get("dataDir") or ""
-        except (OSError, ValueError, TypeError) as error:
-            raise RuntimeError(f"数据目录配置损坏: {location_file}") from error
-        if not raw:
-            return default_dir
-        configured = Path(raw).expanduser()
-        if not configured.is_dir():
-            raise RuntimeError(f"配置的数据目录不可用: {configured}")
-        return configured
+    def _load_configured_data_dir(location_file: Path, default_dir: Path):
+        """解析已配置的数据目录。
 
-    def set_data_dir(self, new_path: Path, persist: bool = True) -> Path:
-        """更改数据目录
-        
-        Returns:
-            规范化后的数据目录路径
+        [P0-7] 配置损坏或目录不可达时**回退到默认目录**并返回降级原因，而不是抛
+        RuntimeError —— 后者发生在 import 期，会让应用直接起不来且没有任何 UI 可恢复
+        （用户把数据目录设在移动硬盘 / OneDrive 未挂载时必然踩到）。
+        返回 ``(data_dir, degraded_reason)``，reason 为空表示未降级。
         """
-        self.data_dir = new_path.expanduser().resolve()
+        if not location_file.exists():
+            return default_dir, ""
+        try:
+            payload = json.loads(location_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            logger.error("[P0-7] 数据目录配置损坏（%s），回退默认目录：%s", location_file.name, error)
+            return default_dir, f"数据目录配置损坏，已回退到默认目录（{default_dir}）"
+        raw = payload.get("dataDir") if isinstance(payload, dict) else ""
+        if not raw:
+            return default_dir, ""
+        try:
+            configured = Path(str(raw)).expanduser()
+        except (TypeError, ValueError) as error:
+            logger.error("[P0-7] 数据目录配置无效（%r），回退默认目录：%s", raw, error)
+            return default_dir, f"数据目录配置无效，已回退到默认目录（{default_dir}）"
+        if not configured.is_dir():
+            logger.error("[P0-7] 配置的数据目录不可用（%s），回退默认目录", configured)
+            return default_dir, f"配置的数据目录不可用（{configured}），已回退到默认目录"
+        return configured, ""
+
+    def _apply_data_dir(self, path: Path) -> None:
+        """只重算派生路径，不做 mkdir / 持久化（供 set_data_dir 与启动兜底复用）。"""
+        self.data_dir = path
         self.project_file = self.data_dir / "project.json"
         self.settings_file = self.data_dir / "settings.json"
         self.asset_dir = self.data_dir / "assets"
@@ -119,11 +140,22 @@ class AppConfig:
         self.template_asset_dir = self.templates_dir / "assets"
         self.trash_dir = self.data_dir / "trash" / "projects"
 
+    def set_data_dir(self, new_path: Path, persist: bool = True) -> Path:
+        """更改数据目录
+        
+        Returns:
+            规范化后的数据目录路径
+        """
+        self._apply_data_dir(new_path.expanduser().resolve())
+
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
         if persist:
             self.app_config_dir.mkdir(parents=True, exist_ok=True)
-            temporary = self.location_file.with_suffix(".tmp")
+            # [P0-4] 唯一 tmp 名（pid+uuid），避免与其他写者共用固定 .tmp 互相踩踏
+            temporary = self.location_file.with_name(
+                f".{self.location_file.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp"
+            )
             temporary.write_text(
                 json.dumps({"dataDir": str(self.data_dir)}, ensure_ascii=False, indent=2),
                 encoding="utf-8"
@@ -133,5 +165,29 @@ class AppConfig:
         return self.data_dir
 
     def initialize_storage(self):
-        self.app_config_dir.mkdir(parents=True, exist_ok=True)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        """[P0-7] 启动期初始化存储：**任何情况下都不抛异常**。
+
+        诉求是「应用绝不能起不来」——即使配置目录与数据目录（含回退后的默认目录）同时
+        不可写，也要用一个临时目录兜住并置 degraded，让服务能起来、UI 有机会提示用户。
+        此前这两行 mkdir 会在 import 期直接抛 OSError，用户只看到进程闪退、无任何出口。
+        """
+        try:
+            self.app_config_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            logger.error("[P0-7] 配置目录不可写（%s）：%s", self.app_config_dir, error)
+            self.degraded = True
+            self.degraded_reason = self.degraded_reason or f"配置目录不可写（{self.app_config_dir}）"
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            return
+        except OSError as error:
+            logger.error("[P0-7] 数据目录不可用（%s）：%s", self.data_dir, error)
+        unavailable = self.data_dir
+        fallback = Path(tempfile.mkdtemp(prefix="zhenhui-canvas-fallback-"))
+        self._apply_data_dir(fallback)
+        self.degraded = True
+        self.degraded_reason = (
+            f"数据目录不可用（{unavailable}），已临时降级到 {fallback}；"
+            "本次数据不会写入原目录，请尽快在「存储」中重新选择数据目录"
+        )
+        logger.warning("[P0-7] 已降级到临时数据目录: %s", fallback)

@@ -108,13 +108,59 @@ class PersistenceSafetyTest(unittest.TestCase):
         finally:
             backend.MAX_RUNNING_JOBS = old
 
-    def test_configured_data_dir_missing_raises(self):
+    def test_configured_data_dir_missing_falls_back_to_default(self):
+        """[P0-7] 配置的数据目录不可达时回退默认目录并给出降级原因。
+
+        旧行为是在 import 期抛 RuntimeError，应用直接起不来且无 UI 可恢复
+        （数据目录设在移动硬盘 / OneDrive 未挂载时必然踩到），故此处断言新契约。
+        """
         with tempfile.TemporaryDirectory() as directory:
             location = Path(directory) / "data-location.json"
             missing = Path(directory) / "missing-data"
+            default = Path(directory) / "default"
             location.write_text(json.dumps({"dataDir": str(missing)}), encoding="utf-8")
-            with self.assertRaises(RuntimeError):
-                backend.AppConfig._load_configured_data_dir(location, Path(directory) / "default")
+            data_dir, reason = backend.AppConfig._load_configured_data_dir(location, default)
+            self.assertEqual(data_dir, default)
+            self.assertTrue(reason)
+
+    def test_corrupt_data_location_falls_back_to_default(self):
+        """[P0-7] 配置文件损坏同样回退默认目录，而不是让应用启动崩溃。"""
+        with tempfile.TemporaryDirectory() as directory:
+            location = Path(directory) / "data-location.json"
+            default = Path(directory) / "default"
+            location.write_text("{not-json", encoding="utf-8")
+            data_dir, reason = backend.AppConfig._load_configured_data_dir(location, default)
+            self.assertEqual(data_dir, default)
+            self.assertTrue(reason)
+
+    def test_initialize_storage_survives_when_both_dirs_unwritable(self):
+        """[P0-7] 最后一层兜底：配置目录与数据目录**同时不可写**时，启动仍不得抛异常。
+
+        做法：用「同名文件占住目录位置」，mkdir 必然抛 OSError（FileExistsError 是其子类）。
+        期望：initialize_storage() 不抛；degraded=True 且 reason 非空；data_dir 落到一个
+        可用的临时目录（应用能起来、UI 才有机会提示用户重选目录）。
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            blocked_appdata = root / "appdata" / "ZhenHui Canvas"
+            blocked_appdata.parent.mkdir(parents=True)
+            blocked_appdata.write_text("占位文件，不是目录", encoding="utf-8")
+            blocked_data = root / "blocked-data"
+            blocked_data.write_text("占位文件，不是目录", encoding="utf-8")
+
+            config = backend.AppConfig.load()  # conftest 已隔离到临时目录
+            config.app_config_dir = blocked_appdata
+            config._apply_data_dir(blocked_data)
+
+            config.initialize_storage()  # 关键断言：这里不能抛
+
+            self.assertTrue(config.degraded)
+            self.assertTrue(config.degraded_reason)
+            self.assertNotEqual(config.data_dir, blocked_data)
+            self.assertTrue(config.data_dir.is_dir(), "必须落在一个可用的目录上")
+            # 降级目录必须真的可用：写入索引并读回
+            config.project_index_file.write_text('{"projects": []}', encoding="utf-8")
+            self.assertEqual(json.loads(config.project_index_file.read_text(encoding="utf-8")), {"projects": []})
 
 
 if __name__ == "__main__":

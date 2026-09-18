@@ -70,6 +70,7 @@ deliverables/
 
 # WorkBuddy 会话数据
 .workbuddy/
+.workbuddy-ai/
 
 # Project data and runtime
 AGENTS.md

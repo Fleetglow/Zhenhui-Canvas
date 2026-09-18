@@ -1,6 +1,11 @@
 import { apiErrorMessage, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { isGenerationNode } from './constants.js';
 
+// 与 AgentPanel.pollAgentJob 相同的轮询退避策略：任务可能长时间处于 generating，
+// 固定 1s 轮询会持续压后端；退避到上限 5s 既保证响应性又避免无意义的请求风暴。
+const POLL_BACKOFF_INITIAL = 1000;
+const POLL_BACKOFF_MAX = 5000;
+
 export class GenerationController {
   constructor({ nodeManager, state }) {
     this.nodeManager = nodeManager;
@@ -78,11 +83,28 @@ export class GenerationController {
     this.nodeManager.refreshGenerationNode(node);
   }
 
+  // 可中断 sleep：与 AgentPanel.pollAgentJob 内联实现同一模式（abort 时立即以 AbortError 退出），
+  // 避免轮询在停止生成后还要等满一个退避周期才结束。
+  waitForNextPoll(ms, controller) {
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('已停止', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        controller.signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   async pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, create = false) {
     const node = this.nodeManager.nodes.get(id);
     const data = node && this.nodeManager.ensureGenerationData(node);
     if (!node || !data?.generationJobId) return;
     let createJob = create;
+    let backoff = POLL_BACKOFF_INITIAL;
     while (!controller.signal.aborted && this.nodeManager.nodes.has(id)) {
       const url = `/api/generate/image/jobs/${encodeURIComponent(data.generationJobId)}`;
       const response = await fetch(url, {
@@ -103,7 +125,8 @@ export class GenerationController {
       }
       if (payload.status === 'generating') {
         createJob = false;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await this.waitForNextPoll(backoff, controller);
+        backoff = Math.min(backoff * 2, POLL_BACKOFF_MAX);
         continue;
       }
       if (payload.status === 'success' && Array.isArray(payload.images)) {

@@ -97,7 +97,13 @@ def move_project_assets(source, assets_dir, asset_types):
 def migrate_project_assets(index, projects_dir, project_path, assets_dir, asset_types):
     """项目目录与资产迁移（原 main._migrate_project_assets）。"""
     for project in index.get("projects", []):
-        project_id = project["id"]
+        # [P0-1] 索引项缺 id / id 非 32 位十六进制时不要抛异常炸掉整条读取链路：
+        # project_path() 对非法 id 会抛 HTTPException(404)，出现在 _read_index 里会让
+        # 所有 GET 都变成 404/500。跳过脏项即可。
+        project_id = project.get("id") if isinstance(project, dict) else None
+        if not isinstance(project_id, str) or not re.fullmatch(r"[a-f0-9]{32}", project_id):
+            logger.warning("索引中存在缺少或非法 id 的项目项，已跳过资产迁移：%r", project)
+            continue
         nested = projects_dir / "projects" / project_id
         target = project_path(project_id)
         if (nested / "project.json").is_file() and not (target / "project.json").exists():

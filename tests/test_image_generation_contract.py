@@ -20,7 +20,9 @@ spec.loader.exec_module(backend)
 
 
 def api_post(path, **kwargs):
-    with TestClient(backend.app) as client:
+    # [P0-2] 后端已挂 TrustedHostMiddleware：TestClient 默认 Host 为 testserver 会被 400，
+    # 这里显式用回环主机名，与真实运行环境一致。
+    with TestClient(backend.app, base_url="http://127.0.0.1") as client:
         return client.post(path, **kwargs)
 
 
@@ -304,6 +306,34 @@ class ImageGenerationContractTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["allModels"], ["openai-image"])
+
+    def test_fetch_models_unexpected_error_does_not_leak_url_credentials(self):
+        """[R-1] fetch-models 兜底 500 的 detail 不得带出异常里的 URL 凭据。
+
+        同时锁定两处脱敏：来源层（`mask_secrets(str(e))`）与响应层
+        （`middleware/error_handler.http_exception_handler` 的 `mask_secrets(exc.detail)`），
+        任一处被移除本用例都会失败。
+        """
+        self.save_platform("openai", ["openai-image"])
+
+        class BoomClient:
+            async def get(self, *args, **kwargs):
+                raise RuntimeError("connect error, url='https://alice:s3cr3tP@api.example.com/v1/models'")
+
+        with TestClient(backend.app, base_url="http://127.0.0.1") as client:
+            original_client = client.app.state.http_client
+            client.app.state.http_client = BoomClient()
+            try:
+                response = client.post("/api/settings/platforms/demo/fetch-models", json={
+                    "baseURL": f"http://127.0.0.1:{self.server.server_port}",
+                    "apiKey": "draft-secret",
+                })
+            finally:
+                client.app.state.http_client = original_client
+
+        self.assertEqual(response.status_code, 500, response.text)
+        self.assertNotIn("s3cr3tP", response.text)
+        self.assertNotIn("alice", response.text)
 
     def test_translation_uses_the_separate_platform_first_text_model(self):
         self.save_platform("openai", ["openai-image"])

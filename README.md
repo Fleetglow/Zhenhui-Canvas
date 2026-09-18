@@ -33,8 +33,11 @@ cd frontend
 npm install
 cd ..
 
-# 安装后端依赖
-pip install -r backend/requirements.txt
+# 安装后端依赖（推荐：使用锁定版本，复现验证过的环境）
+pip install -r backend/requirements.lock
+
+# 宽松入口（仅在需要升级依赖时使用；只有 >= 下限，不保证复现）
+# pip install -r backend/requirements.txt
 ```
 
 ### 启动

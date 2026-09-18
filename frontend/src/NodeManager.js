@@ -5,7 +5,7 @@ import { icons as svgIcons } from './icons.js';
 import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
 import { NodeEventHandler } from './NodeEventHandler.js';
 import { escapeHtml } from './utils.js';
-import { readSetting } from './SettingsPanel.js';
+import { readSetting } from './settingsStore.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { apiErrorMessage, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { zip } from 'fflate';
@@ -38,6 +38,34 @@ function colorToken(value) {
 
 function numberToken(value) {
   return parseFloat(value) || 0;
+}
+
+// 节点数据来自项目 JSON（可被篡改），任何要插入 HTML 属性/CSS 长度的数值字段都必须先数值化，
+// 否则形如 `116px" onmouseover="...` 的字符串会闭合属性并注入事件处理器（属性型 XSS）。
+function numericAttr(value, fallback) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+// 后端契约：backend/models/schemas.py:101 —— data.promptHeight 是 float 且 ge=0 / le=100000。
+// 非数字或越界都会让 PUT /api/project 直接 422；而保存失败在 UI 上只表现为保存点「未保存」
+// 加每 5s 空转重试（saveProject 的 catch 不区分状态码），等同于静默丢数据。
+// 因此「加载」与「拖拽」两条写入路径都必须把值夹进这个闭区间。下界沿用拖拽手柄原有的 80。
+const PROMPT_HEIGHT_MIN = 80;
+const PROMPT_HEIGHT_MAX = 100000;
+
+function clampPromptHeight(value, fallback) {
+  return Math.min(Math.max(numericAttr(value, fallback), PROMPT_HEIGHT_MIN), PROMPT_HEIGHT_MAX);
+}
+
+// `data-source-id="${input.id}"` 是属性插值位置，允许集收敛为「有限数字」或 `local:<数字>`。
+// 目前 node id 由 restoreNodes 的 Number 守卫保证是数字，但那是**加载期不变式**——一旦该守卫
+// 被放宽（或新增别的节点注入路径），这一行会立刻变成属性注入链。所以在数据出口显式收敛允许集，
+// 模板字面量本身保持 `${input.id}` 不变（字面量契约见 scripts/check-generation-node.mjs:119）。
+const GENERATION_INPUT_ID_PATTERN = /^local:\d+$/;
+function isSafeGenerationInputId(id) {
+  if (typeof id === 'number') return Number.isFinite(id);
+  return typeof id === 'string' && GENERATION_INPUT_ID_PATTERN.test(id);
 }
 
 function canvasImageSrc(url) {
@@ -1313,6 +1341,9 @@ export class NodeManager {
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
         ...cloneSerializable(saved.data || {}),
       };
+      // 归一化必须放在展开 saved.data 之后：展开在最后，会用 project.json 里的字符串覆盖
+      // 上面的数字默认值（否则 updatePromptResize 的 `startHeight + dy/scale` 会退化成字符串拼接）。
+      data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
       const node = {
         id,
         type,
@@ -1384,6 +1415,8 @@ export class NodeManager {
       ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
       ...cloneSerializable(saved.data || {}),
     };
+    // 同 restoreNodes：展开在最后，需在其后把 promptHeight 归一为区间内的数字
+    data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
     if (isGeneration && data.status === 'generating') {
       data.status = 'idle';
       data.elapsed = 0;
@@ -1459,8 +1492,7 @@ export class NodeManager {
       this.setSelected(copy.id, true);
       this.selectedId = copy.id;
     });
-    this.state.selectedNodeId = this.selectedId;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
@@ -1539,7 +1571,7 @@ export class NodeManager {
           <div class="text-node-params-panel">
             <div class="generation-input-list text-node-input-list">${this.renderGenerationInputs(node)}</div>
             <div class="text-node-run-error text-node-image-limit-error" ${imageInputCount > 32 ? '' : 'hidden'}>图片描述最多支持 32 张图片</div>
-            <div class="text-node-prompt-box" style="height:${node.data.promptHeight || 116}px">
+            <div class="text-node-prompt-box" style="height:${Number(node.data.promptHeight) || 116}px">
               <div class="text-node-prompt-editor${promptEmptyClass}" contenteditable="true" data-placeholder="输入给LLM的提示词，运行后会写入上方提示词">${escapeHtmlWithBreaks(node.data.prompt)}</div>
               <button class="text-node-prompt-resize" type="button" aria-label="调整文本域高度"></button>
             </div>
@@ -1579,9 +1611,11 @@ export class NodeManager {
       if (image.status === 'generating') {
         return `<div class="preview-image-tile is-generating" draggable="false" data-image-id="${escapeHtml(image.id)}" data-batch-id="${escapeHtml(image.batchId || '')}">${this.renderGenerationTile(image, 'generating', image.elapsed, index)}</div>`;
       }
-      const ratio = image.width > 0 && image.height > 0 ? image.width / image.height : 1;
-      const mediaWidth = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio);
-      const mediaHeight = Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio);
+      const imageWidth = numericAttr(image.width, 0);
+      const imageHeight = numericAttr(image.height, 0);
+      const ratio = imageWidth > 0 && imageHeight > 0 ? imageWidth / imageHeight : 1;
+      const mediaWidth = numericAttr(Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio), PREVIEW_TILE_SIZE);
+      const mediaHeight = numericAttr(Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio), PREVIEW_TILE_SIZE);
       return `
         <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" draggable="true" data-image-id="${escapeHtml(image.id)}">
           <div class="preview-image-media" style="width:${mediaWidth}px;height:${mediaHeight}px">
@@ -1956,23 +1990,10 @@ export class NodeManager {
       const requestHeight = Number(meta.request?.customHeight);
       const storedWidth = Number(image.width);
       const storedHeight = Number(image.height);
-      console.log('[createPreviewDerivedNode]', {
-        mode,
-        url: image.url,
-        'image.width': image.width,
-        'image.height': image.height,
-        naturalWidth,
-        naturalHeight,
-        'measured.width': measured.width,
-        'measured.height': measured.height,
-        'request.width': requestWidth,
-        'request.height': requestHeight,
-      });
       const useRequestSize = savedResult && ((requestWidth > 1 && requestHeight > 1) || (storedWidth > 1 && storedHeight > 1));
       const imageWidth = Math.max(1, useRequestSize ? (requestWidth || storedWidth) : (measured.width || storedWidth || Number(naturalWidth) || 1));
       const imageHeight = Math.max(1, useRequestSize ? (requestHeight || storedHeight) : (measured.height || storedHeight || Number(naturalHeight) || 1));
       const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
-      console.log('[getIdleGenerationSize input]', { imageWidth, imageHeight, 'result': imageSize });
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
       const position = requestedPosition || this.findFreeNodePosition(layoutWidth, layoutHeight);
@@ -2101,15 +2122,6 @@ export class NodeManager {
   getIdleGenerationSize(imageWidth, imageHeight, currentWidth = NODE_W) {
     const ratio = Math.max(1, Number(imageWidth)) / Math.max(1, Number(imageHeight));
     const width = Math.max(this.getGenerationImageMinWidth(ratio), Number(currentWidth) || NODE_W);
-    console.log('[getIdleGenerationSize]', {
-      imageWidth,
-      imageHeight,
-      ratio,
-      currentWidth,
-      'minWidth': this.getGenerationImageMinWidth(ratio),
-      'result.width': width,
-      'result.height': width / ratio,
-    });
     return { width, height: width / ratio, ratio };
   }
 
@@ -2381,7 +2393,8 @@ export class NodeManager {
         return generated.length
           ? generated.map((result, index) => ({ id: source.id, key: `${source.id}:image:${result.id || index}`, kind: 'image', value: result.url }))
           : [source.data.image ? { id: source.id, key: `${source.id}:image`, kind: 'image', value: source.data.image } : null].filter(Boolean);
-      }), ...localReferences];
+      }), ...localReferences]
+      .filter((input) => isSafeGenerationInputId(input.id));
     const inputOrder = Array.isArray(node.data.inputOrder) ? node.data.inputOrder : [];
     const positions = new Map(inputOrder.map((key, index) => [String(key), index]));
     const ordered = inputs
@@ -2583,9 +2596,9 @@ export class NodeManager {
         <div class="generation-ratio-custom-row">
           <button class="generation-fit-image${data.fitImage ? ' is-selected' : ''}" type="button" ${hasImageInput ? '' : 'disabled title="请先连接图片节点"'}>适配图片</button>
           <div class="generation-custom-ratio" aria-label="自定义比例">
-            <input class="generation-param-input" type="number" min="1" data-key="customRatioWidth" value="${data.customRatioWidth}">
+            <input class="generation-param-input" type="number" min="1" data-key="customRatioWidth" value="${Math.max(1, Number(data.customRatioWidth) || 1)}">
             <span>:</span>
-            <input class="generation-param-input" type="number" min="1" data-key="customRatioHeight" value="${data.customRatioHeight}">
+            <input class="generation-param-input" type="number" min="1" data-key="customRatioHeight" value="${Math.max(1, Number(data.customRatioHeight) || 1)}">
           </div>
         </div>
       </div>
@@ -2594,8 +2607,8 @@ export class NodeManager {
         <span class="generation-align-control">16倍数对齐 <button class="generation-param-toggle${data.alignTo16 ? ' is-on' : ''}" type="button" data-key="alignTo16" data-value="${!data.alignTo16}" aria-pressed="${data.alignTo16}"><span></span></button></span>
       </div>
       <div class="generation-custom-size">
-        <label><span>W</span><input class="generation-param-input" type="number" min="16" step="${data.alignTo16 ? 16 : 1}" data-key="customWidth" value="${data.customWidth}"></label>
-        <label><span>H</span><input class="generation-param-input" type="number" min="16" step="${data.alignTo16 ? 16 : 1}" data-key="customHeight" value="${data.customHeight}"></label>
+        <label><span>W</span><input class="generation-param-input" type="number" min="16" step="${data.alignTo16 ? 16 : 1}" data-key="customWidth" value="${Math.max(1, Number(data.customWidth) || 1)}"></label>
+        <label><span>H</span><input class="generation-param-input" type="number" min="16" step="${data.alignTo16 ? 16 : 1}" data-key="customHeight" value="${Math.max(1, Number(data.customHeight) || 1)}"></label>
       </div>
     `;
   }
@@ -2646,9 +2659,12 @@ export class NodeManager {
     let stage;
     if (data.status === 'idle') {
       const hasImage = Boolean(data.image);
-      const idleResolution = data.idleImageWidth && data.idleImageHeight ? `${data.idleImageWidth} × ${data.idleImageHeight}` : '';
+      const idleWidth = numericAttr(data.idleImageWidth, 0);
+      const idleHeight = numericAttr(data.idleImageHeight, 0);
+      const hasIdleSize = idleWidth > 0 && idleHeight > 0;
+      const idleResolution = hasIdleSize ? `${idleWidth} × ${idleHeight}` : '';
       stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
-        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(canvasImageSrc(data.image))}" alt="上传图片" draggable="false"${data.idleImageWidth && data.idleImageHeight ? ` width="${data.idleImageWidth}" height="${data.idleImageHeight}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
+        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(canvasImageSrc(data.image))}" alt="上传图片" draggable="false"${hasIdleSize ? ` width="${idleWidth}" height="${idleHeight}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
         : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
@@ -2658,6 +2674,8 @@ export class NodeManager {
         ? savedIndex
         : -1;
       // 不修改 data.selectedResultIndex，只用于渲染
+      // getGenerationDisplayRatio 两个分支都做了 Number() 归一，返回值恒为数字，
+      // 插入 CSS 变量是安全的（非数字只会得到 NaN，不会逃逸属性）。
       const aspectRatio = this.getGenerationDisplayRatio(node);
       stage = `<div class="generation-multi-grid" style="--tile-aspect-ratio:${aspectRatio}">${results.map((result, index) => this.renderGenerationTile(result, data.status, data.elapsed, index, index === selectedIndex)).join('')}</div>`;
     } else {
@@ -2669,7 +2687,7 @@ export class NodeManager {
         ${stage}
         <div class="generation-node-params-panel">
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
-          <div class="generation-prompt-box" style="height:${data.promptHeight || 120}px">
+          <div class="generation-prompt-box" style="height:${Number(data.promptHeight) || 120}px">
             <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtmlWithBreaks(data.prompt)}</div>
             <button class="generation-prompt-resize" type="button" aria-label="调整提示词高度"></button>
           </div>
@@ -3000,8 +3018,7 @@ export class NodeManager {
     if (!additive) this.deselectAll(false);
     this.selectedIds.add(id);
     this.selectedId = id;
-    this.state.selectedNodeId = id;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.setSelected(id, true);
     this.updateParamPanels();
     this.updateFloatingToolbar();
@@ -3023,8 +3040,7 @@ export class NodeManager {
       this.selectedId = id;
       this.setSelected(id, true);
     }
-    this.state.selectedNodeId = this.selectedId;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
     this.updateFloatingToolbar();
     this.requestMinimapRender();
@@ -3037,8 +3053,7 @@ export class NodeManager {
       this.setSelected(id, true);
       this.selectedId = id;
     }
-    this.state.selectedNodeId = this.selectedId;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
     this.updateFloatingToolbar();
     this.requestMinimapRender();
@@ -3056,8 +3071,7 @@ export class NodeManager {
       this.selectedId = id;
       changed = true;
     }
-    this.state.selectedNodeId = this.selectedId;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
     this.updateFloatingToolbar();
     if (changed) this.requestMinimapRender();
@@ -3141,14 +3155,49 @@ export class NodeManager {
     }
   }
 
+  // 选中态唯一入口：重设选中集合与活动节点，并同步 state 镜像。
+  //
+  // 背景：选中态存在两份——`this.selectedId/selectedIds` 是源，`state.selectedNodeId/`
+  // `state.selectedNodeIds` 是镜像（main.js 消费）。此前镜像靠 9 处手工赋值保持同步，
+  // 漏写一处即产生「高亮/参数面板与真实选中不一致」的隐性 bug（不报错、只在特定操作
+  // 序列下出现）。现在所有镜像写入收敛到本方法，新增选中入口时只需调一次。
+  // 断言机制：frontend/scripts/check-selection-ownership.mjs
+  setSelection(ids, { active } = {}) {
+    this.selectedIds = new Set(ids);
+    this.selectedId = active === undefined
+      ? (this.selectedIds.size ? Array.from(this.selectedIds).at(-1) : null)
+      : active;
+    this.state.selectedNodeId = this.selectedId;
+    this.state.selectedNodeIds = new Set(this.selectedIds);
+  }
+
+  // 生成浮层 UI 状态的显式契约。main.js 的 applyProject 需要在重建节点前后
+  // 「保存 → 恢复」这组状态（restoreNodes 会重置它们），此前是直读 / 直写私有字段
+  // （main.js:337-339 读、:356 Object.assign 写），双方无任何契约，NodeManager 改内部
+  // 结构时 main.js 会静默失效。断言机制：check-node-ui-contract.mjs
+  getUiState() {
+    return {
+      openGenerationMenu: this.openGenerationMenu,
+      openGenerationParamsNodeId: this.openGenerationParamsNodeId,
+      forceOpenGenerationParams: this.forceOpenGenerationParams,
+    };
+  }
+
+  setUiState(uiState = {}) {
+    if (!uiState) return;
+    // 逐字段 + in 判定：只认已知键，避免外部快照里的多余字段污染实例
+    if ('openGenerationMenu' in uiState) this.openGenerationMenu = uiState.openGenerationMenu;
+    if ('openGenerationParamsNodeId' in uiState) this.openGenerationParamsNodeId = uiState.openGenerationParamsNodeId;
+    if ('forceOpenGenerationParams' in uiState) this.forceOpenGenerationParams = uiState.forceOpenGenerationParams;
+  }
+
   deselectAll(refresh = true) {
     for (const id of this.selectedIds) {
       this.setSelected(id, false);
     }
     this.selectedIds.clear();
     this.selectedId = null;
-    this.state.selectedNodeId = null;
-    this.state.selectedNodeIds = new Set();
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
     this.updateFloatingToolbar();
     if (refresh) this.requestMinimapRender();
@@ -3162,8 +3211,7 @@ export class NodeManager {
       this.selectedId = id;
       this.setSelected(id, true);
     });
-    this.state.selectedNodeId = this.selectedId;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
     this.requestMinimapRender();
   }
@@ -3176,8 +3224,7 @@ export class NodeManager {
       deleted = this.deleteNode(id, false) || deleted;
     }
     this.selectedId = this.selectedIds.size ? Array.from(this.selectedIds).at(-1) : null;
-    this.state.selectedNodeId = this.selectedId;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
     this.requestMinimapRender();
     this.scheduleHistory();
@@ -3202,8 +3249,7 @@ export class NodeManager {
     }
     // 删除任何节点时都隐藏悬浮工具条
     this.hideFloatingToolbar();
-    this.state.selectedNodeId = this.selectedId;
-    this.state.selectedNodeIds = new Set(this.selectedIds);
+    this.setSelection(this.selectedIds, { active: this.selectedId });
     this.updateParamPanels();
 
     if (refresh) this.requestMinimapRender();
@@ -3409,7 +3455,7 @@ export class NodeManager {
       id,
       promptBox,
       startY: pointerY,
-      startHeight: node.data.promptHeight || promptBox.offsetHeight,
+      startHeight: clampPromptHeight(node.data.promptHeight || promptBox.offsetHeight, PROMPT_HEIGHT_MIN),
     };
   }
 
@@ -3418,7 +3464,9 @@ export class NodeManager {
     const { id, promptBox, startY, startHeight } = this.promptResizing;
     const node = this.nodes.get(id);
     if (!node) return;
-    const nextHeight = Math.max(80, startHeight + (pointerY - startY) / this.state.scale);
+    // 上界与后端 le=100000 对齐：只有下界时，缩小画布反复下拉可把高度推到越界，
+    // 之后每次自动保存都 422（且 UI 无任何可读提示），必须在这里夹住。
+    const nextHeight = clampPromptHeight(startHeight + (pointerY - startY) / this.state.scale, PROMPT_HEIGHT_MIN);
     node.data.promptHeight = nextHeight;
     promptBox.style.height = `${nextHeight}px`;
   }

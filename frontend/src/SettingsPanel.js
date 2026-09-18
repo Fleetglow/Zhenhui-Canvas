@@ -1,16 +1,5 @@
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
-
-const SETTINGS = {
-  loadRecent: ['zhenhui-load-recent-project', true],
-  preserveConnections: ['zhenhui-copy-preserve-connections', true],
-  showGenerationTime: ['zhenhui-show-generation-time', true],
-  wheelZoom: ['zhenhui-wheel-zoom', true],
-  nodeHoverMotion: ['zhenhui-node-hover-motion', false],
-  nodeCardRadius: ['zhenhui-node-card-radius', true],
-  connectionFlow: ['zhenhui-connection-flow', true],
-  xDelete: ['zhenhui-x-delete', false],
-  outputToPreview: ['zhenhui-output-to-preview', false],
-};
+import { applyGeneralSettings, loadGeneralSettings, readSetting, writeSetting } from './settingsStore.js';
 
 function defaultApiSettings() {
   return {
@@ -24,64 +13,9 @@ function defaultApiSettings() {
   };
 }
 
-let syncedGeneralSettings;
-const GENERAL_SETTINGS_CLIENT_ID = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
-
-export function applyGeneralSettings(settings) {
-  syncedGeneralSettings = settings || {};
-  Object.entries(SETTINGS).forEach(([name, [key]]) => {
-    if (name in syncedGeneralSettings) localStorage.setItem(key, syncedGeneralSettings[name] ? '1' : '0');
-  });
-}
-
-export function connectGeneralSettingsSync(onChange) {
-  const source = new EventSource(`/api/settings/general/stream?clientId=${encodeURIComponent(GENERAL_SETTINGS_CLIENT_ID)}`);
-  source.onmessage = (event) => {
-    try {
-      const settings = JSON.parse(event.data);
-      applyGeneralSettings(settings);
-      onChange?.(settings);
-    } catch (err) {
-      console.error('[SettingsPanel] 同步设置失败:', err);
-    }
-  };
-  return source;
-}
-
-export async function loadGeneralSettings() {
-  try {
-    const response = await fetch('/api/settings/general');
-    if (!response.ok) return;
-    const data = await response.json();
-    if (!data.initialized) {
-      const migrated = Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => localStorage.getItem(SETTINGS[name][0]) != null).map(([name, [, fallback]]) => [name, readSetting(name) ?? fallback]));
-      if (Object.keys(migrated).length) {
-        applyGeneralSettings({ ...data.settings, ...migrated });
-        await fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID }, body: JSON.stringify(syncedGeneralSettings) });
-        return;
-      }
-    }
-    applyGeneralSettings(data.settings);
-  } catch (err) {
-    console.error('[SettingsPanel] 加载设置失败:', err);
-  }
-}
-
-export function readSetting(name) {
-  const [key, fallback] = SETTINGS[name] || [];
-  if (!key) return false;
-  if (syncedGeneralSettings && name in syncedGeneralSettings) return Boolean(syncedGeneralSettings[name]);
-  const stored = localStorage.getItem(key);
-  return stored == null ? fallback : stored === '1';
-}
-
-function writeSetting(name, value) {
-  localStorage.setItem(SETTINGS[name][0], value ? '1' : '0');
-  syncedGeneralSettings = { ...(syncedGeneralSettings || {}), [name]: value };
-  fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID }, body: JSON.stringify(syncedGeneralSettings) }).catch((err) => {
-    console.error('[SettingsPanel] 保存设置失败:', err);
-  });
-}
+// 通用设置存储（SETTINGS / readSetting / writeSetting / applyGeneralSettings /
+// loadGeneralSettings / connectGeneralSettingsSync）已剥离至 settingsStore.js（R7）。
+// 本文件只保留设置面板的 UI 职责；需要存储 API 的模块请直接从 settingsStore.js 导入。
 
 export class SettingsPanel {
   constructor({ icons, onChange, onApiSettingsChange }) {
@@ -597,7 +531,11 @@ export class SettingsPanel {
       const data = await response.json();
       
       if (!response.ok) {
-        throw new Error(data.detail || '拉取失败');
+        // 后端错误响应契约（ERROR_MESSAGE_KEYS）里 detail 是首选可读信息，把它挂到 error 上，
+        // 供 catch 区分「后端给了具体原因」与「纯通用失败」
+        const error = new Error(data.detail || '拉取失败');
+        error.detail = data.detail || '';
+        throw error;
       }
       
       button.innerHTML = originalText;
@@ -630,6 +568,16 @@ export class SettingsPanel {
       
     } catch (error) {
       console.error('拉取模型失败:', error);
+      // 后端 detail 往往带唯一可执行的指引（如「目标地址与已保存平台不同，请填写该地址对应的
+      // API Key 后再验证」，R-4 的 https→http 降级拦截也走这条），原先整段被吞掉，
+      // 用户只看到按钮上 2 秒的「拉取失败」。有 detail 时复用既有 apiNotice 渲染位展示出来。
+      if (error?.detail) {
+        this.apiNotice = `拉取失败：${error.detail}`;
+        this.apiNoticeType = 'error';
+        button.disabled = false;
+        this.render({ preserveScroll: true });
+        return;
+      }
       button.innerHTML = `${this.icon('settings-pull-models')}拉取失败`;
       setTimeout(() => {
         button.innerHTML = originalText;

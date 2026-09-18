@@ -4,6 +4,9 @@ const MAX_OPERATIONS = 60;
 const MAX_CREATED_NODES = 24;
 const POLL_BACKOFF_INITIAL = 1000;
 const POLL_BACKOFF_MAX = 5000;
+// 等待节点生成结束的上限：后端重启/任务丢失时节点状态不会回写，没有超时就会永久 busy。
+const GENERATION_WAIT_TIMEOUT = 120000;
+const GENERATION_WAIT_INTERVAL = 500;
 const GENERATION_KEYS = new Set([
   "count",
   "quality",
@@ -499,17 +502,9 @@ export class AgentPanel {
             message.executionEndedAt = Date.now();
             if (errors.length) message.content += `\n\n${errors.join("；")}`;
             // 把生成的图片加入生成日志
-            console.log('[Agent] 添加生成日志', {
-              imagesCount: message.images?.length,
-              hasGenerationLogs: !!this.state.generationLogs,
-              images: message.images,
-            });
             if (message.images?.length && this.state.generationLogs) {
               message.images.forEach((image) => {
-                if (image.logId) {
-                  console.log('[Agent] 跳过已有日志的图片', image.id);
-                  return;
-                }
+                if (image.logId) return;
                 const logId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
                 image.logId = logId;
                 const logEntry = {
@@ -525,10 +520,8 @@ export class AgentPanel {
                   }],
                   ...(image.meta || {}),
                 };
-                console.log('[Agent] 添加日志条目', logEntry);
                 this.state.generationLogs.unshift(logEntry);
               });
-              console.log('[Agent] 生成日志数量', this.state.generationLogs.length);
             }
           })
           .catch((error) => {
@@ -592,12 +585,49 @@ export class AgentPanel {
     }
   }
 
-  waitForGeneration(id) {
-    return new Promise((resolve) => {
+  // 等待节点生成结束。唯一可靠的结束信号是节点状态变为非 generating——但后端重启或
+  // 任务丢失时该状态永远不会回写，所以必须叠加超时兜底，否则 Promise 永不 settle、
+  // Agent 会话永久 busy，用户只能刷新页面。可选 signal 用于中断（与 pollAgentJob 同一模式）。
+  // 计时按「停滞」而非「总时长」：批次切换或新增成功结果都算活跃并重置，避免长耗时
+  // 多图任务被误判超时；只有彻底没有进展（后端已丢任务）才会触发。
+  waitForGeneration(id, { timeout = GENERATION_WAIT_TIMEOUT, interval = GENERATION_WAIT_INTERVAL, signal } = {}) {
+    return new Promise((resolve, reject) => {
+      let lastProgressAt = Date.now();
+      let progressKey = null;
+      let timer = null;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(new DOMException("已停止", "AbortError"));
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
       const check = () => {
         const node = this.state.nodeManager?.nodes.get(id);
-        if (!node || node.data?.status !== "generating") return resolve();
-        setTimeout(check, 500);
+        if (!node || node.data?.status !== "generating") {
+          cleanup();
+          resolve();
+          return;
+        }
+        const data = node.data || {};
+        const results = Array.isArray(data.results) ? data.results : [];
+        const nextKey = `${data.generationBatchId || ""}:${results.filter((item) => item?.status === "success").length}`;
+        if (nextKey !== progressKey) {
+          progressKey = nextKey;
+          lastProgressAt = Date.now();
+        }
+        if (Date.now() - lastProgressAt >= timeout) {
+          cleanup();
+          reject(new Error("生成超时，请稍后重试。"));
+          return;
+        }
+        timer = setTimeout(check, interval);
       };
       check();
     });
@@ -720,15 +750,8 @@ export class AgentPanel {
     this.renderModels();
     // 如果之前加载设置时平台列表还没有，现在有了，重新校验一次
     if (settings.platforms?.length && !this.settings.textPlatformId && !this.settings.imagePlatformId) {
-      console.log('[Agent] 平台列表已加载，重新加载Agent设置');
       void this.loadSettings();
     }
-    console.log('[Agent updateApiSettings]', {
-      'textPlatformId': this.settings.textPlatformId,
-      'textModel': this.settings.textModel,
-      'imagePlatformId': this.settings.imagePlatformId,
-      'imageModel': this.settings.imageModel,
-    });
   }
 
   modelOptions(kind) {
@@ -1035,12 +1058,6 @@ export class AgentPanel {
     if (!content || this.isBusy()) return;
     if (!this.settings.textPlatformId || !this.settings.textModel)
       return this.notice("请先选择可用的文本模型");
-    console.log('[Agent send]', {
-      'textPlatformId': this.settings.textPlatformId,
-      'textModel': this.settings.textModel,
-      'imagePlatformId': this.settings.imagePlatformId,
-      'imageModel': this.settings.imageModel,
-    });
     const session = this.commitDraftSession();
     if (!session) return;
     const attachments = clone(this.draftAttachments);
@@ -1159,6 +1176,22 @@ export class AgentPanel {
     }
   }
 
+  // 可中断 sleep：轮询退避期间的等待，abort 时立刻以 AbortError 退出，
+  // 不必等满一个退避周期（pollAgentJob / pollBackgroundGeneration 共用同一实现）。
+  waitForNextPoll(ms, controller) {
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException("已停止", "AbortError"));
+      };
+      const timer = setTimeout(() => {
+        controller.signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
   async pollAgentJob(message, controller, create = false) {
     let createJob = create;
     let backoff = POLL_BACKOFF_INITIAL;
@@ -1191,17 +1224,7 @@ export class AgentPanel {
       if (payload.status === "error" || payload.status === "interrupted")
         throw new Error(payload.error || "Agent 任务失败");
       createJob = false;
-      await new Promise((resolve, reject) => {
-        const onAbort = () => {
-          clearTimeout(timer);
-          reject(new DOMException("已停止", "AbortError"));
-        };
-        const timer = setTimeout(() => {
-          controller.signal.removeEventListener("abort", onAbort);
-          resolve();
-        }, backoff);
-        controller.signal.addEventListener("abort", onAbort, { once: true });
-      });
+      await this.waitForNextPoll(backoff, controller);
       backoff = Math.min(backoff * 2, POLL_BACKOFF_MAX);
     }
     throw new DOMException("已停止", "AbortError");
@@ -1520,16 +1543,9 @@ export class AgentPanel {
       }
       
       // 把生成的图片加入生成日志
-      console.log('[Agent executeAndSettle] 添加生成日志', {
-        imagesCount: message.images?.length,
-        hasGenerationLogs: !!this.state.generationLogs,
-      });
       if (message.images?.length && this.state.generationLogs) {
         message.images.forEach((image) => {
-          if (image.logId) {
-            console.log('[Agent executeAndSettle] 跳过已有日志的图片', image.id);
-            return;
-          }
+          if (image.logId) return;
           const logId = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
           image.logId = logId;
           const logEntry = {
@@ -1545,10 +1561,8 @@ export class AgentPanel {
             }],
             ...(image.meta || {}),
           };
-          console.log('[Agent executeAndSettle] 添加日志条目', logEntry);
           this.state.generationLogs.unshift(logEntry);
         });
-        console.log('[Agent executeAndSettle] 生成日志数量', this.state.generationLogs.length);
       }
     } finally {
       delete message.currentOperation;
@@ -1721,6 +1735,7 @@ export class AgentPanel {
 
   async pollBackgroundGeneration(job, controller) {
     let createJob = !job.created;
+    let backoff = POLL_BACKOFF_INITIAL;
     while (!controller.signal.aborted) {
       const response = await fetch(
         `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
@@ -1735,6 +1750,7 @@ export class AgentPanel {
       if (!response.ok) {
         if (!createJob && response.status === 404 && job.request) {
           createJob = true;
+          backoff = POLL_BACKOFF_INITIAL;
           continue;
         }
         throw new Error(
@@ -1744,7 +1760,8 @@ export class AgentPanel {
       job.created = true;
       if (payload.status === "generating") {
         createJob = false;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await this.waitForNextPoll(backoff, controller);
+        backoff = Math.min(backoff * 2, POLL_BACKOFF_MAX);
         continue;
       }
       if (payload.status === "cancelled")

@@ -4,6 +4,7 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from typing import Any, Dict, Optional, List, Union
 from pathlib import Path
@@ -12,11 +13,15 @@ import base64
 import binascii
 import copy
 import httpx
+import ipaddress
 import json
 import logging
+import os
 import re
 import shutil
+import socket
 import sys
+import threading
 import time
 import uuid
 import uvicorn
@@ -36,7 +41,7 @@ from models import (
 )
 from utils import (
     AppConfig, ApiError, encrypt_api_key, decrypt_api_key, is_encrypted,
-    upstream_error_message, raise_for_upstream, zip_member_path
+    upstream_error_message, raise_for_upstream, zip_member_path, mask_secrets
 )
 from middleware.error_handler import (
     api_error_handler, http_exception_handler, validation_error_handler, general_exception_handler
@@ -48,20 +53,57 @@ from migrations import (
 )
 
 # 初始化配置（替代全局变量）
+# [P0-7] initialize_storage() 保证不抛异常：数据目录不可用时降级到临时目录并置 degraded，
+# 应用必须能起来，UI 才有机会提示用户去重选目录。
 config = AppConfig.load()
 config.initialize_storage()
 
 # 配置日志（写到配置目录，避免安装目录只读时启动失败）
 log_file = config.app_config_dir / 'zhenhui-canvas.log'
+log_handlers = [logging.StreamHandler(sys.stdout)]
+_log_file_error = None
+try:
+    log_handlers.append(RotatingFileHandler(log_file, encoding='utf-8', maxBytes=2_000_000, backupCount=3))
+except OSError as _error:
+    # [P0-7] 配置目录不可写时，不能因为日志文件打不开就让应用在 import 期崩溃
+    _log_file_error = _error
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        RotatingFileHandler(log_file, encoding='utf-8', maxBytes=2_000_000, backupCount=3)
-    ]
+    handlers=log_handlers,
 )
+# [R-2] httpx / httpcore 在 INFO 级别会原样打印请求 URL（`HTTP Request: GET <url> "200 OK"`），
+# 而 mask_secrets 只作用于应用主动处理的字符串，覆盖不到第三方库日志 —— 用户若把 baseURL 写成
+# https://user:pass@host，凭据会明文落进 zhenhui-canvas.log 与控制台。
+# 这里给这两个 logger 挂一个脱敏过滤器，而不是直接压到 WARNING：桌面应用用户排错只能看日志，
+# 「实际调用了哪个地址」是必要信息，保留它、只把凭据遮掉（实测日志形如
+# `HTTP Request: GET http://***@127.0.0.1:52263/v1/models "200 OK"`）。
+class _MaskingFilter(logging.Filter):
+    @staticmethod
+    def _mask(value):
+        if value is None or isinstance(value, (int, float, bool)):
+            return value
+        if isinstance(value, str):
+            return mask_secrets(value)
+        # httpx 是把 URL 对象直接当 %s 参数传进来的，凭据藏在 str(value) 里，
+        # 只判断 isinstance(str) 会漏掉（实测过：日志里仍是 http://alice:s3cr3tP@host）。
+        return mask_secrets(str(value))
+
+    def filter(self, record):
+        record.msg = self._mask(record.msg)
+        if isinstance(record.args, dict):
+            record.args = {key: self._mask(value) for key, value in record.args.items()}
+        elif record.args:
+            record.args = tuple(self._mask(item) for item in record.args)
+        return True
+
+
+_third_party_masking = _MaskingFilter()
+for _logger_name in ("httpx", "httpcore"):
+    logging.getLogger(_logger_name).addFilter(_third_party_masking)
 logger = logging.getLogger(__name__)
+if _log_file_error is not None:
+    logger.warning("[P0-7] 日志文件不可写（%s）：%s；日志仅输出到控制台", log_file, _log_file_error)
 
 # 向后兼容：保留旧变量名，映射到配置
 ROOT_DIR = config.root_dir
@@ -99,6 +141,9 @@ def _paths_overlap(left: Path, right: Path) -> bool:
 def set_data_dir(path: Path, persist=True):
     """设置数据目录（使用配置类）"""
     config.set_data_dir(path, persist)
+    # [P0-7] 用户显式指定了新目录，降级状态随之解除
+    config.degraded = False
+    config.degraded_reason = ""
     # 更新全局变量映射
     global DATA_DIR, PROJECT_FILE, SETTINGS_FILE, ASSET_DIR, BACKUP_DIR, PROJECTS_DIR, PROJECT_INDEX_FILE, TEMPLATES_DIR, PROMPT_TEMPLATES_FILE, TEMPLATE_ASSET_DIR, TRASH_DIR, ASSET_TYPES
     DATA_DIR = config.data_dir
@@ -122,6 +167,47 @@ def _project_id():
 
 def now_iso():
     return datetime.now().isoformat(timespec="seconds")
+
+
+# ==================== [P0-4] 统一原子写 + 损坏文件隔离 ====================
+# 索引的「读→改→写」都在事件循环线程内同步完成（中间没有 await），因此进程内不会
+# 交错；真正会互相踩踏的是多进程/多线程共用固定 .tmp 名。这里用 pid+uuid 唯一化
+# 临时文件名，写入前不再有共享路径可被覆盖。
+#
+# 为什么用 threading.RLock 而不是 asyncio.Lock：_read_index/_write_index 是同步函数，
+# 且全部调用点的 read→modify→write 之间没有 await，asyncio.Lock 无法在同步代码里
+# acquire；要硬套需把 12+ 个端点改成 async，风险大于收益。
+# [P1 技术债] 若将来出现「读→await→写」的新调用链，需把索引读写整体改 async +
+# asyncio.Lock（或引入事务式 _mutate_index），否则会重新出现丢更新。
+_INDEX_LOCK = threading.RLock()
+
+
+def _temp_path(path: Path) -> Path:
+    """生成唯一临时文件名（pid + uuid），避免并发写共用 .tmp 互相踩踏。"""
+    return path.with_name(f".{path.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp")
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """[P0-4] 统一原子写文本：唯一 tmp 名 + replace，避免半写文件与并发踩踏。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _temp_path(path)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def quarantine_corrupt_file(path: Path) -> None:
+    """[P0-1] 把损坏的数据文件改名保留现场，让应用能带着空数据启动，而不是全盘 500。"""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
+    try:
+        path.replace(target)
+        logger.error("[P0-1] 数据文件损坏，已隔离保留现场: %s -> %s", path.name, target.name)
+    except OSError:
+        logger.exception("[P0-1] 隔离损坏文件失败（数据目录可能只读）: %s", path)
 
 
 def _project_path(project_id):
@@ -150,30 +236,63 @@ def _default_index():
             "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名项目", "createdAt": now, "updatedAt": now}]}
 
 
-def _read_index():
-    ensure_legacy_index(PROJECT_FILE, PROJECT_INDEX_FILE, _project_path, _default_index, _write_index)
-    index = json.loads(PROJECT_INDEX_FILE.read_text(encoding="utf-8"))
-    index = upgrade_project(index)  # [R5] 集中迁移入口（本期 MIGRATIONS 为空，恒等）
-    migrate_project_assets(index, PROJECTS_DIR, _project_path, ASSET_DIR, ASSET_TYPES)
-    changed = False
-    if not index.get("defaultWorkspaceId") and index.get("workspaces"):
-        index["defaultWorkspaceId"] = next((item["id"] for item in index["workspaces"] if item["name"] == "默认工作空间"), index["workspaces"][0]["id"])
-        changed = True
-    for order, workspace in enumerate(index.get("workspaces", [])):
-        if "order" not in workspace:
-            workspace["order"] = order
-            changed = True
-        if workspace["id"] == index.get("defaultWorkspaceId") and workspace.get("pinned") is not True:
-            workspace["pinned"] = True
-            changed = True
-    if changed: _write_index(index)
+def _rebuild_index():
+    """[P0-1] 隔离损坏的索引文件并重建一份可用的默认索引（尽力而为，失败也要能返回）。"""
+    quarantine_corrupt_file(PROJECT_INDEX_FILE)
+    index = _default_index()
+    try:
+        _write_index(index)
+    except OSError:
+        logger.exception("[P0-1] 重建项目索引失败（数据目录可能只读）")
     return index
 
 
+def _read_index():
+    # [P0-1] 读取链路全程兜底：projects.json 损坏时不再让所有 GET 直接 500
+    # （/api/health 仍 200 会掩盖故障，用户只能手工删文件）。
+    with _INDEX_LOCK:
+        try:
+            ensure_legacy_index(PROJECT_FILE, PROJECT_INDEX_FILE, _project_path, _default_index, _write_index)
+        except OSError as error:
+            logger.error("[P0-1] 项目索引初始化失败（数据目录可能不可写）: %s", error)
+            return _default_index()
+        try:
+            index = json.loads(PROJECT_INDEX_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            logger.error("[P0-1] 项目索引无法解析，隔离原文件并重建: %s", error)
+            return _rebuild_index()
+        # 结构不合法（非对象 / projects、workspaces 非数组）同样按损坏处理，
+        # 否则后续 .append / 迭代会在各业务端点零散炸出 500。
+        if (not isinstance(index, dict)
+                or not isinstance(index.get("projects", []), list)
+                or not isinstance(index.get("workspaces", []), list)):
+            logger.error("[P0-1] 项目索引结构非法（%s），隔离原文件并重建", type(index).__name__)
+            return _rebuild_index()
+        index = upgrade_project(index)  # [R5] 集中迁移入口（本期 MIGRATIONS 为空，恒等）
+        migrate_project_assets(index, PROJECTS_DIR, _project_path, ASSET_DIR, ASSET_TYPES)
+        changed = False
+        workspaces = [item for item in index.get("workspaces", []) if isinstance(item, dict) and item.get("id")]
+        if len(workspaces) != len(index.get("workspaces", [])):
+            index["workspaces"] = workspaces  # [P0-1] 丢弃缺少 id 的脏工作空间项，避免后续 KeyError
+            changed = True
+        if not index.get("defaultWorkspaceId") and workspaces:
+            index["defaultWorkspaceId"] = next((item["id"] for item in workspaces if item["name"] == "默认工作空间"), workspaces[0]["id"])
+            changed = True
+        for order, workspace in enumerate(workspaces):
+            if "order" not in workspace:
+                workspace["order"] = order
+                changed = True
+            if workspace["id"] == index.get("defaultWorkspaceId") and workspace.get("pinned") is not True:
+                workspace["pinned"] = True
+                changed = True
+        if changed: _write_index(index)
+        return index
+
+
 def _write_index(index):
-    temporary = PROJECT_INDEX_FILE.with_suffix(".tmp")
-    temporary.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(PROJECT_INDEX_FILE)
+    # [P0-4] 走统一原子写：tmp 名唯一，不再与其他写者共用 .tmp 互相踩踏。
+    with _INDEX_LOCK:
+        atomic_write_text(PROJECT_INDEX_FILE, json.dumps(index, ensure_ascii=False, indent=2))
 
 
 # 跨浏览器实时同步：保存项目时向所有已连接客户端推送快照
@@ -182,6 +301,8 @@ GENERAL_SETTINGS_SUBSCRIBERS: set = set()
 
 # [R33] SSE 队列上限：防止慢消费者导致内存只增不减
 SSE_QUEUE_MAXSIZE = 32
+# [P0-5] SSE 空闲超时：定期唤醒生成器以检测断连并执行 finally 清理，避免任务/队列泄漏
+SSE_IDLE_TIMEOUT = 15
 
 
 def push_latest(queue, serialized: str):
@@ -296,6 +417,70 @@ def image_media_type(filename: str) -> str:
     return IMAGE_EXT_MIME.get(Path(filename).suffix.lstrip(".").lower(), "application/octet-stream")
 
 
+# ==================== [P0-9 / F-03] 出站目标校验 ====================
+# 拦截指向云元数据 / 私网 / 链路本地的出站请求（SSRF）。
+#
+# 【显式放行回环：127.0.0.0/8、::1 —— 这是刻意的已知取舍，不是漏拦】
+# 1) 产品能力：用户把 baseURL 指向本机模型服务（Ollama / LM Studio / 本地网关）是
+#    正当且常见的用法，拦回环等于砍掉该能力；
+# 2) 残余风险极低：跨站入口已由 P0-2 的 Origin/Sec-Fetch-Site 拦截封死，上游响应正文
+#    回带已删除（见 raise_for_upstream），且本机进程本就无需借 SSRF 访问回环；
+# 3) 真正敏感的目标是云元数据 169.254.169.254 与 RFC1918 内网段，这些仍然全部拦截。
+# 若将来要收紧，请连同「本地模型服务」这一使用场景一起评估，不要只改这个列表。
+_BLOCKED_OUTBOUND_NETWORKS = (
+    ipaddress.ip_network("169.254.0.0/16"),   # 链路本地，含云元数据 169.254.169.254
+    ipaddress.ip_network("10.0.0.0/8"),       # RFC1918
+    ipaddress.ip_network("172.16.0.0/12"),    # RFC1918
+    ipaddress.ip_network("192.168.0.0/16"),   # RFC1918
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),    # CGNAT
+    ipaddress.ip_network("fe80::/10"),        # IPv6 链路本地
+    ipaddress.ip_network("fc00::/7"),         # IPv6 唯一本地
+)
+_BLOCKED_OUTBOUND_SUFFIXES = (".local", ".internal", ".localhost")
+
+
+def _blocked_outbound_ip(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in network for network in _BLOCKED_OUTBOUND_NETWORKS)
+
+
+async def validate_outbound_url(url: str) -> None:
+    """[P0-9] 出站前校验目标地址；对域名做一次 DNS 解析并复检解析出的 IP（防 DNS rebinding）。
+
+    用 loop.getaddrinfo 而非 socket.getaddrinfo：httpx 的请求钩子在事件循环里被 await，
+    同步解析会阻塞整个事件循环。
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return
+    if host.endswith(_BLOCKED_OUTBOUND_SUFFIXES):
+        raise HTTPException(status_code=400, detail="不允许访问内网或本地域名地址")
+    if _blocked_outbound_ip(host):
+        raise HTTPException(status_code=400, detail="不允许访问内网或元数据地址")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (OSError, ValueError):
+        return  # 解析失败交给 httpx 自己报连接错误，避免把 DNS 故障伪装成策略拦截
+    for info in infos:
+        if _blocked_outbound_ip(info[4][0]):
+            logger.warning("[P0-9] 出站目标解析到内网地址，已拦截: %s -> %s", host, info[4][0])
+            raise HTTPException(status_code=400, detail="不允许访问内网或元数据地址")
+
+
+async def _outbound_request_hook(request: httpx.Request) -> None:
+    """挂在 AsyncClient 的 request 事件上，覆盖所有出站请求（含 api/* 模块）。
+
+    注意：httpx 的 AsyncClient 会 `await hook(request)`，钩子必须是协程。
+    """
+    await validate_outbound_url(str(request.url))
+
+
 @asynccontextmanager
 async def lifespan(_app):
     logger.info("甄绘画布后端启动")
@@ -303,7 +488,11 @@ async def lifespan(_app):
     gc_task = None
     _app.state.http_client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0),
-        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20)
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+        # [P0-9] 不跟随重定向（默认即 False，这里显式声明，防止未来被误改）；
+        # 并对每个出站请求复检目标地址。
+        follow_redirects=False,
+        event_hooks={"request": [_outbound_request_hook]},
     )
     _app.state.generation_jobs = generation_jobs
     _app.state.generation_tasks = generation_tasks
@@ -321,6 +510,7 @@ async def lifespan(_app):
     _app.state.run_agent_chat_job = run_agent_chat_job
     _app.state.public_agent_chat_job = public_agent_chat_job
     _app.state.asset_path = asset_path
+    _app.state.atomic_write_bytes = atomic_write_bytes  # [P0-4] 供 api/asset.py 复用统一原子写
     _app.state.read_upload_limited = read_upload_limited
     _app.state.sniff_image_mime = sniff_image_mime
     _app.state.image_media_type = image_media_type
@@ -445,6 +635,59 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(RequestSizeLimitMiddleware)
+
+# ==================== [P0-2] 跨站请求拦截 ====================
+# 背景：/api/storage/import 读原始 stream 而非 JSON body，攻击者只要把 Content-Type
+# 改成 text/plain 就能构造 CORS「简单请求」绕过预检，从恶意网页盲写覆盖 settings.json
+# 与项目资产。CORS 只约束「响应能否被跨站页面读取」，并不阻止请求**生效**，因此必须
+# 在服务端直接拒绝跨站来源。
+#
+# 白名单：dev server（Vite，见 frontend/vite.config.js:8 port=3004）与 Vite 默认 5173，
+# 以及后端自身的 8000（直连后端时浏览器对 POST 会带 Origin）。
+_ALLOWED_ORIGINS = {
+    "http://127.0.0.1:3004",
+    "http://localhost:3004",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+}
+
+
+class CrossSiteGuardMiddleware:
+    """[P0-2] 拒绝来自非白名单 Origin / 明确跨站的请求。
+
+    规则：
+      1. 带 Origin 且不在白名单 → 403；
+      2. Sec-Fetch-Site: cross-site → 403；
+      3. 既无 Origin 也无 Sec-Fetch-Site（curl、本地脚本、健康检查）→ 放行，避免误伤。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {key.lower(): value for key, value in (scope.get("headers") or [])}
+        origin = headers.get(b"origin", b"").decode("latin-1").strip()
+        fetch_site = headers.get(b"sec-fetch-site", b"").decode("latin-1").strip().lower()
+        if (origin and origin not in _ALLOWED_ORIGINS) or fetch_site == "cross-site":
+            logger.warning("拦截跨站请求: path=%s origin=%r sec-fetch-site=%r", scope.get("path"), origin, fetch_site)
+            await JSONResponse(status_code=403, content=_error_body("拒绝跨站请求"))(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(CrossSiteGuardMiddleware)
+# [P0-2] 限定 Host，缓解 DNS rebinding：只有本机回环主机名可访问。
+# allowed_hosts 不含端口（Starlette 会先剥离 Host 的端口再比对）。
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "127.0.0.1:3004", "localhost:3004"],
+)
+
 # 注意：RequestSizeLimitMiddleware 由 add_middleware 注册在 CORS **外层**，其 400/413 响应
 # 不带 CORS 头。这是**已知且可接受**的现象，不要当 bug 修：
 #   - 本应用定位单机单用户；前端经 Vite dev server 反代 /api（同源），浏览器请求不跨域，
@@ -539,11 +782,28 @@ def load_settings(path: Optional[Path] = None, decrypt: bool = True) -> Dict[str
         return default_settings()
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))
-        if decrypt:
+    except (OSError, ValueError) as error:
+        # [P0-1] 设置损坏时隔离现场并回退默认值，保证应用能起来（原实现直接 500，且
+        # detail 里会带出本机绝对路径）。
+        logger.error("[P0-1] 设置文件无法解析，隔离原文件并回退默认设置: %s", error)
+        quarantine_corrupt_file(path)
+        return default_settings()
+    if not isinstance(settings, dict):
+        logger.error("[P0-1] 设置文件结构非法（%s），隔离原文件并回退默认设置", type(settings).__name__)
+        quarantine_corrupt_file(path)
+        return default_settings()
+    if decrypt:
+        try:
             _decrypt_api_keys(settings)
+        except Exception:
+            # 解密失败只影响密钥可用性，不应让整个设置读取失败（前端会显示为未配置密钥）。
+            logger.exception("[P0-1] API Key 解密失败，保留密文待用户重新填写")
+    try:
         return normalize_settings(settings)
-    except Exception as error:
-        raise HTTPException(status_code=500, detail=f"设置读取失败：{error}") from error
+    except Exception:
+        logger.exception("[P0-1] 设置归一化失败，隔离原文件并回退默认设置")
+        quarantine_corrupt_file(path)
+        return default_settings()
 
 def _api_key_holders(settings):
     yield from settings.get("platforms") or []
@@ -574,10 +834,8 @@ def _write_settings(settings, path=None):
     # 深拷贝避免改调用方的 dict
     settings = copy.deepcopy(settings)
     _encrypt_in_place(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    # [P0-4] 统一原子写（唯一 tmp 名），避免与其他写者共用 .tmp 互相踩踏
+    atomic_write_text(path, json.dumps(settings, ensure_ascii=False, indent=2))
 
 
 def save_settings(payload: Union[ApiSettingsModel, Dict], path: Optional[Path] = None) -> None:
@@ -689,6 +947,49 @@ def asset_path(kind: str, filename: str, project_id: Optional[str] = None):
 # 健康检查
 @app.get("/api/health")
 async def health_check():
+    """[P0-1] 真实探活：数据目录可写 / 索引可读 / 设置可读。
+
+    此前恒返回 200，即使数据文件损坏导致所有 GET 全 500 也报「健康」，故障被掩盖。
+    现在任一探针失败即返回 503 并指明是哪一项不可用。
+    """
+    unavailable = []
+    reasons = []
+
+    def mark(item, reason=""):
+        if item not in unavailable:
+            unavailable.append(item)
+        if reason:
+            reasons.append(reason)
+
+    # [P0-7] 启动期已降级（配置/数据目录不可用，数据落在临时目录）也必须报非 200，
+    # 否则「应用起来了但数据没落在用户目录」这件事前端与运维都发现不了。
+    if config.degraded:
+        mark("dataDir", config.degraded_reason)
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        probe = DATA_DIR / f".health-{uuid.uuid4().hex}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+    except OSError:
+        logger.exception("[P0-1] 健康检查：数据目录不可写")
+        mark("dataDir", f"数据目录不可写（{DATA_DIR}）")
+    try:
+        index = _read_index()
+        if not index.get("projects"):
+            mark("index", "项目索引为空")
+    except Exception:
+        logger.exception("[P0-1] 健康检查：项目索引不可读")
+        mark("index", "项目索引不可读")
+    try:
+        load_settings()
+    except Exception:
+        logger.exception("[P0-1] 健康检查：设置不可读")
+        mark("settings", "设置不可读")
+    if unavailable:
+        content = {"status": "degraded", "version": "0.1.0", "unavailable": unavailable}
+        if reasons:
+            content["reason"] = "；".join(reasons)
+        return JSONResponse(status_code=503, content=content)
     return {"status": "ok", "version": "0.1.0"}
 
 def resolve_image_platform(request: ImageGenerateRequest, settings):
@@ -821,7 +1122,8 @@ async def request_openai_vision(platform, model: str, image_urls: List[str], pro
         content_type = response.headers.get("Content-Type", "未知")
         raise HTTPException(status_code=502, detail=f"图像理解上游未返回有效 JSON（Content-Type: {content_type}）")
     except (httpx.DecodingError, httpx.RemoteProtocolError) as error:
-        message = " ".join(str(error).split())[:200]
+        # [R-1] 异常字符串可能带完整请求 URL（含 userinfo 凭据），回带前先过脱敏
+        message = mask_secrets(" ".join(str(error).split()))[:200]
         detail = f"图像理解响应传输异常（{type(error).__name__}）：{message}" if message else f"图像理解响应传输异常（{type(error).__name__}）"
         raise HTTPException(status_code=502, detail=detail)
     except httpx.HTTPError as error:
@@ -1022,11 +1324,14 @@ async def submit_apimart_task(platform, model: str, prompt: str, width: int, hei
     # 提取 task_id
     data = raw.get("data", [])
     if not data or not isinstance(data, list):
-        raise HTTPException(status_code=502, detail=f"上游未返回任务ID：{str(raw)[:300]}")
+        # [P0-9] 不再回带上游响应正文（可能含内网信息），原文只写日志
+        logger.error("[P0-9] 上游未返回任务ID: %s", mask_secrets(str(raw))[:500])
+        raise HTTPException(status_code=502, detail="上游未返回任务ID")
     
     task_id = data[0].get("task_id")
     if not task_id:
-        raise HTTPException(status_code=502, detail=f"上游未返回 task_id：{str(raw)[:300]}")
+        logger.error("[P0-9] 上游未返回 task_id: %s", mask_secrets(str(raw))[:500])
+        raise HTTPException(status_code=502, detail="上游未返回 task_id")
     
     return str(task_id)
 
@@ -1131,10 +1436,16 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
     raise HTTPException(status_code=502, detail="无法识别 OpenAI 生图返回格式")
 
 def atomic_write_bytes(path, content: bytes):
-    """[R14] 先写 .part 临时文件再 replace，避免半写文件被读到"""
-    temporary = path.with_name(path.name + ".part")
-    temporary.write_bytes(content)
-    temporary.replace(path)
+    """[R14] 先写临时文件再 replace，避免半写文件被读到。
+    [P0-4] 临时名唯一（pid+uuid），不再与其他写者共用固定名互相踩踏。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _temp_path(path)
+    try:
+        temporary.write_bytes(content)
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def save_base64_image_to_output(value: str, project_id: Optional[str] = None):
@@ -1262,9 +1573,11 @@ async def fetch_platform_models(platform_id: str, draft: Optional[PlatformValida
         if response.status_code == 403:
             raise HTTPException(status_code=403, detail="API Key 无权限访问模型列表")
         if response.status_code >= 400:
+            # [P0-9] 上游响应正文只写日志（可能含内网信息），不回带调用方
+            logger.error("[P0-9] 拉取模型列表失败 status=%s body=%s", response.status_code, mask_secrets(response.text)[:500])
             raise HTTPException(
                 status_code=response.status_code,
-                detail=f"上游服务返回错误：{response.text[:200]}"
+                detail=f"上游服务返回错误（HTTP {response.status_code}）"
             )
         data = response.json()
         items = data.get("data") if isinstance(data, dict) else None
@@ -1303,7 +1616,27 @@ async def fetch_platform_models(platform_id: str, draft: Optional[PlatformValida
     except httpx.ConnectError:
         raise HTTPException(status_code=503, detail="无法连接到上游服务，请检查请求地址")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"拉取失败：{str(e)[:200]}")
+        # [R-1] httpx 异常字符串常带完整 URL（如 ConnectError: ... url='https://user:pass@host'），
+        # 直接回带会绕过脱敏把 baseURL 里的凭据交给调用方 → 先过 mask_secrets。
+        raise HTTPException(status_code=500, detail=f"拉取失败：{mask_secrets(str(e))[:200]}")
+
+
+def _same_hostname(left: str, right: str) -> bool:
+    """判断两个 URL 是否指向同一主机名（不看协议）。草稿不带协议时 hostname 为空 → 恒 False。"""
+    left_host = (urlparse(left).hostname or "").lower()
+    right_host = (urlparse(right).hostname or "").lower()
+    return bool(left_host) and left_host == right_host
+
+
+def _is_https_downgrade(draft: str, saved: str) -> bool:
+    """[R-4] 已保存 https、草稿改成 http —— 真实密钥会经明文 HTTP 发出，必须拦。
+
+    只拦「降级」不拦「升级」：http→https 是同一主机、更安全的协议，复用密钥不产生新的接收方，
+    放行可以少一次「请重新填写 API Key」的误伤。端口不比较，保持既有「同主机可复用」的行为。
+    """
+    saved_scheme = (urlparse(saved).scheme or "").lower()
+    draft_scheme = (urlparse(draft).scheme or "").lower()
+    return saved_scheme == "https" and draft_scheme == "http"
 
 
 def resolve_platform_validation_draft(platform_id: str, draft: Optional[PlatformValidationDraft]):
@@ -1311,8 +1644,26 @@ def resolve_platform_validation_draft(platform_id: str, draft: Optional[Platform
     platform = next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), None)
     if platform_id == "translation":
         platform = settings.get("translationPlatform")
-    base_url = str(draft.baseURL if draft and draft.baseURL is not None else (platform or {}).get("baseURL") or "").strip().rstrip("/")
-    api_key = str(draft.apiKey if draft and draft.apiKey else (platform or {}).get("apiKey") or "").strip()
+    saved_base = str((platform or {}).get("baseURL") or "").strip().rstrip("/")
+    draft_base = draft.baseURL if draft and draft.baseURL is not None else None
+    base_url = str(draft_base if draft_base is not None else saved_base).strip().rstrip("/")
+    draft_key = (draft.apiKey or "").strip() if draft and draft.apiKey else ""
+    # [P0-9/F-03][R-4] 草稿指定了地址且没带密钥时，只有「同域名」才允许回退已保存的真实密钥：
+    #   ① 不同域名 → 拒绝（否则「只改 baseURL」就能把密钥发到任意主机）
+    #   ② 同域名但 https→http 降级 → 拒绝（密钥会以明文发出）
+    #   ③ 同域名同协议 / http→https 升级 → 放行（正常「验证地址」流程，前端只回传 baseURL 不带密钥）
+    # 三条文案各自指向真正的原因，用户照着改就能过。
+    if draft_base is not None and not draft_key:
+        if not str(draft_base).strip().startswith(("http://", "https://")):
+            # 草稿没写协议（用户直接输 api.x.com，前端不做补全）：真正的问题是地址无效，
+            # 别用「目标地址不同」把用户引去查没改过的域名。
+            raise HTTPException(status_code=400, detail="请输入有效的请求地址（需以 http:// 或 https:// 开头）和 API Key")
+        if not _same_hostname(draft_base, saved_base):
+            raise HTTPException(status_code=400, detail="目标地址与已保存平台不同，请填写该地址对应的 API Key 后再验证")
+        if _is_https_downgrade(draft_base, saved_base):
+            # 域名没变、只把 https 改成 http：文案必须点明协议，否则用户会去查拼写。
+            raise HTTPException(status_code=400, detail="协议从 https 降为 http，密钥会以明文发出，请改用 https 或重新填写该平台的 API Key 后再验证")
+    api_key = str(draft_key or (platform or {}).get("apiKey") or "").strip()
     if not base_url.startswith(("http://", "https://")) or not api_key:
         raise HTTPException(status_code=400, detail="请输入有效的请求地址和 API Key")
     return base_url, api_key
@@ -1435,10 +1786,7 @@ def read_agent_chat_job_store(project_id: str):
 
 def write_agent_chat_job_store(project_id: str, jobs: Dict[str, Any]):
     path = agent_chat_job_store(project_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    atomic_write_text(path, json.dumps(jobs, ensure_ascii=False, indent=2))  # [P0-4] 唯一 tmp 原子写
     agent_chat_job_projects.update(dict.fromkeys(jobs, project_id))
     for old_key in list(agent_chat_job_projects.keys()):
         if old_key not in jobs and agent_chat_job_projects.get(old_key) == project_id:
@@ -1658,10 +2006,7 @@ def read_generation_job_store(project_id: str):
 
 def write_generation_job_store(project_id: str, jobs: Dict[str, Any]):
     path = generation_job_store(project_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    atomic_write_text(path, json.dumps(jobs, ensure_ascii=False, indent=2))  # [P0-4] 唯一 tmp 原子写
     generation_job_projects.update(dict.fromkeys(jobs, project_id))
     for old_key in list(generation_job_projects.keys()):
         if old_key not in jobs and generation_job_projects.get(old_key) == project_id:
@@ -1826,7 +2171,8 @@ async def restore_generation_jobs():
                     raise ValueError("当前同步生图协议无法在后端重启后续接")
                 generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request, job.get("upstreamTasks", {})))
             except Exception as error:
-                job.update({"success": False, "status": "error", "error": str(error), "completedAt": time.time()})
+                # [R-1] 任务错误会回显给前端，同样先过脱敏（异常里可能带请求 URL 凭据）
+                job.update({"success": False, "status": "error", "error": mask_secrets(str(error)), "completedAt": time.time()})
                 persist_generation_job(job_id)
 
 
@@ -1898,9 +2244,7 @@ def _write_prompt_templates(payload):
         raise HTTPException(status_code=400, detail="模板库数据无效")
     migrate_prompt_template_assets(payload, ASSET_DIR, TEMPLATE_ASSET_DIR)  # [R5]
     TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = PROMPT_TEMPLATES_FILE.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(PROMPT_TEMPLATES_FILE)
+    atomic_write_text(PROMPT_TEMPLATES_FILE, json.dumps(payload, ensure_ascii=False, indent=2))  # [P0-4] 唯一 tmp 原子写
     refs = {
         match.group(1) for template in payload.get("templates", []) if isinstance(template, dict)
         if (match := re.match(r"^/api/templates/assets/([^/?#]+)", str(template.get("image") or "")))
@@ -1914,7 +2258,13 @@ def _write_prompt_templates(payload):
 
 
 def storage_layout():
-    return {"dataDir": str(DATA_DIR), "defaultDataDir": str(DEFAULT_DATA_DIR)}
+    # [P0-7] 暴露数据目录降级标志，供前端提示用户（配置目录不可达时已回退默认目录）
+    return {
+        "dataDir": str(DATA_DIR),
+        "defaultDataDir": str(DEFAULT_DATA_DIR),
+        "degraded": config.degraded,
+        "degradedReason": config.degraded_reason,
+    }
 
 
 def archive_paths(include_config: bool, include_project: bool, destination):
@@ -2013,6 +2363,26 @@ def _extract_import_projects(archive, names, root: str, staging: Path):
     (staging / "projects.json").write_bytes(archive.read(f"{root}projects.json"))
 
 
+def _validate_staged_projects(staging: Path):
+    """[P0-3] 导入落盘前先做内层 schema 校验。
+
+    含恶意 payload（如 promptHeight 字符串注入）的数据包必须在写入项目目录**之前**被拒绝，
+    否则会先落盘再在广播时才发现，恶意数据已经就位。
+    """
+    for project_file in (staging / "projects").glob("*/project.json"):
+        try:
+            payload = json.loads(project_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=400, detail=f"数据包内项目数据无法解析（{type(error).__name__}）") from error
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="数据包内项目数据格式无效")
+        try:
+            ProjectModel(**payload)
+        except (ValueError, TypeError) as error:
+            logger.warning("[P0-3] 导入项目未通过 schema 校验，已拒绝: %s", error)
+            raise HTTPException(status_code=400, detail="数据包内项目数据校验失败，已拒绝导入") from error
+
+
 def _swap_imported_project_dirs(staging: Path):
     _replace_directory(PROJECTS_DIR, staging / "projects")
     _replace_directory(ASSET_DIR, staging / "assets")
@@ -2065,9 +2435,7 @@ async def save_template_asset(file: UploadFile = File(...), name: str = Form(...
     filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
     TEMPLATE_ASSET_DIR.mkdir(parents=True, exist_ok=True)
     target = TEMPLATE_ASSET_DIR / filename
-    temporary = target.with_suffix(".tmp")
-    temporary.write_bytes(content)
-    temporary.replace(target)
+    atomic_write_bytes(target, content)  # [P0-4] 统一原子写，tmp 名唯一
     return {"url": f"/api/templates/assets/{filename}", "filename": filename}
 
 
@@ -2095,7 +2463,9 @@ async def choose_storage_directory():
     try:
         selected = await asyncio.to_thread(choose)
     except Exception as error:
-        raise HTTPException(status_code=500, detail=f"无法打开目录选择窗口：{error}") from error
+        # [P0-9] 不把异常原文回带（tkinter 报错里含本机绝对路径），只写日志
+        logger.exception("[P0-9] 打开目录选择窗口失败: %s", error)
+        raise HTTPException(status_code=500, detail="无法打开目录选择窗口，请重试") from error
     if not selected:
         return {"cancelled": True, **storage_layout()}
     target = Path(selected).expanduser().resolve()
@@ -2115,7 +2485,9 @@ async def choose_storage_directory():
     except Exception as error:
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
-        raise HTTPException(status_code=500, detail=f"数据迁移失败：{error}") from error
+        # [P0-9] 异常原文含本机绝对路径，只写日志
+        logger.exception("[P0-9] 数据目录迁移失败: %s", error)
+        raise HTTPException(status_code=500, detail="数据迁移失败，请检查目标目录是否可写后重试") from error
 
 
 @app.post("/api/storage/export")
@@ -2141,7 +2513,9 @@ async def export_storage(includeConfig: bool = True, includeProject: bool = True
     try:
         selected = await asyncio.to_thread(choose)
     except Exception as error:
-        raise HTTPException(status_code=500, detail=f"无法打开保存窗口：{error}") from error
+        # [P0-9] 不把异常原文回带（含本机绝对路径），只写日志
+        logger.exception("[P0-9] 打开保存窗口失败: %s", error)
+        raise HTTPException(status_code=500, detail="无法打开保存窗口，请重试") from error
     if not selected:
         return {"cancelled": True}
     target = Path(selected).expanduser().resolve()
@@ -2149,7 +2523,9 @@ async def export_storage(includeConfig: bool = True, includeProject: bool = True
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
             archive_paths(includeConfig, includeProject, archive)
     except OSError as error:
-        raise HTTPException(status_code=500, detail=f"导出失败：{error}") from error
+        # [P0-9] OSError 原文含目标绝对路径，只写日志
+        logger.exception("[P0-9] 导出数据包失败: %s", error)
+        raise HTTPException(status_code=500, detail="导出失败，请检查目标位置是否可写") from error
     result = {"success": True, "path": str(target)}
     if includeConfig:
         result["notice"] = "API Key 随包加密（enc:v2），仅本机可还原；跨机恢复需重新填写 API Key"
@@ -2220,6 +2596,7 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
             if includeProject:
                 staging = DATA_DIR / f".import-staging-{uuid.uuid4().hex}"
                 _extract_import_projects(archive, names, root, staging)
+                _validate_staged_projects(staging)  # [P0-3] 落盘前先校验，恶意 payload 直接拒绝
                 applied_project = True
                 _swap_imported_project_dirs(staging)
     except HTTPException:
@@ -2235,7 +2612,9 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
                 _restore_backup(backup, applied_config, applied_project)
             except Exception:
                 logger.exception("导入失败后回滚备份失败")
-        raise HTTPException(status_code=400, detail=f"数据包无效：{error}") from error
+        # [P0-9] 异常原文可能含本机路径/内部结构，只写日志；响应仅回错误类型
+        logger.warning("[P0-9] 导入数据包无效: %s", error)
+        raise HTTPException(status_code=400, detail=f"数据包无效或已损坏（{type(error).__name__}）") from error
     finally:
         source.unlink(missing_ok=True)
         if staging:
@@ -2251,10 +2630,18 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
         result["imported"]["project"] = True
         result["imported"]["projectCount"] = len(index.get("projects", []))
         for project in index.get("projects", []):
-            path = _project_path(project["id"]) / "project.json"
+            # [P0-1] 索引项缺 id 时不要 KeyError（会让已成功的导入以 500 收场）
+            project_id = project.get("id") if isinstance(project, dict) else None
+            if not project_id:
+                continue
+            path = _project_path(project_id) / "project.json"
             if path.is_file():
-                payload = project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
-                await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), project_id=project["id"])
+                try:
+                    payload = project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
+                except (OSError, ValueError):
+                    logger.error("[P0-1] 导入后广播读取项目失败，跳过: %s", project_id)
+                    continue
+                await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), project_id=project_id)
     return result
 
 
@@ -2384,8 +2771,17 @@ async def delete_project(project_id: str):
 async def load_project_by_id(project_id: str):
     path = _require_indexed_project(project_id) / "project.json"
     if not path.exists(): return project_dict(ProjectModel())
-    payload = upgrade_project(json.loads(path.read_text(encoding="utf-8")))  # [R5] /api/project 的 load_project 委托至此，共用同一入口
-    return project_dict(ProjectModel(**payload))
+    try:
+        payload = upgrade_project(json.loads(path.read_text(encoding="utf-8")))  # [R5] /api/project 的 load_project 委托至此，共用同一入口
+        if not isinstance(payload, dict):
+            raise ValueError("项目数据不是 JSON 对象")
+        return project_dict(ProjectModel(**payload))
+    except (OSError, ValueError) as error:
+        # [P0-1] 项目文件损坏 / 结构非法 / 内层校验失败（pydantic ValidationError 继承
+        # ValueError）时隔离现场并回退空项目，避免单个坏文件让项目永久打不开、用户只能手工删文件。
+        logger.error("[P0-1] 项目数据无法解析或校验失败，隔离原文件: %s", error)
+        quarantine_corrupt_file(path)
+        return project_dict(ProjectModel())
 
 @app.put("/api/projects/{project_id}")
 async def save_project_by_id(project_id: str, project: ProjectModel, request: Request):
@@ -2412,9 +2808,8 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
     if existing_revision is not None and client_revision < existing_revision:
         raise HTTPException(status_code=409, detail="项目已在其他窗口更新")
     payload["revision"] = (existing_revision or 0) + 1
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    # [P0-4] 唯一 tmp 原子写，避免多窗口并发保存共用 .tmp 互相踩踏损坏项目文件
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
     index = _read_index()
     item = next((item for item in index["projects"] if item["id"] == project_id), None)
     if item: item["updatedAt"] = now_iso()
@@ -2436,7 +2831,14 @@ async def delete_project_asset(project_id: str, kind: str, filename: str):
 
 @app.get("/api/settings/general")
 async def get_general_settings():
-    raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {}
+    # [P0-1] 不直接裸读 settings.json：损坏文件会在这里 500；交由 load_settings() 统一隔离回退。
+    raw = {}
+    if SETTINGS_FILE.exists():
+        try:
+            candidate = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            raw = candidate if isinstance(candidate, dict) else {}
+        except (OSError, ValueError):
+            logger.error("[P0-1] 读取 generalSettings 原文失败，交由 load_settings 隔离处理")
     return {"settings": load_settings().get("generalSettings", dict(GENERAL_SETTINGS)), "initialized": isinstance(raw.get("generalSettings"), dict)}
 
 @app.put("/api/settings/general")
@@ -2459,7 +2861,14 @@ async def general_settings_stream(request: Request, clientId: str = ""):
         try:
             yield f"data: {json.dumps(load_settings().get('generalSettings', dict(GENERAL_SETTINGS)), ensure_ascii=False, separators=(',', ':'))}\n\n"
             while not await request.is_disconnected():
-                yield f"data: {await queue.get()}\n\n"
+                # [P0-5] 加超时：断连后 queue.get() 永不返回，finally 不执行 → 每次刷新
+                # 泄漏一个挂起任务 + 常驻队列。超时后发心跳并回到循环顶部检查断连。
+                try:
+                    message = await asyncio.wait_for(queue.get(), timeout=SSE_IDLE_TIMEOUT)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {message}\n\n"
         finally:
             GENERAL_SETTINGS_SUBSCRIBERS.discard(queue)
 
@@ -2504,11 +2913,24 @@ async def project_stream(request: Request, clientId: str = "", projectId: str = 
             active_id = projectId or _read_index()["activeProjectId"]
             path = _project_path(active_id) / "project.json"
             if path.exists():
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                yield f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    # [P0-1] 项目文件损坏时不要 500，交由 load_project_by_id 的隔离逻辑处理
+                    logger.error("[P0-1] SSE 首帧读取项目失败，跳过首帧: %s", path.name)
+                    payload = None
+                if payload is not None:
+                    yield f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
             while True:
                 if await request.is_disconnected(): break
-                yield f"data: {await queue.get()}\n\n"
+                # [P0-5] 加超时 + 心跳：断连后 queue.get() 永不返回会让 finally 不执行，
+                # 每次刷新泄漏一个挂起任务 + 常驻队列。
+                try:
+                    message = await asyncio.wait_for(queue.get(), timeout=SSE_IDLE_TIMEOUT)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {message}\n\n"
         finally:
             PROJECT_SUBSCRIBERS.discard(queue)
 

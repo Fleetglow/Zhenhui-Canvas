@@ -10,12 +10,13 @@ import { icons as svgIcons } from './icons.js';
 import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { GenerationLog } from './GenerationLog.js';
-import { SettingsPanel, connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './SettingsPanel.js';
+import { SettingsPanel } from './SettingsPanel.js';
+import { connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './settingsStore.js';
 import { mergePrompt } from './promptTemplateState.js';
 import { AgentPanel } from './AgentPanel.js';
 import { errorHandler } from './ErrorHandler.js';
 import { EventRouter } from './EventRouter.js';
-import { migrateLegacyStorageKeys } from './utils.js';
+import { escapeHtml, migrateLegacyStorageKeys } from './utils.js';
 
 migrateLegacyStorageKeys();
 
@@ -129,13 +130,22 @@ const state = {
 
 const PROJECT_SAVE_DELAY = 300;
 const CANVAS_HISTORY_LIMIT = 30;
+// 项目实时同步（SSE）重连退避：非 200 响应时浏览器不会自动重连，必须自己接管；
+// 1s→2s→4s…上限 30s，避免后端未就绪时的重连风暴。
+const PROJECT_SYNC_RETRY_INITIAL = 1000;
+const PROJECT_SYNC_RETRY_MAX = 30000;
+const PROJECT_SYNC_NOTICE_AFTER = 3;
 let projectReady = false;
 let projectSaveBusy = false;
 let projectRetryAt = 0;
 let lastSavedProject = '';
 let lastSavedDataHash = '';
 let projectSaveTimer = null;
+let projectSaveNoticeShown = false;
 let projectSyncSource = null;
+let projectSyncRetryTimer = null;
+let projectSyncRetryDelay = PROJECT_SYNC_RETRY_INITIAL;
+let projectSyncFailures = 0;
 let canvasHistoryCurrent = '';
 let canvasHistoryTimer = null;
 let canvasHistoryRestoring = false;
@@ -333,11 +343,7 @@ function applyProject(project, remote = false) {
   const revision = Number(project?.revision) || 0;
   if (remote && revision <= state.projectRevision) return;
   const selectedIds = remote ? [...state.nodeManager.selectedIds] : [];
-  const generationUi = remote ? {
-    openGenerationMenu: state.nodeManager.openGenerationMenu,
-    openGenerationParamsNodeId: state.nodeManager.openGenerationParamsNodeId,
-    forceOpenGenerationParams: state.nodeManager.forceOpenGenerationParams,
-  } : null;
+  const generationUi = remote ? state.nodeManager.getUiState() : null;
   state.projectRevision = revision;
   state.canvasBgLight = project?.canvasBackground?.light || null;
   state.canvasBgDark = project?.canvasBackground?.dark || null;
@@ -353,7 +359,7 @@ function applyProject(project, remote = false) {
   state.connectionManager.restoreConnections(project?.connections || []);
   state.nodeManager.resumeGenerations();
   if (remote) {
-    Object.assign(state.nodeManager, generationUi);
+    state.nodeManager.setUiState(generationUi);
     state.nodeManager.restoreSelection(selectedIds);
   }
   state.agentPanel?.resumeTasks();
@@ -462,6 +468,8 @@ async function saveProject(force = false) {
   }
   setProjectSaveStatus(false);
   projectSaveBusy = true;
+  // 记录真实状态码：catch 里需要区分「4xx 请求本身有问题，重试不会自愈」与「5xx/网络错误」
+  let saveStatus = 0;
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
       method: 'PUT',
@@ -469,6 +477,7 @@ async function saveProject(force = false) {
       body: serialized,
       keepalive: force && new Blob([serialized]).size <= 60 * 1024,
     });
+    saveStatus = response.status;
     if (response.status === 404) {
       projectRetryAt = Infinity;
       try { localStorage.removeItem(pendingSaveKey()); } catch {}
@@ -484,22 +493,57 @@ async function saveProject(force = false) {
     lastSavedDataHash = projectDataHash();
     try { localStorage.removeItem(pendingSaveKey()); } catch {}
     projectRetryAt = 0;
+    projectSaveNoticeShown = false;
     if (projectDataHash() !== lastSavedDataHash) scheduleProjectSave();
     else setProjectSaveStatus(true);
   } catch (error) {
     if (projectRetryAt !== Infinity) projectRetryAt = Date.now() + 5000;
     setProjectSaveStatus(false);
+    // 4xx 说明请求本身不合法（如 422 字段校验失败），重试不会自愈：只靠保存点变「未保存」
+    // 加 5s 静默空转，对用户等同丢数据，所以必须给一次可见提示。
+    // 5xx / 网络错误仍按原策略静默重试，不打扰用户。重试策略本身不改。
+    if (saveStatus >= 400 && saveStatus < 500 && saveStatus !== 409 && !projectSaveNoticeShown) {
+      projectSaveNoticeShown = true;
+      errorHandler.show(`项目保存失败（HTTP ${saveStatus}），数据未写入磁盘，请重新加载页面后重试`, 8000);
+    }
     console.warn('项目自动保存失败：', error);
   } finally {
     projectSaveBusy = false;
   }
 }
 
+function closeProjectSyncSource() {
+  if (!projectSyncSource) return;
+  const source = projectSyncSource;
+  projectSyncSource = null;
+  source.onopen = null;
+  source.onmessage = null;
+  source.onerror = null;
+  source.close();
+}
+
+function scheduleProjectSyncReconnect() {
+  if (projectSyncRetryTimer) return;
+  const delay = projectSyncRetryDelay;
+  projectSyncRetryDelay = Math.min(projectSyncRetryDelay * 2, PROJECT_SYNC_RETRY_MAX);
+  projectSyncRetryTimer = setTimeout(() => {
+    projectSyncRetryTimer = null;
+    connectProjectSync();
+  }, delay);
+}
+
 function connectProjectSync() {
   if (projectSyncSource) return;
   const url = `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}&projectId=${encodeURIComponent(state.projectId || '')}`;
-  projectSyncSource = new EventSource(url);
-  projectSyncSource.onmessage = (event) => {
+  const source = new EventSource(url);
+  projectSyncSource = source;
+  source.onopen = () => {
+    // 连接恢复：退避与失败计数归零。后端的心跳是 SSE 注释行（`: ping`），
+    // 注释不会触发任何回调，因此心跳不会被误判为错误。
+    projectSyncRetryDelay = PROJECT_SYNC_RETRY_INITIAL;
+    projectSyncFailures = 0;
+  };
+  source.onmessage = (event) => {
     try {
       const project = JSON.parse(event.data);
       if (projectDataHash() !== lastSavedDataHash) return;
@@ -532,8 +576,18 @@ function connectProjectSync() {
       console.warn('项目实时同步应用失败：', error);
     }
   };
-  projectSyncSource.onerror = () => {
-    // EventSource 内置自动重连，无需手动处理
+  source.onerror = () => {
+    if (projectSyncSource !== source) return;
+    const reason = source.readyState === EventSource.CLOSED ? '连接已关闭' : '连接中断';
+    // 主动接管重连：非 200 响应（如后端未就绪/项目不存在）时浏览器不会自动重连，
+    // 保留原实例又会与内置重连叠加出双连接，所以统一关闭后按退避重建。
+    closeProjectSyncSource();
+    projectSyncFailures += 1;
+    if (projectSyncFailures === PROJECT_SYNC_NOTICE_AFTER) {
+      errorHandler.show('项目实时同步已断开，正在自动重试…', 6000);
+    }
+    console.warn(`项目实时同步${reason}，${Math.round(projectSyncRetryDelay / 1000)} 秒后重连`);
+    scheduleProjectSyncReconnect();
   };
 }
 
@@ -1295,7 +1349,8 @@ function updateColorPanel() {
 
   presets.innerHTML = getCurrentPresetColors().map((c) => {
     const isSelected = c.toLowerCase() === current.toLowerCase();
-    return `<button class="color-swatch${isSelected ? ' selected' : ''}" type="button" data-color="${c}" style="background:${c}" title="${c.toUpperCase()}"></button>`;
+    const color = escapeHtml(c);
+    return `<button class="color-swatch${isSelected ? ' selected' : ''}" type="button" data-color="${color}" style="background:${color}" title="${color.toUpperCase()}"></button>`;
   }).join('');
 
   const recentColors = getCurrentRecentColors();
@@ -1304,7 +1359,8 @@ function updateColorPanel() {
   } else {
     recentList.innerHTML = recentColors.map((c) => {
       const isSelected = c.toLowerCase() === current.toLowerCase();
-      return `<button class="color-swatch${isSelected ? ' selected' : ''}" type="button" data-color="${c}" style="background:${c}" title="${c.toUpperCase()}"></button>`;
+      const color = escapeHtml(c);
+      return `<button class="color-swatch${isSelected ? ' selected' : ''}" type="button" data-color="${color}" style="background:${color}" title="${color.toUpperCase()}"></button>`;
     }).join('');
   }
 }

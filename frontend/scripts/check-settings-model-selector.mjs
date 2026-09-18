@@ -5,14 +5,17 @@ const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
 const index = fs.readFileSync(new URL('../canvas.html', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../src/model-selector.css', import.meta.url), 'utf8');
 const settingsCss = fs.readFileSync(new URL('../src/settings-panel.css', import.meta.url), 'utf8');
+// [R7/R16-3] 通用设置表已剥离至 settingsStore.js（SettingsPanel.js 只保留 UI 职责），
+// 故「默认值」类断言改读 store；「开关渲染」类断言仍读 panel。
+const store = fs.readFileSync(new URL('../src/settingsStore.js', import.meta.url), 'utf8');
 
 const requireText = (source, text, message) => {
   if (!source.includes(text)) throw new Error(message);
 };
 
-requireText(panel, "nodeHoverMotion: ['zhenhui-node-hover-motion', false]", 'node hover motion setting must default to disabled');
+requireText(store, "nodeHoverMotion: ['zhenhui-node-hover-motion', false]", 'node hover motion setting must default to disabled');
 requireText(panel, "this.switchRow('nodeHoverMotion', '节点悬停放大'", 'general settings must expose the node hover scale switch');
-requireText(panel, "connectionFlow: ['zhenhui-connection-flow', true]", 'connection flow setting must default to enabled');
+requireText(store, "connectionFlow: ['zhenhui-connection-flow', true]", 'connection flow setting must default to enabled');
 requireText(panel, "this.switchRow('connectionFlow', '连线流动特效'", 'general settings must expose the connection flow switch');
 requireText(panel, '<section class="settings-general-group"><h2>基础设置</h2>', 'general settings must include the basic settings group');
 requireText(panel, '<section class="settings-general-group"><h2>交互与显示</h2>', 'general settings must include the interaction and display group');

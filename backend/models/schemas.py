@@ -1,6 +1,6 @@
 """Pydantic 数据模型"""
-from pydantic import BaseModel, ConfigDict, Field
-from typing import Any, Dict, Optional, List
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Any, Dict, Optional, List, Union
 
 
 class ImageGenerateRequest(BaseModel):
@@ -85,6 +85,50 @@ class PlatformValidationDraft(BaseModel):
     apiKey: Optional[str] = None
 
 
+class NodeDataModel(BaseModel):
+    """[P0-3] 节点 data 的内层校验模型（**仅用于校验**，不替换原始 dict）。
+
+    攻击面：`data.promptHeight` 会被前端拼进 `style="height:${...}px"`，若放行字符串，
+    恶意 project.json 可注入 `116px" onmouseover="..."` 形成存储型 XSS。这里强制为数字。
+    注意必须是 **float 而非 int**：前端 `updatePromptResize` 会算出 `116.5` 这类带小数的
+    高度（`Math.max(80, startHeight + dy / scale)`），用 int 会把正常项目判成 422。
+    未知字段用 ignore：老项目里的未知字段不应导致 422；又因为调用方保留原始 dict
+    （见 ProjectModel 的节点校验器），已声明之外的字段也不会被丢弃。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    promptHeight: Optional[float] = Field(default=None, ge=0, le=100000)
+    text: Optional[str] = None
+    prompt: Optional[str] = None
+    image: Optional[str] = None
+    status: Optional[str] = None
+
+
+class NodeModel(BaseModel):
+    """[P0-3] 画布节点内层模型（仅校验用，不用于回写，避免丢字段）。
+
+    id 允许 int 或 str：前端 `NodeManager` 用自增数字作为节点 id（`id: node.id`），
+    若强制 str 会把所有正常项目判成 422。位置/尺寸等字段不在此声明（不影响本项修复）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: Optional[Union[int, str]] = None
+    type: str = ""
+    data: NodeDataModel = Field(default_factory=NodeDataModel)
+
+
+class ConnectionModel(BaseModel):
+    """[P0-3] 连线内层模型（仅校验用）。字段与 `ConnectionManager.createConnection`
+    的 `{fromNodeId, toNodeId}` 对应，允许数字 id；字段全部给默认值，避免老项目因缺键被 422。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    fromNodeId: Optional[Union[int, str]] = None
+    toNodeId: Optional[Union[int, str]] = None
+
+
 class ProjectModel(BaseModel):
     version: int = 1
     revision: int = 0
@@ -96,6 +140,26 @@ class ProjectModel(BaseModel):
     generationLogs: List[Dict[str, Any]] = Field(default_factory=list)
     agentSessions: List[Dict[str, Any]] = Field(default_factory=list)
     activeAgentSessionId: str = ""
+
+    @field_validator("nodes")
+    @classmethod
+    def _validate_nodes(cls, nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """[P0-3] 逐节点校验结构后**原样返回**。
+
+        故意不回写成 NodeModel 列表：那样 model_dump 只会保留已声明字段，老项目
+        的未知字段会在下次保存时被静默丢弃。这里只用内层模型做校验（失败 → 422）。
+        """
+        for node in nodes:
+            NodeModel.model_validate(node)
+        return nodes
+
+    @field_validator("connections")
+    @classmethod
+    def _validate_connections(cls, connections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """[P0-3] 连线同样校验后原样返回（保留未知字段）。"""
+        for connection in connections:
+            ConnectionModel.model_validate(connection)
+        return connections
 
 
 class ProjectCreateRequest(BaseModel):
