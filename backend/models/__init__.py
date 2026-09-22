@@ -1,5 +1,12 @@
-"""数据模型包"""
+"""数据模型包
+
+只再导出**有外部消费方**的符号（与 `utils/__init__.py` 同一条原则）。
+`NodeModel` / `NodeDataModel` / `ConnectionModel` / `PromptTemplateGroupModel` /
+`PromptTemplateItemModel` 仅在 `schemas.py` 内部作为字段类型使用，全仓无外部导入，
+故不再从本包导出（类本身保留在 schemas.py 中）。
+"""
 from .schemas import (
+    MAX_REFERENCE_IMAGES,
     ImageGenerateRequest,
     TextGenerateRequest,
     TranslateOptimizeRequest,
@@ -9,20 +16,17 @@ from .schemas import (
     ApiSettingsModel,
     PlatformValidationDraft,
     ProjectModel,
-    NodeModel,
-    NodeDataModel,
-    ConnectionModel,
+    ProjectLoadModel,
     ProjectCreateRequest,
     ProjectUpdateRequest,
     WorkspaceCreateRequest,
     WorkspaceUpdateRequest,
     GeneralSettingsModel,
     PromptTemplatesPayloadModel,
-    PromptTemplateGroupModel,
-    PromptTemplateItemModel,
 )
 
 __all__ = [
+    'MAX_REFERENCE_IMAGES',
     'ImageGenerateRequest',
     'TextGenerateRequest',
     'TranslateOptimizeRequest',
@@ -32,15 +36,11 @@ __all__ = [
     'ApiSettingsModel',
     'PlatformValidationDraft',
     'ProjectModel',
-    'NodeModel',
-    'NodeDataModel',
-    'ConnectionModel',
+    'ProjectLoadModel',
     'ProjectCreateRequest',
     'ProjectUpdateRequest',
     'WorkspaceCreateRequest',
     'WorkspaceUpdateRequest',
     'GeneralSettingsModel',
     'PromptTemplatesPayloadModel',
-    'PromptTemplateGroupModel',
-    'PromptTemplateItemModel',
 ]

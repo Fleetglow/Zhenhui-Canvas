@@ -1,13 +1,17 @@
 """Image generation routes"""
-from fastapi import APIRouter, HTTPException, Request
-from models import ImageGenerateRequest
-import asyncio
+
 import logging
-import re
 import time
+from typing import Any, Dict
+
+from fastapi import APIRouter, Request
+
+from api.job_routes import JobRouteSpec, create_job_routes
+from models import ImageGenerateRequest
 
 router = APIRouter(prefix="/api/generate/image", tags=["generation"])
 logger = logging.getLogger(__name__)
+
 
 @router.post("")
 async def generate_image(request: ImageGenerateRequest, req: Request):
@@ -21,66 +25,51 @@ async def generate_image(request: ImageGenerateRequest, req: Request):
         logger.error(f"图片生成失败: {error}", exc_info=True)
         raise
 
-@router.post("/jobs/{job_id}")
-async def create_generation_job(job_id: str, request: ImageGenerateRequest, req: Request):
-    if not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", job_id):
-        raise HTTPException(status_code=400, detail="无效的生成任务 ID")
-    logger.info(f"创建图片生成任务: job_id={job_id}, platform={request.platformId}, model={request.model}")
-    generation_jobs = req.app.state.generation_jobs
-    generation_tasks = req.app.state.generation_tasks
-    persist_generation_job = req.app.state.persist_generation_job
-    run_generation_job = req.app.state.run_generation_job
-    public_generation_job = req.app.state.public_generation_job
-    load_generation_job = req.app.state.load_generation_job
-    ensure_job_slot = req.app.state.ensure_job_slot
-    job = load_generation_job(job_id)
-    if not job:
-        ensure_job_slot()
-        payload = request.model_dump() if hasattr(request, "model_dump") else request.dict()
-        generation_jobs[job_id] = {
-            "success": True,
-            "jobId": job_id,
-            "projectId": request.projectId,
-            "status": "generating",
-            "images": [],
-            "upstreamTasks": {},
-            "request": payload,
-            "startedAt": time.time(),
-        }
-        try:
-            persist_generation_job(job_id)
-        except Exception as write_error:
-            generation_jobs.pop(job_id, None)
-            logger.error(f"创建任务写盘失败 job={job_id}: {write_error}")
-            raise HTTPException(status_code=500, detail="保存任务失败")
-        generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request))
-    return public_generation_job(generation_jobs[job_id])
 
-@router.get("/jobs/{job_id}")
-async def get_generation_job(job_id: str, req: Request):
-    public_generation_job = req.app.state.public_generation_job
-    load_generation_job = req.app.state.load_generation_job
-    job = load_generation_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="生成任务不存在")
-    return public_generation_job(job)
+# [R-36] job 三件套（create / get / cancel）改由工厂生成，实现见 api/job_routes.py。
+# 这里只声明「生成任务」相对 Agent 任务的差异点。
+def _build_generation_job(job_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "success": True,
+        "jobId": job_id,
+        "projectId": payload.get("projectId"),
+        "status": "generating",
+        "images": [],
+        "upstreamTasks": {},
+        "request": payload,
+        "startedAt": time.time(),
+    }
 
-@router.delete("/jobs/{job_id}")
-async def cancel_generation_job(job_id: str, req: Request):
-    generation_tasks = req.app.state.generation_tasks
-    persist_generation_job = req.app.state.persist_generation_job
-    public_generation_job = req.app.state.public_generation_job
-    load_generation_job = req.app.state.load_generation_job
-    job = load_generation_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="生成任务不存在")
-    task = generation_tasks.get(job_id)
-    if task:
-        task.cancel()
-    job.update({"success": False, "status": "cancelled", "error": "任务已取消", "completedAt": time.time()})
-    try:
-        persist_generation_job(job_id)
-    except Exception as write_error:
-        logger.error(f"取消任务写盘失败 job={job_id}: {write_error}")
-        raise HTTPException(status_code=500, detail="保存取消状态失败")
-    return public_generation_job(job)
+
+def _generation_cancel_update() -> Dict[str, Any]:
+    # 与 Agent 任务的差别：生成任务额外把 success 置为 False
+    return {"success": False, "status": "cancelled", "error": "任务已取消", "completedAt": time.time()}
+
+
+def _generation_create_log(job_id: str, request: Any) -> str:
+    # 逐字沿用重构前 create_generation_job 首行的日志文案 —— platform/model 是排查
+    # 「建了任务但上游没出图」的唯一线索，抽到工厂时曾整条丢过一次。
+    return f"创建图片生成任务: job_id={job_id}, platform={request.platformId}, model={request.model}"
+
+
+router.include_router(
+    create_job_routes(
+        JobRouteSpec(
+            jobs_path="/jobs",
+            request_model=ImageGenerateRequest,
+            jobs_key="generation_jobs",
+            tasks_key="generation_tasks",
+            load_key="load_generation_job",
+            persist_key="persist_generation_job",
+            run_key="run_generation_job",
+            public_key="public_generation_job",
+            cancel_reservations_key="generation_job_cancels",
+            label="生成任务",
+            invalid_id_detail="无效的生成任务 ID",
+            build_job=_build_generation_job,
+            cancel_update=_generation_cancel_update,
+            create_log=_generation_create_log,
+        ),
+        tags=["generation"],
+    )
+)

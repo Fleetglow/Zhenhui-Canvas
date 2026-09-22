@@ -314,3 +314,9 @@
   .model-selector-toolbar { align-items: stretch; }
   .model-selector-search { width: auto; }
 }
+
+/* [7.6 / WCAG 2.4.7 AA] 搜索框此前 `outline: 0` 且无替代 → 补键盘焦点环 */
+.model-selector-search input:focus-visible {
+  outline: 2px solid var(--Colors-Accent-Accent-9);
+  outline-offset: 1px;
+}

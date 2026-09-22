@@ -1,4 +1,6 @@
+import { STORAGE_KEYS } from './storageKeys.js';
 import { resolveAutomaticRatio } from "./generationRatioResolver.js";
+import { MAX_REFERENCE_IMAGES } from "./constants.js";
 
 const MAX_OPERATIONS = 60;
 const MAX_CREATED_NODES = 24;
@@ -110,7 +112,7 @@ export class AgentPanel {
       360,
       Math.min(
         720,
-        Number(localStorage.getItem("zhenhui-agent-panel-width")) || 420,
+        Number(localStorage.getItem(STORAGE_KEYS.agentPanelWidth)) || 420,
       ),
     );
     this.resumingMessages = new Set();
@@ -378,7 +380,7 @@ export class AgentPanel {
       );
       this.root.style.width = `${this.panelWidth}px`;
       localStorage.setItem(
-        "zhenhui-agent-panel-width",
+        STORAGE_KEYS.agentPanelWidth,
         String(this.panelWidth),
       );
       this.syncCanvasLayout();
@@ -544,6 +546,24 @@ export class AgentPanel {
     this.render();
   }
 
+  // [L13] 取消后端任务是 **best-effort**：本地无论如何都要停下来，不能因为取消失败
+  // 就把用户卡在「生成中」。所以这里刻意**不弹 toast** —— 用户在「停止」流程里看到
+  // 「取消失败」会以为没停下来，反而更慌。
+  // 但完全静默（原来的 `.catch(() => {})`）会掩盖一个真实后果：**后端任务仍在运行、
+  // 继续消耗 API 额度、稍后还会把结果推回来**。留一条 warn，让这个后果可观测。
+  // 404 是预期内的（任务已自然结束或已被清理），不算失败，不报警。
+  cancelJobRequest(url, label) {
+    return fetch(url, { method: "DELETE" })
+      .then((response) => {
+        if (!response.ok && response.status !== 404) {
+          console.warn(`[agent] ${label}取消失败（HTTP ${response.status}），后端任务可能仍在运行并继续消耗额度`);
+        }
+      })
+      .catch((error) => {
+        console.warn(`[agent] ${label}取消请求失败，后端任务可能仍在运行并继续消耗额度：`, error);
+      });
+  }
+
   async resumeAgentChatTask(session, message) {
     this.resumingMessages.add(message.id);
     this.setBusy(session.id, true);
@@ -551,10 +571,10 @@ export class AgentPanel {
     this.controllers.set(session.id, controller);
     try {
       if (message.status === "stopping") {
-        await fetch(
+        await this.cancelJobRequest(
           `/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`,
-          { method: "DELETE" },
-        ).catch(() => {});
+          "对话任务",
+        );
         throw new DOMException("已停止", "AbortError");
       }
       const payload = await this.pollAgentJob(message, controller, false);
@@ -1042,7 +1062,7 @@ export class AgentPanel {
       text: text(data.text),
       prompt: text(data.prompt),
       params,
-      imageUrls: [...new Set(imageUrls)].slice(0, 16),
+      imageUrls: [...new Set(imageUrls)].slice(0, MAX_REFERENCE_IMAGES),
       snapshot: node,
     };
   }
@@ -1291,8 +1311,18 @@ export class AgentPanel {
     for (let index = 0; index < value.length; index += 12) {
       if (signal.aborted) throw new DOMException("已停止", "AbortError");
       message.content = value.slice(0, index + 12);
-      if (this.state.activeAgentSessionId === sessionId && !this.root.hidden)
+      // [P1-4.1] 只更新当前这条消息的文本节点，不再每次 tick 全量重建整个消息列表
+      // （renderMessages 会 replaceChildren 全部 article，长对话下每 16ms 重建上百个 DOM）。
+      // [§5.4] 赋值前检查内容是否真的变了，避免破坏用户的文本选区（流式输出过程中用户
+      // 想选中/复制已生成的部分文本时，频繁的 textContent= 会清除选区）。
+      // [审查修正] early return 简化嵌套：contentEl 不存在时才全量重建，存在时更新 textContent
+      if (this.state.activeAgentSessionId !== sessionId || this.root.hidden) continue;
+      const contentEl = this.messagesEl?.querySelector('[data-message-id="' + message.id + '"] .agent-message-content');
+      if (!contentEl) {
         this.renderMessages();
+      } else if (contentEl.textContent !== message.content) {
+        contentEl.textContent = message.content;
+      }
       await new Promise((resolve) => setTimeout(resolve, 16));
     }
     message.content = value;
@@ -1805,7 +1835,7 @@ export class AgentPanel {
           )),
         ].filter(Boolean),
       ),
-    ].slice(0, 16).map((url, index) => ({ url, name: `参考图${index + 1}` }));
+    ].slice(0, MAX_REFERENCE_IMAGES).map((url, index) => ({ url, name: `参考图${index + 1}` }));
     const params = await this.generationParams({ ...args, ratio: "自动" }, prompt, refs);
     let lastError = "";
     for (const candidate of this.orderedModels("image")) {
@@ -2058,11 +2088,26 @@ export class AgentPanel {
       );
     if (active) {
       active.status = "stopping";
+      // [已闭合 · independent-review-High] 第三方审查（2026-09-21）报「thinking 阶段点停止
+      // 不会取消后端任务」——结论成立，但机理描述有误，且本文件此前的注释也是错的（写过
+      // 「需要后端在受理时返回 jobId」）。更正与现状：
+      //   • `agentJobId` 是**前端**在消息创建时生成的（`AgentPanel.js:1155` 的
+      //     `uid("agent-job")`），后端用的是同一个 ID —— 路由是
+      //     `POST /api/agent/chat/jobs/{job_id}`（`api/job_routes.py:97`），
+      //     **不是**后端回传。所以 thinking 阶段 jobId **始终已知**，下面的条件恒真。
+      //   • 真正的缺口是**竞态**：`pollAgentJob`（:1215）的 POST 可能还在途中，此时
+      //     DELETE 会拿到 404，被 `cancelJobRequest` 当作「任务不存在」归入正常路径
+      //     （不告警、不重试）；随后 POST 落地，后端照常建任务并跑完。
+      //   • 该窗口已由**后端取消契约**闭合（`api/job_routes.py`）：DELETE 一个尚未创建的
+      //     任务现在返回 **202 预约取消**，把取消意图按 jobId 记下；`create_job` 建任务时
+      //     若发现已有预约就立即标记 cancelled、不启动执行器。无论 DELETE 与 POST 谁先到，
+      //     最终任务都不会进入 running —— 前端无需 `stopRequested` 重试逻辑。`pollAgentJob`
+      //     对 `status === "cancelled"` 抛 `AbortError`，轮询即停。
       if (active.agentJobId && active.agentRequest)
-        void fetch(
+        void this.cancelJobRequest(
           `/api/agent/chat/jobs/${encodeURIComponent(active.agentJobId)}`,
-          { method: "DELETE" },
-        ).catch(() => {});
+          "对话任务",
+        );
     }
     void this.state.saveProject?.(true);
     this.controllers.get(session.id)?.abort();
@@ -2072,9 +2117,10 @@ export class AgentPanel {
       void this.state.nodeManager.stopGeneration(id);
     this.activeGenerationIds.delete(session.id);
     for (const job of this.backgroundJobs.get(session.id) || []) {
-      void fetch(`/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`, {
-        method: "DELETE",
-      }).catch(() => {});
+      void this.cancelJobRequest(
+        `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
+        "图片生成任务",
+      );
     }
     this.backgroundJobs.delete(session.id);
     this.render();
@@ -2549,6 +2595,8 @@ export class AgentPanel {
   }
 
   startExecutionClock() {
+    // [§5.5] 改为引用计数：多个并发任务共享一个计时器，只有当所有任务都结束时才停止
+    this.executionClockRefs = (this.executionClockRefs || 0) + 1;
     if (this.executionClock) return;
     this.executionClock = setInterval(() => {
       this.messagesEl?.querySelectorAll(".agent-message-status[data-live='1'] span").forEach((span) => {
@@ -2561,8 +2609,12 @@ export class AgentPanel {
   }
 
   stopExecutionClock() {
-    clearInterval(this.executionClock);
-    this.executionClock = 0;
+    // [§5.5] 引用计数递减，只有归零时才真正清除计时器（避免并发任务互相干扰）
+    this.executionClockRefs = Math.max(0, (this.executionClockRefs || 0) - 1);
+    if (this.executionClockRefs === 0) {
+      clearInterval(this.executionClock);
+      this.executionClock = 0;
+    }
   }
 
   messageStatus(message) {

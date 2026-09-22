@@ -720,3 +720,10 @@
     overflow: hidden;
   }
 }
+
+/* [7.6 / WCAG 2.4.7 AA] .iae-color input 是 opacity:0 的原生 color input
+   （视觉由外层 .iae-color 代理），焦点环必须画在外层，否则键盘焦点完全不可见。 */
+.iae-color:focus-within {
+  outline: 2px solid var(--Colors-Accent-Accent-9);
+  outline-offset: 2px;
+}

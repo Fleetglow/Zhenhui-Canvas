@@ -6,30 +6,50 @@
 //
 // 现在：存储归 `settingsStore.js`（无 DOM 依赖），UI 归 `SettingsPanel.js`。
 // 本脚本锁定该边界，防止存储 API 回流到 UI 模块。
+//
+// [7.1 门禁升级] 第 1 条原先是断言 settingsStore.js 的**源码文本**里有
+// `export function readSetting` —— 只要那行字在就通过，哪怕函数体是 `throw new Error()`。
+// 现改为**真正 import 该模块**并断言这 5 个 API 是可调用的函数。
+// 第 2/3/4 条是**模块职责边界**（谁定义/导出什么、谁从哪导入）—— 这类全属性约束无法用
+// 行为表达（"UI 模块不应导出 X" 是"不存在"断言），且 main.js / project-home.js 在 Node 下
+// 不可 import（加载即访问 window），故保留文本断言。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as settingsStore from "../src/settingsStore.js";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (name) => readFileSync(join(here, "..", "src", name), "utf8");
 
-const store = src("settingsStore.js");
 const panel = src("SettingsPanel.js");
 const nodes = src("NodeManager.js");
 
 const STORE_API = ["readSetting", "writeSetting", "applyGeneralSettings", "loadGeneralSettings", "connectGeneralSettingsSync"];
 
-// ---- 1. settingsStore.js 导出全部存储 API ----
+// ---------------------------------------------------------------------------
+// 1) 行为面：settingsStore.js 必须真的导出这 5 个可调用 API
+// ---------------------------------------------------------------------------
 for (const api of STORE_API) {
-  assert.match(
-    store,
-    new RegExp(`export (async )?function ${api}\\b`),
-    `settingsStore.js 应导出 ${api}`,
+  assert.equal(
+    typeof settingsStore[api],
+    "function",
+    `settingsStore.js 应导出可调用的 ${api}（实际 typeof = ${typeof settingsStore[api]}）`,
   );
 }
 
-// ---- 2. SettingsPanel.js 不得再定义/导出存储 API（只允许导入使用） ----
+// 反向：store 模块不得依赖 DOM —— 否则它就没法被 Node/测试直接 import，
+// 「存储与 UI 解耦」的目标也就没达成。
+assert.doesNotMatch(
+  src("settingsStore.js"),
+  /\bdocument\.|window\.(addEventListener|location)/,
+  "settingsStore.js 不应依赖 DOM —— 存储层必须与 UI 解耦（这是 R7 拆分的目的）",
+);
+
+// ---------------------------------------------------------------------------
+// 2) 结构面：SettingsPanel.js 不得再定义/导出存储 API（"不存在"断言，无法行为化）
+// ---------------------------------------------------------------------------
 for (const api of STORE_API) {
   assert.doesNotMatch(
     panel,
@@ -52,4 +72,4 @@ for (const [file, source] of [["main.js", src("main.js")], ["project-home.js", s
 }
 assert.match(nodes, /import \{ readSetting \} from '\.\/settingsStore\.js'/, "NodeManager.js 应从 settingsStore.js 导入 readSetting");
 
-console.log("check-settings-store: OK（存储归 settingsStore.js，UI 模块不再兼任全局 store）");
+console.log("check-settings-store: OK（5 个存储 API 可调用且无 DOM 依赖，UI 模块不再兼任全局 store）");

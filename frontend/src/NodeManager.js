@@ -7,9 +7,9 @@ import { NodeEventHandler } from './NodeEventHandler.js';
 import { escapeHtml } from './utils.js';
 import { readSetting } from './settingsStore.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
-import { apiErrorMessage, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
+import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { zip } from 'fflate';
-import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, PREVIEW_SECTION_GAP, PREVIEW_HEADER_HEIGHT, isGenerationNode, isPreviewNode, isTextNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS } from './constants.js';
+import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, PREVIEW_SECTION_GAP, PREVIEW_HEADER_HEIGHT, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS } from './constants.js';
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -113,7 +113,20 @@ function normalizeSvgColor(value) {
   return value.trim().toUpperCase();
 }
 
+// [P1-4.4b] inlineIcon 结果缓存：图标 SVG 静态，按 svgText::tone::theme 复用，避免高频
+// createNodeElement / refreshNode 每次都新建 DOMParser 并 parseFromString。
+// [审查修正] 缓存 key 加主题指纹：tone='neutral' 时用 currentColor（依赖 CSS 变量），
+// 切换主题后必须失效缓存。用 --Text-Main 作为主题指纹（亮暗主题下该变量值不同）。
+const inlineIconCache = new Map();
+
 function themeInlineSvg(svgText, tone = 'neutral') {
+  const themeFingerprint = tone === 'neutral' 
+    ? cssVar('--Text-Main', 'light')
+    : 'static';
+  const cacheKey = svgText + '::' + tone + '::' + themeFingerprint;
+  const cached = inlineIconCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const parser = new DOMParser();
   const doc = parser.parseFromString(svgText, 'image/svg+xml');
   const svg = doc.documentElement;
@@ -134,7 +147,9 @@ function themeInlineSvg(svgText, tone = 'neutral') {
     });
   }
 
-  return svg.outerHTML;
+  const result = svg.outerHTML;
+  inlineIconCache.set(cacheKey, result);
+  return result;
 }
 
 function readThemeColors() {
@@ -1006,7 +1021,10 @@ export class NodeManager {
             link.click();
             setTimeout(() => URL.revokeObjectURL(link.href), 1000);
           } catch (error) {
+            // [M12] 此前只有 console.error：批量下载失败（任一图片 404 / 打包异常）时
+            // 用户点了按钮却什么都没发生，也没有任何提示。
             console.error('批量下载失败', error);
+            errorHandler.show('批量下载失败，请检查网络或稍后重试', 6000);
           }
           break;
         }
@@ -1441,7 +1459,9 @@ export class NodeManager {
   }
 
   preserveCopiedConnections() {
-    return localStorage.getItem('zhenhui-copy-preserve-connections') !== '0';
+    // 统一走 settingsStore：直读 localStorage 会绕过后端 SSE 同步下来的值，
+    // 导致「设置改了不生效」，且默认语义（!== '0'）与 readSetting 的（=== '1' + fallback）不一致。
+    return readSetting('preserveConnections');
   }
 
   selectedSnapshots() {
@@ -1769,6 +1789,9 @@ export class NodeManager {
     const inputs = this.getGenerationInputs(node);
     const refs = [];
     const addRef = (url, name) => {
+      // 上限与后端 MAX_REFERENCE_IMAGES 一致：此前这里无上限，节点挂满参考图时请求
+      // 会超出后端校验而整批 422（而不是忽略多余项）。
+      if (refs.length >= MAX_REFERENCE_IMAGES) return;
       if (url && !refs.some((ref) => ref.url === url)) refs.push({ url, name });
     };
     addRef(data.image, '参考图1');
@@ -1882,13 +1905,17 @@ export class NodeManager {
       && y < node.y + node.h + gap
       && y + height + gap > node.y
     ));
-    for (let column = 0; ; column++) {
+    // [§5.8-L3] 外层循环加上界，避免画布极度密集时无限循环挂死。
+    // 尝试 50 列 × 20 行 = 1000 个候选位置，找不到就返回初始位置（用户自行调整）。
+    for (let column = 0; column < 50; column++) {
       const x = Math.round(startX + column * (width + gap));
       for (let row = 0; row < 20; row++) {
         const y = Math.round(startY + row * (height + gap));
         if (!collides(x, y)) return { x, y };
       }
     }
+    // 全部碰撞，返回初始位置（会与已有节点重叠，但比挂死好）
+    return { x: Math.round(startX), y: Math.round(startY) };
   }
 
   async splitGenerationResult(nodeId, index, position = null) {
@@ -2376,8 +2403,10 @@ export class NodeManager {
     });
   }
 
-  getGenerationInputs(node) {
-    const connections = this.state.connectionManager?.connections || [];
+  getGenerationInputs(node, incomingByNode) {
+    const connections = incomingByNode
+      ? (incomingByNode.get(node.id) || [])
+      : (this.state.connectionManager?.connections || []);
     const localReferences = (node.data.localReferences || []).map((value, index) => ({ id: `local:${index}`, key: `local:${index}`, kind: 'image', value, position: index }));
     const inputs = [...connections
       .filter((connection) => connection.toNodeId === node.id)
@@ -2832,6 +2861,9 @@ export class NodeManager {
   async runTextGeneration(id) {
     const node = this.nodes.get(id);
     if (!node || node.type !== 'text') return;
+    // [§5.8] 防止重入：若该节点已有文本生成请求在进行中，直接返回（避免重复请求浪费资源、
+    // 状态混乱）。用户快速双击"运行"按钮时，第二次点击会被忽略。
+    if (this.textGenerationControllers.has(id)) return;
     const button = node.container?.querySelector('.text-node-run-btn');
     const imageInputs = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value);
     const hasImageInput = imageInputs.length > 0;
@@ -3095,6 +3127,18 @@ export class NodeManager {
   updateParamPanels() {
     this.hideInputTextPreview();
     this.updateMultiSelectionBounds();
+    // [P1-4.4a] 入边索引只建一次：getGenerationInputs 原本每次都对全部连线扫一遍，
+    // 而本方法在生成进度热路径（refreshNode）高频调用。按 toNodeId 分组后，
+    // 每个生成/文本节点只取自己的入边，整体从 O(genNodes × C) 降到 O(C + 入边数)。
+    // [审查修正] 过滤两端不存在的僵尸连线：避免索引版多一次无效 .map().filter(Boolean) 迭代，
+    // 且防止 toNodeId 不存在时建立无用索引条目浪费内存。
+    const incomingByNode = new Map();
+    for (const conn of this.state.connectionManager?.connections || []) {
+      if (!this.nodes.has(conn.fromNodeId) || !this.nodes.has(conn.toNodeId)) continue;
+      let list = incomingByNode.get(conn.toNodeId);
+      if (!list) incomingByNode.set(conn.toNodeId, (list = []));
+      list.push(conn);
+    }
     const activeId = this.selectedIds.size === 1 ? Array.from(this.selectedIds)[0] : null;
     if (this.openGenerationMenu && Number(this.openGenerationMenu.split(':')[0]) !== activeId) this.closeGenerationMenu();
     const activeNode = this.nodes.get(activeId);
@@ -3128,7 +3172,7 @@ export class NodeManager {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           // [R30] 输入签名缓存：进度 tick 高频调用本方法，输入未变时跳过 innerHTML
           // 重建（重建会导致图片重新加载闪烁）。签名挂在 dataset 上，DOM 销毁即清理。
-          const signature = JSON.stringify(this.getGenerationInputs(node));
+          const signature = JSON.stringify(this.getGenerationInputs(node, incomingByNode));
           if (list.dataset.inputSignature === signature) return;
           list.dataset.inputSignature = signature;
           list.innerHTML = this.renderGenerationInputs(node);
@@ -3150,7 +3194,7 @@ export class NodeManager {
       }
       if (isTextNode) {
         const limitError = node.container?.querySelector('.text-node-image-limit-error');
-        if (limitError) limitError.hidden = this.getGenerationInputs(node).filter((input) => input.kind === 'image' && input.value).length <= 32;
+        if (limitError) limitError.hidden = this.getGenerationInputs(node, incomingByNode).filter((input) => input.kind === 'image' && input.value).length <= 32;
       }
     }
   }

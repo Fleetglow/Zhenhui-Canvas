@@ -1,3 +1,7 @@
+/* 生成产物：由 scripts/build-tokens.mjs 依据 tokens/figma 生成，请勿手改。
+   本文件**只包含与亮色主题值不同的变量**：值相同的变量由 :root（design-tokens.css）
+   继承，不再重复声明。因此这里的变量数少于 design-tokens.css 是预期行为，
+   不是生成缺失（见 R-40）。 */
 [data-theme="dark"] {
   --Custom-Canvas-Background: #0F0F12;
   --Custom-Grid: rgba(217, 237, 254, 0.14000000059604645);
@@ -162,7 +166,6 @@
   --Colors-Gold-6: #444039;
   --Colors-Gold-7: #544F46;
   --Colors-Gold-8: #696256;
-  --Colors-Gold-9: #978365;
   --Colors-Gold-10: #A39073;
   --Colors-Gold-11: #CBB99F;
   --Colors-Gold-12: #E8E2D9;
@@ -186,7 +189,6 @@
   --Colors-Bronze-6: #493E3A;
   --Colors-Bronze-7: #5A4C47;
   --Colors-Bronze-8: #6F5F58;
-  --Colors-Bronze-9: #A18072;
   --Colors-Bronze-10: #AE8C7E;
   --Colors-Bronze-11: #D4B3A5;
   --Colors-Bronze-12: #EDE0D9;
@@ -210,7 +212,6 @@
   --Colors-Brown-6: #4D3C2F;
   --Colors-Brown-7: #614A39;
   --Colors-Brown-8: #7C5F46;
-  --Colors-Brown-9: #AD7F58;
   --Colors-Brown-10: #B88C67;
   --Colors-Brown-11: #DBB594;
   --Colors-Brown-12: #F2E1CA;
@@ -234,7 +235,6 @@
   --Colors-Yellow-6: #524202;
   --Colors-Yellow-7: #665417;
   --Colors-Yellow-8: #836A21;
-  --Colors-Yellow-9: #FFE629;
   --Colors-Yellow-10: #FFFF57;
   --Colors-Yellow-11: #F5E147;
   --Colors-Yellow-12: #F6EEB4;
@@ -258,7 +258,6 @@
   --Colors-Amber-6: #5C3D05;
   --Colors-Amber-7: #714F19;
   --Colors-Amber-8: #8F6424;
-  --Colors-Amber-9: #FFC53D;
   --Colors-Amber-10: #FFD60A;
   --Colors-Amber-11: #FFCA16;
   --Colors-Amber-12: #FFE7B3;
@@ -282,7 +281,6 @@
   --Colors-Orange-6: #66350C;
   --Colors-Orange-7: #7E451D;
   --Colors-Orange-8: #A35829;
-  --Colors-Orange-9: #F76B15;
   --Colors-Orange-10: #FF801F;
   --Colors-Orange-11: #FFA057;
   --Colors-Orange-12: #FFE0C2;
@@ -306,7 +304,6 @@
   --Colors-Tomato-6: #6E2920;
   --Colors-Tomato-7: #853A2D;
   --Colors-Tomato-8: #AC4D39;
-  --Colors-Tomato-9: #E54D2E;
   --Colors-Tomato-10: #EC6142;
   --Colors-Tomato-11: #FF977D;
   --Colors-Tomato-12: #FBD3CB;
@@ -330,7 +327,6 @@
   --Colors-Red-6: #72232D;
   --Colors-Red-7: #8C333A;
   --Colors-Red-8: #B54548;
-  --Colors-Red-9: #E5484D;
   --Colors-Red-10: #EC5D5E;
   --Colors-Red-11: #FF9592;
   --Colors-Red-12: #FFD1D9;
@@ -354,7 +350,6 @@
   --Colors-Ruby-6: #6F2539;
   --Colors-Ruby-7: #883447;
   --Colors-Ruby-8: #B3445A;
-  --Colors-Ruby-9: #E54666;
   --Colors-Ruby-10: #EC5A72;
   --Colors-Ruby-11: #FF949D;
   --Colors-Ruby-12: #FED2E1;
@@ -378,7 +373,6 @@
   --Colors-Crimson-6: #6D2545;
   --Colors-Crimson-7: #873356;
   --Colors-Crimson-8: #B0436E;
-  --Colors-Crimson-9: #E93D82;
   --Colors-Crimson-10: #EE518A;
   --Colors-Crimson-11: #FF92AD;
   --Colors-Crimson-12: #FDD3E8;
@@ -402,7 +396,6 @@
   --Colors-Pink-6: #692955;
   --Colors-Pink-7: #833869;
   --Colors-Pink-8: #A84885;
-  --Colors-Pink-9: #D6409F;
   --Colors-Pink-10: #DE51A8;
   --Colors-Pink-11: #FF8DCC;
   --Colors-Pink-12: #FDD1EA;
@@ -426,7 +419,6 @@
   --Colors-Plum-6: #5E3061;
   --Colors-Plum-7: #734079;
   --Colors-Plum-8: #92549C;
-  --Colors-Plum-9: #AB4ABA;
   --Colors-Plum-10: #B658C4;
   --Colors-Plum-11: #E796F3;
   --Colors-Plum-12: #F4D4F4;
@@ -450,7 +442,6 @@
   --Colors-Purple-6: #54346B;
   --Colors-Purple-7: #664282;
   --Colors-Purple-8: #8457AA;
-  --Colors-Purple-9: #8E4EC6;
   --Colors-Purple-10: #9A5CD0;
   --Colors-Purple-11: #D19DFF;
   --Colors-Purple-12: #ECD9FA;
@@ -474,7 +465,6 @@
   --Colors-Violet-6: #473876;
   --Colors-Violet-7: #56468B;
   --Colors-Violet-8: #6958AD;
-  --Colors-Violet-9: #6E56CF;
   --Colors-Violet-10: #7D66D9;
   --Colors-Violet-11: #BAA7FF;
   --Colors-Violet-12: #E2DDFE;
@@ -498,7 +488,6 @@
   --Colors-Iris-6: #3D3E82;
   --Colors-Iris-7: #4A4A95;
   --Colors-Iris-8: #5958B1;
-  --Colors-Iris-9: #5B5BD6;
   --Colors-Iris-10: #6E6ADE;
   --Colors-Iris-11: #B1A9FF;
   --Colors-Iris-12: #E0DFFE;
@@ -522,7 +511,6 @@
   --Colors-Indigo-6: #304384;
   --Colors-Indigo-7: #3A4F97;
   --Colors-Indigo-8: #435DB1;
-  --Colors-Indigo-9: #3E63DD;
   --Colors-Indigo-10: #5472E4;
   --Colors-Indigo-11: #9EB1FF;
   --Colors-Indigo-12: #D6E1FF;
@@ -546,7 +534,6 @@
   --Colors-Blue-6: #104D87;
   --Colors-Blue-7: #205D9E;
   --Colors-Blue-8: #2870BD;
-  --Colors-Blue-9: #0090FF;
   --Colors-Blue-10: #3B9EFF;
   --Colors-Blue-11: #70B8FF;
   --Colors-Blue-12: #C2E6FF;
@@ -558,7 +545,6 @@
   --Colors-Blue-Alpha-6: rgba(15, 137, 253, 0.49803921580314636);
   --Colors-Blue-Alpha-7: rgba(42, 145, 254, 0.5960784554481506);
   --Colors-Blue-Alpha-8: rgba(48, 148, 254, 0.7254902124404907);
-  --Colors-Blue-Alpha-9: #0090FF;
   --Colors-Blue-Alpha-10: #3B9EFF;
   --Colors-Blue-Alpha-11: #70B8FF;
   --Colors-Blue-Alpha-12: #C2E6FF;
@@ -570,7 +556,6 @@
   --Colors-Cyan-6: #045468;
   --Colors-Cyan-7: #12677E;
   --Colors-Cyan-8: #11809C;
-  --Colors-Cyan-9: #00A2C7;
   --Colors-Cyan-10: #23AFD0;
   --Colors-Cyan-11: #4CCCE6;
   --Colors-Cyan-12: #B6ECF7;
@@ -594,7 +579,6 @@
   --Colors-Teal-6: #145750;
   --Colors-Teal-7: #1C6961;
   --Colors-Teal-8: #207E73;
-  --Colors-Teal-9: #12A594;
   --Colors-Teal-10: #0EB39E;
   --Colors-Teal-11: #0BD8B6;
   --Colors-Teal-12: #ADF0DD;
@@ -618,7 +602,6 @@
   --Colors-Jade-6: #1B5745;
   --Colors-Jade-7: #246854;
   --Colors-Jade-8: #2A7E68;
-  --Colors-Jade-9: #29A383;
   --Colors-Jade-10: #27B08B;
   --Colors-Jade-11: #1FD8A4;
   --Colors-Jade-12: #ADF0D4;
@@ -642,7 +625,6 @@
   --Colors-Green-6: #20573E;
   --Colors-Green-7: #28684A;
   --Colors-Green-8: #2F7C57;
-  --Colors-Green-9: #30A46C;
   --Colors-Green-10: #33B074;
   --Colors-Green-11: #3DD68C;
   --Colors-Green-12: #B1F1CB;
@@ -666,7 +648,6 @@
   --Colors-Grass-6: #2D5736;
   --Colors-Grass-7: #366740;
   --Colors-Grass-8: #3E7949;
-  --Colors-Grass-9: #46A758;
   --Colors-Grass-10: #53B365;
   --Colors-Grass-11: #71D083;
   --Colors-Grass-12: #C2F0C2;
@@ -690,7 +671,6 @@
   --Colors-Lime-6: #3D522A;
   --Colors-Lime-7: #496231;
   --Colors-Lime-8: #577538;
-  --Colors-Lime-9: #BDEE63;
   --Colors-Lime-10: #D4FF70;
   --Colors-Lime-11: #BDE56C;
   --Colors-Lime-12: #E3F7BA;
@@ -714,7 +694,6 @@
   --Colors-Mint-6: #105650;
   --Colors-Mint-7: #1E685F;
   --Colors-Mint-8: #277F70;
-  --Colors-Mint-9: #86EAD4;
   --Colors-Mint-10: #A8F5E5;
   --Colors-Mint-11: #58D5BA;
   --Colors-Mint-12: #C4F5E1;
@@ -738,7 +717,6 @@
   --Colors-Sky-6: #1B537B;
   --Colors-Sky-7: #1F6692;
   --Colors-Sky-8: #197CAE;
-  --Colors-Sky-9: #7CE2FE;
   --Colors-Sky-10: #A8EEFF;
   --Colors-Sky-11: #75C7F0;
   --Colors-Sky-12: #C2F3FF;
@@ -778,8 +756,6 @@
   --Colors-Custom-Alpha-10: rgba(222, 227, 253, 0.3803921639919281);
   --Colors-Custom-Alpha-11: rgba(239, 240, 254, 0.7254902124404907);
   --Colors-Custom-Alpha-12: rgba(253, 253, 255, 0.9372549057006836);
-  --Colors-Default-white: #FFFFFF;
-  --Colors-Default-black: #1C2024;
   --Colors-Neutral-Neutral-1: #111113;
   --Colors-Neutral-Neutral-2: #18191B;
   --Colors-Neutral-Neutral-3: #212225;
@@ -812,7 +788,6 @@
   --Colors-Accent-Accent-6: #304384;
   --Colors-Accent-Accent-7: #3A4F97;
   --Colors-Accent-Accent-8: #435DB1;
-  --Colors-Accent-Accent-9: #3E63DD;
   --Colors-Accent-Accent-10: #5472E4;
   --Colors-Accent-Accent-11: #9EB1FF;
   --Colors-Accent-Accent-12: #D6E1FF;
@@ -836,7 +811,6 @@
   --Colors-Semantic-Error-6: #72232D;
   --Colors-Semantic-Error-7: #8C333A;
   --Colors-Semantic-Error-8: #B54548;
-  --Colors-Semantic-Error-9: #E5484D;
   --Colors-Semantic-Error-10: #EC5D5E;
   --Colors-Semantic-Error-11: #FF9592;
   --Colors-Semantic-Error-12: #FFD1D9;
@@ -860,7 +834,6 @@
   --Colors-Semantic-Success-6: #20573E;
   --Colors-Semantic-Success-7: #28684A;
   --Colors-Semantic-Success-8: #2F7C57;
-  --Colors-Semantic-Success-9: #30A46C;
   --Colors-Semantic-Success-10: #33B074;
   --Colors-Semantic-Success-11: #3DD68C;
   --Colors-Semantic-Success-12: #B1F1CB;
@@ -884,7 +857,6 @@
   --Colors-Semantic-Warning-6: #5C3D05;
   --Colors-Semantic-Warning-7: #714F19;
   --Colors-Semantic-Warning-8: #8F6424;
-  --Colors-Semantic-Warning-9: #FFC53D;
   --Colors-Semantic-Warning-10: #FFD60A;
   --Colors-Semantic-Warning-11: #FFCA16;
   --Colors-Semantic-Warning-12: #FFE7B3;
@@ -908,7 +880,6 @@
   --Colors-Semantic-Info-6: #1B537B;
   --Colors-Semantic-Info-7: #1F6692;
   --Colors-Semantic-Info-8: #197CAE;
-  --Colors-Semantic-Info-9: #7CE2FE;
   --Colors-Semantic-Info-10: #A8EEFF;
   --Colors-Semantic-Info-11: #75C7F0;
   --Colors-Semantic-Info-12: #C2F3FF;
@@ -924,30 +895,6 @@
   --Colors-Semantic-Info-Alpha-10: #A8EEFF;
   --Colors-Semantic-Info-Alpha-11: rgba(124, 211, 255, 0.9372549057006836);
   --Colors-Semantic-Info-Alpha-12: #C2F3FF;
-  --Overlays-Black-Alpha-1: rgba(0, 0, 0, 0.05000000074505806);
-  --Overlays-Black-Alpha-2: rgba(0, 0, 0, 0.10000000149011612);
-  --Overlays-Black-Alpha-3: rgba(0, 0, 0, 0.15000000596046448);
-  --Overlays-Black-Alpha-4: rgba(0, 0, 0, 0.20000000298023224);
-  --Overlays-Black-Alpha-5: rgba(0, 0, 0, 0.30000001192092896);
-  --Overlays-Black-Alpha-6: rgba(0, 0, 0, 0.4000000059604645);
-  --Overlays-Black-Alpha-7: rgba(0, 0, 0, 0.5);
-  --Overlays-Black-Alpha-8: rgba(0, 0, 0, 0.6000000238418579);
-  --Overlays-Black-Alpha-9: rgba(0, 0, 0, 0.699999988079071);
-  --Overlays-Black-Alpha-10: rgba(0, 0, 0, 0.800000011920929);
-  --Overlays-Black-Alpha-11: rgba(0, 0, 0, 0.8999999761581421);
-  --Overlays-Black-Alpha-12: rgba(0, 0, 0, 0.949999988079071);
-  --Overlays-White-Alpha-1: rgba(255, 255, 255, 0.05000000074505806);
-  --Overlays-White-Alpha-2: rgba(255, 255, 255, 0.10000000149011612);
-  --Overlays-White-Alpha-3: rgba(255, 255, 255, 0.15000000596046448);
-  --Overlays-White-Alpha-4: rgba(255, 255, 255, 0.20000000298023224);
-  --Overlays-White-Alpha-5: rgba(255, 255, 255, 0.30000001192092896);
-  --Overlays-White-Alpha-6: rgba(255, 255, 255, 0.4000000059604645);
-  --Overlays-White-Alpha-7: rgba(255, 255, 255, 0.5);
-  --Overlays-White-Alpha-8: rgba(255, 255, 255, 0.6000000238418579);
-  --Overlays-White-Alpha-9: rgba(255, 255, 255, 0.699999988079071);
-  --Overlays-White-Alpha-10: rgba(255, 255, 255, 0.800000011920929);
-  --Overlays-White-Alpha-11: rgba(255, 255, 255, 0.8999999761581421);
-  --Overlays-White-Alpha-12: rgba(255, 255, 255, 0.949999988079071);
   --Text-Main: rgba(252, 253, 255, 0.9372549057006836);
   --Text-Sub: rgba(252, 253, 255, 0.8199999928474426);
   --Text-Second: rgba(241, 247, 254, 0.7098039388656616);
@@ -962,80 +909,5 @@
   --Tokens-Colors-surface: rgba(0, 0, 0, 0.25);
   --Tokens-Colors-accent-surface: rgba(51, 84, 250, 0.09019608050584793);
   --Tokens-Colors-overlay: rgba(0, 0, 0, 0.75);
-  --Tokens-Colors-accent-contrast: #FFFFFF;
-  --Tokens-Colors-white-contrast: #FFFFFF;
-  --Tokens-Colors-black-contrast: #1C2024;
   --Tokens-Colors-text: #FFFFFF;
-  --Tokens-Space-button-height-1: 24;
-  --Tokens-Space-button-height-2: 32;
-  --Tokens-Space-button-height-3: 40;
-  --Tokens-Space-button-height-4: 48;
-  --Tokens-Space-menu-item-height-1: 24;
-  --Tokens-Space-menu-item-height-2: 32;
-  --Tokens-Space-table-cell-min-height-1: 36;
-  --Tokens-Space-table-cell-min-height-2: 44;
-  --Tokens-Space-table-cell-min-height-3: 48;
-  --Tokens-Space-table-cell-padding-1: 8;
-  --Tokens-Space-table-cell-padding-2: 12;
-  --Tokens-Space-table-cell-padding-3: 16;
-  --Typography-Font-family-text: PingFang SC;
-  --Typography-Font-family-code: Menlo;
-  --Typography-Font-family-emphasis: Times New Roman;
-  --Typography-Font-family-quote: Times New Roman;
-  --Typography-Font-weight-light: Light;
-  --Typography-Font-weight-regular: Regular;
-  --Typography-Font-weight-medium: Medium;
-  --Typography-Font-weight-bold: Bold;
-  --Typography-Font-size-12: 12;
-  --Typography-Font-size-13: 13;
-  --Typography-Font-size-14: 14;
-  --Typography-Font-size-16: 16;
-  --Typography-Font-size-18: 18;
-  --Typography-Font-size-20: 20;
-  --Typography-Font-size-24: 24;
-  --Typography-Font-size-28: 28;
-  --Typography-Font-size-36: 36;
-  --Typography-Font-size-40: 40;
-  --Typography-Font-size-44: 44;
-  --Typography-Font-size-48: 48;
-  --Typography-Font-size-60: 60;
-  --Typography-Letter-spacing-1: 0.03999999910593033;
-  --Typography-Letter-spacing-2: 0;
-  --Typography-Letter-spacing-3: 0;
-  --Typography-Letter-spacing-4: -0.03999999910593033;
-  --Typography-Letter-spacing-5: -0.07999999821186066;
-  --Typography-Letter-spacing-6: -0.10000000149011612;
-  --Typography-Letter-spacing-7: -0.11999999731779099;
-  --Typography-Letter-spacing-8: -0.1599999964237213;
-  --Typography-Letter-spacing-9: -0.4000000059604645;
-  --Typography-Line-height-16: 16;
-  --Typography-Line-height-20: 20;
-  --Typography-Line-height-24: 24;
-  --Typography-Line-height-26: 26;
-  --Typography-Line-height-28: 28;
-  --Typography-Line-height-30: 30;
-  --Typography-Line-height-36: 36;
-  --Typography-Line-height-40: 40;
-  --Typography-Line-height-60: 60;
-  --Spacing-0: 0;
-  --Spacing-2: 2;
-  --Spacing-4: 4;
-  --Spacing-8: 8;
-  --Spacing-12: 12;
-  --Spacing-16: 16;
-  --Spacing-24: 24;
-  --Spacing-32: 32;
-  --Spacing-36: 36;
-  --Spacing-40: 40;
-  --Spacing-48: 48;
-  --Spacing-64: 64;
-  --Radius-0: 0px;
-  --Radius-2: 2px;
-  --Radius-4: 4px;
-  --Radius-6: 6px;
-  --Radius-8: 8px;
-  --Radius-12: 12px;
-  --Radius-16: 16px;
-  --Radius-24: 24px;
-  --Radius-9999: 9999px;
 }

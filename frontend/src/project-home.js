@@ -1,3 +1,4 @@
+import { STORAGE_KEYS } from './storageKeys.js';
 import { icons } from './icons.js';
 import { SettingsPanel } from './SettingsPanel.js';
 import { connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './settingsStore.js';
@@ -30,7 +31,7 @@ const toggleTheme = () => {
   const dark = document.documentElement.dataset.theme !== 'dark';
   if (dark) document.documentElement.dataset.theme = 'dark';
   else delete document.documentElement.dataset.theme;
-  localStorage.setItem('zhenhui-canvas-theme', dark ? 'dark' : 'light');
+  localStorage.setItem(STORAGE_KEYS.theme, dark ? 'dark' : 'light');
   updateThemeButton();
 };
 
@@ -474,7 +475,7 @@ document.addEventListener('drop', async (event) => {
 });
 
 window.addEventListener('storage', (event) => {
-  if (event.key !== 'zhenhui-canvas-theme') return;
+  if (event.key !== STORAGE_KEYS.theme) return;
   if (event.newValue === 'dark') document.documentElement.dataset.theme = 'dark';
   else delete document.documentElement.dataset.theme;
   updateThemeButton();

@@ -67,6 +67,7 @@ Desktop.ini
 
 # 本地工作产出（含密钥的审查报告等，严禁入库）
 deliverables/
+reviews/
 
 # WorkBuddy 会话数据
 .workbuddy/
@@ -74,3 +75,6 @@ deliverables/
 
 # Project data and runtime
 AGENTS.md
+
+# 损坏版本库的留档（含对象索引与日志，不入库）
+.git-broken-*/

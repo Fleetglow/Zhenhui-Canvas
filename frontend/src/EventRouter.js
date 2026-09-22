@@ -283,20 +283,26 @@ export class EventRouter {
 
       // Space 空格平移
       if (e.code === 'Space') {
+        // [7.6 / WCAG 2.1.1 A] 焦点在「可按 Space 激活」的控件上时，Space 属于激活语义，
+        // 不能被画布平移抢走 preventDefault —— 否则键盘用户无法用空格激活任何按钮/链接。
+        // （上方 isTextEditingTarget 只覆盖 INPUT/TEXTAREA/SELECT/contentEditable，不含 button。）
+        const active = document.activeElement;
+        if (active?.closest?.('button, a[href], summary, [role="button"], [role="link"], [role="menuitem"]')) return;
         e.preventDefault();
         this.state.isSpacePanning = true;
         this.state.app.canvas.style.cursor = 'grab';
         return;
       }
 
-      // H 抓手模式
-      if (e.key === 'h' || e.key === 'H') {
+      // H/V 是**单键**模式切换，必须排除带修饰键的组合：否则每次 Ctrl+V 粘贴都会顺带
+      // 翻转一次交互模式（用户只会觉得「模式自己变了」），Alt+H 呼起菜单时同理会多触发一次。
+      if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (this.state.interactionMode !== 'pan') this.callbacks.toggleInteractionMode();
         return;
       }
 
       // V 选择模式
-      if (e.key === 'v' || e.key === 'V') {
+      if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (this.state.interactionMode !== 'select') this.callbacks.toggleInteractionMode();
         return;
       }
@@ -528,6 +534,28 @@ export class EventRouter {
       pickPreviewColor(e, true);
     });
 
+    // [7.6 / WCAG 2.1.1 A] 2D 取色区的键盘操作。
+    // 此前该区域是 role="button" 且 Enter/Space 无反应 —— 键盘用户能聚焦、听到「按钮」、
+    // 却按不动。现在改为 role="slider"（见 canvas.html）并在此补方向键：
+    //   ←/→ 调饱和度，↑/↓ 调明度，Shift 步长 ×10（1% → 10%）。
+    // 每次按键都 commit（写历史/最近色），与指针拖拽结束时的行为一致。
+    this.on(preview, 'keydown', (e) => {
+      const step = (e.shiftKey ? 10 : 1) / 100;
+      const hsv = this.callbacks.getCurrentHsv();
+      let { s, v } = hsv;
+      switch (e.key) {
+        case 'ArrowLeft': s -= step; break;
+        case 'ArrowRight': s += step; break;
+        case 'ArrowUp': v += step; break;
+        case 'ArrowDown': v -= step; break;
+        default: return;
+      }
+      e.preventDefault();
+      s = Math.max(0, Math.min(1, s));
+      v = Math.max(0, Math.min(1, v));
+      this.callbacks.setCanvasBgFromHsv({ h: hsv.h, s, v }, { skipRecent: false });
+    });
+
     this.on(hueBar, 'pointerdown', (e) => {
       e.preventDefault();
       hueBar.setPointerCapture(e.pointerId);
@@ -623,16 +651,20 @@ export class EventRouter {
 
     minimapContent.style.cursor = 'crosshair';
 
-    const handleMinimapPointer = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const rect = minimapContent.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
+    // 视口平移的公共核心：只吃坐标，不碰事件对象 —— 这样 RAF 回调可以复用，
+    // 又不必持有已派发完毕的事件（也就不会误以为还能 preventDefault）。
+    const moveViewportToMinimapPoint = (mx, my) => {
       const canvasPos = this.callbacks.minimapToCanvas(mx, my);
       if (!canvasPos) return;
       this.callbacks.centerViewportOnWorldPoint(canvasPos);
       this.callbacks.scheduleMinimapRender();
+    };
+
+    const handleMinimapPointer = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = minimapContent.getBoundingClientRect();
+      moveViewportToMinimapPoint(e.clientX - rect.left, e.clientY - rect.top);
     };
 
     this.on(minimapContent, 'mousedown', (e) => {
@@ -640,8 +672,28 @@ export class EventRouter {
       handleMinimapPointer(e);
     });
 
+    // [L7] mousemove 用 RAF 节流：小地图拖动每帧最多处理一次坐标转换 + 视口平移，
+    // 避免高频 mousemove（144Hz 显示器 + 快速拖动可达 >100 次/秒）打满主线程。
+    //
+    // 采用 **trailing 模式**（存最新坐标、回调里取最新值），而不是「帧内只处理首个事件」：
+    // 后者会让拖动停止时视口停在一帧前的旧位置（末位丢失），且 mousedown→首帧之间的
+    // 最后一次移动会被丢弃。存的是坐标快照而非事件对象，也避免长时间持有 DOM 事件引用。
+    let minimapMoveScheduled = false;
+    let pendingMinimapPoint = null;
     this.on(minimapContent, 'mousemove', (e) => {
-      if (this.minimapDragging) handleMinimapPointer(e);
+      if (!this.minimapDragging) return;
+      pendingMinimapPoint = { clientX: e.clientX, clientY: e.clientY };
+      if (minimapMoveScheduled) return;
+      minimapMoveScheduled = true;
+      requestAnimationFrame(() => {
+        minimapMoveScheduled = false;
+        const point = pendingMinimapPoint;
+        pendingMinimapPoint = null;
+        if (!point) return;
+        // 在回调里读 rect：每帧一次布局读取，而不是每次 mousemove 都读
+        const rect = minimapContent.getBoundingClientRect();
+        moveViewportToMinimapPoint(point.clientX - rect.left, point.clientY - rect.top);
+      });
     });
 
     this.on(minimapContent, 'mouseup', () => {

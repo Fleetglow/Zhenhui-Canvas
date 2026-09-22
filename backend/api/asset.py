@@ -1,6 +1,5 @@
 """资源管理路由"""
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException, Request
-from fastapi.responses import FileResponse
 from pathlib import Path
 from typing import Optional
 import re
@@ -42,7 +41,7 @@ async def save_asset(
 @router.get("/assets/{kind}/{filename}")
 async def get_asset(kind: str, filename: str, req: Request):
     asset_path = req.app.state.asset_path
-    image_media_type = req.app.state.image_media_type
+    asset_file_response = req.app.state.asset_file_response
     _read_index = req.app.state._read_index
     target = asset_path(kind, filename)
     if not target.is_file():
@@ -51,7 +50,8 @@ async def get_asset(kind: str, filename: str, req: Request):
             target = asset_path(kind, filename, active_project_id)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="图片资源不存在")
-    return FileResponse(target, media_type=image_media_type(filename))
+    # [R-10] 非图片类型强制下载（未知扩展名不再只靠 octet-stream 兜底）
+    return asset_file_response(target, filename)
 
 @router.delete("/assets/{kind}/{filename}")
 async def delete_asset(kind: str, filename: str, req: Request):

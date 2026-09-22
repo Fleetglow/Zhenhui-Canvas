@@ -13,6 +13,10 @@ export const PREVIEW_PADDING = 12;
 export const PREVIEW_SECTION_GAP = 12;
 export const PREVIEW_HEADER_HEIGHT = 28;
 
+// 参考图数量上限。必须与后端 backend/models/schemas.py 的 MAX_REFERENCE_IMAGES 保持一致：
+// 此前后端单独收紧到 8、前端仍允许 16，第 9 张参考图会让整个请求 422。
+export const MAX_REFERENCE_IMAGES = 16;
+
 export const IMAGE_GENERATION_TYPE = 'image-generation';
 
 export function isGenerationNode(node) {

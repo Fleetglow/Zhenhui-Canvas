@@ -245,6 +245,21 @@
     .minimap-node.selected {
       background: var(--Colors-Neutral-Neutral-Alpha-12, rgba(0, 5, 9, 0.8902));
     }
+    /* [R-24] 一格合并了多个节点：加深并给一个圆角，让「这里是一簇」可读。
+       此前该类名只在 JS 里写入、没有任何样式，属死类名。 */
+    .minimap-node.is-clustered {
+      border-radius: 3px;
+      background: var(--Colors-Neutral-Neutral-Alpha-11, rgba(0, 0, 0, 0.6588));
+    }
+    .minimap-node.is-clustered.selected {
+      background: var(--Colors-Neutral-Neutral-Alpha-12, rgba(0, 5, 9, 0.8902));
+    }
+    /* [R-24] 格内只有一部分节点被选中：虚线描边与「整格已选」区分开，
+       既不把未选中的节点显示成已选中，也不让部分选中完全无提示。 */
+    .minimap-node.is-partial {
+      outline: 1px dashed var(--Colors-Neutral-Neutral-Alpha-12, rgba(0, 5, 9, 0.8902));
+      outline-offset: -1px;
+    }
     #minimap-viewport {
       position: absolute;
       z-index: 1;
@@ -2918,7 +2933,15 @@
         <span class="color-panel-title">画布背景色</span>
         <button class="color-panel-close" type="button" aria-label="关闭">×</button>
       </div>
-      <div id="color-preview" class="color-preview" role="button" tabindex="0" aria-label="选择颜色">
+      <!-- [7.6 / WCAG 2.1.1 A + 4.1.2 A] 2D 取色区
+           此前是 role="button" + tabindex="0"，但 Enter/Space 无任何反应 ——
+           对键盘用户而言「能聚焦、被播报为按钮、却按不动」比不可聚焦更迷惑。
+           改为 role="slider"（语义更贴近「可调值」），并补方向键操作：
+           ←/→ 调饱和度，↑/↓ 调明度，按住 Shift 步长 ×10。
+           aria-valuetext 由 updateColorPanel() 实时更新为「饱和度 x%，明度 y%」。 -->
+      <div id="color-preview" class="color-preview" role="slider" tabindex="0"
+           aria-label="画布背景色，方向键调整饱和度与明度"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
         <span class="color-preview-dot"></span>
       </div>
       <button id="color-hue" class="color-hue" type="button" aria-label="选择颜色色相">

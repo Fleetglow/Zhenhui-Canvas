@@ -1,5 +1,6 @@
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
-import { applyGeneralSettings, loadGeneralSettings, readSetting, writeSetting } from './settingsStore.js';
+import { applyGeneralSettings, loadGeneralSettings, readSetting, subscribeGeneralSettingsNotice, writeSetting } from './settingsStore.js';
+import { trapFocus } from './focusTrap.js';
 
 function defaultApiSettings() {
   return {
@@ -31,6 +32,10 @@ export class SettingsPanel {
     this.apiNotice = '';
     this.apiNoticeType = '';
     this.apiNoticeTimer = null;
+    // 通用设置保存失败/被对齐时的内联提示。放在面板内而不是依赖宿主 toast：
+    // 首页（project-home.js）与画布页都会实例化本面板，但只有画布页有 toast 通道，
+    // 靠宿主注入会让首页继续「静默失败 + 界面与数据背离」。
+    this.generalNotice = '';
     this.apiVerifyResult = '';
     this.apiVerifyType = '';
     this.apiVerifying = '';
@@ -72,6 +77,13 @@ export class SettingsPanel {
       } else {
         this.close();
       }
+    });
+    // 设置被对齐/断线时重渲染通用分页：只改界面状态、不动其他分页，并保留滚动位置，
+    // 避免用户正在输入 API Key 时丢焦点与未提交内容。
+    // 这条通道是「界面」用的，因此首页（没有 toast 宿主）也能看到提示。
+    this.unsubscribeSettingsNotice = subscribeGeneralSettingsNotice(({ message } = {}) => {
+      this.generalNotice = message || '';
+      if (this.page === 'general' && this.root.classList.contains('is-open')) this.render({ preserveScroll: true });
     });
     this.render();
     loadGeneralSettings().then(() => this.render());
@@ -266,7 +278,17 @@ export class SettingsPanel {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) {
+          // [§2.3] 此前是 `throw new Error(\`HTTP ${response.status}\`)`：把后端给的可读原因
+          // 整条丢掉，用户只看到「保存失败：HTTP 400」。而「改了请求地址却没重填密钥」这类
+          // 400 的**全部价值就在文案里**（「请求地址已变更，请重新填写该地址对应的 API Key
+          // 后再保存」）—— 丢掉文案等于护栏形同虚设。
+          // 与下面的 fetch-models 分支保持同一约定：优先取契约（ERROR_MESSAGE_KEYS）里的 detail。
+          const failure = await response.json().catch(() => ({}));
+          const error = new Error(failure.detail || failure.error || `HTTP ${response.status}`);
+          error.detail = failure.detail || '';
+          throw error;
+        }
         const settings = await response.json();
         if (payload.translationPlatform && !settings.translationPlatform) throw new Error('本地后端尚未重启，请重启服务后重新保存翻译优化配置');
         if (version !== this.apiSaveVersion) return;
@@ -299,11 +321,17 @@ export class SettingsPanel {
 
   open(trigger) {
     this.returnFocus = trigger || document.activeElement;
+    // 上一轮的告警不带进这一次会话视图：它描述的是当时那次写入，不是当前状态。
+    this.generalNotice = '';
     this.render();
     loadGeneralSettings().then(() => this.render());
     this.loadApiSettings();
     this.loadStorage();
     this.root.classList.add('is-open');
+    // [7.6 / WCAG 2.4.3 A] 让 aria-modal="true" 名副其实：背景 inert + Tab 圈在面板内。
+    // 赞助弹窗渲染在 this.root 之内，同一层陷阱即可覆盖。
+    // restoreFocus:false —— 本类已用 returnFocus 归还焦点。
+    this.focusTrap = trapFocus(this.root, { restoreFocus: false });
     this.root.querySelector('.settings-close')?.focus();
   }
 
@@ -313,6 +341,8 @@ export class SettingsPanel {
     this.storageConfirmation = null;
     this.closeModelSelector();
     this.root.classList.remove('is-open');
+    this.focusTrap?.release();
+    this.focusTrap = null;
     this.returnFocus?.focus?.();
   }
 
@@ -355,7 +385,7 @@ export class SettingsPanel {
       'cancel-storage-action': () => { this.storageConfirmation = null; this.storageFile = null; this.render(); },
       'export-storage': () => this.exportStorage(),
       'import-storage': () => this.root.querySelector('[data-storage-import]')?.click(),
-      'page': () => { this.page = target.dataset.page; this.render(); },
+      'page': () => { this.page = target.dataset.page; this.generalNotice = ''; this.render(); },
       'api-tab': () => { this.apiTab = target.dataset.tab; this.apiVerifyResult = ""; this.apiVerifyType = ""; this.render(); },
       'select-platform': () => {
         this.apiSettings.activePlatformId = target.dataset.platformId;
@@ -435,6 +465,12 @@ export class SettingsPanel {
 
     const handler = actions[target.dataset.action];
     if (handler) {
+      // [§3.2 复核结论] 这里是**意料外异常**的最后一道网，不是静默失败点，故刻意只记 console：
+      // 面板内所有可能失败的异步动作（saveApiSettings / testConnection / detectProtocol /
+      // fetchModels / confirmDeletePlatform）都已各自 try/catch 并写成面板内联提示
+      // （apiNotice / apiVerifyResult），从不向外抛。且本面板有明确约定「不依赖宿主 toast」
+      // —— 首页（project-home.js）也会实例化它，而首页没有 toast 通道。
+      // 若在此接 errorHandler.show：首页静默失效，画布页则可能与内联提示重复。
       try { await handler(); } catch (err) { console.error("settings action 失败:", err); }
     }
   }
@@ -466,6 +502,7 @@ export class SettingsPanel {
     }
     const name = event.target.dataset.setting;
     if (!name) return;
+    this.generalNotice = '';
     writeSetting(name, event.target.checked);
     this.onChange?.(name, event.target.checked);
   }
@@ -964,7 +1001,7 @@ export class SettingsPanel {
   }
 
   renderGeneral() {
-    return `<div class="settings-general-groups">
+    return `${this.generalNotice ? `<p class="settings-general-notice">${escapeHtml(this.generalNotice)}</p>` : ''}<div class="settings-general-groups">
       <section class="settings-general-group"><h2>基础设置</h2><div class="settings-general-grid">
         ${this.switchRow('loadRecent', '启动时加载最近画布', '启动应用后，会加载并打开最近打开的画布')}
         ${this.switchRow('preserveConnections', '复制节点时保持连线', '开启后，复制节点时会自动保持连线')}
@@ -1096,5 +1133,11 @@ export class SettingsPanel {
     const sponsor = this.sponsorOpen ? `<div class="settings-sponsor-backdrop" data-action="close-sponsor-backdrop"><div class="settings-sponsor-dialog" role="dialog" aria-modal="true" aria-label="赞助作者"><header><h2>赞助作者</h2><button class="settings-close" data-action="close-sponsor" aria-label="关闭">${this.icon('template-close')}</button></header><main><figure><img src="/settings-assets/支付宝.png" alt="支付宝二维码"><figcaption>支付宝</figcaption></figure><figure><img src="/settings-assets/微信.png" alt="微信二维码"><figcaption>微信</figcaption></figure></main><footer>感谢支持</footer></div></div>` : '';
     this.root.innerHTML = `<div class="settings-backdrop" data-action="backdrop"></div><div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav>${nav}</nav><main>${pages[this.page]}</main></div></div>${this.renderDeleteConfirmation()}${this.renderStorageConfirmation()}${sponsor}`;
     if (preserveScroll) this.root.querySelector('.settings-main > main').scrollTop = scrollTop;
+  }
+
+  destroy() {
+    this.unsubscribeSettingsNotice?.();
+    this.unsubscribeSettingsNotice = null;
+    this.root.remove();
   }
 }

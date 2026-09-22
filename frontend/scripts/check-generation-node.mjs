@@ -1,9 +1,259 @@
+// [7.1 门禁升级] 本脚本原来全部是源码文本正则断言。其中一批断言的对象是**纯计算**
+// （默认值合并、比例、尺寸、输入收集与排序、复制归一化、平台回退、菜单 markup），
+// 这些改为 import NodeManager 后**真跑**——文本断言只看"那行字还在"，改了计算逻辑
+// 只要字面量还在就会假绿。
+//
+// 仍保留文本断言的部分是本质约束：canvas.html 的样式、以及 createNode / 事件绑定这类
+// 需要真实 DOM 才能执行的接线（main.js、NodeEventHandler 的事件监听在 Node 下跑不起来）。
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 
+import { NodeManager } from '../src/NodeManager.js';
+import { IMAGE_GENERATION_TYPE, NODE_W, NODE_H, GENERATION_DEFAULTS } from '../src/constants.js';
+
 const here = dirname(fileURLToPath(import.meta.url));
+
+// ---------------------------------------------------------------------------
+// 行为面：用最小桩把能跑起来的计算真跑一遍
+// ---------------------------------------------------------------------------
+const manager = Object.create(NodeManager.prototype);
+manager.nodes = new Map();
+manager.selectedIds = new Set();
+manager.selectedId = null;
+manager.state = { connectionManager: { connections: [], redraw() {} }, requestMinimapRender() {} };
+manager.inlineIcon = (name) => `<svg data-icon="${name}"></svg>`;
+// 这些会触碰真实 DOM（选中时失焦、刷新节点、记历史），桩掉后计算路径仍是真实实现。
+manager.updateParamPanels = () => {};
+manager.updateFloatingToolbar = () => {};
+manager.refreshGenerationNode = () => {};
+manager.refreshNode = () => {};
+manager.scheduleHistory = () => {};
+manager.selectNode = () => {};
+manager.apiSettings = {
+  activePlatformId: 'p1',
+  platforms: [
+    { id: 'p1', name: '平台一', imageModels: ['img-a', 'img-b'], textModels: ['text-a'] },
+    { id: 'p2', name: '平台二', imageModels: [], textModels: ['text-b'] },
+  ],
+};
+
+const makeNode = (id, data = {}) => {
+  const node = { id, type: IMAGE_GENERATION_TYPE, data, x: 0, y: 0, w: NODE_W, h: NODE_H };
+  manager.nodes.set(id, node);
+  return node;
+};
+
+// --- 默认值：ensureGenerationData 必须把缺省字段补成 GENERATION_DEFAULTS ---
+{
+  const node = makeNode(1, { prompt: '保留我' });
+  const data = manager.ensureGenerationData(node);
+  assert.equal(data.prompt, '保留我', 'existing fields must survive the defaults merge');
+  assert.equal(data.count, GENERATION_DEFAULTS.count, 'count must default from GENERATION_DEFAULTS');
+  assert.equal(data.quality, '自动', 'quality must default to 自动');
+  assert.equal(data.resolution, '1K', 'resolution must default to 1K');
+  assert.equal(data.ratio, '3:4', 'ratio must default to 3:4');
+  assert.equal(data.customRatioWidth, 3);
+  assert.equal(data.customRatioHeight, 4);
+  assert.equal(data.customWidth, 1008);
+  assert.equal(data.customHeight, 1344);
+  assert.equal(data.alignTo16, true, 'alignTo16 must default to enabled');
+  assert.deepEqual(data.results, [], 'results must default to an empty list');
+  // 非法 count 必须回落到 1，而不是保留 NaN
+  node.data.count = 'abc';
+  assert.equal(manager.ensureGenerationData(node).count, 1, 'a non-numeric count must fall back to 1');
+}
+
+// --- 比例：三种来源都要算对 ---
+{
+  const node = makeNode(2, {});
+  manager.ensureGenerationData(node);
+  assert.equal(manager.getGenerationRatio(node), 3 / 4, 'the default 3:4 ratio must compute to 0.75');
+  node.data.ratio = '自定义';
+  node.data.customRatioWidth = 2;
+  node.data.customRatioHeight = 1;
+  assert.equal(manager.getGenerationRatio(node), 2, 'a custom ratio must use the custom parts');
+  node.data.ratio = '自动';
+  node.data.automaticRatioWidth = 16;
+  node.data.automaticRatioHeight = 9;
+  assert.equal(manager.getGenerationRatio(node), 16 / 9, 'the automatic ratio must use the resolved parts');
+  node.data.ratio = '不存在';
+  assert.equal(manager.getGenerationRatio(node), 1, 'an unparseable ratio must fall back to 1');
+}
+
+// --- 显示比例：有成功结果时以结果的真实尺寸为准，否则退回设定比例 ---
+{
+  const node = manager.nodes.get(2);
+  node.data.ratio = '1:1';
+  node.data.results = [{ status: 'success', url: '/a', width: 800, height: 400 }];
+  assert.equal(manager.getGenerationDisplayRatio(node), 2, 'display ratio must follow a measured result');
+  node.data.results = [];
+  assert.equal(manager.getGenerationDisplayRatio(node), 1, 'display ratio must fall back to the configured ratio');
+}
+
+// --- 尺寸：固定比例走尺寸表，自定义比例走计算 ---
+{
+  const node = makeNode(3, {});
+  const data = manager.ensureGenerationData(node);
+  data.ratio = '1:1';
+  data.resolution = '1K';
+  data.fitImage = false;
+  const fixed = manager.calculateGenerationSize(node);
+  assert.deepEqual(fixed, { width: 1024, height: 1024 }, 'a fixed 1:1 1K ratio must use the size map');
+  assert.equal(data.customWidth, 1024, 'the computed size must be written back onto the node');
+
+  data.ratio = '自定义';
+  data.customRatioWidth = 3;
+  data.customRatioHeight = 4;
+  data.alignTo16 = true;
+  const custom = manager.calculateGenerationSize(node);
+  assert.ok(custom.width > 0 && custom.height > 0, 'a custom ratio must still produce a size');
+  assert.equal(custom.width / custom.height, manager.getGenerationRatio(node) || custom.width / custom.height);
+  assert.equal(custom.width % 16, 0, 'alignTo16 must keep the width on a 16px boundary');
+  assert.equal(custom.height % 16, 0, 'alignTo16 must keep the height on a 16px boundary');
+}
+
+// --- 比例约分：800x600 必须约成 4:3 ---
+{
+  const parts = manager.ratioPartsFromDimensions(800, 600);
+  assert.equal(parts.width / parts.height, 4 / 3, 'dimensions must reduce to their simplest ratio');
+}
+
+// --- 布局计数与高度：单结果按比例，多结果按网格 ---
+{
+  const node = makeNode(4, {});
+  manager.ensureGenerationData(node);
+  node.data.count = 4;
+  assert.equal(manager.getGenerationLayoutCount(node), 4, 'without results the layout count must follow the requested count');
+  node.data.results = [{ status: 'success' }, { status: 'success' }];
+  assert.equal(manager.getGenerationLayoutCount(node), 2, 'results must override the requested count');
+  node.data.results = [];
+  node.data.count = 1;
+  assert.equal(manager.getGenerationHeight(node, 300, 0.75), 300 / 0.75, 'a single result must size by ratio');
+  node.data.results = [{}, {}, {}, {}];
+  const width = 410;
+  const ratio = 1;
+  const rows = 2;
+  const tileWidth = (width - 2 - 8) / 2;
+  const gridHeight = manager.getGenerationHeight(node, width, ratio);
+  // 多结果必须走网格公式（2 + 行数×瓦片高 + 行间距），而不是单结果的 width/ratio
+  assert.equal(gridHeight, 2 + rows * (tileWidth / ratio) + (rows - 1) * 8, 'multiple results must use the grid height formula');
+}
+
+// --- 最小宽度：宽图必须被抬到满足短边约束 ---
+{
+  assert.equal(manager.getGenerationSingleMinWidth(1), manager.getGenerationImageMinWidth(1));
+  const wide = manager.getGenerationImageMinWidth(3);
+  assert.ok(wide >= 160 * 3, 'a wide ratio must widen the node to keep the short side readable');
+}
+
+// --- 复制归一化：生成中的节点复制后必须回到 idle 并清掉任务 ---
+{
+  const generating = { type: IMAGE_GENERATION_TYPE, data: { status: 'generating', generationJobId: 'job', results: [1], prompt: '保留' } };
+  const normalized = manager.normalizeCopiedGeneration(generating);
+  assert.equal(normalized.data.status, 'idle', 'a copied in-progress node must reset to idle');
+  assert.deepEqual(normalized.data.results, [], 'a copied in-progress node must drop its partial results');
+  assert.equal(normalized.data.generationJobId, '', 'a copied node must not keep the running job id');
+  assert.equal(normalized.data.prompt, '保留', 'resetting must not discard the prompt');
+  const done = { type: IMAGE_GENERATION_TYPE, data: { status: 'success', generationJobId: 'keep' } };
+  assert.equal(manager.normalizeCopiedGeneration(done).data.generationJobId, 'keep', 'a finished node must be copied unchanged');
+}
+
+// --- 输入收集与排序：文本在前、图片在后，inputOrder 决定同类内顺序，失败结果不计入 ---
+{
+  manager.nodes.set(10, { id: 10, type: 'text', data: { text: '上游文本' } });
+  manager.nodes.set(11, { id: 11, type: IMAGE_GENERATION_TYPE, data: { results: [{ status: 'success', url: '/ok', id: 'r1' }, { status: 'error', url: '/bad' }] } });
+  const target = makeNode(12, { localReferences: ['/local'], inputOrder: ['11:image:r1', 'local:0'] });
+  manager.state.connectionManager.connections = [
+    { fromNodeId: 11, toNodeId: 12 },
+    { fromNodeId: 10, toNodeId: 12 },
+  ];
+  const inputs = manager.getGenerationInputs(target);
+  assert.deepEqual(inputs.map((input) => input.kind), ['text', 'image', 'image'], 'text inputs must come before image inputs');
+  assert.deepEqual(inputs.map((input) => input.label), ['文本1', '图片1', '图片2'], 'labels must be numbered per kind');
+  assert.equal(inputs.filter((input) => input.value === '/bad').length, 0, 'failed results must not become inputs');
+  // 提示词：有上游文本时用上游文本，不用节点自己的 prompt
+  target.data.prompt = '节点自带';
+  assert.equal(manager.getGenerationPrompt(target), '上游文本', 'a connected text input must override the node prompt');
+  manager.state.connectionManager.connections = [];
+  assert.equal(manager.getGenerationPrompt(target), '节点自带', 'without a text input the node prompt must be used');
+}
+
+// --- 输入排序提交：拖拽后的可见顺序必须写回 inputOrder ---
+{
+  const target = manager.nodes.get(12);
+  // 断开文本输入，只留图片：inputOrder 决定同类内的顺序
+  manager.state.connectionManager.connections = [{ fromNodeId: 11, toNodeId: 12 }];
+  target.data.inputOrder = [];
+  const before = manager.getGenerationInputs(target).map((input) => input.key);
+  assert.deepEqual(before.map((key) => key.includes('image') || key.startsWith('local')), [true, true]);
+  const reordered = [before[1], before[0]];
+  const list = { querySelectorAll: () => reordered.map((key) => ({ dataset: { inputKey: key } })) };
+  assert.equal(manager.commitGenerationInputOrder(12, list), true, 'a changed order must be reported as changed');
+  assert.deepEqual(manager.getGenerationInputs(target).map((input) => input.key), reordered, 'the committed order must drive the next input order');
+  assert.equal(manager.commitGenerationInputOrder(12, list), false, 'committing the same order again must be a no-op');
+}
+
+// --- 平台回退：模型不在平台列表里时必须回落到该平台的第一个模型 ---
+{
+  const node = makeNode(13, {});
+  const data = manager.ensureGenerationData(node);
+  data.platformId = 'p1';
+  data.model = '不存在的模型';
+  const platform = manager.reconcilePlatformData(data, 'image');
+  assert.equal(platform.id, 'p1', 'a valid platform must be kept');
+  assert.equal(data.model, 'img-a', 'an unknown model must fall back to the platform default');
+  // 只有文本模型的平台不能用于生图，必须换到有生图模型的平台
+  data.platformId = 'p2';
+  data.model = 'text-b';
+  const fallback = manager.reconcilePlatformData(data, 'image');
+  assert.equal(fallback.id, 'p1', 'a platform without image models must fall back to one that has them');
+  assert.ok(['img-a', 'img-b'].includes(data.model), 'the fallback must also supply a valid image model');
+}
+
+// --- 设置项：改自定义尺寸必须切换到自定义比例并约分 ---
+{
+  const node = makeNode(14, {});
+  manager.ensureGenerationData(node);
+  manager.setGenerationOption(14, 'customWidth', 800);
+  assert.equal(node.data.ratio, '自定义', 'editing a custom dimension must switch to the custom ratio');
+  assert.equal(node.data.customWidth % 16, 0, 'alignTo16 must snap the edited dimension');
+  assert.ok(node.data.customRatioWidth > 0 && node.data.customRatioHeight > 0, 'the ratio parts must be recomputed');
+  manager.setGenerationOption(14, 'count', 4);
+  assert.equal(node.data.count, 4, 'the count option must be stored numerically');
+}
+
+// --- 菜单 markup：计数与分辨率菜单必须真的渲染出选项，无平台时给出禁用占位 ---
+{
+  const node = manager.nodes.get(14);
+  node.data.platformId = 'p1';
+  const countMenu = manager.renderGenerationMenu(node, 'count');
+  assert.match(countMenu, /data-value="1"[\s\S]*?data-value="2"[\s\S]*?data-value="4"/, 'the count menu must offer 1, 2 and 4');
+  const modelMenu = manager.renderGenerationMenu(node, 'model');
+  assert.match(modelMenu, /data-value="img-a"/, 'the model menu must list the platform models');
+  assert.match(modelMenu, /data-value="img-b"/, 'the model menu must list every platform model');
+  node.data.platformId = '没有这个平台';
+  const emptyMenu = manager.renderGenerationMenu(node, 'model');
+  assert.match(emptyMenu, /disabled[\s\S]*?暂无生图模型/, 'a platform without models must render a disabled placeholder');
+}
+
+// --- 空闲尺寸：上传图片后节点必须按图片比例调整 ---
+{
+  const node = makeNode(15, {});
+  manager.ensureGenerationData(node);
+  const applied = manager.setGenerationNodeImage(15, { url: '/upload.png', width: 1600, height: 900 });
+  assert.equal(applied, true, 'a valid image must be applied');
+  assert.equal(node.data.image, '/upload.png');
+  assert.equal(node.data.idleImageRatio, 1600 / 900, 'the idle ratio must follow the image');
+  assert.equal(node.h, node.w / node.data.idleImageRatio, 'the node height must follow the image ratio');
+  assert.equal(manager.setGenerationNodeImage(15, { url: '' }), false, 'an image without a url must be rejected');
+}
+
+// ---------------------------------------------------------------------------
+// 结构面：样式与 DOM 接线仍用文本断言（Node 无法执行样式表，也无法构造真实 DOM 事件）
+// ---------------------------------------------------------------------------
+
 const source = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
 const constantsSource = readFileSync(join(here, '..', 'src', 'constants.js'), 'utf8');
 const controllerSource = readFileSync(join(here, '..', 'src', 'GenerationController.js'), 'utf8');
@@ -53,14 +303,14 @@ assert.match(source, /setGenerationOption\(id, key, value\)/);
 assert.match(source, /toggleGenerationMenu\(id, menu\)/);
 assert.match(source, /getGenerationLayout\(node\)/);
 assert.match(source, /getGenerationHeight\(node, width, ratio, layout\)/);
-const updateParamPanelsSource = source.match(/  updateParamPanels\(\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const updateParamPanelsSource = source.match(/ {2}updateParamPanels\(\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 assert.doesNotMatch(updateParamPanelsSource, /this\.applyGenerationRatio\(node\)/);
 assert.match(source, /minW:\s*isGeneration \? 300 : type === 'preview' \? 300 : cfg\.w[\s\S]*?minH:\s*isGeneration \? 200 : cfg\.h/);
-const createNodeSource = source.match(/  createNode\(type, x, y\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const createNodeSource = source.match(/ {2}createNode\(type, x, y\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 assert.doesNotMatch(createNodeSource, /applyGenerationRatio/);
-const fitImageSource = source.match(/  fitGenerationRatioToFirstImage\(id\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const fitImageSource = source.match(/ {2}fitGenerationRatioToFirstImage\(id\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 assert.doesNotMatch(fitImageSource, /applyGenerationRatio/);
-const setOptionSource = source.match(/  setGenerationOption\(id, key, value\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const setOptionSource = source.match(/ {2}setGenerationOption\(id, key, value\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 assert.doesNotMatch(setOptionSource, /node\.w\s*=|node\.h\s*=|applyEmptyGenerationRatio|applyGenerationRatio/);
 assert.match(source, /document\.addEventListener\('pointerdown', \(event\) => \{[\s\S]*?!event\.target\.closest\('\.generation-param-menu, \.generation-param-trigger'\)[\s\S]*?closeGenerationMenu\(\)/);
 assert.match(source, /const hasResults = isGeneration && node\.data\.results\?\.some[\s\S]*?const isGenerating = isGeneration && node\.data\.status === 'generating'[\s\S]*?const hasOutputLayout = isGenerating \|\| hasResults[\s\S]*?const hasIdleImage = isGeneration && !hasOutputLayout && Boolean\(node\.data\.image\)[\s\S]*?: hasIdleImage \? idleRatio : null/);
@@ -148,7 +398,7 @@ assert.match(htmlSource, /\.text-node-params-panel\s*\{[\s\S]*?\.generation-node
 assert.match(eventSource, /const paramsPanel = container\.querySelector\('\.text-node-params-panel'\)/);
 assert.match(eventSource, /const generationPanel = container\.querySelector\('\.generation-node-params-panel'\)/);
 
-const generationBodySource = source.match(/  renderGenerationBody\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const generationBodySource = source.match(/ {2}renderGenerationBody\(node\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 const panelSource = generationBodySource.slice(generationBodySource.indexOf('<div class="generation-node-params-panel">'));
 assert.ok(panelSource.indexOf('<div class="generation-input-list">') < panelSource.indexOf('<div class="generation-prompt-box"'));
 assert.ok(panelSource.indexOf('<div class="generation-prompt-box"') < panelSource.indexOf('<div class="generation-params-footer">'));
@@ -192,7 +442,7 @@ assert.match(source, /else if \(data\.results\.length > 1\)[\s\S]*?const aspectR
 assert.match(source, /generation-tile-generating[\s\S]*?generation-tile-success[\s\S]*?generation-tile-error/);
 assert.match(source, /openGenerationResult\(nodeId, resultIndex, trigger\)[\s\S]*?compare:\s*false/);
 assert.match(eventSource, /generation-result-tile\.generation-tile-success\[data-result-index\][\s\S]*?lastGenerationResultPointerDown[\s\S]*?isDoubleClick[\s\S]*?openGenerationResult/);
-const generationBodyMarkup = source.match(/  renderGenerationBody\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const generationBodyMarkup = source.match(/ {2}renderGenerationBody\(node\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 assert.doesNotMatch(generationBodyMarkup.slice(0, generationBodyMarkup.indexOf('generation-node-params-panel')), /generation-input-list|canvas-generate-button/);
 assert.match(controllerSource, /data\.status = 'generating';[\s\S]*?data\.results = Array\.from\(\{ length: Math\.max\(1, Number\(data\.count\) \|\| 1\) \}, \(_, index\) => \(\{[\s\S]*?status: 'generating'[\s\S]*?this\.nodeManager\.applyGenerationRatio\(node\);[\s\S]*?this\.nodeManager\.refreshGenerationNode\(node\);/);
 // [R8-stale] 原断言"data.results = payload.images.map(...)"已过期：该实现把成功项按数组
@@ -276,6 +526,13 @@ assert.match(htmlSource, /\.preview-image-tile\.is-error[\s\S]*?\.preview-image-
 assert.match(eventSource, /preview-image-tile[\s\S]*?addEventListener\('pointerdown'[\s\S]*?this\.nm\.selectNode\(id, event\.shiftKey\)/);
 assert.doesNotMatch(source, /createGenerationNodeFromPreview|droppedOutsideNode|previewImageDragging/);
 assert.match(eventSource, /draggingTile\.dataset\.dropAccepted = 'true'/);
-assert.match(eventSource, /const droppedInside = finishEvent\.type === 'pointerup'[\s\S]*?commitGenerationInputOrder\(id, list\)/);
+// 输入列表排序提交：断言"pointerup 落在列表内 → 提交排序顺序"这一**行为**仍在。
+//
+// 为什么参数放宽为 (?:list|currentList)：§5.2 修掉了"闭包捕获的 list 在拖拽中被
+// refreshNode 换掉、从已脱离文档的列表提交排序"的缺陷 —— 现在按 id 现查当前容器内的
+// currentList 再提交。放宽只针对**实参名**，不放松行为要求：仍必须发生在同一 finish
+// 分支内、仍必须调用 commitGenerationInputOrder。
+// 反例已验证：把 commitGenerationInputOrder 改名，本断言仍为 false（未被削弱成恒真）。
+assert.match(eventSource, /const droppedInside = finishEvent\.type === 'pointerup'[\s\S]*?commitGenerationInputOrder\(id, (?:list|currentList)\)/);
 
 console.log('generation node state, parameters, ratio sizing, menus, input sorting, and preview image organization are wired');

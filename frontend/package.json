@@ -12,7 +12,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "tokens": "node scripts/build-tokens.mjs",
-    "lint": "eslint src scripts tests",
+    "lint": "npm run lint:js && npm run lint:css",
+    "lint:js": "eslint src scripts tests",
+    "lint:css": "stylelint \"src/**/*.css\"",
     "test": "node scripts/run-all-checks.mjs && vitest run",
     "test:checks": "node scripts/run-all-checks.mjs",
     "test:unit": "vitest run",
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "eslint": "^9.39.5",
+    "stylelint": "^17.15.0",
     "vite": "^7.3.6",
     "vitest": "^4.1.11"
   }

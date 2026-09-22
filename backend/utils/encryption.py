@@ -112,24 +112,35 @@ def is_encrypted(value: str) -> bool:
     return bool(value) and (value.startswith(PREFIX_V1) or value.startswith(PREFIX_V2))
 
 
+def _check(condition, label):
+    """显式校验，替代 `assert` 语句。
+
+    为什么不用 `assert`：`assert` 是**语句**，在 `python -O` 下会被整体剥离 ——
+    此时本模块的自测会静默变成空操作（跑完打印 ok，但一条都没验）。
+    下面用普通 `if not ...: raise`，不受 -O 影响。
+    """
+    if not condition:
+        raise AssertionError(f'[encryption self-test] {label}')
+
+
 def demo():
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         for plain in ['sk-abc123', '3f8a9c2b-1d4e-4f7a-9b2c-5e6d7f8a9b0c', '1234567890abcdef', '密钥中文']:
-            assert not is_encrypted(plain), plain
+            _check(not is_encrypted(plain), f'明文不应被判为密文: {plain}')
             enc = encrypt_api_key(plain, d)
-            assert is_encrypted(enc) and enc != plain
-            assert decrypt_api_key(enc, d) == plain
-            assert encrypt_api_key(enc, d) == enc          # 不重复加密
-            assert decrypt_api_key(plain, d) == plain      # 明文直通
-        assert encrypt_api_key('', d) == '' and decrypt_api_key('', d) == ''
+            _check(is_encrypted(enc) and enc != plain, f'加密结果异常: {plain}')
+            _check(decrypt_api_key(enc, d) == plain, f'解密应还原: {plain}')
+            _check(encrypt_api_key(enc, d) == enc, f'不应重复加密: {plain}')
+            _check(decrypt_api_key(plain, d) == plain, f'明文应直通: {plain}')
+        _check(encrypt_api_key('', d) == '' and decrypt_api_key('', d) == '', '空串应原样返回')
         # v1 遗留格式仍可解（迁移路径）
         v1 = PREFIX_V1 + base64.b64encode(_xor('legacy-key'.encode(), get_encryption_key(d))).decode()
-        assert decrypt_api_key(v1, d) == 'legacy-key'
+        _check(decrypt_api_key(v1, d) == 'legacy-key', 'v1 遗留格式应可解')
         # 解密失败（密文损坏/密钥不匹配）必须保留原密文，防止保存时被覆盖
         broken = 'enc:v2:!!!非法base64!!!'
-        assert decrypt_api_key(broken, d) == broken
+        _check(decrypt_api_key(broken, d) == broken, '损坏密文应原样返回')
     print('ok')
 
 

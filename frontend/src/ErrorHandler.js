@@ -143,7 +143,13 @@ class ErrorHandler {
   }
 
   show(message, duration = 5000) {
-    if (!this.container) return;
+    // [M8/L13] 此前是裸 `return`：容器未创建时**静默丢弃**提示，调用方无从判断
+    // 「提示已展示」还是「被丢掉了」—— 这会让所有「补用户可见反馈」的改动在极端情况下
+    // 又退化成静默失败。改成显式告警，调用方也能靠 `this.container` 自行判断。
+    if (!this.container) {
+      console.warn('错误提示未能展示（容器未初始化，init() 可能尚未执行或已失败）：', message);
+      return;
+    }
 
     // 取消旧定时器，避免新 toast 被提前清空
     if (this.hideTimer) {

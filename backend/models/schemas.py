@@ -1,6 +1,32 @@
 """Pydantic 数据模型"""
+import math
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Any, Dict, Optional, List, Union
+
+# 参考图数量上限。前端 frontend/src/AgentPanel.js 的 `slice(0, 16)`、NodeManager 的
+# getGenerationSnapshot 与 backend/main.py 里 Agent 附件的截断都用这个量级；
+# 此前后端单方面收紧到 8，而前端允许 16，导致第 9 张参考图必然 422
+# （且错误文案被压成「请求参数无效」，用户无法归因）。
+MAX_REFERENCE_IMAGES = 16
+
+# [D-13] 提示词长度上限。此前 prompt 完全没有长度约束：超长文本会原样转发给上游
+# （上游普遍有自己的截断/计费口径，容易被放大成意料外的开销），也会让落盘的
+# project.json / image-tasks.json 体积失控。
+# 取 20000 是**防滥用而非防合法输入**的量级：正常创作提示词远小于此。
+# 注意：不为 ImageGenerateRequest 加 min_length —— 「只给参考图、不写提示词」的
+# 图生图/编辑场景 prompt 为空是合法用法，强制非空会误伤。
+MAX_PROMPT_LENGTH = 20000
+
+# [D-14] 项目规模与视口的上限。
+#
+# 取值原则是**防滥用、不防合法数据**：正常画布远小于这些量级，超出基本可判定为
+# 损坏或被构造的 payload。设得过紧会把用户已有的合法项目挡在门外（导入/加载直接 422），
+# 那比缺少约束更糟，所以这里刻意留了很大余量。
+MAX_PROJECT_NODES = 10000
+MAX_PROJECT_CONNECTIONS = 20000
+MAX_VIEWPORT_COORDINATE = 1_000_000_000
+MAX_VIEWPORT_SCALE = 100
 
 
 class ImageGenerateRequest(BaseModel):
@@ -9,13 +35,15 @@ class ImageGenerateRequest(BaseModel):
     projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    prompt: str = ""
+    prompt: str = Field(default="", max_length=MAX_PROMPT_LENGTH)
     count: int = Field(default=1, ge=1, le=4)
     width: int = Field(default=1024, ge=16, le=8192)
     height: int = Field(default=1024, ge=16, le=8192)
     quality: str = "自动"
     size: Optional[str] = Field(default=None, pattern=r"^auto$")
-    referenceImages: List[str] = Field(default_factory=list)
+    # R-08：限制参考图数量，避免畸形请求用超长数组拖垮处理；
+    # 远程 http(s) URL 在 convert_reference_to_data_url 中直接拒绝（见 backend/main.py）。
+    referenceImages: List[str] = Field(default_factory=list, max_length=MAX_REFERENCE_IMAGES)
 
 
 class TextGenerateRequest(BaseModel):
@@ -24,15 +52,16 @@ class TextGenerateRequest(BaseModel):
     projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    prompt: str = Field(min_length=1)
-    imageUrls: Optional[List[str]] = None
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
+    imageUrls: Optional[List[str]] = Field(default=None, max_length=MAX_REFERENCE_IMAGES)
 
 
 class TranslateOptimizeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: str = Field(pattern="^(translate|optimize)$")
-    text: str = Field(min_length=1)
+    # [D-13] 与 prompt 同源的风险：text 也是原样转发上游的自由文本
+    text: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
 
 
 class ImageToTextRequest(BaseModel):
@@ -42,7 +71,7 @@ class ImageToTextRequest(BaseModel):
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     imageUrls: List[str] = Field(min_length=1, max_length=32)
-    prompt: str = "你必须用中文回答。请按图片顺序分别描述每张图片,详细描述图片的主体、风格、构图、色彩、光影和氛围,生成适合 AI 生图的提示词。每张图片单独输出一段,段落之间空一行;不要把多张图片合并成一段,不要输出共同总结。只输出中文段落,不加标题、编号或解释。"
+    prompt: str = Field(default="你必须用中文回答。请按图片顺序分别描述每张图片,详细描述图片的主体、风格、构图、色彩、光影和氛围,生成适合 AI 生图的提示词。每张图片单独输出一段,段落之间空一行;不要把多张图片合并成一段,不要输出共同总结。只输出中文段落,不加标题、编号或解释。", max_length=MAX_PROMPT_LENGTH)
 
 
 class AgentChatRequest(BaseModel):
@@ -55,7 +84,7 @@ class AgentChatRequest(BaseModel):
     imageModel: str = ""
     autoModel: bool = True
     fallbackTextModels: List[Dict[str, str]] = Field(default_factory=list, max_length=32)
-    message: str = Field(min_length=1, max_length=20000)
+    message: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
     attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
 
@@ -137,8 +166,8 @@ class ConnectionModel(BaseModel):
 class ProjectModel(BaseModel):
     version: int = 1
     revision: int = 0
-    nodes: List[Dict[str, Any]] = Field(default_factory=list)
-    connections: List[Dict[str, Any]] = Field(default_factory=list)
+    nodes: List[Dict[str, Any]] = Field(default_factory=list, max_length=MAX_PROJECT_NODES)
+    connections: List[Dict[str, Any]] = Field(default_factory=list, max_length=MAX_PROJECT_CONNECTIONS)
     viewport: Dict[str, Any] = Field(default_factory=lambda: {"x": 0, "y": 0, "scale": 1})
     theme: str = "light"
     canvasBackground: Dict[str, Any] = Field(default_factory=lambda: {"light": None, "dark": None})
@@ -165,6 +194,62 @@ class ProjectModel(BaseModel):
         for connection in connections:
             ConnectionModel.model_validate(connection)
         return connections
+
+    @field_validator("viewport")
+    @classmethod
+    def _validate_viewport(cls, viewport: Dict[str, Any]) -> Dict[str, Any]:
+        """[D-14] 视口只拒绝「荒谬值」，不约束合法的平移/缩放范围。
+
+        缺键、非数字（含 bool —— 它看着像数字但语义不是）一律放过：老项目可能存了
+        null 或字符串坐标，在这里拒绝会让整个项目加载失败（422），代价远高于放过
+        一个不规范的坐标 —— 后者最多是前端读到怪值，而前者是用户打不开自己的画布。
+        校验器是 mode="after"，viewport 已按 Dict[str, Any] 完成校验，这里必然是 dict。
+        scale 另外要求为正：0 会让变换矩阵退化、负值会镜像，都不是合法缩放值。
+        """
+        def check_number(key: str, limit: float, positive: bool = False) -> None:
+            value = viewport.get(key)
+            if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+                return
+            # 只把 float 交给 isfinite：超大整数字面量（如 400 位）转 float 会抛
+            # OverflowError，而它不是 ValueError 的子类，会绕过校验直接冒泡成 500。
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"viewport.{key} 必须是有限数字（不能是 NaN 或无穷大）")
+            if positive and value <= 0:
+                raise ValueError(f"viewport.{key} 必须为正数")
+            if abs(value) > limit:
+                raise ValueError(f"viewport.{key} 超出允许范围（|值| ≤ {limit:,}）")
+
+        check_number("x", MAX_VIEWPORT_COORDINATE)
+        check_number("y", MAX_VIEWPORT_COORDINATE)
+        check_number("scale", MAX_VIEWPORT_SCALE, positive=True)
+        return viewport
+
+
+class ProjectLoadModel(ProjectModel):
+    """[D-14] 磁盘加载专用：去掉规模与视口的上限校验。
+
+    ProjectModel 的规模/视口上限会让超限的**存量**项目抛 ValidationError，而
+    ValidationError 继承 ValueError，正好落进 `load_project_by_id` 的
+    `except (OSError, ValueError)` 兜底 —— 那条分支是为「文件损坏」准备的，会
+    quarantine 改名原文件并返回空项目，用户视角等同于「项目被清空」。
+
+    读取路径的职责是尽可能把用户数据读出来，所以这里去掉上限；上限仍然守在写入
+    与导入入口（ProjectModel），那里才是构造型 payload 的入口。节点/连线的内层
+    结构校验（NodeModel / ConnectionModel）照旧保留 —— 那是 XSS 面，不是量级问题。
+    """
+
+    nodes: List[Dict[str, Any]] = Field(default_factory=list)
+    connections: List[Dict[str, Any]] = Field(default_factory=list)
+
+    @field_validator("viewport")
+    @classmethod
+    def _validate_viewport(cls, viewport: Dict[str, Any]) -> Dict[str, Any]:
+        """只拦 NaN / 无穷大（不是合法 JSON，会让前端 JSON.parse 直接失败），量级一律原样放行。"""
+        for key in ("x", "y", "scale"):
+            value = viewport.get(key)
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"viewport.{key} 必须是有限数字（不能是 NaN 或无穷大）")
+        return viewport
 
 
 class ProjectCreateRequest(BaseModel):

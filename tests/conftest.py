@@ -88,3 +88,23 @@ assert _is_within(_probe.app_config_dir, _TMP_ROOT), (
 assert not _probe.location_file.exists(), (
     f"自检异常：location_file={_probe.location_file} 不应在隔离环境初始化前存在。"
 )
+
+
+# ---------------------------------------------------------------------------
+# 5) 每个测试结束后清掉「按事件循环分组」的 job 写锁
+#    _JOB_STORE_LOCKS 是模块级全局，以 event loop 为键。测试各自 asyncio.run 会不断
+#    新建循环，残留条目既无意义，也会让后续断言读到上一轮的状态。
+#    这里不 import backend.main（测试是以自定义模块名加载它的，再 import 一次会重复
+#    初始化整个应用），改为扫 sys.modules 就地清理。
+# ---------------------------------------------------------------------------
+import pytest  # noqa: E402
+import weakref  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_job_store_locks():
+    yield
+    for module in list(sys.modules.values()):
+        locks = getattr(module, "_JOB_STORE_LOCKS", None)
+        if isinstance(locks, weakref.WeakKeyDictionary):
+            locks.clear()

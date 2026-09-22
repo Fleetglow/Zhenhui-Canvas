@@ -12,6 +12,10 @@ const mainSource = readFileSync(join(root, 'src', 'main.js'), 'utf8');
 const nodeManagerSource = readFileSync(join(root, 'src', 'NodeManager.js'), 'utf8');
 const iconsSource = readFileSync(join(root, 'src', 'icons.js'), 'utf8');
 const darkCss = readFileSync(join(root, 'src', 'design-tokens-dark.css'), 'utf8');
+// [R-40] dark 已是「仅差异」的覆盖层：与 light 同值的变量不再在 dark 里声明，
+// 而是由 :root 继承。所以「主题变量必须存在」要在 light ∪ dark 的并集里断言，
+// 否则某个变量两主题取值一旦相同，这条守卫就会无故变红。
+const themeCss = `${readFileSync(join(root, 'src', 'design-tokens.css'), 'utf8')}\n${darkCss}`;
 
 assert.match(indexSource, /\.generation-param-menu\s*\{[\s\S]*?background:\s*var\(--Panel-solid\)/);
 assert.doesNotMatch(nodeManagerSource, /--Panel-solid/);
@@ -273,16 +277,16 @@ for (const varName of [
   '--Colors-Neutral-Neutral-Alpha-4',
 ]) {
   assert.match(
-    darkCss,
+    themeCss,
     new RegExp(`${varName}:`),
-    `dark token CSS should include ${varName}`
+    `light or dark token CSS should include ${varName}`
   );
 }
 
 assert.match(
-  darkCss,
+  themeCss,
   /--Background-Canvas:\s*#0F0F12;/,
-  'dark token CSS should resolve Theme aliases through the dark Color scheme'
+  'theme token CSS should resolve Theme aliases through the dark Color scheme'
 );
 
 console.log('theme switching is wired');

@@ -123,10 +123,10 @@
 .gl-media img { width: 100%; height: 100%; display: block; object-fit: cover; transition: transform .35s ease; -webkit-user-drag: none; user-drag: none; user-select: none; }
 .gl-card:hover .gl-media img { transform: scale(1.025); }
 .gl-placeholder { min-height: 118px; padding: 18px; cursor: default; flex-direction: column; gap: 9px; color: var(--Text-Second); font-size: 12px; line-height: 18px; text-align: center; }
-.gl-placeholder.is-failed { min-height: 100px; cursor: copy; border: 1px dashed rgba(239, 68, 68, .48); border-radius: 10px; background: rgba(255, 235, 235, .6); color: #ef4444; transition: background .18s ease, border-color .18s ease; }
+.gl-placeholder.is-failed { min-height: 100px; cursor: copy; border: 1px dashed rgba(239, 68, 68, .48); border-radius: 10px; background: rgba(255, 235, 235, .6); color: var(--Colors-Semantic-Error-11); transition: background .18s ease, border-color .18s ease; }
 .gl-placeholder.is-failed:hover { background: rgba(255, 228, 228, .86); border-color: rgba(239, 68, 68, .72); }
 .gl-placeholder-text { max-width: 100%; }
-.gl-copy-feedback { min-height: 16px; color: #059669; font-size: 11px; font-weight: 600; line-height: 16px; }
+.gl-copy-feedback { min-height: 16px; color: var(--Colors-Semantic-Success-11); font-size: 11px; font-weight: 600; line-height: 16px; }
 .gl-placeholder:not(.is-copied) .gl-copy-feedback { visibility: hidden; }
 .gl-count { position: absolute; right: 8px; bottom: 8px; padding: 2px 7px; color: #fff; background: rgba(15, 23, 42, .72); border: 1px solid rgba(255, 255, 255, .18); border-radius: 999px; font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
 
@@ -144,10 +144,17 @@
 .gl-error { margin: 0; overflow: hidden; font-size: 12px; line-height: 18px; display: -webkit-box; -webkit-box-orient: vertical; }
 .gl-prompt { color: var(--Text-Second); -webkit-line-clamp: 1; white-space: nowrap; text-overflow: ellipsis; }
 .gl-prompt:hover { color: var(--Text-Main); }
-.gl-error { color: #ef4444; -webkit-line-clamp: 2; }
+.gl-error { color: var(--Colors-Semantic-Error-11); -webkit-line-clamp: 2; }
 .gl-card.is-failed .gl-error { display: none; }
 .gl-empty { grid-column: 1 / -1; padding: 80px 16px; color: var(--Text-Second); text-align: center; }
 
 @media (max-width: 1180px) { .gl-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 940px) { .gl-dialog { width: min(900px, calc(100vw - 32px)); height: min(820px, calc(100vh - 32px)); } .gl-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 680px) { .gl-dialog { width: calc(100vw - 20px); height: calc(100vh - 20px); border-radius: 16px; } .gl-header { padding-inline: 14px; } .gl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px; } .gl-card-body { padding: 8px; } .gl-delete { opacity: 1; } }
+
+/* [7.6 / WCAG 1.4.3 AA] 对比度修正记录（用脚本按 WCAG 2.x 公式实算）：
+   - .gl-error / .gl-placeholder.is-failed：#ef4444 on #FFFFFF = 3.76:1（不足 4.5:1）
+     → 换 var(--Colors-Semantic-Error-11)（#CE2C31）= 5.21:1；
+       在 is-failed 的 rgba(255,235,235,.6) 底色上 = 4.81:1，同样达标。
+   - .gl-copy-feedback：#059669 = 3.77:1 → var(--Colors-Semantic-Success-11)（#218358）= 4.72:1。
+   注：只改这 4 处**确实不达标**的文字色，未做「批量替换硬编码色」（见计划 §8 负面清单）。 */

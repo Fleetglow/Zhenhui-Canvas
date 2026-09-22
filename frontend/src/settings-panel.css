@@ -116,9 +116,8 @@
 .settings-sections h3 { height: 20px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
 .settings-sections input { margin-top: 8px; }
 .settings-sections section > div { min-height: 40px; display: flex; gap: 8px; margin-top: 8px; }
-.settings-sections button { height: 40px; min-height: 40px; flex: 0 0 auto; white-space: nowrap; cursor: pointer; }
+.settings-sections button { height: 40px; min-height: 40px; flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: background .15s, border-color .15s; }
 .settings-sections button:disabled { opacity: .5; cursor: not-allowed; }
-.settings-sections button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: background .15s, border-color .15s; }
 .settings-sections button:not(:disabled):hover { border-color: var(--Colors-Neutral-Neutral-Alpha-7); background: var(--Colors-Neutral-Neutral-Alpha-3); }
 .settings-sections button:not(:disabled):active { background: var(--Colors-Neutral-Neutral-Alpha-4); }
 .settings-inline-spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: settings-spin .7s linear infinite; }
@@ -130,6 +129,7 @@
 .settings-storage-option { display: inline-flex; align-items: center; gap: 8px; color: var(--Text-Main); font-size: 14px; line-height: 20px; cursor: pointer; }
 .settings-storage-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--Colors-Accent-Accent-9); }
 .settings-storage-notice { margin: 0 !important; color: var(--Text-Second); }
+.settings-general-notice { margin: 0 0 12px !important; color: var(--Colors-Semantic-Error-11); }
 .settings-main > main:has(.settings-about-page) { overflow: hidden; }
 .settings-about-page { width: 100%; height: 100%; min-height: 0; padding: 16px; display: flex; align-items: center; justify-content: center; }
 .settings-about { position: relative; width: min(928px, 100%); height: min(708px, 100%); flex: 0 1 928px; text-align: center; }
@@ -177,3 +177,11 @@
 .canvas-icon-action.is-loading > svg, .generation-param-icon-button.is-loading > svg { visibility: hidden; }
 .canvas-icon-action.is-loading::after, .generation-param-icon-button.is-loading::after { position: absolute; width: 14px; height: 14px; border: 2px solid var(--Colors-Neutral-Neutral-Alpha-6); border-top-color: var(--Colors-Accent-Accent-9); border-radius: var(--Radius-9999); content: ""; animation: translation-action-spin .7s linear infinite; }
 @keyframes translation-action-spin { to { transform: rotate(360deg); } }
+
+/* [7.6 / WCAG 2.4.7 AA] 以下两处此前 `outline: none` 且无替代
+   （注意 .settings-api-fields input:focus 已有 border+box-shadow 替代，不在此列） */
+.settings-protocol-selector select:focus-visible,
+.settings-model-item > input:focus-visible {
+  outline: 2px solid var(--Colors-Accent-Accent-9);
+  outline-offset: 1px;
+}

@@ -208,29 +208,64 @@ function generateCSS(tokens, selector = ':root', resolveTokens = tokens) {
 
 // ===== 执行生成 =====
 
+// [R-40] 产物头部说明：这几个 CSS 是 tokens/figma 的**生成结果**。
+// 不加说明时，最常见的问题是有人手改产物（下次生成即被覆盖，且改动无声消失），
+// 或看到暗色文件变量比亮色少、误判成"生成漏了"。两件事都在这里讲清楚。
+const HEADER_LIGHT = `/* 生成产物：由 scripts/build-tokens.mjs 依据 tokens/figma 生成，请勿手改。
+   需要改 token 请改源文件，然后运行：node scripts/build-tokens.mjs
+   本文件是 :root 基础层，包含全部亮色变量。 */`;
+
+const HEADER_DARK = `/* 生成产物：由 scripts/build-tokens.mjs 依据 tokens/figma 生成，请勿手改。
+   本文件**只包含与亮色主题值不同的变量**：值相同的变量由 :root（design-tokens.css）
+   继承，不再重复声明。因此这里的变量数少于 design-tokens.css 是预期行为，
+   不是生成缺失（见 R-40）。 */`;
+
 // 1. Light Theme CSS
 const lightCSS = generateCSS(allLight, ':root', mergedLight);
 fs.writeFileSync(
   path.join(OUTPUT_DIR, 'src/design-tokens.css'),
-  lightCSS
+  `${HEADER_LIGHT}\n${lightCSS}`
 );
 console.log('✅ Generated: src/design-tokens.css');
 
 // 2. Dark Theme CSS
+// [R-40] 只输出与 light **值不同**的变量，同值变量交给 :root 继承。
+//
+// 此前两个文件各自维护全套变量（各 1039 个，其中 132 个值完全相同）。同值变量写两份的
+// 唯一后果就是漂移：改主题时漏改一处，两个主题会悄悄不一致，而 diff 上看不出来哪个是对的。
+// CSS 层叠天然支持这种下沉 —— [data-theme="dark"] 里没写的变量会继承 :root 的值，
+// 既然值相同，继承与重复声明在视觉上完全等价。
 if (Object.keys(allDark).length > 0) {
-  const darkCSS = generateCSS(allDark, '[data-theme="dark"]', mergedDark);
+  const lightValues = new Map();
+  for (const [tokenPath, token] of Object.entries(allLight)) {
+    lightValues.set(toCSSVarName(tokenPath.split('.')), extractTokenValue(token, mergedLight, true));
+  }
+
+  const darkOnly = {};
+  let inherited = 0;
+  for (const [tokenPath, token] of Object.entries(allDark)) {
+    const cssVarName = toCSSVarName(tokenPath.split('.'));
+    const value = extractTokenValue(token, mergedDark, true);
+    if (lightValues.has(cssVarName) && lightValues.get(cssVarName) === value) {
+      inherited += 1;
+      continue; // 与 light 同值 → 不重复声明，由 :root 继承
+    }
+    darkOnly[tokenPath] = token;
+  }
+
+  const darkCSS = generateCSS(darkOnly, '[data-theme="dark"]', mergedDark);
   fs.writeFileSync(
     path.join(OUTPUT_DIR, 'src/design-tokens-dark.css'),
-    darkCSS
+    `${HEADER_DARK}\n${darkCSS}`
   );
-  console.log('✅ Generated: src/design-tokens-dark.css');
+  console.log(`✅ Generated: src/design-tokens-dark.css (${Object.keys(darkOnly).length} 个差异变量，${inherited} 个同值变量由 :root 继承)`);
 }
 
 // 3. Radius CSS
 const radiusCSS = generateCSS(allRadius, ':root', radiusTokens || {});
 fs.writeFileSync(
   path.join(OUTPUT_DIR, 'src/design-tokens-radius.css'),
-  `/* Radius Tokens */\n${radiusCSS}`
+  `/* Radius Tokens\n   生成产物：由 scripts/build-tokens.mjs 依据 tokens/figma 生成，请勿手改。 */\n${radiusCSS}`
 );
 console.log('✅ Generated: src/design-tokens-radius.css');
 

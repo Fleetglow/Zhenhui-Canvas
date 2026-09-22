@@ -1,4 +1,6 @@
 import { escapeHtml } from './utils.js';
+import { errorHandler } from './ErrorHandler.js';
+import { trapFocus } from './focusTrap.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -208,6 +210,9 @@ export class ImageLightbox {
     this.index = Math.max(0, this.images.findIndex((image) => String(image.id) === String(imageId)));
     this.returnFocus = trigger;
     this.root.classList.add('is-open');
+    // [7.6 / WCAG 2.4.3 A] 让 aria-modal="true" 名副其实：背景 inert + Tab 圈在模态内。
+    // restoreFocus:false —— 本类已用 returnFocus 归还焦点。
+    this.focusTrap = trapFocus(this.root, { restoreFocus: false });
     this.renderCurrent(compare);
     requestAnimationFrame(() => this.root.querySelector('.il-close')?.focus());
   }
@@ -215,6 +220,8 @@ export class ImageLightbox {
   close() {
     if (!this.root?.classList.contains('is-open')) return;
     this.root.classList.remove('is-open', 'is-compare', 'is-panning');
+    this.focusTrap?.release();
+    this.focusTrap = null;
     clearTimeout(this.copyNoticeTimer);
     this.copyNoticeTimer = null;
     this.copyNotice?.classList.remove('is-visible');
@@ -320,7 +327,8 @@ export class ImageLightbox {
     const height = image.height || meta.request?.height || 0;
     if (width && height) {
       this.elements.size.textContent = `${width}x${height}`;
-      const gcd = (a, b) => b === 0 ? a : gcd(b, a % b);
+      // 复用模块级 gcd（本文件顶部已定义）；此前这里又定义了一份局部箭头函数把它遮蔽，
+      // 属重复实现（新报告 L9），行为一致但易漂移。
       const divisor = gcd(width, height);
       this.elements.ratio.textContent = `${width / divisor}:${height / divisor}`;
       this.elements.size.parentElement.hidden = false;
@@ -366,8 +374,11 @@ export class ImageLightbox {
 
   applyResultGeometry(image) {
     const rect = this.stage.getBoundingClientRect();
-    const width = Math.max(1, Number(image.width) || this.result.naturalWidth || 1);
-    const height = Math.max(1, Number(image.height) || this.result.naturalHeight || 1);
+    // [§5.3] 若 image.width/height 缺失，不能回退到 this.result.naturalWidth/Height——
+    // renderCurrent 调用时 this.result.src 尚未赋新值，naturalWidth/Height 仍是**上一张图**的尺寸。
+    // 改为：缺失时先用 1:1 占位，等 onload 后由 renderMeasuredData 更新实际尺寸。
+    const width = Math.max(1, Number(image.width) || 1);
+    const height = Math.max(1, Number(image.height) || 1);
     const ratio = width / height;
     const stageRatio = rect.width / rect.height;
     const displayWidth = stageRatio > ratio ? rect.height * ratio : rect.width;
@@ -600,15 +611,23 @@ export class ImageLightbox {
   async download() {
     const image = this.currentImage();
     if (!image?.url) return;
-    const response = await fetch(image.url);
-    if (!response.ok) return;
-    const blob = await response.blob();
-    const format = image.format || normalizeFormat(blob.type) || 'png';
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = `image-${Date.now()}.${format}`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    // [M12] 此前既没有 try/catch、也不看 `!response.ok` 之外的分支：fetch 失败（断网 /
+    // 资源已被清理 / 后端未启动）会让本方法抛出**未处理的 Promise 拒绝** ——
+    // 用户点「下载」后什么都没发生，控制台之外没有任何提示。
+    try {
+      const response = await fetch(image.url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      const format = image.format || normalizeFormat(blob.type) || 'png';
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `image-${Date.now()}.${format}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) {
+      console.error('下载图片失败', error);
+      errorHandler.show('图片下载失败，请检查网络后重试', 6000);
+    }
   }
 
   showDeleteConfirmation(trigger) {

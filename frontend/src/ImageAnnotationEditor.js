@@ -58,7 +58,17 @@ export class ImageAnnotationEditor {
     this.history = [[]];
     this.historyIndex = 0;
     this.spaceDown = false;
+    // [R-22] 全局监听（window/document）的统一解绑开关。
+    //
+    // 这些监听的回调闭包持有 this，而 this 持有三张与原图同尺寸的 canvas（4000×3000
+    // 约 144MB）。挂在 window/document 上的监听不会随 this.root.remove() 一起消失 ——
+    // 每开关一次编辑器就多一组，画布内存永远不释放。元素上的监听随子树一起回收，
+    // 无需处理；这里只管全局的。
+    this.listeners = new AbortController();
     this.drawState = null;
+    // [R-20] 预览层上一帧实际画过的区域（含线宽外扩）。renderPreview 只清这一块，
+    // 而不是整张全分辨率画布 —— 后者是长笔画掉帧的主因。
+    this.previewDirtyRect = null;
     this.panState = null;
     this.textInput = null;
     this.objectUrl = '';
@@ -162,7 +172,6 @@ export class ImageAnnotationEditor {
     this.toolbarScroll.addEventListener('pointermove', (event) => this.updateToolbarScrollDrag(event));
     this.toolbarScroll.addEventListener('pointerup', (event) => this.endToolbarScrollDrag(event));
     this.toolbarScroll.addEventListener('pointercancel', (event) => this.endToolbarScrollDrag(event));
-    window.addEventListener('resize', () => this.updateToolbarScrollControls());
     this.root.querySelectorAll('[data-tool]').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -223,30 +232,45 @@ export class ImageAnnotationEditor {
     this.cropFrame.addEventListener('pointermove', (event) => this.updateCropDrag(event));
     this.cropFrame.addEventListener('pointerup', (event) => this.endCropDrag(event));
     this.cropFrame.addEventListener('pointercancel', (event) => this.endCropDrag(event));
-    window.addEventListener('pointerup', (event) => this.handlePointerUp(event), true);
-    window.addEventListener('pointercancel', (event) => this.handlePointerUp(event), true);
-    document.addEventListener('keydown', (event) => this.handleKeyDown(event), true);
+  }
+
+  // [R-22] 全局监听单独成组。
+  //
+  // 与元素上的监听不同，window/document 上的监听不会随 this.root.remove() 一起消失，
+  // 而回调闭包持有 this —— 进而持有三张与原图同尺寸的 canvas。所以这一组必须显式解绑。
+  // 用 AbortController 一次性 abort 即可，且 abort 不可逆，故每次 open 都要换一个新的
+  // controller 重新挂上（close 里只 abort，不重挂）。
+  bindGlobalEvents() {
+    window.addEventListener('resize', () => this.updateToolbarScrollControls(), { signal: this.listeners.signal });
+    window.addEventListener('pointerup', (event) => this.handlePointerUp(event), { capture: true, signal: this.listeners.signal });
+    window.addEventListener('pointercancel', (event) => this.handlePointerUp(event), { capture: true, signal: this.listeners.signal });
+    document.addEventListener('keydown', (event) => this.handleKeyDown(event), { capture: true, signal: this.listeners.signal });
     document.addEventListener('keyup', (event) => {
       if (!this.opened || event.code !== 'Space') return;
       event.preventDefault();
       event.stopPropagation();
       this.spaceDown = false;
       this.root.classList.remove('is-space-panning');
-    }, true);
+    }, { capture: true, signal: this.listeners.signal });
     window.addEventListener('blur', () => {
       this.spaceDown = false;
       this.panState = null;
       this.cropDrag = null;
       this.root.classList.remove('is-space-panning', 'is-panning');
-    });
+    }, { signal: this.listeners.signal });
   }
 
   async open(context) {
     if (!context?.url) return false;
     if (this.opened) this.close();
+    // [R-22] close() 在 saving 期间会早退（不 abort），此时上面这行等于没生效；
+    // 这里无条件兜底 abort，否则旧的全局监听会被新 controller 顶掉而永久泄漏。
+    this.listeners?.abort();
     const sequence = ++this.openSequence;
     this.context = context;
     this.opened = true;
+    this.listeners = new AbortController();
+    this.bindGlobalEvents();
     this.setMode(context.mode || 'annotation', false);
     this.saving = false;
     this.operations = [];
@@ -320,6 +344,17 @@ export class ImageAnnotationEditor {
     this.sizeControl.classList.remove('is-adjusting');
     this.root.classList.remove('is-canvas-hovered');
     this.root.remove();
+    // [R-22] 一次性解绑全部 window/document 监听，释放其对 this（以及三张大 canvas）的持有。
+    // abort 不可逆，controller 也就作废了，置 null 避免后续误用（open 用 `?.` 兜底）。
+    this.listeners.abort();
+    this.listeners = null;
+    // [R-23] 置 0 让浏览器立刻回收 mask canvas 的 backing store（同尺寸约 48MB），
+    // 下次 open 时 maskCanvasFor 会按新尺寸重建。
+    if (this.maskCanvas) {
+      this.maskCanvas.width = 0;
+      this.maskCanvas.height = 0;
+      this.maskCanvas = null;
+    }
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = '';
     context?.onClose?.();
@@ -334,6 +369,8 @@ export class ImageAnnotationEditor {
     });
     this.stage.style.width = `${width}px`;
     this.stage.style.height = `${height}px`;
+    // 画布尺寸变化会清空内容，脏区记录随之作废（否则会拿旧坐标去清新画布）
+    this.previewDirtyRect = null;
   }
 
   handleAction(action) {
@@ -759,6 +796,8 @@ export class ImageAnnotationEditor {
     const state = this.drawState;
     this.drawState = null;
     this.previewContext.clearRect(0, 0, this.previewCanvas.width, this.previewCanvas.height);
+    // 画布已整体清空，脏区记录随之作废
+    this.previewDirtyRect = null;
     if (state.type === 'brush' || state.type === 'eraser') {
       if (state.points.length) this.addOperation({ type: state.type, points: state.points, color: state.color, size: state.size });
       return;
@@ -798,23 +837,71 @@ export class ImageAnnotationEditor {
     this.updateCropOverlay();
   }
 
+  /** [R-20] 当前笔画的包围盒（外扩线宽），用于把清屏范围从整图收敛到笔画区域。 */
+  //
+  // 必须对 start/end/points **取并集**：handlePointerDown 给所有工具都写 `points: [point]`，
+  // 只有 brush/eraser 会在 pointermove 里继续 push。若优先只看 points，矩形/椭圆拖动时
+  // 脏区就只剩"起点 ± pad"，上一帧轮廓清不掉 —— 拖影。
+  strokeBounds(operation) {
+    const pad = (Number(operation.size) || 0) / 2 + 2;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const add = (point) => {
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+      if (point.x < minX) minX = point.x;
+      if (point.y < minY) minY = point.y;
+      if (point.x > maxX) maxX = point.x;
+      if (point.y > maxY) maxY = point.y;
+    };
+    add(operation.start);
+    add(operation.end);
+    (operation.points || []).forEach(add);
+    if (minX === Infinity) return null;
+    return { x: minX - pad, y: minY - pad, w: (maxX - minX) + pad * 2, h: (maxY - minY) + pad * 2 };
+  }
+
   renderPreview() {
-    this.previewContext.clearRect(0, 0, this.previewCanvas.width, this.previewCanvas.height);
+    // [R-20] 只清上一帧画过的区域。原实现每次 pointermove 都 clearRect 整张画布
+    // （4000×3000 即 1200 万像素/帧），而预览层上只有当前这一笔，包围盒通常远小于整图。
+    // 算不出包围盒时退化为整屏清 —— 宁可多清一次，也不能留下残影。
+    const dirty = this.previewDirtyRect
+      || { x: 0, y: 0, w: this.previewCanvas.width, h: this.previewCanvas.height };
+    this.previewContext.clearRect(dirty.x, dirty.y, dirty.w, dirty.h);
+    this.previewDirtyRect = null;
     if (!this.drawState) return;
     const operation = this.drawState.type === 'brush' || this.drawState.type === 'eraser'
       ? { ...this.drawState, points: this.drawState.points }
       : this.drawState;
-    this.drawAction(this.previewContext, operation.type === 'eraser'
+    const painted = operation.type === 'eraser'
       ? { ...operation, type: 'brush', color: 'rgba(255,255,255,.82)' }
-      : operation);
+      : operation;
+    this.drawAction(this.previewContext, painted);
+    this.previewDirtyRect = this.strokeBounds(painted);
+  }
+
+  // [R-23] 复用的离屏遮罩画布。
+  //
+  // local-redraw 模式下原实现每次 renderAnnotations 都新建一张**与原图同尺寸**的 canvas
+  // （4000×3000 即 48MB），而重绘在拖动/撤销时非常频繁 —— 等于反复分配并丢弃大对象，
+  // 既触发 GC 抖动又推高峰值内存。改为复用一张，仅按需调整尺寸并 clearRect。
+  maskCanvasFor(width, height) {
+    if (!this.maskCanvas) this.maskCanvas = document.createElement('canvas');
+    if (this.maskCanvas.width !== width || this.maskCanvas.height !== height) {
+      // 赋 width/height 会顺带清空画布，无需额外 clearRect
+      this.maskCanvas.width = width;
+      this.maskCanvas.height = height;
+    }
+    const context = this.maskCanvas.getContext('2d');
+    context.clearRect(0, 0, width, height);
+    return this.maskCanvas;
   }
 
   renderAnnotations() {
     this.annotationContext.clearRect(0, 0, this.annotationCanvas.width, this.annotationCanvas.height);
     if (this.mode === 'local-redraw') {
-      const mask = document.createElement('canvas');
-      mask.width = this.annotationCanvas.width;
-      mask.height = this.annotationCanvas.height;
+      const mask = this.maskCanvasFor(this.annotationCanvas.width, this.annotationCanvas.height);
       const maskContext = mask.getContext('2d');
       this.operations.forEach((operation) => this.drawAction(maskContext, operation.type === 'eraser'
         ? operation

@@ -130,7 +130,6 @@
 .prompt-confirm-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .prompt-template-top-actions { flex-shrink: 0; }
 .prompt-template-top-actions .prompt-secondary-button { flex-shrink: 0; white-space: nowrap; }
-.prompt-template-detail-content { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--Colors-Neutral-Neutral-Alpha-3); display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .prompt-template-detail-content.has-image { grid-template-columns: minmax(0, 240px) minmax(0, 1fr); }
 .prompt-template-detail-content:not(.has-image) { grid-template-columns: minmax(0, 1fr); }
 .prompt-template-image-column,
@@ -302,4 +301,15 @@
   .prompt-new-template { width: 124px; }
   .prompt-template-form-grid { grid-template-columns: 1fr; }
   .prompt-template-image-controls { flex-wrap: wrap; }
+}
+
+/* [7.6 / WCAG 2.4.7 AA] 搜索框与表单控件此前 `outline: 0/none` 且无替代 → 补键盘焦点环 */
+.prompt-template-search input:focus-visible,
+.prompt-template-form input:focus-visible,
+.prompt-template-form select:focus-visible,
+.prompt-template-form textarea:focus-visible,
+.prompt-add-group-form input:focus-visible,
+.prompt-group-rename input:focus-visible {
+  outline: 2px solid var(--Colors-Accent-Accent-9);
+  outline-offset: 1px;
 }

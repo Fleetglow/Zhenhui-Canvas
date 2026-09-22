@@ -21,6 +21,11 @@ jobs:
         # [P0-10] 安装锁定版本（requirements.lock）以保证 CI 复现本次验证过的环境；
         # requirements.txt 仅作为宽松入口（>= 下限），不再用于 CI。
         run: pip install -r backend/requirements.lock pytest pytest-cov ruff
+      - name: Check deps lock consistency
+        # [§6.5] 守护 lock ↔ requirements.txt 一致性：CI 装 lock、本地装 requirements.txt，
+        # 两者漂移时"可复现"不成立（此前 lock 落后本机：fastapi 0.139.0 vs 0.141.1 等）。
+        # 纯静态检查（只读两个文本文件），放在装依赖之后、lint 之前，失败即早停。
+        run: python scripts/check_deps_lock.py
       - name: Lint backend (ruff)
         run: ruff check .
       - name: Run backend tests

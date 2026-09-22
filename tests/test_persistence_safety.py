@@ -1,7 +1,10 @@
+import asyncio
+import contextlib
 import importlib.util
 import json
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -31,6 +34,45 @@ class FakeZip:
         return self._infos
 
 
+@contextlib.contextmanager
+def isolated_job_store(project_root: Path):
+    """把 PROJECTS_DIR 与 job 相关全局状态切到临时目录，退出时整体还原。
+
+    并发/线程类断言的前提是「没有别的测试留下脏全局」，所以还原必须完整；
+    ``_write_jobs_file`` 也会被这些测试替换成桩，一并还原。
+    """
+    saved_projects = backend.PROJECTS_DIR
+    saved_jobs = dict(backend.generation_jobs)
+    saved_reverse = {key: set(value) for key, value in backend.generation_job_projects.items()}
+    saved_index = dict(backend.GENERATION_JOB_INDEX)
+    saved_chat_jobs = dict(backend.agent_chat_jobs)
+    saved_chat_reverse = {key: set(value) for key, value in backend.agent_chat_job_projects.items()}
+    saved_chat_index = dict(backend.AGENT_CHAT_JOB_INDEX)
+    saved_write = backend._write_jobs_file
+    backend.PROJECTS_DIR = project_root
+    for store in (
+        backend.generation_jobs, backend.generation_job_projects, backend.GENERATION_JOB_INDEX,
+        backend.agent_chat_jobs, backend.agent_chat_job_projects, backend.AGENT_CHAT_JOB_INDEX,
+    ):
+        store.clear()
+    try:
+        yield
+    finally:
+        backend.PROJECTS_DIR = saved_projects
+        for store, snapshot in (
+            (backend.generation_jobs, saved_jobs),
+            (backend.generation_job_projects, saved_reverse),
+            (backend.GENERATION_JOB_INDEX, saved_index),
+            (backend.agent_chat_jobs, saved_chat_jobs),
+            (backend.agent_chat_job_projects, saved_chat_reverse),
+            (backend.AGENT_CHAT_JOB_INDEX, saved_chat_index),
+        ):
+            store.clear()
+            store.update(snapshot)
+        backend._write_jobs_file = saved_write
+        backend._JOB_STORE_LOCKS.clear()
+
+
 class PersistenceSafetyTest(unittest.TestCase):
     def test_zip_budget_rejects_oversized_member(self):
         archive = FakeZip([FakeZipInfo(backend.MAX_IMPORT_BYTES + 1, 10)])
@@ -58,29 +100,105 @@ class PersistenceSafetyTest(unittest.TestCase):
             self.assertFalse(staged.exists())
 
     def test_persist_generation_job_drops_expired(self):
+        # [R-16] 写盘与持久化已改为 async（序列化/写盘移出事件循环），测试需驱动协程
+        async def scenario():
+            project_id = "a" * 32
+            await backend.generation_store.write(project_id, {
+                "old": {"status": "success", "completedAt": 1},
+                "keep": {"status": "generating"},
+                # 磁盘-only：不在内存 generation_jobs 里。写盘前必须先读盘合并，
+                # 否则「本项目内存并集」会把它整份覆盖掉（首次 persist 写出空 store 同源）。
+                "diskOnly": {"status": "success", "completedAt": time.time()},
+            })
+            backend.generation_jobs["new"] = {
+                "projectId": project_id,
+                "status": "success",
+                "completedAt": time.time(),
+            }
+            await backend.persist_generation_job("new")
+            return backend.generation_store.read(project_id)
+
         with tempfile.TemporaryDirectory() as directory:
-            old_projects = backend.PROJECTS_DIR
-            backend.PROJECTS_DIR = Path(directory) / "projects"
-            backend.generation_jobs.clear()
-            try:
-                project_id = "a" * 32
-                backend.write_generation_job_store(project_id, {
-                    "old": {"status": "success", "completedAt": 1},
-                    "keep": {"status": "generating"},
-                })
-                backend.generation_jobs["new"] = {
-                    "projectId": project_id,
-                    "status": "success",
-                    "completedAt": time.time(),
-                }
-                backend.persist_generation_job("new")
-                store = backend.read_generation_job_store(project_id)
+            with isolated_job_store(Path(directory) / "projects"):
+                store = asyncio.run(scenario())
                 self.assertNotIn("old", store)
                 self.assertIn("keep", store)
+                self.assertIn("diskOnly", store)
                 self.assertIn("new", store)
-            finally:
-                backend.PROJECTS_DIR = old_projects
-                backend.generation_jobs.clear()
+
+    def test_concurrent_agent_chat_persist_does_not_lose_updates(self):
+        """[P0-1 回归] 同项目并发持久化必须整段串行「读盘-合并-写盘」。
+
+        agent-chat 侧是「把**单个** job 合并进 store」，所以两个并发 persist 若不持锁，
+        会各自基于陈旧快照写回，后写者把先写者整个覆盖 —— 内存两份、磁盘只剩一份，
+        反向索引同时丢掉一个 job。写盘前注入 50ms 延时放大竞态窗口：锁一旦被摘掉，
+        本测试必然失败（要么断言失败，要么并发 os.replace 直接抛 PermissionError）。
+
+        注意 generation 侧没有同类问题：它写的是「本项目内存 job 的并集」，
+        并发也写不出更小的集合，故其锁属纵深防御（由 read-merge 契约测试覆盖）。
+        """
+        project_id = "b" * 32
+        real_write = backend._write_jobs_file
+
+        def slow_write(path, jobs):
+            time.sleep(0.05)
+            real_write(path, jobs)
+
+        async def scenario():
+            for job_id in ("jobA", "jobB"):
+                backend.agent_chat_jobs[job_id] = {"projectId": project_id, "status": "generating"}
+            backend._write_jobs_file = slow_write
+            await asyncio.gather(
+                backend.persist_agent_chat_job("jobA"),
+                backend.persist_agent_chat_job("jobB"),
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            with isolated_job_store(Path(directory) / "projects"):
+                asyncio.run(scenario())
+                store = backend.agent_chat_store.read(project_id)
+                self.assertIn("jobA", store)
+                self.assertIn("jobB", store)
+                # 索引必须与磁盘一致：不能漏掉被覆盖的那个 job
+                # （agent_chat_job_projects 是 job->project，AGENT_CHAT_JOB_INDEX 是其反向）
+                self.assertEqual(backend.AGENT_CHAT_JOB_INDEX[project_id], {"jobA", "jobB"})
+                self.assertEqual(backend.agent_chat_job_projects["jobA"], project_id)
+                self.assertEqual(backend.agent_chat_job_projects["jobB"], project_id)
+
+    def test_persist_serializes_off_the_event_loop_thread(self):
+        """[R-16 回归] json.dumps + 写盘必须在线程池里执行，不得占用事件循环线程。"""
+        project_id = "c" * 32
+        real_write = backend._write_jobs_file
+        worker_threads = []
+
+        def recording_write(path, jobs):
+            worker_threads.append(threading.current_thread())
+            real_write(path, jobs)
+
+        async def scenario():
+            backend.generation_jobs["job"] = {"projectId": project_id, "status": "generating"}
+            backend._write_jobs_file = recording_write
+            await backend.persist_generation_job("job")
+
+        with tempfile.TemporaryDirectory() as directory:
+            with isolated_job_store(Path(directory) / "projects"):
+                asyncio.run(scenario())
+
+        self.assertTrue(worker_threads, "写盘桩必须被调用到")
+        self.assertNotIn(threading.main_thread(), worker_threads, "序列化与写盘不得在事件循环线程上同步执行")
+
+    def test_write_jobs_file_is_compact_and_idempotent(self):
+        """运行态 job 文件：不写缩进（省体积与序列化时间）、重复写同内容结果一致、不留 tmp。"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "agent-tasks.json"
+            payload = {"job": {"status": "generating", "images": [{"url": "a"}, {"url": "b"}]}}
+            backend._write_jobs_file(path, payload)
+            first = path.read_text(encoding="utf-8")
+            backend._write_jobs_file(path, payload)
+            self.assertEqual(path.read_text(encoding="utf-8"), first)
+            self.assertNotIn("\n", first, "运行态文件不应写缩进")
+            self.assertEqual(json.loads(first), payload)
+            self.assertEqual(sorted(item.name for item in Path(directory).iterdir()), ["agent-tasks.json"])
 
     def test_paths_overlap_detects_nested_and_parent(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -92,7 +210,6 @@ class PersistenceSafetyTest(unittest.TestCase):
             self.assertTrue(backend._paths_overlap(root, child))
             self.assertTrue(backend._paths_overlap(child, root))
             self.assertFalse(backend._paths_overlap(child, other))
-
     def test_fetch_models_has_no_get_route(self):
         methods = set()
         for route in backend.app.routes:

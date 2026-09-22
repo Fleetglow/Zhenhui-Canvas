@@ -1,5 +1,6 @@
 import { zip } from 'fflate';
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
+import { trapFocus } from './focusTrap.js';
 
 function clone(value) {
   return typeof structuredClone === 'function'
@@ -96,6 +97,9 @@ export class GenerationLog {
     this.returnFocus = trigger;
     this.render();
     this.root.classList.add('is-open');
+    // [7.6 / WCAG 2.4.3 A] 让 aria-modal="true" 名副其实：背景 inert + Tab 圈在模态内。
+    // restoreFocus:false —— 本类已用 returnFocus 归还焦点，避免两处争抢。
+    this.focusTrap = trapFocus(this.root, { restoreFocus: false });
     requestAnimationFrame(() => this.root.querySelector('.gl-close')?.focus());
   }
 
@@ -104,6 +108,8 @@ export class GenerationLog {
     this.batchMode = false;
     this.selectedLogIds.clear();
     this.root.classList.remove('is-open');
+    this.focusTrap?.release();
+    this.focusTrap = null;
     this.returnFocus?.focus?.();
     this.returnFocus = null;
   }
@@ -269,6 +275,12 @@ export class GenerationLog {
     const previousGrid = this.root.querySelector('.gl-grid');
     const scrollTop = previousGrid?.scrollTop || 0;
     const scrollLeft = previousGrid?.scrollLeft || 0;
+    // [R-25] 先把现有卡片按 id 收好，重建后复用内容未变的那些。
+    // 原实现每次都整体重写 grid 的 innerHTML，100 条记录就是 100 张图片重新解码。
+    const reusable = new Map();
+    previousGrid?.querySelectorAll('.gl-card[data-log-id]').forEach((card) => {
+      reusable.set(card.dataset.logId, card);
+    });
     this.root.innerHTML = `
       <div class="gl-backdrop" data-action="close"></div>
       <section class="gl-dialog" role="dialog" aria-modal="true" aria-labelledby="gl-title">
@@ -286,12 +298,13 @@ export class GenerationLog {
           <button class="gl-icon-button gl-close" type="button" data-action="close" aria-label="关闭">${this.icon('template-close')}</button>
         </header>
         ${this.renderBatchActions()}
-        <div class="gl-grid">${this.logs.length ? `${this.logs.slice(0, this.renderLimit).map((log) => this.renderCard(log)).join('')}<div class="gl-load-more"${this.renderLimit < this.logs.length ? '' : ' hidden'}></div>` : '<div class="gl-empty">暂无生成记录</div>'}</div>
+        <div class="gl-grid"></div>
       </section>
       ${this.renderDeleteConfirmation()}
     `;
     const grid = this.root.querySelector('.gl-grid');
     if (grid) {
+      this.renderGrid(grid, reusable);
       grid.scrollTop = scrollTop;
       grid.scrollLeft = scrollLeft;
       grid.addEventListener('scroll', () => {
@@ -302,10 +315,64 @@ export class GenerationLog {
 
   loadMoreLogs(grid) {
     if (this.renderLimit >= this.logs.length) return;
-    const start = this.renderLimit;
-    this.renderLimit = Math.min(this.logs.length, start + 100);
-    grid.querySelector('.gl-load-more')?.remove();
-    grid.insertAdjacentHTML('beforeend', `${this.logs.slice(start, this.renderLimit).map((log) => this.renderCard(log)).join('')}<div class="gl-load-more"${this.renderLimit < this.logs.length ? '' : ' hidden'}></div>`);
+    this.renderLimit = Math.min(this.logs.length, this.renderLimit + 100);
+    // [R-25] 走与 render 相同的复用路径：已有卡片不会被重建，只追加新增的那批
+    const reusable = new Map();
+    grid.querySelectorAll('.gl-card[data-log-id]').forEach((card) => reusable.set(card.dataset.logId, card));
+    this.renderGrid(grid, reusable);
+  }
+
+  // [R-25] 卡片内容签名：只有这些内容变了才重建卡片，否则整块 DOM 复用。
+  cardSignature(log) {
+    const outputs = log.outputs || log.images || [];
+    const output = outputs[0];
+    return JSON.stringify([
+      log.status || '',
+      outputs.length,
+      output?.id || '',
+      output?.url || '',
+      log.error || '',
+      log.prompt || '',
+      log.platform || '',
+      log.model || '',
+      log.runMs || 0,
+      log.createdAt || 0,
+      this.selectedLogIds.has(log.id) ? 1 : 0,
+      this.batchMode ? 1 : 0,
+    ]);
+  }
+
+  createCard(log) {
+    const template = document.createElement('div');
+    template.innerHTML = this.renderCard(log).trim();
+    return template.firstElementChild;
+  }
+
+  // [R-25] 卡片级填充：内容未变的整块复用，消失的自然被丢弃，顺序由 appendChild 保证
+  // （对已在文档中的节点调用 appendChild 等于移动，天然把顺序排对）。
+  renderGrid(grid, reusable = new Map()) {
+    const desired = this.logs.slice(0, this.renderLimit);
+    if (!desired.length) {
+      grid.innerHTML = '<div class="gl-empty">暂无生成记录</div>';
+      return;
+    }
+    grid.querySelector('.gl-empty')?.remove();
+    desired.forEach((log) => {
+      const id = String(log.id);
+      const signature = this.cardSignature(log);
+      let card = reusable.get(id);
+      if (card && card.dataset.signature !== signature) card = null;
+      if (!card) card = this.createCard(log);
+      card.dataset.signature = signature;
+      grid.appendChild(card);
+    });
+    let more = grid.querySelector('.gl-load-more');
+    if (!more) {
+      more = document.createElement('div');
+      more.className = 'gl-load-more';
+    }
+    grid.appendChild(more); // 始终留在末尾
+    more.hidden = this.renderLimit >= this.logs.length;
   }
 
 

@@ -290,7 +290,23 @@ export class GenerationController {
     const jobId = data.generationJobId;
     this.clearGenerationTimer(node.id);
     if (jobId) {
-      try { await fetch(`/api/generate/image/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); } catch {}
+      // [§3.2] 此前是 `try { await fetch(...) } catch {}`：本地 catch 会把异常**吃掉**，
+      // 因此连全局 `unhandledrejection` 兜底（ErrorHandler.bindGlobalHandlers）都接不住
+      // —— 这是全项目唯一一个「真静默」的取消路径。取消失败的后果不只是少一条日志：
+      // 后端任务仍在跑、仍在消耗额度，稍后还会把结果推回这个已被置为 idle 的节点。
+      // 与 AgentPanel.cancelJobRequest 同一取舍（warn 留痕、404 视为正常、刻意不弹 toast）：
+      // stopGeneration 会被 AgentPanel 的「停止全部」循环逐节点调用，逐节点弹窗会刷屏。
+      // 注意：`method: 'DELETE'` 必须留在本方法体内 —— check-agent.mjs:60 的契约断言
+      // 依赖 `async stopGeneration(id) … method: 'DELETE'` 这个文本形态，
+      // 把它抽成模块级 helper 会让断言失效（且断言无法在不被削弱的前提下改写）。
+      try {
+        const response = await fetch(`/api/generate/image/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+        if (!response.ok && response.status !== 404) {
+          console.warn(`[generation] 停止生成失败（HTTP ${response.status}），后端任务可能仍在运行并继续消耗额度`);
+        }
+      } catch (error) {
+        console.warn('[generation] 停止生成请求失败，后端任务可能仍在运行并继续消耗额度：', error);
+      }
     }
     data.results = (data.results || []).filter((result) => result?.status === 'success');
     data.status = data.results.length ? 'success' : 'idle';

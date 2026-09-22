@@ -19,11 +19,11 @@ assert.match(errorSource, /def raise_for_upstream\(response, label\)[\s\S]*?resp
 assert.match(source, /request_openai_image[\s\S]*?raise_for_upstream\(response, "OpenAI 图片生成失败"\)/);
 assert.match(source, /submit_apimart_task[\s\S]*?raise_for_upstream\(response, "图片生成任务提交失败"\)/);
 
-const runGeneration = controllerSource.match(/  async runGeneration\(id\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
-const runTextGeneration = frontendSource.match(/  async runTextGeneration\(id\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
-const resolveAutomaticRatio = frontendSource.match(/  async resolveAutomaticGenerationRatio\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
-const restoreNodes = frontendSource.match(/  restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
-const getGenerationInputs = frontendSource.match(/  getGenerationInputs\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const runGeneration = controllerSource.match(/ {2}async runGeneration\(id\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
+const runTextGeneration = frontendSource.match(/ {2}async runTextGeneration\(id\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
+const resolveAutomaticRatio = frontendSource.match(/ {2}async resolveAutomaticGenerationRatio\(node\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
+const restoreNodes = frontendSource.match(/ {2}restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
+const getGenerationInputs = frontendSource.match(/ {2}getGenerationInputs\(node\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 
 // [R8-stale] 原断言"apiErrorMessage 内联硬编码 ['detail','error','message','msg']"已过期：
 // 键序已抽成 ErrorHandler.js 顶部导出的单源常量 ERROR_MESSAGE_KEYS（ErrorHandler.js:4，
@@ -71,7 +71,13 @@ assert.match(frontendSource, /stopGeneration\(id\)[\s\S]*?node\.type === 'text'\
 assert.doesNotMatch(runTextGeneration, /apiKey|baseURL|apiConfig/);
 assert.doesNotMatch(getGenerationInputs, /seenImages/);
 assert.match(frontendSource, /text-node-image-limit-error/);
-assert.match(frontendSource, /limitError\.hidden = this\.getGenerationInputs\(node\)\.filter/);
+// 图片数量超限提示：断言"limitError.hidden 由 getGenerationInputs 的结果驱动"这一行为仍在。
+//
+// 为什么第二参数放宽为可选 (?:, incomingByNode)?：§4.4a 给 getGenerationInputs 增加了
+// 可选的入边索引参数（避免在 updateParamPanels 热路径里对每个节点全扫连线）。放宽只针对
+// **可选实参**，不放松行为要求：仍必须用 getGenerationInputs(...) 的返回值驱动 .filter。
+// 反例已验证：把 getGenerationInputs 换成别的取值方式，本断言仍为 false（未被削弱成恒真）。
+assert.match(frontendSource, /limitError\.hidden = this\.getGenerationInputs\(node(?:, incomingByNode)?\)\.filter/);
 assert.match(eventSource, /this\.nm\.runTextGeneration\(id\)/);
 assert.match(eventSource, /this\.nm\.runGeneration\(id\)/);
 assert.match(frontendSource, /const platformOptions = this\.platformsForKind\('text'\)/);
@@ -97,7 +103,7 @@ assert.match(connectionSource, /createConnection\(fromNodeId, toNodeId, captureH
 
 // [R27] 部分失败契约：成功/失败必须写入 result.index 对应的定长槽位。
 // 原实现"成功项 map 压实 + 失败项 push 尾部"会让瓦片顺序与原始序号错位（回归防护）。
-const finishSuccess = controllerSource.match(/  async finishGenerationSuccess\(id, controller, payload[\s\S]*?\n  \}/)?.[0] ?? '';
+const finishSuccess = controllerSource.match(/ {2}async finishGenerationSuccess\(id, controller, payload[\s\S]*?\n {2}\}/)?.[0] ?? '';
 assert.match(finishSuccess, /successResults\.forEach\(\(result\) => \{ nextResults\[result\.index\] = result; \}\)/);
 assert.match(finishSuccess, /failedResults\[index\] = \{/);
 assert.doesNotMatch(finishSuccess, /data\.results\.push\(/);

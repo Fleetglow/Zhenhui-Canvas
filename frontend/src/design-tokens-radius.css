@@ -1,4 +1,5 @@
-/* Radius Tokens */
+/* Radius Tokens
+   生成产物：由 scripts/build-tokens.mjs 依据 tokens/figma 生成，请勿手改。 */
 :root {
   --0: 0;
   --2: 2;

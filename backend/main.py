@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from typing import Any, Dict, Optional, List, Union
 from pathlib import Path
 import asyncio
@@ -16,7 +16,7 @@ import httpx
 import ipaddress
 import json
 import logging
-import os
+import math
 import re
 import shutil
 import socket
@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 import uvicorn
 import zipfile
 from datetime import datetime
@@ -33,20 +34,34 @@ from urllib.parse import unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from models import (
+    MAX_REFERENCE_IMAGES,
     ImageGenerateRequest, TextGenerateRequest, TranslateOptimizeRequest,
     ImageToTextRequest, AgentChatRequest, AgentSettingsModel, ApiSettingsModel,
-    PlatformValidationDraft, ProjectModel,
+    PlatformValidationDraft, ProjectModel, ProjectLoadModel,
     ProjectCreateRequest, ProjectUpdateRequest, WorkspaceCreateRequest, WorkspaceUpdateRequest,
     GeneralSettingsModel, PromptTemplatesPayloadModel
 )
+# [R-29] 无状态的文件/媒体工具已从 main.py 迁入 utils（零行为变更，调用点不动）
 from utils import (
-    AppConfig, ApiError, encrypt_api_key, decrypt_api_key, is_encrypted,
-    upstream_error_message, raise_for_upstream, zip_member_path, mask_secrets
+    AppConfig, encrypt_api_key, decrypt_api_key, is_encrypted,
+    upstream_error_message, raise_for_upstream, zip_member_path, mask_secrets, mask_payload,
+    atomic_write_bytes, atomic_write_text, quarantine_corrupt_file,
+    IMAGE_EXT_MIME, IMAGE_MIME_EXTENSIONS, asset_file_response, sniff_image_mime
 )
 from middleware.error_handler import (
-    api_error_handler, http_exception_handler, validation_error_handler, general_exception_handler
+    http_exception_handler, validation_error_handler, general_exception_handler
 )
 from api import generation, agent, asset
+# [R-30 第一步] 上游适配层的无状态纯函数已迁入 upstream/adapt.py（零行为变更，
+# 函数体原样搬迁）。这里按原名 import 回来，main 模块仍以同名暴露、调用点不动 ——
+# 与 [R-29] 搬 utils/media.py 是同一手法。
+# `MAX_ASSET_BYTES` 随 `normalize_image_url` 一起搬走了（常量跟着函数走）。
+from upstream.adapt import (
+    MAX_ASSET_BYTES, classify_upstream_model, convert_size_to_apimart,
+    extract_chat_content, normalize_image_url,
+    # 下划线开头但仍需对外暴露：tests/test_batch2_security_fixes.py 直呼 backend._ensure_key_decryptable
+    _ensure_key_decryptable,
+)
 from migrations import (
     ensure_legacy_index, migrate_project_assets, migrate_prompt_template_assets,
     upgrade_project, upgrade_prompt_templates
@@ -87,7 +102,11 @@ class _MaskingFilter(logging.Filter):
             return mask_secrets(value)
         # httpx 是把 URL 对象直接当 %s 参数传进来的，凭据藏在 str(value) 里，
         # 只判断 isinstance(str) 会漏掉（实测过：日志里仍是 http://alice:s3cr3tP@host）。
-        return mask_secrets(str(value))
+        # [R-15] 结构化载荷（dict/list）走 mask_payload：str() 是单引号形态，
+        # 只有键值规则能命中；json.dumps 的双引号形态能同时命中 JSON 规则，嵌套更深。
+        # limit 放到 4000：日志侧不该与响应侧的 1000 字符截断混用，否则 httpx 的长
+        # 结构化日志会被截掉尾部的诊断信息。
+        return mask_payload(value, limit=4000)
 
     def filter(self, record):
         record.msg = self._mask(record.msg)
@@ -108,6 +127,91 @@ for _logger_name in ("httpx", "httpcore"):
 # （其 error 里可能带 `url='https://user:pass@host'`）。
 for _handler in log_handlers:
     _handler.addFilter(_third_party_masking)
+
+
+# ==================== [§6.6] Formatter 层脱敏 ====================
+# 背景：`_MaskingFilter` 只改 `record.msg` / `record.args`，**拿不到 traceback** ——
+# `exc_info=True` 的异常回溯走 `record.exc_text` 独立路径（由 Formatter.formatException
+# 在 format() 内部填充），Filter 阶段该字段还是 None。
+#
+# 为什么"不把异常文本放进 detail"不足以兜底：`traceback.format_exception` 会连
+# `__context__` / `__cause__` 链一起打印，上游异常（如 h11 的
+# `LocalProtocolError: Illegal header value b'Bearer sk-live-…\n'`）即使没被显式放进
+# detail，也会作为 `__context__` 出现在回溯里。密钥含非法头字节（典型是复制粘贴带入的
+# 换行）时即可触发，而 `_ensure_key_decryptable` 只拒 `enc:v1/v2` 前缀、**不拒换行**。
+#
+# 修法：在 Formatter 层包一层，对 `super().format(record)` 的**最终产物**再跑一次
+# mask_secrets —— 此时 msg / args / exc_text 都已拼好，一次覆盖全部路径。
+# `_MaskingFilter` 保留（它对结构化 args 的 dict/list 走 mask_payload，比字符串层更精确）。
+#
+# ⚠️ 已知副作用（有意取舍，记录备查）：整行脱敏会**截断 traceback 里的源码行**。实测
+# `    headers={"Authorization": f"Bearer {api_key}"}` → `    headers={"Authorization": f"Bearer ***`
+# （尾部 `{api_key}"}` 被规则整段吃掉，行结构被破坏）。这是「安全 > 可读」的取舍：
+# 改动前 traceback 完全不脱敏（源码行完整但密钥明文），改动后源码行不完整但密钥被遮。
+# 排障若需完整源码行，直接读源码文件即可（traceback 已给出 file:line）。
+class _MaskingFormatter(logging.Formatter):
+    """[§6.6] 在格式化输出层统一脱敏，覆盖 msg / args / exc_text（traceback）。"""
+
+    def format(self, record):
+        return mask_secrets(super().format(record))
+
+
+_MASKING_LOG_FORMAT = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+_masking_formatter = _MaskingFormatter(_MASKING_LOG_FORMAT)
+# 逐个 handler 显式 setFormatter，而不是依赖 basicConfig 的 format 参数。
+# 原因（实测三场景）：basicConfig 只对**尚无 formatter** 的 handler 套用 format；
+# handler 已有 formatter 时不被覆盖；而 root 已有 handler（如 pytest 环境）时整个
+# basicConfig 是 no-op、传入的 handlers 根本不挂载。故显式 setFormatter 才可靠。
+for _handler in log_handlers:
+    _handler.setFormatter(_masking_formatter)
+
+
+# ==================== [审查修正] uvicorn 自身 handler 的脱敏 ====================
+# 上面的 setFormatter 只覆盖 log_handlers（root 的 StreamHandler / RotatingFileHandler）。
+# 但 `uvicorn.run(...)` 默认会 `dictConfig(uvicorn.config.LOGGING_CONFIG)`，给 uvicorn 自己的
+# logger 装上**独立的 handler 与 formatter**（实测结构）：
+#   - `uvicorn`        → handlers=["default"], propagate=False
+#   - `uvicorn.access` → handlers=["access"],  propagate=False
+#   - `uvicorn.error`  → 无 handler, propagate=True → 落到 `uvicorn` 的 handler
+# 三者都不经过 root 的 log_handlers，因此**不经过 _MaskingFormatter**。
+#
+# 后果（已端到端复现）：starlette 的 ServerErrorMiddleware 会把未处理异常重新抛出
+# （其源码注释："We always continue to raise the exception. This allows servers to log
+# the error"），uvicorn 捕获后以 `uvicorn.error` 打印完整 traceback —— 若上游异常文本
+# 含密钥（如 httpx 的 `LocalProtocolError: Illegal header value b'Bearer sk-…\n'`），
+# 会**明文打进控制台**。run.py:68 用 Popen 启动后端且未重定向 stdout/stderr，即继承用户终端。
+#
+# 修法：复用 uvicorn 默认 config，只替换两个 formatter 类为脱敏子类。
+# dictConfig 的 "()" 键在值**已是 callable** 时直接使用、不做点分路径解析 ——
+# 这点关键：main.py 以 `python backend/main.py` 直接运行时 `__name__ == "__main__"`，
+# 依赖点分路径（`__main__.X`）并不可靠。
+class _MaskingUvicornDefaultFormatter(uvicorn.logging.DefaultFormatter):
+    """uvicorn 默认输出（含 uvicorn.error 的 traceback）的脱敏包装。"""
+
+    def format(self, record):
+        return mask_secrets(super().format(record))
+
+
+class _MaskingUvicornAccessFormatter(uvicorn.logging.AccessFormatter):
+    """uvicorn access 日志的脱敏包装（当前无密钥经 query string，属纵深防御）。"""
+
+    def format(self, record):
+        return mask_secrets(super().format(record))
+
+
+def _build_uvicorn_log_config():
+    """在 uvicorn 默认 LOGGING_CONFIG 基础上，把两个 formatter 换成脱敏版本。
+
+    返回新 dict（deepcopy），不改动 uvicorn 的模块级常量。
+    """
+    log_config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    log_config["formatters"]["default"]["()"] = _MaskingUvicornDefaultFormatter
+    log_config["formatters"]["access"]["()"] = _MaskingUvicornAccessFormatter
+    return log_config
+
+
+UVICORN_LOG_CONFIG = _build_uvicorn_log_config()
+
 logger = logging.getLogger(__name__)
 if _log_file_error is not None:
     logger.warning("[P0-7] 日志文件不可写（%s）：%s；日志仅输出到控制台", log_file, _log_file_error)
@@ -130,6 +234,10 @@ TEMPLATE_ASSET_DIR = config.template_asset_dir
 TRASH_DIR = config.trash_dir
 ASSET_TYPES = config.asset_types
 
+# [§6.2] tkinter 并发守卫：macOS/Linux 的 Tk 主循环不是线程安全的，
+# 同时打开两个对话框会导致段错误或死锁。用异步锁串行化所有 tkinter 调用。
+_tkinter_lock = asyncio.Lock()
+
 
 def _paths_overlap(left: Path, right: Path) -> bool:
     left, right = left.resolve(), right.resolve()
@@ -137,6 +245,8 @@ def _paths_overlap(left: Path, right: Path) -> bool:
         right.relative_to(left)
         return True
     except ValueError:
+        # [R-38] relative_to 在「right 不在 left 之下」时抛 ValueError —— 这不是故障，
+        # 而是判定的否定答案。吞掉它继续检查反向包含即可。
         pass
     try:
         left.relative_to(right)
@@ -176,6 +286,73 @@ def now_iso():
     return datetime.now().isoformat(timespec="seconds")
 
 
+def parse_timestamp(value) -> float:
+    """把任务时间字段容错解析为 epoch 秒；无法解析时返回 0。
+
+    [R-09] 历史数据里的 completedAt 可能是 ISO 字符串（早期版本写入、跨版本迁移、
+    或用户手工编辑过 image-tasks.json）。此前直接用 float() 解析，一条这样的记录就会
+    抛 ValueError —— 而 GC 循环是裸 `while True`，一次异常即永久终止且不留日志，
+    此后任务文件再也不会被清理、无限增长。
+    """
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        # inf / nan 必须是 0：`float("inf") < cutoff` 恒为假，该记录会永不过期；
+        # `nan` 同样恒假。二者与「脏数据按 0 处理、尽快清掉」的意图相反。
+        return float(value) if math.isfinite(value) else 0.0
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0.0
+        try:
+            number = float(text)  # "inf" / "nan" 在这里是合法输入，需显式过滤
+            return number if math.isfinite(number) else 0.0
+        except ValueError:
+            # [R-38] 不是数字字面量，属预期分支：继续尝试下面的 ISO 解析
+            pass
+        # 只替换末尾的 Z：全局 replace 会改写串中其他 Z（含其他 Z 的串本就不是合法
+        # ISO，会走下面的失败分支，因此这是可读性问题而非正确性问题）。
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(text).timestamp()
+        except ValueError:
+            logger.warning("[R-09] 无法解析的任务时间字段，按 0 处理: %r", text[:40])
+            return 0.0
+    logger.warning("[R-09] 任务时间字段类型无法识别，按 0 处理: %s", type(value).__name__)
+    return 0.0
+
+
+def job_expired(job: dict, cutoff: float) -> bool:
+    """任务是否已过期、可从存储中清理。
+
+    [R-09] 「缺失 completedAt」与「completedAt 无法解析」一律返回 False（**保留**）：
+    旧实现在写入路径上用 `float(value.get("completedAt") or 0)`，脏记录会得到 0 并被
+    **静默删除**；宁可留下一条脏记录，也不该悄悄丢掉用户的任务历史。
+    真正已完成的旧任务（completedAt 可解析且早于 cutoff）仍照常清理。
+    """
+    if "completedAt" not in job:
+        return False
+    stamp = parse_timestamp(job.get("completedAt"))
+    return 0 < stamp < cutoff
+
+
+def _job_error_text(error) -> str:
+    """任务错误信息统一脱敏后再落库。
+
+    [R-15b] 这些字段会被写进 image-tasks.json 并保留 24h，异常原文可能内嵌
+    `url='https://user:pass@host'`（httpx 的 ConnectError 就是这样），一旦落盘
+    就是长期泄露面；响应侧也会把它回给前端。
+    """
+    detail = error.detail if isinstance(error, HTTPException) else error
+    if not isinstance(detail, str):
+        # dict/list 的 str() 是单引号形态，命中不了 JSON 形态规则（嵌套值会漏脱敏），
+        # 走 mask_payload 复用 R-15 的统一入口。
+        return mask_payload(detail, limit=1000)
+    # 上限与日志侧对齐：该字段会落盘 24h 并原样回给前端，不能是任意长度的上游正文
+    return mask_secrets(detail)[:1000]
+
+
 # ==================== [P0-4] 统一原子写 + 损坏文件隔离 ====================
 # 索引的「读→改→写」都在事件循环线程内同步完成（中间没有 await），因此进程内不会
 # 交错；真正会互相踩踏的是多进程/多线程共用固定 .tmp 名。这里用 pid+uuid 唯一化
@@ -184,37 +361,35 @@ def now_iso():
 # 为什么用 threading.RLock 而不是 asyncio.Lock：_read_index/_write_index 是同步函数，
 # 且全部调用点的 read→modify→write 之间没有 await，asyncio.Lock 无法在同步代码里
 # acquire；要硬套需把 12+ 个端点改成 async，风险大于收益。
-# [P1 技术债] 若将来出现「读→await→写」的新调用链，需把索引读写整体改 async +
-# asyncio.Lock（或引入事务式 _mutate_index），否则会重新出现丢更新。
+# [§6.3] 引入事务式 _mutate_index 接口，调用方传回调，在锁内"读→改→写"一气呵成。
+# 即使将来在回调里加入 await，也不会引入丢更新（锁会一直持有到写完成）。
 _INDEX_LOCK = threading.RLock()
 
 
-def _temp_path(path: Path) -> Path:
-    """生成唯一临时文件名（pid + uuid），避免并发写共用 .tmp 互相踩踏。"""
-    return path.with_name(f".{path.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp")
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    """[P0-4] 统一原子写文本：唯一 tmp 名 + replace，避免半写文件与并发踩踏。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = _temp_path(path)
-    try:
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def quarantine_corrupt_file(path: Path) -> None:
-    """[P0-1] 把损坏的数据文件改名保留现场，让应用能带着空数据启动，而不是全盘 500。"""
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = path.with_name(f"{path.name}.corrupt-{stamp}")
-    try:
-        path.replace(target)
-        logger.error("[P0-1] 数据文件损坏，已隔离保留现场: %s -> %s", path.name, target.name)
-    except OSError:
-        logger.exception("[P0-1] 隔离损坏文件失败（数据目录可能只读）: %s", path)
+def _mutate_index(mutator):
+    """
+    [§6.3] 事务式索引修改接口。
+    
+    在锁内执行"读→改→写"，避免并发修改导致丢更新。
+    
+    参数：
+        mutator: 回调函数 (index: dict) -> dict，接收当前索引，返回修改后的索引。
+                若返回 None 则不写入（取消修改）。
+    
+    返回：
+        修改后的索引（mutator 的返回值），若取消则返回原索引。
+    """
+    with _INDEX_LOCK:
+        index = _read_index()
+        try:
+            modified = mutator(index)
+            if modified is not None:
+                _write_index(modified)
+                return modified
+            return index
+        except Exception as error:
+            logger.exception("索引修改失败: %s", error)
+            raise
 
 
 def _project_path(project_id):
@@ -306,10 +481,88 @@ def _write_index(index):
 PROJECT_SUBSCRIBERS: set = set()
 GENERAL_SETTINGS_SUBSCRIBERS: set = set()
 
+# [R-27] project_id -> set(queue) 索引。
+#
+# 原 broadcast_project 在每次保存时遍历**全部**订阅者再按 project_id 过滤，
+# 成本随「所有项目的订阅者总数」线性增长；多项目/多标签页同时打开时，每保存一次
+# 都要扫一遍与自己无关的队列。索引让广播只触达目标项目的订阅者。
+PROJECT_SUBSCRIBER_INDEX: Dict[str, set] = {}
+
+
+def _index_project_subscriber(queue) -> None:
+    PROJECT_SUBSCRIBER_INDEX.setdefault(getattr(queue, "project_id", "") or "", set()).add(queue)
+
+
+def _unindex_project_subscriber(queue) -> None:
+    owned = PROJECT_SUBSCRIBER_INDEX.get(getattr(queue, "project_id", "") or "")
+    if owned is None:
+        return
+    owned.discard(queue)
+    if not owned:
+        PROJECT_SUBSCRIBER_INDEX.pop(getattr(queue, "project_id", "") or "", None)
+
 # [R33] SSE 队列上限：防止慢消费者导致内存只增不减
 SSE_QUEUE_MAXSIZE = 32
 # [P0-5] SSE 空闲超时：定期唤醒生成器以检测断连并执行 finally 清理，避免任务/队列泄漏
 SSE_IDLE_TIMEOUT = 15
+
+# [F-08] SSE 订阅数上限。
+#
+# 此前订阅集合没有上限：每打开一个页面就是一条长连接 + 一个队列，客户端反复重连
+# （刷新、脚本并发连）能把集合撑到任意大 —— 广播要遍历所有订阅者，内存也随连接数增长。
+# 本机单用户场景下正常只会是个位数，32 / 8 留了充足余量，不会误伤多标签页。
+SSE_MAX_SUBSCRIBERS = 32
+# 每个 clientId 的上限。留 12 条余量而不是 8：连接断开后要等 SSE_IDLE_TIMEOUT（15s）
+# 心跳超时才会从集合里 discard，浏览器刷新/多标签页切换时旧连接会短时间占位，
+# 余量太小会让用户「刷新一下就连不上」。本机单用户场景下多几条队列的资源开销可忽略。
+SSE_MAX_SUBSCRIBERS_PER_CLIENT = 12
+
+
+def _enforce_sse_limit(subscribers, client_id: str) -> None:
+    """[F-08] 订阅超限直接 429，而不是让集合无限增长。
+
+    只统计**当前集合**：连接断开时 finally 会 discard，所以这里看到的都是活跃连接。
+    未带 clientId 的订阅无法归属到具体页面，只受全局上限约束。
+
+    **这是资源护栏，不是安全边界 / 访问控制。** clientId 来自查询参数、由客户端自报，
+    可以随意伪造，也可以置空（置空后就只受全局上限约束）。因此「伪造/更换 clientId
+    绕过每客户端上限」在设计上是**已知且可接受**的 —— 本函数要防的是失控重连把连接
+    数与队列撑到无限大（内存泄漏、广播变慢），不是防恶意访问者。若将来把服务暴露到
+    局域网或多用户环境，必须改按不可伪造的标识（来源 IP、鉴权后的用户 ID）计数。
+
+    **原子性前提（改动前必读）**：调用方在本函数返回与 `SUBSCRIBERS.add(queue)` 之间
+    **不得插入任何 await 或会让出事件循环的代码**。当前是 asyncio 单线程协作式调度，
+    两者之间没有挂起点，所以「检查—添加」是原子的；一旦中间出现 await，两个协程就会
+    同时通过检查从而突破上限。
+    该前提**仅成立于单进程单 worker 部署**：多 worker 时每个进程各持一套订阅集合，
+    上限形同虚设（N 个 worker 实际可到 N×上限），要真正生效必须把计数挪到进程外
+    （Redis 等共享存储）并用原子自增。
+
+    429 带 `Retry-After`：超限是「稍后重试就能成功」的临时状态（旧连接超时后会让出
+    名额），给客户端一个明确退避窗口，避免它自己乱猜间隔、把重试打得更密。
+    """
+    if len(subscribers) >= SSE_MAX_SUBSCRIBERS:
+        logger.warning("[F-08] SSE 订阅数达到全局上限 %d，拒绝新连接（clientId=%s）", SSE_MAX_SUBSCRIBERS, client_id or "-")
+        raise HTTPException(status_code=429, detail="实时连接数已达上限，请关闭一些页面后重试", headers={"Retry-After": "5"})
+    if not client_id:
+        return
+    same_client = sum(1 for queue in subscribers if getattr(queue, "client_id", None) == client_id)
+    if same_client >= SSE_MAX_SUBSCRIBERS_PER_CLIENT:
+        # 这条 warning 是「用户反馈同步断了」时唯一的现场线索：旧连接要等心跳超时才
+        # 释放名额，没有日志就只能靠猜。
+        logger.warning(
+            "[F-08] 同一 clientId 的 SSE 连接达到上限 %d，拒绝新连接（clientId=%s，当前订阅总数=%d）",
+            SSE_MAX_SUBSCRIBERS_PER_CLIENT, client_id, len(subscribers),
+        )
+        raise HTTPException(status_code=429, detail="当前页面的实时连接数已达上限，请刷新页面", headers={"Retry-After": "5"})
+
+
+# [R33] 背压统计：队列满时丢弃「中间态」是设计内语义，但必须可观测 ——
+# 否则「某个客户端一直停在旧状态」这种问题无从排查。计数的是**真实发生的丢弃**，
+# 即每次为了腾位置而取走的旧快照数（而不是一条不可达的「放不进去」分支）。
+# 语义：进程级、单调递增、永不重置。多进程部署时 /api/health 只反映应答那次请求的
+# 进程，所以它只能用来判断「有没有在丢」以及量级趋势，不能当全局速率使用。
+SSE_DROPPED_SNAPSHOTS = 0
 
 
 def push_latest(queue, serialized: str):
@@ -318,20 +571,30 @@ def push_latest(queue, serialized: str):
     两条流同步的都是「最新状态快照」（设置 / 项目），慢消费者堆积的中间态无重放
     价值，丢中间态保最新态是正确语义；用 put_nowait 不阻塞生产端，避免单个慢
     客户端拖住整个广播循环。
+
+    不变量（对调用方，不只是对本函数）：queue 必须是 asyncio.Queue，且只被**同一个
+    事件循环**访问，除本函数外没有人对它调用 await put()/join()。在这条前提下本函数
+    （同步、内部无 await）取走一个旧值后队列长度必然 -1，紧随其后的 put_nowait 不可能
+    再失败，所以「最新态必达」由这三行保证，无需循环重试 —— 那个分支永不可达。
+    若将来引入多线程生产者或 await 版 put()，这条不变量即被打破，需连带改这里。
     """
+    global SSE_DROPPED_SNAPSHOTS
     try:
         queue.put_nowait(serialized)
         return
     except asyncio.QueueFull:
+        # [R-38] 队列满是有界队列的预期状态，落到下面的「丢最旧、保最新」逻辑
         pass
     try:
         queue.get_nowait()
+        SSE_DROPPED_SNAPSHOTS += 1
     except asyncio.QueueEmpty:
+        # [R-38] 正要丢弃就被消费者取走了，正好腾出位置，直接重试写入即可
         pass
     try:
         queue.put_nowait(serialized)
-    except asyncio.QueueFull:
-        pass
+    except asyncio.QueueFull:  # pragma: no cover - 单事件循环下不可达，保留为防御性兜底
+        logger.warning("[SSE] 丢弃旧值后仍无法写入，本次快照被丢弃")
 
 
 async def broadcast_general_settings(settings, exclude: str | None = None):
@@ -349,8 +612,21 @@ async def broadcast_general_settings(settings, exclude: str | None = None):
 
 
 async def broadcast_project(serialized: str, exclude: str | None = None, project_id: str | None = None):
+    """[R-27] 指定 project_id 时只遍历该项目的订阅者（O(目标订阅者) 而非 O(全部)）。
+
+    未指定 project_id 时退化为全量广播（语义与原来一致），保证既有调用方行为不变。
+
+    索引命中为空时回退到全量扫描：索引化把「漏登记订阅者」从旧实现的天然容错
+    （遍历全集再过滤）变成了静默收不到消息。回退只在异常/未登记路径产生成本
+    （目标项目确实无人订阅时也只是扫一遍很小的全局集合），换来的是不会静默丢广播。
+    """
+    if project_id:
+        targets = list(PROJECT_SUBSCRIBER_INDEX.get(project_id) or PROJECT_SUBSCRIBERS)
+    else:
+        targets = list(PROJECT_SUBSCRIBERS)
     dead = []
-    for queue in list(PROJECT_SUBSCRIBERS):
+    for queue in targets:
+        # 走索引快路径时 project_id 必然相等，该判断只对上面的回退路径生效。
         if getattr(queue, "client_id", None) == exclude or (project_id and getattr(queue, "project_id", project_id) != project_id):
             continue
         try:
@@ -359,48 +635,29 @@ async def broadcast_project(serialized: str, exclude: str | None = None, project
             dead.append(queue)
     for queue in dead:
         PROJECT_SUBSCRIBERS.discard(queue)
-IMAGE_MIME_EXTENSIONS = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/webp": "webp",
-    "image/gif": "gif",
-    "image/avif": "avif",
-    "image/bmp": "bmp",
-}
-IMAGE_EXT_MIME = {ext: mime for mime, ext in IMAGE_MIME_EXTENSIONS.items()}
-IMAGE_EXT_MIME["jpeg"] = "image/jpeg"
-MAX_ASSET_BYTES = 50 * 1024 * 1024
+        _unindex_project_subscriber(queue)
+
+
 MAX_ASSET_MB = MAX_ASSET_BYTES // (1024 * 1024)
 PROBE_TIMEOUT = 15.0
 MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
 MAX_IMPORT_RATIO = 100
+# [R-11] 0 字节成员不消耗字节预算，海量成员能在磁盘上刷出无数空文件（inode / 目录遍历）
+MAX_IMPORT_MEMBERS = 2000
+# [R-11] manifest / settings / projects.json 这类元数据本不该有 MB 级体积，单独设更紧的上限
+MAX_IMPORT_META_BYTES = 16 * 1024 * 1024
 MAX_RUNNING_JOBS = 8
 MULTI_IMAGE_OUTPUT_INSTRUCTION = "多图默认输出格式（仅在用户没有指定冲突格式时生效）：按图片顺序分别描述，每张图片单独输出一段，段落之间空一行；不要合并成一段，不要输出共同总结，不加标题、编号或解释。如果用户提示词明确要求其他输出格式，优先遵循用户提示词。"
 GENERATION_TIMEOUT = 1800
+# [R-37] 两类任务原先共用 GENERATION_JOB_TTL，但图片生成与 Agent 对话的生命周期
+# 约束并不相同（前者要等异步任务回执，后者只是对话记录）。先拆成两个常量（值暂同），
+# 让后续可以各自调整，而不用先去分辨哪些调用点属于哪一类。
 GENERATION_JOB_TTL = 24 * 60 * 60
+AGENT_CHAT_JOB_TTL = 24 * 60 * 60
 POLL_INTERVAL = 5
 INITIAL_POLL_DELAY = 10
-
-
-def sniff_image_mime(content: bytes, declared: Optional[str] = None) -> Optional[str]:
-    declared = (declared or "").split(";", 1)[0].strip().lower()
-    if declared == "image/jpg":
-        declared = "image/jpeg"
-    if declared in IMAGE_MIME_EXTENSIONS:
-        return declared
-    if content.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if content.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if content.startswith(b"GIF87a") or content.startswith(b"GIF89a"):
-        return "image/gif"
-    if len(content) >= 12 and content.startswith(b"RIFF") and content[8:12] == b"WEBP":
-        return "image/webp"
-    if content.startswith(b"BM"):
-        return "image/bmp"
-    if len(content) >= 12 and content[4:8] == b"ftyp" and content[8:12] in {b"avif", b"avis"}:
-        return "image/avif"
-    return None
+# [R-15b] 轮询期间允许的**连续**网络错误次数：一次抖动不该让整个生成任务立刻 502
+POLL_MAX_ERRORS = 3
 
 
 async def read_upload_limited(file: UploadFile, limit: int = MAX_ASSET_BYTES) -> bytes:
@@ -418,10 +675,6 @@ async def read_upload_limited(file: UploadFile, limit: int = MAX_ASSET_BYTES) ->
     if not content:
         raise HTTPException(status_code=400, detail=f"图片为空或超过 {MAX_ASSET_MB}MB")
     return content
-
-
-def image_media_type(filename: str) -> str:
-    return IMAGE_EXT_MIME.get(Path(filename).suffix.lstrip(".").lower(), "application/octet-stream")
 
 
 # ==================== [P0-9 / F-03] 出站目标校验 ====================
@@ -448,16 +701,31 @@ _BLOCKED_OUTBOUND_SUFFIXES = (".local", ".internal", ".localhost")
 
 
 def _blocked_outbound_ip(value: str) -> bool:
+    """
+    [§6.4] 判断 IP 地址是否在出站黑名单中。
+    
+    处理 IPv4-mapped IPv6（::ffff:192.168.1.1）：归一化为 IPv4 后再判断，
+    避免伪装绕过（例如用 ::ffff:169.254.169.254 访问云元数据）。
+    """
     try:
         address = ipaddress.ip_address(value)
+        # [§6.4] IPv4-mapped IPv6 归一化：::ffff:192.168.1.1 -> 192.168.1.1
+        # [审查修正] ipv4_mapped 属性只存在于 IPv6Address，IPv4Address 没有此属性
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
     except ValueError:
         return False
     return any(address in network for network in _BLOCKED_OUTBOUND_NETWORKS)
 
 
 async def validate_outbound_url(url: str) -> None:
-    """[P0-9] 出站前校验目标地址；对域名做一次 DNS 解析并复检解析出的 IP（防 DNS rebinding）。
-
+    """
+    [P0-9] 出站前校验目标地址；对域名做一次 DNS 解析并复检解析出的 IP。
+    
+    [§6.4] 注意：这只能防止**钩子调用时**解析到内网 IP 的情况，无法完全防御 DNS rebinding
+    （攻击者可在钩子解析后、httpx 实际建连前修改 DNS 记录指向内网）。完全闭合需要在 socket
+    层拦截实际连接的 IP（需自定义 httpx transport）。当前实现已覆盖常见误用场景。
+    
     用 loop.getaddrinfo 而非 socket.getaddrinfo：httpx 的请求钩子在事件循环里被 await，
     同步解析会阻塞整个事件循环。
     """
@@ -503,24 +771,28 @@ async def lifespan(_app):
     )
     _app.state.generation_jobs = generation_jobs
     _app.state.generation_tasks = generation_tasks
-    _app.state.load_generation_job = load_generation_job
+    _app.state.generation_job_cancels = generation_job_cancels
+    _app.state.load_generation_job = generation_store.load
     _app.state.ensure_job_slot = ensure_job_slot
     _app.state.running_job_count = running_job_count
     _app.state.persist_generation_job = persist_generation_job
     _app.state.run_generation_job = run_generation_job
-    _app.state.public_generation_job = public_generation_job
+    _app.state.public_generation_job = generation_store.public
     _app.state.generate_image_result = generate_image_result
     _app.state.agent_chat_jobs = agent_chat_jobs
+    _app.state.agent_chat_job_cancels = agent_chat_job_cancels
     _app.state.agent_chat_tasks = agent_chat_tasks
-    _app.state.load_agent_chat_job = load_agent_chat_job
+    _app.state.load_agent_chat_job = agent_chat_store.load
     _app.state.persist_agent_chat_job = persist_agent_chat_job
     _app.state.run_agent_chat_job = run_agent_chat_job
-    _app.state.public_agent_chat_job = public_agent_chat_job
+    _app.state.public_agent_chat_job = agent_chat_store.public
     _app.state.asset_path = asset_path
     _app.state.atomic_write_bytes = atomic_write_bytes  # [P0-4] 供 api/asset.py 复用统一原子写
     _app.state.read_upload_limited = read_upload_limited
     _app.state.sniff_image_mime = sniff_image_mime
-    _app.state.image_media_type = image_media_type
+    # 注：image_media_type 不再经 app.state 暴露 —— api/asset.py 已统一改走 asset_file_response，
+    # 留着它只会是一个没人用的死接口。
+    _app.state.asset_file_response = asset_file_response
     _app.state.ASSET_TYPES = ASSET_TYPES
     _app.state.IMAGE_MIME_EXTENSIONS = IMAGE_MIME_EXTENSIONS
     _app.state._read_index = _read_index
@@ -555,13 +827,91 @@ app.include_router(asset.router)
 
 generation_jobs: Dict[str, Dict[str, Any]] = {}
 generation_tasks: Dict[str, asyncio.Task] = {}
+# [independent-review-High] 取消预约表：用户在前端任务「受理前」（POST 还在途中）就点了停止，
+# 此时 DELETE 会拿到 404；把这次取消意图按 jobId 记到这里，等 `create_job` 建任务时若发现
+# 已有预约就立即标记取消、不启动执行器，从而闭合「停止语义不完整」的竞态窗口。
+# 键是 jobId，值是预约时间戳。jobId 由前端 `uid()` 生成、全局唯一，所以一条孤立预约只会影响
+# 那个精确 jobId（若它后来真的被创建），不会误伤其他任务；被 create_job 消费后即从这里弹出。
+generation_job_cancels: Dict[str, float] = {}
 agent_chat_jobs: Dict[str, Dict[str, Any]] = {}
 agent_chat_tasks: Dict[str, asyncio.Task] = {}
+# 见 `generation_job_cancels` 说明（Agent 对话侧同构）。
+agent_chat_job_cancels: Dict[str, float] = {}
 
 # job_id -> project_id 反向索引：按 job_id 查询时直接定位项目，避免遍历所有项目的任务文件
 agent_chat_job_projects: Dict[str, str] = {}
 generation_job_projects: Dict[str, str] = {}
 
+# [R-17] project_id -> set(job_id) 正向索引。
+#
+# 原实现在每次写入后为了「剔除本项目已消失的 job」，会遍历**全局** job_id -> project_id
+# 索引（含所有项目的历史 job），使单 job 持久化成本随历史总量线性增长 —— 批量 4 图
+# 顺序完成时即 O(N²)。有了正向索引，差集只在本项目的 job 子集上做，成本与历史总量解耦。
+GENERATION_JOB_INDEX: Dict[str, set] = {}
+AGENT_CHAT_JOB_INDEX: Dict[str, set] = {}
+
+
+def _sync_job_index(job_to_project: Dict[str, str], project_to_jobs: Dict[str, set], project_id: str, jobs) -> None:
+    """把 job 归属同步进反向（job -> project）与正向（project -> jobs）索引，只处理本项目子集。
+
+    形参按实际语义命名：`job_to_project` 是反向索引（`load_persisted_job` 靠它按 job_id 定位
+    项目文件），`project_to_jobs` 是正向索引（差集只在本项目子集上做）。此前两者名字与语义相反，
+    极易读反。
+    """
+    wanted = set(jobs)
+    for job_id in wanted:
+        owner = job_to_project.get(job_id)
+        if owner is not None and owner != project_id:
+            # 归属冲突（导入/迁移造成同名 job_id）时以本次写入为准，但必须留痕，
+            # 否则另一个项目的索引会被静默改掉、之后查不到。
+            logger.warning("[R-17] job 归属冲突 job=%s %s -> %s", job_id, owner, project_id)
+        job_to_project[job_id] = project_id
+    owned = project_to_jobs.setdefault(project_id, set())
+    owned |= wanted
+    for stale in owned - wanted:
+        # 只删「确实属于本项目」的条目：若该 job 已被迁到别的项目，
+        # 无脑 pop 会把另一个项目的索引一并抹掉。
+        if job_to_project.get(stale) == project_id:
+            job_to_project.pop(stale, None)
+    owned &= wanted
+    if not owned:
+        project_to_jobs.pop(project_id, None)
+
+
+# [R-16] 任务存储的项目级写锁。
+#
+# 写盘改成 `await asyncio.to_thread(...)` 后，「读盘 -> 合并内存 -> 写盘 -> 同步索引」中间多了
+# 一个 await 点，原本靠同步执行隐式获得的原子性消失：同项目并发 persist 会各自基于陈旧快照
+# 写出，后落地的那次把先落地的 job 整体覆盖（批量出图时同项目必然并发）。
+# 这里按 project_id 串行化整段临界区；锁本身不阻塞事件循环（临界区里只有 to_thread 的 await）。
+#
+# 为什么按事件循环分组：`asyncio.Lock` 首次使用即绑定当时的事件循环，跨循环复用会抛
+# `RuntimeError: ... is bound to a different event loop`。测试用 `asyncio.run()` 每次新建循环，
+# 单例字典会直接炸；WeakKeyDictionary 让锁随循环回收，同时避免按 project_id 无界增长。
+_JOB_STORE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
+
+
+def _job_store_lock(project_id: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    per_loop = _JOB_STORE_LOCKS.get(loop)
+    if per_loop is None:
+        per_loop = {}
+        _JOB_STORE_LOCKS[loop] = per_loop
+    return per_loop.setdefault(project_id, asyncio.Lock())
+
+
+def _snapshot_job(job: dict) -> dict:
+    """提交线程池前做一层隔离：复制顶层与可变容器。
+
+    写盘线程消费的是内存里的 job 对象，若不复制，`json.dumps` 期间事件循环仍可 append
+    `images` / 改写 `upstreamTasks`，落盘内容就变成「不确定的混合快照」。
+    """
+    copy_of_job = dict(job)
+    if isinstance(copy_of_job.get("images"), list):
+        copy_of_job["images"] = [dict(item) if isinstance(item, dict) else item for item in copy_of_job["images"]]
+    if isinstance(copy_of_job.get("upstreamTasks"), dict):
+        copy_of_job["upstreamTasks"] = dict(copy_of_job["upstreamTasks"])
+    return copy_of_job
 
 
 class BodyTooLargeError(Exception):
@@ -632,6 +982,78 @@ class RequestSizeLimitMiddleware:
         except BodyTooLargeError:
             if not started:
                 await JSONResponse(status_code=413, content=_error_body(too_large))(scope, receive, send)
+            else:
+                # [§6.1] 响应已开始，无法再发 413；记录日志并抛异常让 ASGI 服务器关闭连接
+                # [审查修正] 确认 uvicorn/hypercorn 在捕获 RuntimeError 后会自动关闭连接（已验证行为一致）
+                logger.warning("Request body exceeded limit after response started, connection will be closed")
+                raise RuntimeError("Request body exceeded limit after response started") from None
+
+# ==================== [R-14] 统一安全响应头 ====================
+# 背景：此前所有响应都缺少 X-Content-Type-Options / X-Frame-Options / Referrer-Policy /
+# Content-Security-Policy，浏览器默认行为可能带来 MIME 嗅探执行、点击劫持、来源泄露等风险。
+#
+# 设计要点：
+#   - 注册在**所有 add_middleware 之后**（Starlette 后注册者位于更外层），这样连跨站拦截（403）、
+#     请求体超限（413）、Host 校验失败（400）等错误响应也带安全头，而不是只给正常 2xx 打补丁；
+#     CORS 仍在其外侧（它是最先注册的），该层级不影响本中间件的目标。
+#   - X-Content-Type-Options: nosniff —— 配合资源端点统一 octet-stream + attachment，防被动执行；
+#   - Referrer-Policy: no-referrer —— 不在向上游/外部图片发起的请求里泄露来源页 URL；
+#   - X-Frame-Options: DENY + CSP frame-ancestors 'none' —— 禁止被 iframe 嵌套（点击劫持）；
+#     frame-ancestors 在支持 CSP 的浏览器里优先于 X-Frame-Options，两者互补兜底；
+#   - Content-Security-Policy 先以 **report-only** 灰度：本应用由 Vite 注入内联样式、内联 SVG
+#     与 PixiJS 画布，严格 CSP 会破坏渲染。report-only 只收集违例、不阻断，待确认无误再切 enforce。
+#     灰度期间若控制台出现 CSP 违例，应据此收窄白名单，而非直接回退到 unsafe-* 大开。
+#     违例同时上报到 /api/csp-report（见该端点），否则「据违例收窄白名单再切 enforce」
+#     这条流程没有服务端数据来源，容易演变成不敢切的永久 report-only。
+#   - **收尾计划（不要停在 report-only）**：累计一段时间的 /api/csp-report 日志 → 对仍然违规的
+#     内联脚本改写成外部文件或补 sha256 hash → 把 script-src 的 'report-sample' 换成实际白名单 →
+#     改用 content-security-policy（去掉 -report-only）并保留 report-uri 继续收尾。
+class SecurityHeadersMiddleware:
+    _HEADERS = [
+        (b"x-content-type-options", b"nosniff"),
+        (b"referrer-policy", b"no-referrer"),
+        (b"x-frame-options", b"DENY"),
+        # report-only：先观察，不阻断渲染
+        #
+        # script-src **故意不带** 'unsafe-inline'：report-only 不会阻断，去掉它才能让
+        # 「内联脚本」这一类违例真正上报出来（index.html 的换肤引导脚本就是内联的）。
+        # 保留 'unsafe-inline' 的话，最需要观察的违例永远收不到，灰度就失去意义。
+        # 'report-sample' 让上报体带上违规代码片段，便于据此决定「加 hash 后切 enforce」。
+        # dev 模式下 Vite HMR 注入内联脚本会产生噪音上报 —— 这是预期行为，不是故障。
+        #
+        # 只给 report-uri、不给 report-to：report-to 需要配套的 Report-To 响应头才生效，
+        # 只写指令等于死配置；report-uri 虽被标记为弃用，但仍是当前浏览器唯一可直接工作的通道。
+        (b"content-security-policy-report-only", (
+            b"default-src 'self'; "
+            b"img-src 'self' data: blob:; "
+            b"style-src 'self' 'unsafe-inline'; "
+            b"script-src 'self' 'report-sample'; "
+            b"connect-src 'self'; "
+            b"frame-ancestors 'none'; "
+            b"base-uri 'self'; "
+            b"form-action 'self'; "
+            b"report-uri /api/csp-report"
+        )),
+    ]
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                existing = {key.lower() for key, _ in message.get("headers", [])}
+                for key, value in self._HEADERS:
+                    if key not in existing:
+                        message["headers"].append((key, value))
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
 
 # 仅允许本机开发前端访问
 app.add_middleware(
@@ -689,11 +1111,31 @@ class CrossSiteGuardMiddleware:
 
 app.add_middleware(CrossSiteGuardMiddleware)
 # [P0-2] 限定 Host，缓解 DNS rebinding：只有本机回环主机名可访问。
-# allowed_hosts 不含端口（Starlette 会先剥离 Host 的端口再比对）。
+# [F-11] allowed_hosts 不能写端口：Starlette 会先剥离 Host 的端口再比对，因此
+# "127.0.0.1:3004" / "localhost:3004" 这类带端口条目**永远匹配不上**，只是噪音
+# （且会让人误以为端口被限制了）。真的要按端口限制，应在中间件内显式比对原始 Host。
 app.add_middleware(
     TrustedHostMiddleware,
-    allowed_hosts=["127.0.0.1", "localhost", "127.0.0.1:3004", "localhost:3004"],
+    allowed_hosts=["127.0.0.1", "localhost"],
 )
+# [R-14] 必须放在**最后一个** add_middleware：Starlette 的 add_middleware 是 insert(0, ...)，
+# 后注册者位于更外层。写在类定义旁边会落到最内层，与「连 403/413 也带头」的意图相反。
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.post("/api/csp-report")
+async def csp_report(request: Request):
+    """[R-14] CSP report-only 的服务端上报落点。
+
+    没有它，report-only 只能靠人工开控制台看违例，「据违例收窄白名单、再切 enforce」这条
+    灰度流程就没有数据来源。只记日志（脱敏 + 截断），不回显任何内容、不落盘。
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    logger.warning("[R-14] CSP 违例上报: %s", mask_payload(payload, limit=1000))
+    return Response(status_code=204)
 
 # 注意：RequestSizeLimitMiddleware 由 add_middleware 注册在 CORS **外层**，其 400/413 响应
 # 不带 CORS 头。这是**已知且可接受**的现象，不要当 bug 修：
@@ -708,7 +1150,6 @@ app.add_middleware(
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 app.add_exception_handler(HTTPException, http_exception_handler)
 app.add_exception_handler(StarletteHTTPException, http_exception_handler)
-app.add_exception_handler(ApiError, api_error_handler)
 app.add_exception_handler(Exception, general_exception_handler)
 # ==================== 全局错误处理结束 ====================
 
@@ -845,19 +1286,107 @@ def _write_settings(settings, path=None):
     atomic_write_text(path, json.dumps(settings, ensure_ascii=False, indent=2))
 
 
+def _is_blank_secret(value: str) -> bool:
+    """[SEC-P0-8] 「未提供密钥」的判据必须比 `.strip()` 更严。
+
+    `.strip()` 只去**空白类**字符（`\\t` `\\n` `\\r` `\\f` `\\v`、NBSP `\\u00a0`、
+    全角空格 `\\u3000` 都会被去掉），但**不去**零宽/格式类不可见字符 ——
+    `\\u200b` ZWSP / `\\u200c` ZWNJ / `\\u200d` ZWJ / `\\u2060` WORD JOINER /
+    `\\ufeff` BOM / `\\u180e` / `\\x00` NUL 全都是 truthy 且 `.strip()` 后仍非空。
+
+    它们能继续绕过护栏，后果与 [SEC-P0-8] 的原始缺陷同类：已保存的真实密钥会被这些
+    不可见字符**静默覆盖**（密钥丢失；安全卫士 2026-09-21 用两轮探针实测确认）。
+    真实密钥必然含可打印字符，因此「剔除全部不可打印字符后为空」即等价于「未提供」。
+
+    注意 `" ".isprintable()` 为 True，所以普通空格仍需末尾的 `.strip()` 兜住。
+    """
+    return not "".join(ch for ch in value if ch.isprintable()).strip()
+
+
+def _reusable_saved_api_key(saved_key: str, saved_base: str, draft_base: str, label: str) -> str:
+    """[H-02] 回填「已保存密钥」前，必须确认请求地址指向的仍是同一台主机。
+
+    前端保存设置时**不回传明文密钥**（`public_settings` 只给 `apiKeyMask`），所以
+    「apiKey 为空」既可能是「用户没改密钥」，也可能是「用户把 baseURL 改到了别家」。
+    旧实现一律回填 → 真实密钥被静默发给新主机。同一风险在
+    `resolve_platform_validation_draft`（[R-4]）与导入路径（[R-07]）都已显式防住，
+    唯独这条**主写入路径**没有护栏 —— 典型的「防护存在但某条路径绕过」。
+
+    判定刻意保守：只有**已保存侧能解析出 hostname 且与草稿不同**才拒绝。
+    已保存侧没有 hostname（历史数据里的 `https://` 空壳）时沿用旧行为回填 ——
+    那种平台本来就没有可用地址，回填不会把密钥交给「另一个曾经绑定的接收方」；
+    但这条路径确实**不产生新的接收方约束**，所以留一条 warning 让它在日志里可见
+    （见下方 [SEC-P0-4]）。若将来要把「地址未填 → 后补地址」也纳入强制重填，
+    改动点就是这一个 `if not saved_host:` 分支，且必须先想清楚它对
+    「用户先粘密钥、后补地址」这一正常配置流程的误伤。
+
+    不可复用时**抛 400 而不是静默清空**：清空会让用户以为保存成功、实际密钥丢了；
+    抛错能明确告诉他「地址变了，请重填该地址的密钥」。
+    """
+    if not saved_key:
+        return ""
+    saved_host = (urlparse(saved_base).hostname or "").lower()
+    if not saved_host:
+        # [SEC-P0-4] 已保存侧没有主机名（默认占位就是 `https://`）而密钥非空：这是
+        # 「填了密钥却没填地址」的半配置状态。此处回填意味着密钥会被交给**之后配置的
+        # 任意主机**——由于该密钥从未绑定过任何接收方，不构成「向非预期接收方外发」，
+        # 但它是本函数唯一不校验目标的出口，必须留痕，便于排障与将来收紧。
+        draft_host = (urlparse(draft_base).hostname or "").lower()
+        if draft_host:
+            logger.warning(
+                "[SEC-P0-4] %s 已保存地址无主机名（%s）但存有密钥，本次将把该密钥回填到 %s —— "
+                "若这不是预期目标，请清空该平台的密钥后重新填写",
+                label, saved_base, draft_base,
+            )
+        return saved_key
+    if _same_hostname(draft_base, saved_base) and not _is_https_downgrade(draft_base, saved_base):
+        return saved_key
+    logger.warning(
+        "[H-02] %s 的请求地址已变更（%s -> %s）且未提供密钥，拒绝回填已保存的密钥",
+        label, saved_base, draft_base,
+    )
+    raise HTTPException(
+        status_code=400,
+        detail=f"{label}的请求地址已变更，请重新填写该地址对应的 API Key 后再保存",
+    )
+
+
 def save_settings(payload: Union[ApiSettingsModel, Dict], path: Optional[Path] = None) -> None:
     existing = load_settings(path) if (path or SETTINGS_FILE).exists() else {"platforms": []}
-    existing_keys = {platform["id"]: platform.get("apiKey", "") for platform in existing.get("platforms", [])}
+    existing_platforms = existing.get("platforms", [])
+    existing_keys = {platform["id"]: platform.get("apiKey", "") for platform in existing_platforms}
+    existing_bases = {platform["id"]: str(platform.get("baseURL") or "").strip() for platform in existing_platforms}
     incoming = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict() if hasattr(payload, "dict") else payload
     incoming = dict(incoming)
     incoming["generalSettings"] = existing.get("generalSettings", dict(GENERAL_SETTINGS))
     incoming["agentSettings"] = existing.get("agentSettings", {})
+    # [SEC-P0-7] 前端修改 agentSettings 时只发 `{agentSettings: {...}}`，不含 platforms —— 若
+    # 不保留 existing platforms 就会被 normalize_settings 初始化成空数组，清空全部平台配置。
+    if "platforms" not in incoming:
+        incoming["platforms"] = existing.get("platforms", [])
     normalized = normalize_settings(incoming)
+    # [H-02] 回填已保存密钥时必须确认目标主机没变（见 `_reusable_saved_api_key`）
+    # [SEC-P0-8] 判空必须比 `.strip()` 更严（用 `_is_blank_secret`）：纯空白（`"   "`）是
+    # truthy，会**跳过整条护栏**并把已保存的真实密钥覆盖成空白 —— 既是护栏绕过也是密钥
+    # 丢失。零宽/格式类不可见字符（`\u200b` / `\ufeff` / `\x00` 等）`strip()` 去不掉，
+    # 是同一缺陷的残留面，一并封住。前端始终发 `""`，需构造请求才可达，
+    # 但按「不可见 = 未提供」处理是严格更正确的语义。
     for platform in normalized["platforms"]:
-        if not platform["apiKey"]:
-            platform["apiKey"] = existing_keys.get(platform["id"], "")
-    if normalized["translationPlatform"] and not normalized["translationPlatform"]["apiKey"]:
-        normalized["translationPlatform"]["apiKey"] = (existing.get("translationPlatform") or {}).get("apiKey", "")
+        if _is_blank_secret(platform["apiKey"]):
+            platform["apiKey"] = _reusable_saved_api_key(
+                existing_keys.get(platform["id"], ""),
+                existing_bases.get(platform["id"], ""),
+                str(platform.get("baseURL") or "").strip(),
+                f"平台「{platform.get('name') or platform['id']}」",
+            )
+    if normalized["translationPlatform"] and _is_blank_secret(normalized["translationPlatform"]["apiKey"]):
+        saved_translation = existing.get("translationPlatform") or {}
+        normalized["translationPlatform"]["apiKey"] = _reusable_saved_api_key(
+            saved_translation.get("apiKey", ""),
+            str(saved_translation.get("baseURL") or "").strip(),
+            str(normalized["translationPlatform"].get("baseURL") or "").strip(),
+            "翻译优化平台",
+        )
 
     # _write_settings 内部 deepcopy：返回值保持明文，apiKeyMask 才能取到真实 key 尾 4 位
     _write_settings(normalized, path)
@@ -993,11 +1522,35 @@ async def health_check():
         logger.exception("[P0-1] 健康检查：设置不可读")
         mark("settings", "设置不可读")
     if unavailable:
-        content = {"status": "degraded", "version": "0.1.0", "unavailable": unavailable}
+        content = {"status": "degraded", "version": "0.1.0", "unavailable": unavailable, "sse": _sse_stats()}
         if reasons:
             content["reason"] = "；".join(reasons)
         return JSONResponse(status_code=503, content=content)
-    return {"status": "ok", "version": "0.1.0"}
+    return {"status": "ok", "version": "0.1.0", "sse": _sse_stats()}
+
+
+def _sse_stats():
+    """SSE 实时推送的可观测指标。
+
+    丢弃中间态是设计内的背压语义，但此前完全不可见：客户端「一直停在旧状态」只能靠猜。
+    订阅者数量同时是 [F-08]（订阅数无上限）的观察窗口。
+    """
+    return {
+        "projectSubscribers": len(PROJECT_SUBSCRIBERS),
+        "generalSettingsSubscribers": len(GENERAL_SETTINGS_SUBSCRIBERS),
+        "droppedSnapshots": SSE_DROPPED_SNAPSHOTS,
+        # [F-08] 把上限一并下发：前端只拿它做「是否触顶」的粗判，但常量若只在前端
+        # 镜像一份，后端调阈值时前端必然漂移（判错只是沿用原提示，不会更差，但会
+        # 长期给出错误指引）。下发后前端以这里为准，镜像值降级为「读不到时」的兜底。
+        "limits": {
+            "maxSubscribers": SSE_MAX_SUBSCRIBERS,
+            "maxPerClient": SSE_MAX_SUBSCRIBERS_PER_CLIENT,
+        },
+    }
+
+
+# [R-30] `_ensure_key_decryptable` 已迁至 upstream/adapt.py（见文件顶部 import)
+
 
 def resolve_image_platform(request: ImageGenerateRequest, settings):
     platform = next((item for item in settings.get("platforms", []) if item.get("id") == request.platformId), None)
@@ -1009,6 +1562,7 @@ def resolve_image_platform(request: ImageGenerateRequest, settings):
     parsed_url = urlparse(base_url)
     if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
         raise HTTPException(status_code=400, detail="图片生成平台请求配置不完整")
+    _ensure_key_decryptable(str(platform.get("apiKey") or "").strip(), "图片生成平台")
     return platform
 
 def resolve_text_platform(request: TextGenerateRequest, settings):
@@ -1020,6 +1574,7 @@ def resolve_text_platform(request: TextGenerateRequest, settings):
     parsed_url = urlparse(str(platform.get("baseURL") or "").strip())
     if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
         raise HTTPException(status_code=400, detail="文本生成平台请求配置不完整")
+    _ensure_key_decryptable(str(platform.get("apiKey") or "").strip(), "文本生成平台")
     return platform
 
 def resolve_translation_platform(settings):
@@ -1030,25 +1585,10 @@ def resolve_translation_platform(settings):
     parsed_url = urlparse(str(platform.get("baseURL") or "").strip())
     if not model or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
         raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
+    _ensure_key_decryptable(str(platform.get("apiKey") or "").strip(), "翻译优化平台")
     return platform, model
 
-def extract_chat_content(raw):
-    choices = raw.get("choices") if isinstance(raw, dict) else None
-    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, list):
-        content = "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
-    if not isinstance(content, str) or not content.strip():
-        raise HTTPException(status_code=502, detail="文本生成接口没有返回有效内容")
-    # 提取 thinking 内容（OpenAI reasoning 模型）
-    thinking = None
-    if "<thinking>" in content and "</thinking>" in content:
-        import re
-        match = re.search(r"<thinking>\s*(.*?)\s*</thinking>", content, re.DOTALL)
-        if match:
-            thinking = match.group(1).strip()
-            content = re.sub(r"<thinking>.*?</thinking>\s*", "", content, flags=re.DOTALL).strip()
-    return {"content": content.strip(), "thinking": thinking}
+# [R-30] `extract_chat_content` 已迁至 upstream/adapt.py（见文件顶部 import)
 
 
 class ModelUnavailableError(HTTPException):
@@ -1235,13 +1775,21 @@ async def request_openai_agent(platform, request: AgentChatRequest):
             "connections": attachment.get("connections") if isinstance(attachment.get("connections"), list) else [],
         })
         for image_url in attachment.get("imageUrls", []) if isinstance(attachment.get("imageUrls"), list) else []:
-            if len(image_urls) >= 16:
+            if len(image_urls) >= MAX_REFERENCE_IMAGES:
                 break
             original = str(image_url or "").strip()
             if original.startswith(("/api/assets/", "/api/projects/")):
                 original = await convert_reference_to_data_url(original, project_id=request.projectId)
-            if original.startswith(("data:image/", "http://", "https://")):
+            elif original.startswith("data:"):
+                # [R-08] 与其余路径同一份校验：此前 data: 无校验直接进上游
+                original = normalize_image_url(original)
+            if original.startswith("data:image/"):
                 image_urls.append(original)
+            else:
+                # 画布节点的图片一律是本地资源，走到这里说明数据异常（远程地址 / 非法内联图）。
+                # 这条路径只是「给模型的上下文」，不把远程地址交出去即可；为一张附件让整轮
+                # 对话失败不划算，故只记日志、不抛错（用户主动指定的参考图见 generate_image_result）。
+                logger.warning("Agent 附件图片已忽略（非本地资源或内联图非法）: %s", original[:200])
 
     user_text = request.message.strip()
     if summaries:
@@ -1277,24 +1825,7 @@ async def request_openai_agent(platform, request: AgentChatRequest):
         raise HTTPException(status_code=502, detail="Agent 服务响应无效")
 
 
-def convert_size_to_apimart(width: int, height: int):
-    """将像素尺寸转换为 APIMart 比例+分辨率格式"""
-    ratio = width / height
-    common_ratios = [
-        (1, 1, "1:1"), (3, 2, "3:2"), (2, 3, "2:3"), (4, 3, "4:3"), (3, 4, "3:4"),
-        (5, 4, "5:4"), (4, 5, "4:5"), (16, 9, "16:9"), (9, 16, "9:16"),
-        (2, 1, "2:1"), (1, 2, "1:2"), (21, 9, "21:9"), (9, 21, "9:21"),
-    ]
-    best_ratio = min(common_ratios, key=lambda item: abs(ratio - item[0] / item[1]))
-    long_edge = max(width, height)
-    pixels = width * height
-    if long_edge >= 3000 or pixels > 4_500_000:
-        resolution = "4k"
-    elif long_edge >= 1800 or pixels > 1_800_000:
-        resolution = "2k"
-    else:
-        resolution = "1k"
-    return best_ratio[2], resolution
+# [R-30] `convert_size_to_apimart` 已迁至 upstream/adapt.py（见文件顶部 import)
 
 async def submit_apimart_task(platform, model: str, prompt: str, width: int, height: int, resolution: str, reference_images: List[str], size: Optional[str] = None):
     """提交 APIMart 异步生成任务"""
@@ -1324,7 +1855,13 @@ async def submit_apimart_task(platform, model: str, prompt: str, width: int, hei
         "Content-Type": "application/json",
     }
     
-    response = await app.state.http_client.post(submit_url, headers=headers, json=body)
+    try:
+        response = await app.state.http_client.post(submit_url, headers=headers, json=body)
+    except httpx.HTTPError as error:
+        # [R-15b] 不能把异常原文直接抛出去：httpx 的错误串带完整 URL，而 baseURL 允许
+        # 内嵌凭据（https://user:pass@host），异常会经 job["error"] 回给前端并落盘。
+        logger.warning("[R-15b] 提交上游任务失败: %s", mask_payload({"url": submit_url, "error": str(error)}))
+        raise HTTPException(status_code=502, detail=f"图片生成任务提交失败（{type(error).__name__}）") from error
     raise_for_upstream(response, "图片生成任务提交失败")
     raw = response.json()
     
@@ -1355,9 +1892,23 @@ async def poll_apimart_task(platform, task_id: str):
     
     headers = {"Authorization": f"Bearer {api_key}"}
     deadline = time.monotonic() + GENERATION_TIMEOUT
+    consecutive_errors = 0
     await asyncio.sleep(INITIAL_POLL_DELAY)
     while time.monotonic() < deadline:
-        response = await app.state.http_client.get(task_url, headers=headers)
+        try:
+            response = await app.state.http_client.get(task_url, headers=headers)
+        except httpx.HTTPError as error:
+            # [R-15b] 同 submit：异常原文带 URL，可能内嵌凭据，脱敏后再记录/抛出。
+            # 瞬时网络抖动不再立刻判死：连续失败达到 POLL_MAX_ERRORS 才抛，
+            # 否则一次抖动就让整个生成任务 502（上游其实还在正常跑）。
+            consecutive_errors += 1
+            logger.warning("[R-15b] 轮询上游任务失败（连续第 %s 次）: %s",
+                           consecutive_errors, mask_payload({"url": task_url, "error": str(error)}))
+            if consecutive_errors >= POLL_MAX_ERRORS:
+                raise HTTPException(status_code=502, detail=f"图片生成任务轮询失败（{type(error).__name__}）") from error
+            await asyncio.sleep(POLL_INTERVAL)
+            continue
+        consecutive_errors = 0
         raise_for_upstream(response, "图片生成任务轮询失败")
         raw = response.json()
         data = raw.get("data", {})
@@ -1401,7 +1952,14 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
         files = []
         for index, reference in enumerate(reference_images):
             if reference.startswith("data:"):
-                match = re.fullmatch(r"data:([^;,]+);base64,(.+)", reference, re.DOTALL)
+                # [M-05] 与 `normalize_image_url` 对齐：只认 image/*。此前这里是
+                # `([^;,]+)`，会放行 `data:text/html;base64,...` 这类非图片内容。
+                #
+                # 可达性已追到底：**当前不可达** —— 所有调用路径（含任务恢复）都会先经
+                # `generate_image_result` 里的 `convert_reference_to_data_url`，而它已经用
+                # 严格版 `normalize_image_url` 校验过，非 image/* 在 400 处就被拒了。
+                # 收紧这里是纵深防御：万一将来有人绕过前置过滤，这里不该成为第二个口子。
+                match = re.fullmatch(r"data:(image/[^;,]+);base64,(.+)", reference, re.DOTALL | re.IGNORECASE)
                 if not match:
                     continue
                 try:
@@ -1441,19 +1999,6 @@ async def request_openai_image(platform, model: str, prompt: str, width: int, he
     if images[0].get("b64_json"):
         return {"type": "b64", "value": images[0]["b64_json"]}
     raise HTTPException(status_code=502, detail="无法识别 OpenAI 生图返回格式")
-
-def atomic_write_bytes(path, content: bytes):
-    """[R14] 先写临时文件再 replace，避免半写文件被读到。
-    [P0-4] 临时名唯一（pid+uuid），不再与其他写者共用固定名互相踩踏。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = _temp_path(path)
-    try:
-        temporary.write_bytes(content)
-        temporary.replace(path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
 
 def save_base64_image_to_output(value: str, project_id: Optional[str] = None):
     try:
@@ -1506,56 +2051,83 @@ async def download_image_to_output(url: str, width: int, height: int, project_id
     atomic_write_bytes(output_path, content)  # [R14] tmp+replace 原子写
     return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
+# [R-30] `normalize_image_url` 已迁至 upstream/adapt.py（见文件顶部 import)
+
+
+def _encode_reference_image(path: Path, max_size: int) -> str:
+    """同步的「解码 → 重采样 → 编码 base64」——**必须**经 `asyncio.to_thread` 调用。
+
+    [C-01] 这段原本直接写在 `convert_reference_to_data_url`（async）里，一次请求最多
+    16 张参考图，每张数百毫秒的纯 CPU 工作把整个事件循环按住：所有并发请求、SSE 心跳、
+    任务轮询一起停摆。本项目「后端即整个应用」，等于界面冻结。项目已有 `to_thread`
+    惯例（persist / prune / tkinter 选择器共 5 处），这里属**漏用**。
+
+    拆成同步函数是为了让 `to_thread` 有干净的边界：它只碰文件与内存，不读全局状态。
+    """
+    from PIL import Image
+    from io import BytesIO
+    with Image.open(path) as img:
+        img.load()
+        if max(img.size) > max_size:
+            img.thumbnail((max_size, max_size), Image.LANCZOS)
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGB")
+        buffer = BytesIO()
+        format_name = "PNG" if img.mode == "RGBA" else "JPEG"
+        img.save(buffer, format=format_name, quality=88 if format_name == "JPEG" else None)
+        mime = "image/png" if format_name == "PNG" else "image/jpeg"
+        return f"data:{mime};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+
+
 async def convert_reference_to_data_url(ref_url: str, max_size: int = 1536, project_id: Optional[str] = None):
-    """将本地参考图转换为 data URL"""
-    if not ref_url or ref_url.startswith(("http://", "https://")):
+    """将本地参考图转换为 data URL。
+
+    R-08 安全约束：只接受本机资源（/api/... 路径）与已内联的 ``data:`` URL。
+    远程 http(s) URL 拒绝——参考图 URL 会被原样转发给上游图片服务，
+    透传任意远程地址等于把「让上游去抓取哪个 URL」的控制权交出去，
+    既构成对内网的探测信道，也可能被用来把本地元数据带出带外。
+
+    拒绝一律**抛 400 而不是返回空串**：调用方都用 ``if data_url:`` 静默过滤，
+    返回空串会让用户看到「参考图莫名不生效」，安全限制不该以静默降级为代价。
+    唯一保留返回空串的情形是「本地文件已不存在」——那属于历史数据漂移，
+    让任务继续跑比让它失败更合理。
+    """
+    if not ref_url:
+        return ""
+    if ref_url.startswith("data:"):
+        if not normalize_image_url(ref_url):
+            raise HTTPException(status_code=400, detail=f"参考图不是有效的内联图片（需为 image/* 的 base64 data URL，且不超过 {MAX_ASSET_MB}MB）")
         return ref_url
+    if ref_url.startswith(("http://", "https://")):
+        logger.warning("拒绝将远程参考图 URL 转发给上游图片服务（潜在带外外传/探测信道）: %s", ref_url[:200])
+        raise HTTPException(status_code=400, detail="参考图不支持远程地址，请先保存为本地资源后再使用")
     if ref_url.startswith("/api/projects/"):
         parts = ref_url.split("/")
         if len(parts) < 7:
-            return ""
+            raise HTTPException(status_code=400, detail="参考图地址无效")
         path = asset_path(parts[5], parts[6], parts[3])
     elif ref_url.startswith("/api/assets/"):
         parts = ref_url.split("/")
         if len(parts) < 5:
-            return ""
+            raise HTTPException(status_code=400, detail="参考图地址无效")
         path = asset_path(parts[3], parts[4])
     else:
-        return ""
+        raise HTTPException(status_code=400, detail="参考图地址无效")
 
     if not path.is_file():
         logger.warning(f"参考图文件不存在: {path}")
         return ""
 
     try:
-        from PIL import Image
-        from io import BytesIO
-        with Image.open(path) as img:
-            img.load()
-            if max(img.size) > max_size:
-                img.thumbnail((max_size, max_size), Image.LANCZOS)
-            if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGB")
-            buffer = BytesIO()
-            format_name = "PNG" if img.mode == "RGBA" else "JPEG"
-            img.save(buffer, format=format_name, quality=88 if format_name == "JPEG" else None)
-            mime = "image/png" if format_name == "PNG" else "image/jpeg"
-            return f"data:{mime};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+        # [C-01] 解码/重采样/编码是纯 CPU 阻塞操作，必须离开事件循环
+        return await asyncio.to_thread(_encode_reference_image, path, max_size)
     except ImportError as error:
         raise HTTPException(status_code=500, detail="当前环境缺少 Pillow，无法处理参考图") from error
     except (OSError, ValueError) as error:
         logger.error(f"图片转换失败: {path}, 错误: {error}")
         return ""
 
-def classify_upstream_model(model_id: str) -> str:
-    value = str(model_id or "").lower()
-    video_keys = ["veo", "sora", "wan2", "wanx", "doubao-seedance", "doubao-1", "kling", "hailuo", "video", "t2v-", "i2v-", "s2v"]
-    if any(key in value for key in video_keys):
-        return "video"
-    image_keys = ["banana", "image", "dalle", "dall-e", "imagen", "flux", "stable", "sdxl", "midjourney", "nano-banana", "ideogram", "fal-ai", "z-image", "qwen-image", "klein", "seedream", "doubao-seedream", "text-to-image", "image-to-image"]
-    if any(key in value for key in image_keys):
-        return "image"
-    return "text"
+# [R-30] `classify_upstream_model` 已迁至 upstream/adapt.py（见文件顶部 import)
 
 
 @app.post("/api/settings/platforms/{platform_id}/fetch-models")
@@ -1673,6 +2245,10 @@ def resolve_platform_validation_draft(platform_id: str, draft: Optional[Platform
     api_key = str(draft_key or (platform or {}).get("apiKey") or "").strip()
     if not base_url.startswith(("http://", "https://")) or not api_key:
         raise HTTPException(status_code=400, detail="请输入有效的请求地址和 API Key")
+    # [R-13] 与 resolve_* 同一道收口：本机解不开的密文（换机恢复 / DPAPI 失效 / .key 不匹配）
+    # 不能当 Bearer 发出去，否则用户在「检测协议 / 验证连接」里看到的是上游 401 而不是
+    # 「请重新填写密钥」——这正是 R-13 想消除的体验。
+    _ensure_key_decryptable(api_key, str((platform or {}).get("name") or "该平台"))
     return base_url, api_key
 
 
@@ -1755,61 +2331,330 @@ async def generate_text(request: TextGenerateRequest):
             if original_url.startswith(("/api/assets/", "/api/projects/")):
                 image_url = await convert_reference_to_data_url(original_url, project_id=request.projectId)
             elif original_url.startswith("data:"):
-                match = re.fullmatch(r"data:(image/[^;,]+);base64,(.+)", original_url, re.DOTALL | re.IGNORECASE)
-                if not match:
-                    image_url = ""
-                else:
-                    try:
-                        if len(base64.b64decode(match.group(2), validate=True)) > MAX_ASSET_BYTES:
-                            image_url = ""
-                    except (ValueError, binascii.Error):
-                        image_url = ""
-            elif not original_url.startswith(("http://", "https://")):
-                image_url = ""
+                image_url = normalize_image_url(original_url)
             else:
-                image_url = original_url
+                # [R-08] 远程地址不再透传给上游（此前走 else 直通，等于把「让上游抓取哪个
+                # 地址」的控制权交出去：内网探测 / 带外外传信道）。
+                image_url = ""
             if not image_url:
-                raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 {MAX_ASSET_MB}MB")
+                raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效、不支持远程地址或图片超过 {MAX_ASSET_MB}MB")
             image_urls.append(image_url)
         return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
     else:
         return {"success": True, "text": await request_openai_text(platform, request.model, request.prompt)}
 
 
-def agent_chat_job_store(project_id: str):
-    return _project_path(project_id) / "agent-chat-tasks.json"
+# ==================== [R-31] 两类任务共用的 JobStore ====================
+# 图片生成与 Agent 对话的任务存储原先各写一遍 read / write / persist / prune / public /
+# reindex，逻辑同构、只差几处参数。合并后实现只剩一份，不会再出现「改了生成侧、忘了
+# Agent 侧」这类分叉。收进构造参数的差异：文件名（含旧名回退）、TTL、公开字段排除集、
+# 正反向索引、内存表。
+#
+# 刻意**没有**塞进类里的差异 —— 硬塞只会让每个方法长出 if，反而更绕：
+# - persist 的合并范围：生成侧写「本项目全部在内存里的 job」，Agent 侧只写当前这一个
+#   job。两边都通过 `merge_and_write` 的 overlay 回调表达，类本身不知道这个差别。
+# - 过期清理的触发方式：两侧都挂在 GC 周期任务上（[H-05] 补齐 Agent 侧；此前只有生成侧
+#   有周期清理，Agent 侧仅靠「写入时顺带剔除」，导致不再被写入的旧 job 永久驻留）。
+#   `_job_gc_loop` 对两个 store 对称调用 `prune_all`。
+# - 重启恢复：生成侧续接 apimart 在途任务，Agent 侧一律标 interrupted —— 语义毫不相干，
+#   留在 main 里各自实现（`restore_generation_jobs` / `restore_agent_chat_jobs`）。
+
+# [R-37] 旧名 `agent-tasks.json` 与 Agent 对话的 `agent-chat-tasks.json` 只差一个词，
+# 排障时极易误判；改名为 `image-tasks.json`，读取并入旧名、写入后清旧名完成迁移
+#（并集而非单纯回退的理由见 `JobStore.read`）。
+GENERATION_STORE_NAME = "image-tasks.json"
+LEGACY_GENERATION_STORE_NAME = "agent-tasks.json"
+AGENT_CHAT_STORE_NAME = "agent-chat-tasks.json"
 
 
-def read_agent_chat_job_store(project_id: str):
-    path = agent_chat_job_store(project_id)
+class JobStore:
+    """一类任务的持久化存储：一个 JSON 文件 + 反向/正向两张索引 + 一份内存表。
+
+    `generation_store` / `agent_chat_store` 两个实例共享这里的全部实现，差异只在构造参数。
+    """
+
+    def __init__(
+        self,
+        *,
+        filename: str,
+        ttl: float,
+        public_exclude: frozenset,
+        cache: Dict[str, Any],
+        job_to_project: Dict[str, str],
+        project_to_jobs: Dict[str, set],
+        legacy_filenames: tuple = (),
+    ):
+        self.filename = filename
+        self.ttl = ttl
+        self.public_exclude = public_exclude
+        self.cache = cache
+        self.job_to_project = job_to_project  # 反向索引 job_id -> project_id
+        self.project_to_jobs = project_to_jobs  # [R-17] 正向索引 project_id -> set(job_id)
+        # [R-37] 旧文件名。Agent 侧从未改过名，传空元组即可 —— 读写路径上不必为
+        # 「有没有旧名」分叉。
+        self.legacy_filenames = legacy_filenames
+
+    # -- 路径 -------------------------------------------------------------
+    def path(self, project_id: str) -> Path:
+        return _project_path(project_id) / self.filename
+
+    def _legacy_paths(self, project_id: str):
+        base = _project_path(project_id)
+        return [base / name for name in self.legacy_filenames]
+
+    # -- 读 ---------------------------------------------------------------
+    def read(self, project_id: str) -> Dict[str, Any]:
+        """读取本项目任务存储；旧名文件是**补充**而非单纯回退。
+
+        [R-37] 新旧文件并存时（迁移中途崩溃、手工拷过目录）取**并集**，同 id 以新名为准：
+        写入成功后旧名会被清掉，只在新名缺失时才回退旧名会让旧名独有的 job 永久消失。
+        """
+        store = _read_job_store_file(self.path(project_id))
+        for legacy in self._legacy_paths(project_id):
+            if not legacy.is_file():
+                continue
+            for job_id, job in _read_job_store_file(legacy).items():
+                store.setdefault(job_id, job)
+        return store
+
+    # -- 写 ---------------------------------------------------------------
+    async def write(self, project_id: str, jobs: Dict[str, Any]) -> None:
+        """[R-16] 序列化与写盘移出事件循环；[R-17] 索引维护走正向索引。
+
+        前置条件：`jobs` 必须已合并过磁盘旧数据，否则旧名文件里独有的 job 会随着下面
+        对旧名的清理永久消失。两个调用方都先走 `read` 读盘合并，满足该前提。
+
+        [M-02] 这条前置条件此前**只写在 docstring 里**，没有任何代码约束 —— 任何新调用点
+        传一个没读过盘的 dict，旧名独有的 job 就静默没了（正是 R-37 做"取并集"要防的事）。
+        现在清旧名前先比对一次：发现没合并全就**跳过清理**并告警 —— 宁可留着一个旧文件，
+        也不能让 job 悄无声息地消失。
+        """
+        await asyncio.to_thread(_write_jobs_file, self.path(project_id), jobs)
+        _sync_job_index(self.job_to_project, self.project_to_jobs, project_id, jobs)
+        for legacy in self._legacy_paths(project_id):
+            if not self._legacy_fully_merged(legacy, jobs):
+                logger.warning(
+                    "[M-02] 旧名文件 %s 里仍有 job 未并入本次写入，跳过清理以避免数据丢失",
+                    legacy.name,
+                )
+                continue
+            self._clear_legacy(legacy)
+
+    @staticmethod
+    def _legacy_fully_merged(legacy: Path, jobs: Dict[str, Any]) -> bool:
+        """[M-02] 旧名文件里的每个 job 是否都在 `jobs` 里。
+
+        这里**刻意不用** `_read_job_store_file`：那个函数遇到损坏文件会隔离（副作用），
+        而本函数只是写盘路径上的一道护栏，不该顺手改动磁盘。读不出来一律按"未合并"处理，
+        保守地跳过清理。
+        """
+        if not legacy.is_file():
+            return True  # 没有旧文件，不存在丢数据的可能
+        try:
+            legacy_store = json.loads(legacy.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(legacy_store, dict):
+            return False
+        return all(job_id in jobs for job_id in legacy_store)
+
+    @staticmethod
+    def _clear_legacy(legacy: Path) -> None:
+        if not legacy.is_file():
+            return
+        try:
+            legacy.unlink()
+        except FileNotFoundError:
+            pass  # 并发写者已经清掉了，不算失败
+        except OSError:
+            # 清不掉不影响正确性（读取优先新名），下个周期再试
+            logger.warning("[R-37] 旧任务文件 %s 清理失败，将在下次写入时重试", legacy.name)
+        else:
+            # [R-37] 成功路径也要留痕：此前只在失败时 warning，排障时无法知道迁移是否发生过
+            logger.info("[R-37] 已迁移旧任务文件 %s", legacy.name)
+
+    # -- 过期 -------------------------------------------------------------
+    def drop_expired(self, store: Dict[str, Any]) -> Dict[str, Any]:
+        """剔除已过期的 job；在途（generating）与 completedAt 无法解析的脏记录一律保留
+        （理由见 `job_expired`：宁可留一条脏记录，也不该悄悄丢掉用户的任务历史）。"""
+        cutoff = time.time() - self.ttl
+        return {
+            key: value for key, value in store.items()
+            if isinstance(value, dict) and (value.get("status") == "generating" or not job_expired(value, cutoff))
+        }
+
+    # -- 读-改-写 ---------------------------------------------------------
+    async def merge_and_write(self, project_id: str, overlay) -> None:
+        """把 `overlay(store)` 的改动并入磁盘快照后整体写回。
+
+        [R-16] 「读盘 -> 合并 -> 写盘 -> 同步索引」必须整段持锁，否则同项目并发 persist
+        会各自基于陈旧快照写出、互相覆盖（详见 `_job_store_lock` 注释）。
+        """
+        async with _job_store_lock(project_id):
+            store = self.drop_expired(await asyncio.to_thread(self.read, project_id))
+            overlay(store)
+            await self.write(project_id, store)
+
+    async def prune_all(self) -> None:
+        """遍历项目目录清理过期任务（生成侧的 GC 周期任务调用）。
+
+        [R-09] 逐项目隔离异常：此前一条脏记录会让整个 GC 抛出并永久终止，此后**所有**
+        项目的任务文件都不再被清理、无限增长。
+        """
+        for project_id in _iter_project_ids():
+            try:
+                # [R-16] 与 persist 共用同一把项目锁：否则 GC 可能基于「读到陈旧 store」
+                # 的快照把并发写入的新 job 覆盖掉。
+                async with _job_store_lock(project_id):
+                    store = await asyncio.to_thread(self.read, project_id)
+                    pruned = self.drop_expired(store)
+                    # 无变化就不写盘，避免每个 GC 周期都重写一遍文件
+                    if pruned != store:
+                        await self.write(project_id, pruned)
+            except (OSError, ValueError, TypeError):
+                # 只吞「数据坏了 / 磁盘写不了」这类预期内失败；收窄捕获面，避免把实现 bug
+                # （AttributeError / NameError 等）也一起吞进日志里难以发现。
+                logger.exception("[R-09] 清理项目任务存储失败，跳过该项目: %s", project_id)
+
+    # -- 读回 / 脱敏 -------------------------------------------------------
+    def load(self, job_id: str):
+        job = self.cache.get(job_id)
+        return job if job else load_persisted_job(job_id, self.job_to_project, self.cache, self.read)
+
+    # [M-03] job 的已知字段全集。**只用于 fail-open 提醒，不参与过滤** —— 见 public()。
+    # 新增字段时请同步更新这里，否则 public() 会持续告警（这是刻意的：提醒你去想清楚
+    # 这个新字段该不该出现在对前端的响应里）。
+    KNOWN_FIELDS = frozenset({
+        # 两类任务共有
+        "jobId", "projectId", "status", "request", "startedAt", "completedAt", "error",
+        # 图片生成任务
+        "success", "images", "upstreamTasks", "result", "count",
+        # Agent 对话任务
+        "reply", "operations", "model", "interruptedAt",
+    })
+
+    def public(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        # [M-03] 黑名单式排除是 **fail-open**：，将来往 job 里加任何字段都会默认出现在
+        # 对前端的响应里，而排除集不会提醒任何人（上游请求头、apiKey 快照、内部重试计数
+        # 都可能这样漏出去）。
+        # 这里刻意**不改语义**（改白名单会改变 Agent 侧行为），只在出现未知字段时告警，
+        # 让"忘了加进排除集"这件事可观测，而不是等它在某个响应里被发现。
+        unknown = set(job) - self.KNOWN_FIELDS
+        if unknown:
+            logger.warning("[M-03] job 出现了未知字段，将默认对外公开: %s", sorted(unknown))
+        return {key: value for key, value in job.items() if key not in self.public_exclude}
+
+
+def _iter_project_ids():
+    """遍历项目目录下的合法 project_id。
+
+    [R-37] 按**目录**遍历而不是按文件名 glob：新旧文件名由各自 store 的 `legacy_filenames`
+    统一回退处理，两个名字各自 glob 会让同一个项目被处理两次。
+
+    ⚠️ 前提（[M1] 相对旧实现是**收紧**）：这里只认目录名为 32 位十六进制的目录，
+    而 Agent 侧旧实现是按 `*/agent-chat-tasks.json` glob —— 只要有任务文件的目录都会
+    被遍历。差别在于：**目录名不规范但确实存了任务文件的项目，现在会被跳过**。
+    项目目录一律由 `_project_id()` 生成（32 位 hex），所以正常数据不受影响；若将来
+    出现手工拷入的非规范目录且里面有任务文件，需要在这里放宽过滤，而不是改调用方。
+    """
+    if not PROJECTS_DIR.is_dir():
+        return
+    # [M-04] `iterdir()` 是惰性迭代器：目录在迭代过程中被删除/替换、或权限变化，
+    # 都会在 for 中途抛 OSError（`is_dir()` 同理）。本函数是 4 个入口的唯一来源
+    # （prune_all / reindex_job_stores / 两个 restore_*），而它们的 for 都在各自
+    # try 之外 —— 异常会一路冒泡到 lifespan（启动失败）或 set_data_dir 路由（500）。
+    # 这里一次求值并兜住：读不到的项目本次跳过，好过整个应用起不来。
+    try:
+        entries = list(PROJECTS_DIR.iterdir())
+    except OSError as error:
+        logger.warning("[M-04] 项目目录不可读，本次跳过遍历: %s (%s)", PROJECTS_DIR, error)
+        return
+    for project_dir in entries:
+        try:
+            if project_dir.is_dir() and re.fullmatch(r"[a-f0-9]{32}", project_dir.name):
+                yield project_dir.name
+        except OSError:
+            # 单个目录不可读不该拖垮其余项目
+            continue
+
+
+# [R-37] 两类任务的 TTL 已经是两个独立常量（值暂同），各自传给自己的 store；
+# 调整某一类任务的生命周期时不必再去分辨哪些调用点属于哪一类。
+generation_store = JobStore(
+    filename=GENERATION_STORE_NAME,
+    ttl=GENERATION_JOB_TTL,
+    # 比 Agent 侧多排 `upstreamTasks`：那是上游任务号，不该出现在对外的任务视图里
+    public_exclude=frozenset({"request", "upstreamTasks", "projectId"}),
+    cache=generation_jobs,
+    job_to_project=generation_job_projects,
+    project_to_jobs=GENERATION_JOB_INDEX,
+    legacy_filenames=(LEGACY_GENERATION_STORE_NAME,),
+)
+
+agent_chat_store = JobStore(
+    filename=AGENT_CHAT_STORE_NAME,
+    ttl=AGENT_CHAT_JOB_TTL,
+    public_exclude=frozenset({"request", "projectId"}),
+    cache=agent_chat_jobs,
+    job_to_project=agent_chat_job_projects,
+    project_to_jobs=AGENT_CHAT_JOB_INDEX,
+)
+
+
+def _read_job_store_file(path: Path):
+    """读一个任务文件；不存在返回空 store，**损坏则隔离保留现场**。
+
+    [R-31] 两类 store 共用（原先只有生成侧有这个函数，Agent 侧是内联重复的一遍）。
+
+    [M-01] 此前「不是合法 JSON / 不是对象」一律静默当成空 store，而调用方随后会用这份
+    空 store 覆盖原文件 —— 损坏的任务数据**不可恢复且不留任何痕迹**。现在与 project.json
+    的处理保持一致：先隔离保留现场（改名为 .corrupt-<时间戳>），再返回空 store，
+    让应用能照常启动，同时数据仍可从隔离文件里捞回来。
+    """
     if not path.is_file():
         return {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        return payload if isinstance(payload, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        # 读不动或解析不了都当损坏处理；只打日志不隔离的话，下一次写入就会把它覆盖掉
+        logger.error("[M-01] 任务文件损坏，已隔离保留现场: %s (%s)", path.name, error)
+        quarantine_corrupt_file(path)
         return {}
+    if not isinstance(payload, dict):
+        logger.error("[M-01] 任务文件不是对象，已隔离保留现场: %s", path.name)
+        quarantine_corrupt_file(path)
+        return {}
+    return payload
 
 
-def write_agent_chat_job_store(project_id: str, jobs: Dict[str, Any]):
-    path = agent_chat_job_store(project_id)
-    atomic_write_text(path, json.dumps(jobs, ensure_ascii=False, indent=2))  # [P0-4] 唯一 tmp 原子写
-    agent_chat_job_projects.update(dict.fromkeys(jobs, project_id))
-    for old_key in list(agent_chat_job_projects.keys()):
-        if old_key not in jobs and agent_chat_job_projects.get(old_key) == project_id:
-            agent_chat_job_projects.pop(old_key, None)
+def _write_jobs_file(path: Path, jobs: Dict[str, Any]) -> None:
+    """序列化 + 原子写，整体作为**一个**任务交给线程池。
+
+    拆成两次 to_thread 会多一次线程切换，而 CPU（json.dumps）与 IO（写盘）本来就串行，
+    合并即可。注意收益主要来自 IO（write_text 会释放 GIL）：纯 CPU 的 json.dumps 仍要
+    在线程里持 GIL 跑完，所以这里换来的是「事件循环不被阻塞」，不是「序列化不再占 CPU」。
+
+    不写 indent：image-tasks.json / agent-chat-tasks.json 是机器读写的运行态文件，
+    缩进只增加体积与序列化耗时（人看的项目文件 project.json 保留缩进）。
+    """
+    atomic_write_text(path, json.dumps(jobs, ensure_ascii=False, separators=(",", ":")))  # [P0-4] 唯一 tmp 原子写
 
 
-def persist_agent_chat_job(job_id: str):
+async def persist_agent_chat_job(job_id: str):
+    """[R-31] 与生成侧 persist 的唯一差别：只把**这一个** job 并入 store。
+
+    生成侧写的是「本项目全部在内存里的 job」（见 `persist_generation_job`）。差别通过
+    `merge_and_write` 的 overlay 回调表达，其余步骤共用 `JobStore` 的同一份实现。
+    """
     job = agent_chat_jobs.get(job_id)
     project_id = str(job.get("projectId") or "") if job else ""
     if not job or not project_id:
         return
-    store = read_agent_chat_job_store(project_id)
-    cutoff = time.time() - GENERATION_JOB_TTL
-    store = {key: value for key, value in store.items() if value.get("status") == "generating" or value.get("completedAt", cutoff) >= cutoff}
-    store[job_id] = job
-    write_agent_chat_job_store(project_id, store)
+
+    def overlay(store):
+        store[job_id] = _snapshot_job(job)
+
+    await agent_chat_store.merge_and_write(project_id, overlay)
 
 
 def load_persisted_job(job_id: str, index: Dict[str, str], cache: Dict[str, Any], read_store):
@@ -1823,15 +2668,6 @@ def load_persisted_job(job_id: str, index: Dict[str, str], cache: Dict[str, Any]
         return None
     cache[job_id] = job
     return job
-
-
-def load_agent_chat_job(job_id: str):
-    job = agent_chat_jobs.get(job_id)
-    return job if job else load_persisted_job(job_id, agent_chat_job_projects, agent_chat_jobs, read_agent_chat_job_store)
-
-
-def public_agent_chat_job(job):
-    return {key: value for key, value in job.items() if key not in {"request", "projectId"}}
 
 
 async def request_agent_with_fallback(request: AgentChatRequest):
@@ -1872,21 +2708,24 @@ async def run_agent_chat_job(job_id: str, request: AgentChatRequest):
     except Exception as error:
         agent_chat_jobs[job_id].update({
             "status": "error",
-            "error": str(error.detail if isinstance(error, HTTPException) else error),
+            "error": _job_error_text(error),
         })
     finally:
         if agent_chat_jobs[job_id].get("status") != "generating":
             agent_chat_jobs[job_id]["completedAt"] = time.time()
-        persist_agent_chat_job(job_id)
+        # [R-16] 与 generation 侧对齐：写盘失败只记日志。否则 persist 抛出的异常会替换掉
+        # 在途异常（CancelledError / 正常结果），并让下面的 pop 永不执行 —— 任务句柄常驻，
+        # active_job_count() 虚高，取消路径还会对着已结束的任务对象操作。
+        try:
+            await persist_agent_chat_job(job_id)
+        except Exception as write_error:
+            logger.error(f"finally块写盘失败 job={job_id}: {write_error}")
         agent_chat_tasks.pop(job_id, None)
 
 
 async def restore_agent_chat_jobs():
-    if not PROJECTS_DIR.is_dir():
-        return
-    for path in PROJECTS_DIR.glob("*/agent-chat-tasks.json"):
-        project_id = path.parent.name
-        for job_id, job in read_agent_chat_job_store(project_id).items():
+    for project_id in _iter_project_ids():
+        for job_id, job in agent_chat_store.read(project_id).items():
             if not isinstance(job, dict) or job.get("status") != "generating":
                 continue
             agent_chat_jobs[job_id] = job
@@ -1895,14 +2734,15 @@ async def restore_agent_chat_jobs():
                 "error": "后端已重启，未完成的 Agent 任务不会自动重新执行，请手动重试",
                 "completedAt": time.time(),
             })
-            persist_agent_chat_job(job_id)
+            # [R-16] 单条隔离：写盘失败（磁盘满/只读）不应中断整个恢复循环，
+            # 否则其余项目/任务的 interrupted 标记全部落不了盘，重启后又显示「进行中」。
+            try:
+                await persist_agent_chat_job(job_id)
+            except Exception as write_error:
+                logger.error(f"恢复 Agent 任务写盘失败 job={job_id}: {write_error}")
 
 
-# Agent 对话路由已迁移至 api/agent.py
-# @app.post("/api/agent/chat/jobs/{job_id}")
-# @app.get("/api/agent/chat/jobs/{job_id}")
-# @app.delete("/api/agent/chat/jobs/{job_id}")
-# @app.post("/api/agent/chat")
+# [R-38] Agent 对话路由已迁移至 api/agent.py（被注释的旧签名已删除，迁移记录由 git 承载）
 
 
 def strip_prompt_layout_directives(text: str) -> str:
@@ -1920,12 +2760,24 @@ async def translate_optimize(request: TranslateOptimizeRequest):
     return {"success": True, "text": text if request.action == "translate" else strip_prompt_layout_directives(text)}
 
 
-def generated_image_dimensions(url: str, project_id: Optional[str], width: int, height: int):
+def _read_image_size(path: Path):
+    """同步读取图片像素尺寸——**必须**经 `asyncio.to_thread` 调用（理由同 `_encode_reference_image`）。"""
+    from PIL import Image
+    with Image.open(path) as image:
+        return image.size
+
+
+async def generated_image_dimensions(url: str, project_id: Optional[str], width: int, height: int):
+    """[C-01] 从产物文件读回真实像素尺寸。
+
+    `Image.open` 虽是惰性打开（只读文件头、不解码），但仍是一次**同步文件 I/O**，
+    在 async 路径上直接调用会短暂阻塞事件循环；`count` 张图并发生成时会重复发生。
+    与参考图处理一并收口到 `to_thread`。
+    """
     try:
-        from PIL import Image
         output_dir = project_assets(project_id) if project_id else ASSET_DIR
-        with Image.open(output_dir / "output" / Path(unquote(url.rsplit("/", 1)[-1])).name) as image:
-            return image.size
+        path = output_dir / "output" / Path(unquote(url.rsplit("/", 1)[-1])).name
+        return await asyncio.to_thread(_read_image_size, path)
     except (OSError, ValueError):
         return width, height
 
@@ -1937,6 +2789,8 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None, on
 
     reference_images = []
     for ref_url in request.referenceImages:
+        # [R-08] 安全拒绝（远程地址 / 非法内联图 / 地址无效）会抛 400，不再静默丢弃；
+        # 只有「本地文件已不存在」仍返回空串并跳过（历史数据漂移，不该让任务直接失败）。
         data_url = await convert_reference_to_data_url(ref_url, project_id=request.projectId)
         if data_url:
             reference_images.append(data_url)
@@ -1969,7 +2823,7 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None, on
             remote_url = await poll_apimart_task(platform, task_id)
             local_url = await download_image_to_output(remote_url, request.width, request.height, request.projectId)
 
-        output_width, output_height = generated_image_dimensions(local_url, request.projectId, request.width, request.height)
+        output_width, output_height = await generated_image_dimensions(local_url, request.projectId, request.width, request.height)
         result = {
             "index": index,
             "url": local_url,
@@ -1986,8 +2840,9 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None, on
     failed: list = []
     for index, outcome in enumerate(completed):
         if isinstance(outcome, Exception):
-            reason = outcome.detail if isinstance(outcome, HTTPException) else str(outcome)
-            failed.append({"index": index, "reason": str(reason) or "图片生成失败"})
+            # [R-15b] 与 job["error"] 同源：这里也会被回给前端并随任务落盘
+            reason = _job_error_text(outcome)
+            failed.append({"index": index, "reason": reason or "图片生成失败"})
         else:
             results.append(outcome)
     if failed and not results:
@@ -1996,105 +2851,109 @@ async def generate_image_result(request: ImageGenerateRequest, on_image=None, on
     return {"success": True, "images": sorted(results, key=lambda image: image["index"]), "failed": failed}
 
 
-def generation_job_store(project_id: str):
-    return _project_path(project_id) / "agent-tasks.json"
+async def persist_generation_job(job_id: str):
+    """[R-31] 与 Agent 侧 persist 的差别：写的是「本项目**全部**在内存里的 job」。
 
-
-def read_generation_job_store(project_id: str):
-    path = generation_job_store(project_id)
-    if not path.is_file():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        return payload if isinstance(payload, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def write_generation_job_store(project_id: str, jobs: Dict[str, Any]):
-    path = generation_job_store(project_id)
-    atomic_write_text(path, json.dumps(jobs, ensure_ascii=False, indent=2))  # [P0-4] 唯一 tmp 原子写
-    generation_job_projects.update(dict.fromkeys(jobs, project_id))
-    for old_key in list(generation_job_projects.keys()):
-        if old_key not in jobs and generation_job_projects.get(old_key) == project_id:
-            generation_job_projects.pop(old_key, None)
-
-
-def write_project_generation_jobs(project_id: str):
-    store = read_generation_job_store(project_id)
-    cutoff = time.time() - GENERATION_JOB_TTL
-    store = {
-        key: value for key, value in store.items()
-        if isinstance(value, dict) and (value.get("status") == "generating" or float(value.get("completedAt") or 0) >= cutoff)
-    }
-    for job_id, job in generation_jobs.items():
-        if isinstance(job, dict) and str(job.get("projectId") or "") == project_id:
-            store[job_id] = job
-    write_generation_job_store(project_id, store)
-
-
-def persist_generation_job(job_id: str):
+    沿用重构前 `write_project_generation_jobs` 的行为，让同项目的兄弟任务一起落盘；
+    读盘/过期清理/持锁/写盘/索引同步则与 Agent 侧共用 `JobStore` 的同一份实现。
+    """
     job = generation_jobs.get(job_id)
     project_id = str(job.get("projectId") or "") if job else ""
     if not job or not project_id:
         return
+
+    def overlay(store):
+        # 这里必须扫内存 `generation_jobs`，不能改走 GENERATION_JOB_INDEX：
+        # 正向索引只在**写盘成功后**由 _sync_job_index 登记，而任务刚创建时的第一次
+        # persist 还没进索引 —— 只按索引取 job 会让新建任务永远写不进去
+        #（索引为空 -> 写出空 store）。
+        for other_id, other in generation_jobs.items():
+            if isinstance(other, dict) and str(other.get("projectId") or "") == project_id:
+                store[other_id] = _snapshot_job(other)
+
     try:
-        write_project_generation_jobs(project_id)
+        await generation_store.merge_and_write(project_id, overlay)
     except Exception as error:
         logger.error(f"写盘失败 job={job_id} project={project_id}: {error}")
         raise
 
 
-def load_generation_job(job_id: str):
-    job = generation_jobs.get(job_id)
-    return job if job else load_persisted_job(job_id, generation_job_projects, generation_jobs, read_generation_job_store)
-
-
 def reindex_job_stores():
-    """重建 job_id -> project_id 索引（启动、切换数据目录、导入/还原项目数据后调用）"""
-    agent_chat_job_projects.clear()
-    generation_job_projects.clear()
-    if not PROJECTS_DIR.is_dir():
-        return
-    for basename, index, read_store in (
-        ("agent-chat-tasks.json", agent_chat_job_projects, read_agent_chat_job_store),
-        ("agent-tasks.json", generation_job_projects, read_generation_job_store),
-    ):
-        for path in PROJECTS_DIR.glob(f"*/{basename}"):
-            index.update(dict.fromkeys(read_store(path.parent.name), path.parent.name))
+    """重建两类任务的正反向索引（启动、切换数据目录、导入/还原项目数据后调用）。
+
+    [R-31] 两类 store 的重建逻辑完全一致，这里一次性遍历项目目录、对两个 store 各做
+    一遍；此前是两套各写一段（Agent 侧按文件名 glob、生成侧按目录遍历）。
+    """
+    for store in (generation_store, agent_chat_store):
+        store.job_to_project.clear()
+        # [R-17] 正向索引必须同步重建，否则会残留已不存在的 job_id，
+        # 让后续差集越算越大，反而退化成原来的 O(N) 行为。
+        store.project_to_jobs.clear()
+    # 数据目录已切换，此前按 project_id 建的写锁不再对应同一份存储；清掉避免复用到旧锁。
+    # 本函数只在启动/切换目录/导入等无在途写入的时机调用。
+    _JOB_STORE_LOCKS.clear()
+    for project_id in _iter_project_ids():
+        for store in (generation_store, agent_chat_store):
+            # [R-09] 与 prune 一致：单个项目的脏数据不能中断整个索引重建
+            try:
+                jobs = store.read(project_id)
+            except (OSError, ValueError, TypeError):
+                logger.exception("[R-09] 重建索引读取任务存储失败，跳过该项目: %s", project_id)
+                continue
+            # 与 _sync_job_index 的「空即删键」保持一致：空 store 不留空集合条目，
+            # 否则正向索引会长期积累只增不减的空项目键。
+            if not jobs:
+                continue
+            store.job_to_project.update(dict.fromkeys(jobs, project_id))
+            store.project_to_jobs[project_id] = set(jobs)
 
 
-def public_generation_job(job):
-    return {key: value for key, value in job.items() if key not in {"request", "upstreamTasks", "projectId"}}
-
-
-def prune_generation_job_stores():
-    if not PROJECTS_DIR.is_dir():
-        return
-    cutoff = time.time() - GENERATION_JOB_TTL
-    for path in PROJECTS_DIR.glob("*/agent-tasks.json"):
-        project_id = path.parent.name
-        store = read_generation_job_store(project_id)
-        pruned = {
-            key: value for key, value in store.items()
-            if isinstance(value, dict) and (value.get("status") == "generating" or float(value.get("completedAt") or 0) >= cutoff)
-        }
-        if pruned != store:
-            write_generation_job_store(project_id, pruned)
-
-
-def cleanup_generation_jobs():
-    cutoff = time.time() - GENERATION_JOB_TTL
-    expired = [job_id for job_id, job in generation_jobs.items() if job.get("completedAt", float("inf")) < cutoff]
+async def cleanup_generation_jobs():
+    cutoff = time.time() - generation_store.ttl
+    expired = [
+        job_id for job_id, job in generation_jobs.items()
+        if isinstance(job, dict) and job_expired(job, cutoff)
+    ]
     for job_id in expired:
         generation_jobs.pop(job_id, None)
-    prune_generation_job_stores()
+    await generation_store.prune_all()
+
+
+async def cleanup_agent_chat_jobs():
+    """[H-05] Agent 对话侧的内存表 + 磁盘快照周期清理。
+
+    此前**只有生成侧**挂在 GC 周期任务上：Agent 侧的过期清理仅发生在「该 job 被再次
+    写入」时顺带剔除（`persist_agent_chat_job` → `merge_and_write` → `drop_expired`）。
+    问题是**已完成且不再被写入**的 job 永远不会触发那次剔除 —— 它同时留在
+    `agent_chat_jobs`（内存）与 `agent-chat-tasks.json`（磁盘）里无限增长，
+    而且每次重启 `restore_agent_chat_jobs` 会把它们重新读回内存。
+
+    与生成侧完全对称：`job_expired` 对「无 completedAt / 时间戳解析不了」的记录一律
+    返回 False（[R-09] 宁可留一条脏记录也不悄悄丢用户历史），所以在途任务不受影响。
+    """
+    cutoff = time.time() - agent_chat_store.ttl
+    expired = [
+        job_id for job_id, job in agent_chat_jobs.items()
+        if isinstance(job, dict) and job_expired(job, cutoff)
+    ]
+    for job_id in expired:
+        agent_chat_jobs.pop(job_id, None)
+    await agent_chat_store.prune_all()
 
 
 async def _job_gc_loop():
     while True:
         await asyncio.sleep(3600)
-        cleanup_generation_jobs()
+        # [H-05] 两侧 store 必须对称清理：只清生成侧会让 Agent 侧的内存表与任务文件
+        # 无限增长。两类清理各自 try，一侧失败不影响另一侧（否则生成侧一个脏项目
+        # 会让 Agent 侧也永远得不到清理）。
+        for label, cleanup in (("生成", cleanup_generation_jobs), ("Agent 对话", cleanup_agent_chat_jobs)):
+            try:
+                await cleanup()
+            except Exception:
+                # [R-09] 循环必须活下来：此前一次异常即永久终止，且异常只在 asyncio 任务
+                # 结束时打印，等于「静默死亡」—— 之后任务文件无限增长、再无清理。
+                logger.exception("[R-09] %s任务 GC 执行失败，将在下个周期重试", label)
 
 
 def running_job_count():
@@ -2111,7 +2970,7 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
         async def add_task(index, task_id):
             generation_jobs[job_id].setdefault("upstreamTasks", {})[str(index)] = task_id
             try:
-                persist_generation_job(job_id)
+                await persist_generation_job(job_id)
             except Exception as write_error:
                 logger.error(f"写盘失败阻止任务启动 job={job_id} index={index}: {write_error}")
                 raise
@@ -2121,7 +2980,7 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
             images[:] = [item for item in images if number_or_none(item.get("index")) != number_or_none(image.get("index"))]
             images.append(image)
             try:
-                persist_generation_job(job_id)
+                await persist_generation_job(job_id)
             except Exception as write_error:
                 logger.error(f"图片写盘失败 job={job_id} image_index={image.get('index')}: {write_error}")
 
@@ -2135,7 +2994,7 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
         else:
             generation_jobs[job_id]["interruptedAt"] = time.time()
         try:
-            persist_generation_job(job_id)
+            await persist_generation_job(job_id)
         except Exception as write_error:
             logger.error(f"CancelledError写盘失败 job={job_id}: {write_error}")
         raise
@@ -2143,13 +3002,13 @@ async def run_generation_job(job_id: str, request: ImageGenerateRequest, resume_
         generation_jobs[job_id].update({
             "success": False,
             "status": "error",
-            "error": str(error.detail if isinstance(error, HTTPException) else error),
+            "error": _job_error_text(error),
         })
     finally:
         if generation_jobs[job_id].get("status") != "generating":
             generation_jobs[job_id]["completedAt"] = time.time()
         try:
-            persist_generation_job(job_id)
+            await persist_generation_job(job_id)
         except Exception as write_error:
             logger.error(f"finally块写盘失败 job={job_id}: {write_error}")
         generation_tasks.pop(job_id, None)
@@ -2163,11 +3022,15 @@ def number_or_none(value):
 
 
 async def restore_generation_jobs():
-    if not PROJECTS_DIR.is_dir():
-        return
-    for path in PROJECTS_DIR.glob("*/agent-tasks.json"):
-        project_id = path.parent.name
-        for job_id, job in read_generation_job_store(project_id).items():
+    # [R-37] 遍历项目目录（新旧文件名由 generation_store 的 legacy_filenames 回退处理）
+    for project_id in _iter_project_ids():
+        # [R-09] 与 prune 一致：单个项目读不出来不能中断整轮恢复（其余项目仍需续接）
+        try:
+            store = generation_store.read(project_id)
+        except (OSError, ValueError, TypeError):
+            logger.exception("[R-09] 恢复生成任务读取存储失败，跳过该项目: %s", project_id)
+            continue
+        for job_id, job in store.items():
             if not isinstance(job, dict) or job.get("status") != "generating" or not isinstance(job.get("request"), dict):
                 continue
             generation_jobs[job_id] = job
@@ -2179,15 +3042,15 @@ async def restore_generation_jobs():
                 generation_tasks[job_id] = asyncio.create_task(run_generation_job(job_id, request, job.get("upstreamTasks", {})))
             except Exception as error:
                 # [R-1] 任务错误会回显给前端，同样先过脱敏（异常里可能带请求 URL 凭据）
-                job.update({"success": False, "status": "error", "error": mask_secrets(str(error)), "completedAt": time.time()})
-                persist_generation_job(job_id)
+                job.update({"success": False, "status": "error", "error": _job_error_text(error), "completedAt": time.time()})
+                # [R-16] 单条隔离：写盘失败不应中断整轮恢复，否则其余项目/任务不再被处理。
+                try:
+                    await persist_generation_job(job_id)
+                except Exception as write_error:
+                    logger.error(f"恢复生成任务写盘失败 job={job_id}: {write_error}")
 
 
-# 图片生成路由已迁移至 api/generation.py
-# @app.post("/api/generate/image")
-# @app.post("/api/generate/image/jobs/{job_id}")
-# @app.get("/api/generate/image/jobs/{job_id}")
-# @app.delete("/api/generate/image/jobs/{job_id}")
+# [R-38] 图片生成路由已迁移至 api/generation.py（被注释的旧签名已删除，迁移记录由 git 承载）
 
 # 图片理解：使用配置平台的 OpenAI 兼容视觉模型
 @app.post("/api/image-to-text")
@@ -2196,23 +3059,15 @@ async def image_to_text(request: ImageToTextRequest):
     image_urls = []
     for index, image_url in enumerate(request.imageUrls, start=1):
         original_url = image_url.strip()
-        image_url = original_url
-        if image_url.startswith(("/api/assets/", "/api/projects/")):
-            image_url = await convert_reference_to_data_url(image_url, project_id=request.projectId)
-        elif image_url.startswith("data:"):
-            match = re.fullmatch(r"data:(image/[^;,]+);base64,(.+)", image_url, re.DOTALL | re.IGNORECASE)
-            if not match:
-                image_url = ""
-            else:
-                try:
-                    if len(base64.b64decode(match.group(2), validate=True)) > MAX_ASSET_BYTES:
-                        image_url = ""
-                except (ValueError, binascii.Error):
-                    image_url = ""
-        elif not image_url.startswith(("http://", "https://")):
+        if original_url.startswith(("/api/assets/", "/api/projects/")):
+            image_url = await convert_reference_to_data_url(original_url, project_id=request.projectId)
+        elif original_url.startswith("data:"):
+            image_url = normalize_image_url(original_url)
+        else:
+            # [R-08] 远程地址不再透传给上游（同 /api/generate/text，两处策略保持一致）
             image_url = ""
         if not image_url:
-            raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效或图片超过 {MAX_ASSET_MB}MB")
+            raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效、不支持远程地址或图片超过 {MAX_ASSET_MB}MB")
         image_urls.append(image_url)
     return {"success": True, "text": await request_openai_vision(platform, request.model, image_urls, request.prompt)}
 
@@ -2338,10 +3193,23 @@ def _replace_directory(live: Path, staged: Path):
 
 
 def _check_import_zip_budget(archive):
+    """ZIP 预算的**前置粗筛**，只看中央目录里声明的 file_size / compress_size。
+
+    [R-11] 这些字段由打包方写入、攻击者可控，所以它只能当粗筛。实测补充：`zipfile`
+    在 `read()` 时按**声明的** file_size 截断读取并在 CRC 不符时抛 BadZipFile，所以
+    「少报 file_size」不会造成超额内存分配；真正的残余面是「声明值本身很大（但仍在
+    MAX_IMPORT_BYTES 以内）＋压缩比恰好不超过 100」，即约 100 倍的内存放大。
+    硬上限仍由 _copy_zip_member / _read_zip_member 按**实际**字节数累计。
+    成员数量另设上限：0 字节成员不计入字节预算，海量成员可刷出无数空文件。
+    """
     total = 0
+    count = 0
     for info in archive.infolist():
         if info.is_dir():
             continue
+        count += 1
+        if count > MAX_IMPORT_MEMBERS:
+            raise HTTPException(status_code=400, detail="导入数据包文件数量过多")
         if info.file_size < 0 or info.file_size > MAX_IMPORT_BYTES:
             raise HTTPException(status_code=400, detail="导入数据包过大")
         if info.compress_size and info.file_size / max(info.compress_size, 1) > MAX_IMPORT_RATIO:
@@ -2351,10 +3219,146 @@ def _check_import_zip_budget(archive):
             raise HTTPException(status_code=400, detail="导入数据包过大")
 
 
-def _extract_import_projects(archive, names, root: str, staging: Path):
+IMPORT_CHUNK_SIZE = 1024 * 1024
+
+
+def _copy_zip_member(archive, name: str, target: Path, budget: dict):
+    """流式解压单个成员，并按**实际**解压字节数累计硬上限。
+
+    [R-11] 原实现用 archive.read(name) 把成员整块读进内存：声明值虚高/少报都能绕过中央
+    目录预算，且会在 read() 时一次性分配内存。改为分块读写 + 全局累计，两个问题一起解决。
+    失败时删掉写了一半的目标文件：staging 目录虽会在 finally 里整体 rmtree，但那只在
+    导入流程走完时才发生，且 rmtree 自身也可能失败（磁盘占用 / 权限）。
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with archive.open(name) as source, target.open("wb") as destination:
+            while True:
+                chunk = source.read(IMPORT_CHUNK_SIZE)
+                if not chunk:
+                    break
+                budget["extracted"] += len(chunk)
+                if budget["extracted"] > MAX_IMPORT_BYTES:
+                    raise HTTPException(status_code=400, detail="导入数据包解压后过大")
+                destination.write(chunk)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+
+
+def _read_zip_member(archive, name: str, budget: dict, limit: int = MAX_IMPORT_META_BYTES) -> bytes:
+    """把元数据成员流式读进内存，同样受预算约束。
+
+    [R-11] manifest.json / settings.json / projects.json 此前仍走 archive.read()：整块分配
+    内存，且完全不计入预算。改为分块读取 + 计入同一 budget + 专属更紧的 limit。
+    """
+    chunks, total = [], 0
+    try:
+        with archive.open(name) as source:
+            while True:
+                chunk = source.read(IMPORT_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                budget["extracted"] += len(chunk)
+                if total > limit or budget["extracted"] > MAX_IMPORT_BYTES:
+                    raise HTTPException(status_code=400, detail="导入数据包解压后过大")
+                chunks.append(chunk)
+    except BaseException:
+        chunks.clear()
+        raise
+    return b"".join(chunks)
+
+
+def _normalize_base_url(url) -> str:
+    """规范化 baseURL 后再比较：末尾斜杠 / 主机大小写 / 显式默认端口差异不该触发「地址不一致」。"""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{parsed.path.rstrip('/')}"
+
+
+def _merge_imported_settings(imported: dict) -> tuple[dict, list[str]]:
+    """[R-07] 导入配置时**不静默改写既有平台的连接目标**，返回 (合并后的配置, 提示列表)。
+
+    此前 settings.json 是整体覆盖：一份来自他人的数据包可以把 baseURL 指向攻击者主机，
+    用户随后按提示重填自己的 API Key，密钥就发到了那台机器上 —— 这是「分享数据包」
+    场景下最直接的密钥外发链路。
+
+    规则：
+      1. 同 id、且**本机已真正配置**（地址是合法 http(s) 且带 host，不是默认占位 `https://`）、
+         且地址不同 → 保留本机 baseURL + protocol + apiKey，差异记进提示。
+         「非空」不等于「已配置」：默认配置里的占位 `https://` 会把用户自己备份里的真实
+         地址覆盖掉，导致恢复备份后平台直接不可用（重填密钥也修不好）。
+      2. 本机没有的平台按原样导入，但逐条记入提示 —— 包内地址是不可信的。
+      3. 数据包把 activePlatformId 指向**本机原本不存在**的平台时不接管，否则
+         「新增一个 id + 设为默认」就绕过了规则 1 的改道防护。
+    """
+    local = load_settings()
+    local_platforms = {
+        str(item.get("id")): item
+        for item in local.get("platforms", [])
+        if isinstance(item, dict)
+    }
+    notices: list[str] = []
+    merged = []
+    for item in imported.get("platforms", []):
+        if not isinstance(item, dict):
+            continue
+        label = item.get("name") or item.get("id")
+        local_item = local_platforms.get(str(item.get("id")))
+        local_base = _normalize_base_url((local_item or {}).get("baseURL"))
+        incoming_base = _normalize_base_url(item.get("baseURL"))
+        if local_item is None:
+            if incoming_base:
+                notices.append(f"新增平台「{label}」的接口地址来自数据包（{incoming_base}），请确认可信后再填写 API Key")
+            merged.append(item)
+            continue
+        if local_base and incoming_base and local_base != incoming_base:
+            item = {**item, "baseURL": str(local_item.get("baseURL") or "").strip()}
+            # 地址与协议是一组配置：只换地址会拼出「本机地址 + 包内协议」这种从未验证过的组合
+            # （例：本机是 OpenAI 协议，包内同 id 平台是 APIMart 协议 → 用错协议打本机服务）。
+            local_protocol = str(local_item.get("protocol") or "").strip()
+            if local_protocol:
+                item["protocol"] = local_protocol
+            if str(local_item.get("apiKey") or "").strip():
+                item["apiKey"] = local_item["apiKey"]
+            notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址与协议")
+            logger.warning("[R-07] 导入配置试图改写平台 %s 的接口地址，已保留本机值", label)
+        merged.append(item)
+    imported = {**imported, "platforms": merged}
+
+    active = str(imported.get("activePlatformId") or "")
+    if active and active not in local_platforms:
+        local_active = str(local.get("activePlatformId") or "").strip()
+        if local_active:
+            imported["activePlatformId"] = local_active
+        notices.append(f"数据包指定的默认平台「{active}」在本机不存在，已保留本机当前平台")
+
+    translation = imported.get("translationPlatform")
+    local_translation = local.get("translationPlatform") or {}
+    if isinstance(translation, dict) and translation:
+        local_base = _normalize_base_url(local_translation.get("baseURL"))
+        incoming_base = _normalize_base_url(translation.get("baseURL"))
+        if local_base and incoming_base and local_base != incoming_base:
+            translation = {**translation, "baseURL": str(local_translation.get("baseURL") or "").strip()}
+            local_protocol = str(local_translation.get("protocol") or "").strip()
+            if local_protocol:
+                translation["protocol"] = local_protocol
+            if str(local_translation.get("apiKey") or "").strip():
+                translation["apiKey"] = local_translation["apiKey"]
+            imported["translationPlatform"] = translation
+            notices.append("翻译优化平台的接口地址与数据包内不一致，已保留本机地址与协议")
+            logger.warning("[R-07] 导入配置试图改写翻译优化平台的接口地址，已保留本机值")
+    return imported, notices
+
+
+def _extract_import_projects(archive, names, root: str, staging: Path, budget: dict, index_bytes: bytes):
     (staging / "projects").mkdir(parents=True, exist_ok=True)
     (staging / "assets").mkdir(parents=True, exist_ok=True)
     (staging / "templates").mkdir(parents=True, exist_ok=True)
+    # [R-11] 全包共享一个「实际解压字节数」预算：声明值可伪造，实际写入量不可伪造。
+    # 预算由调用方持有 —— manifest / settings / projects.json 走 _read_zip_member 时已计入。
     for name in names:
         relative = Path(name).relative_to(root)
         if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] == "project.json" and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
@@ -2365,9 +3369,44 @@ def _extract_import_projects(archive, names, root: str, staging: Path):
             target = staging / relative
         else:
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(archive.read(name))
-    (staging / "projects.json").write_bytes(archive.read(f"{root}projects.json"))
+        _copy_zip_member(archive, name, target, budget)
+    # 索引已在 import_storage 里流式读过一次，这里直接落盘，避免重复解压（也不重复计预算）
+    (staging / "projects.json").write_bytes(index_bytes)
+
+
+def _validate_staged_assets(staging: Path):
+    """[R-10] 导入资源补内容校验。
+
+    上传路径（api/asset.py）会用魔数嗅探并**由嗅探结果决定扩展名**；导入路径此前只校验
+    成员名与路径，任意字节都能落进 assets/ 并被当作图片提供出去。
+
+    这里按魔数复核：**认不出是图片的一律整包拒绝**（这才是「往资源目录塞任意字节」的攻击面）。
+    对「认得是图片、但扩展名与嗅探结果不一致」只记警告不改写 —— 老版本或第三方工具
+    导出的合法资源包可能存在扩展名不一致，直接拒绝会把用户自己的历史数据挡在门外。
+
+    覆盖两个目录：`assets/<kind>/`（画布资源）与 `templates/assets/`（提示词模板图片）。
+    两者来自同一个不可信数据包、经同一个响应函数对外提供，不能只保护其中一个。
+    扩展名比较用 IMAGE_EXT_MIME（含 jpeg→jpg 别名），否则内容确为 JPEG 的 `x.jpeg`
+    会永远命中「不一致」分支，把日志刷成噪音。
+    """
+    for root, pattern in ((staging / "assets", "*/*"), (staging / "templates" / "assets", "*")):
+        if not root.is_dir():
+            continue
+        for path in sorted(root.glob(pattern)):
+            if not path.is_file():
+                continue
+            try:
+                with path.open("rb") as handle:
+                    head = handle.read(64)  # 所有魔数判定都在前 12 字节内
+            except OSError as error:
+                raise HTTPException(status_code=400, detail=f"数据包内资源无法读取（{type(error).__name__}）") from error
+            mime = sniff_image_mime(head)
+            if not mime:
+                logger.warning("[R-10] 导入资源内容不是可识别的图片，已拒绝: %s", path.name)
+                raise HTTPException(status_code=400, detail="数据包内资源内容不是可识别的图片，已拒绝导入")
+            if IMAGE_EXT_MIME.get(path.suffix.lstrip(".").lower()) != mime:
+                # 响应侧 asset_file_response 按**扩展名**决定 MIME，所以这里不能说「按 octet-stream 提供」。
+                logger.warning("[R-10] 导入资源扩展名与内容不一致（保留原名，将按扩展名提供）: %s", path.name)
 
 
 def _validate_staged_projects(staging: Path):
@@ -2398,6 +3437,34 @@ def _swap_imported_project_dirs(staging: Path):
     reindex_job_stores()
 
 
+# 回滚失败时必须挂在响应文案上的告警。理由与 _rollback_import 的返回值同源：
+# 回滚没成功却回答「已回滚」（或干脆只说「数据包无效」）等于向用户承诺一件没发生的事。
+ROLLBACK_FAILED_SUFFIX = "；自动回滚未成功，数据可能不完整，导入前的备份已保留在备份目录，可重新导入该备份恢复"
+
+
+def _rollback_import(backup: Path | None, include_config: bool, include_project: bool) -> bool:
+    """导入失败时回滚到备份状态，返回是否**确认回滚成功**。
+
+    判定条件用「本次导入是否已经动过该类数据」（intent 标记，在写操作**之前**置位），
+    而不是「写操作是否已成功返回」：旧实现把标记置在写操作**之后**，写操作自己抛异常时
+    标记仍为 False，于是跳过回滚留下半损坏状态。
+
+    返回值的意义：调用方据此决定对用户说什么 —— **每一条**会产生响应的失败出口都要用上，
+    而不是只在某一条里说真话。回滚失败却回答「已回滚」（或只说「数据包无效」）等于向用户
+    承诺一件没发生的事，所以这里必须把成败如实传出去，见 ROLLBACK_FAILED_SUFFIX。
+    """
+    if not backup:
+        return True  # 还没建备份说明还没动过任何数据，无需回滚
+    if not include_config and not include_project:
+        return True
+    try:
+        _restore_backup(backup, include_config, include_project)
+        return True
+    except Exception:
+        logger.exception("导入失败后回滚备份失败，数据可能处于不完整状态")
+        return False
+
+
 def _restore_backup(backup: Path, includeConfig: bool, includeProject: bool):
     with zipfile.ZipFile(backup) as archive:
         names = {zip_member_path(name, DATA_DIR).as_posix() for name in archive.namelist()}
@@ -2407,9 +3474,18 @@ def _restore_backup(backup: Path, includeConfig: bool, includeProject: bool):
             _decrypt_api_keys(imported)
             _write_settings(normalize_settings(imported))
         if includeProject:
+            # 与导入主路径（main.py 中 has_project_in_zip 的判定）保持对称的成员校验：
+            # 备份包若因磁盘写满等原因缺成员，_extract_import_projects 仍会先建出空目录，
+            # 直接交换会把线上目录换成空目录 —— 回滚反而造成数据丢失。宁可不回滚并上报失败。
+            required = (f"{root}projects.json", f"{root}templates/prompt-templates.json")
+            missing = [name for name in required if name not in names]
+            if missing:
+                raise ValueError(f"备份包缺少项目数据成员，拒绝回滚：{missing}")
             staging = DATA_DIR / f".restore-{uuid.uuid4().hex}"
+            budget = {"extracted": 0}
+            index_bytes = _read_zip_member(archive, f"{root}projects.json", budget)
             try:
-                _extract_import_projects(archive, names, root, staging)
+                _extract_import_projects(archive, names, root, staging, budget, index_bytes)
                 _swap_imported_project_dirs(staging)
             finally:
                 shutil.rmtree(staging, ignore_errors=True)
@@ -2453,7 +3529,7 @@ async def get_template_asset(filename: str):
     target = TEMPLATE_ASSET_DIR / filename
     if not target.is_file():
         raise HTTPException(status_code=404, detail="图片资源不存在")
-    return FileResponse(target, media_type=image_media_type(filename))
+    return asset_file_response(target, filename)
 
 
 @app.post("/api/storage/choose-directory")
@@ -2467,12 +3543,14 @@ async def choose_storage_directory():
         selected = filedialog.askdirectory(title="选择 ZhenHui Canvas 数据目录", mustexist=False)
         root.destroy()
         return selected
-    try:
-        selected = await asyncio.to_thread(choose)
-    except Exception as error:
-        # [P0-9] 不把异常原文回带（tkinter 报错里含本机绝对路径），只写日志
-        logger.exception("[P0-9] 打开目录选择窗口失败: %s", error)
-        raise HTTPException(status_code=500, detail="无法打开目录选择窗口，请重试") from error
+    # [§6.2] tkinter 并发守卫：在锁内调用，避免并发打开多个对话框导致 Tcl 解释器冲突
+    async with _tkinter_lock:
+        try:
+            selected = await asyncio.to_thread(choose)
+        except Exception as error:
+            # [P0-9] 不把异常原文回带（tkinter 报错里含本机绝对路径），只写日志
+            logger.exception("[P0-9] 打开目录选择窗口失败: %s", error)
+            raise HTTPException(status_code=500, detail="无法打开目录选择窗口，请重试") from error
     if not selected:
         return {"cancelled": True, **storage_layout()}
     target = Path(selected).expanduser().resolve()
@@ -2517,12 +3595,14 @@ async def export_storage(includeConfig: bool = True, includeProject: bool = True
         root.destroy()
         return target
 
-    try:
-        selected = await asyncio.to_thread(choose)
-    except Exception as error:
-        # [P0-9] 不把异常原文回带（含本机绝对路径），只写日志
-        logger.exception("[P0-9] 打开保存窗口失败: %s", error)
-        raise HTTPException(status_code=500, detail="无法打开保存窗口，请重试") from error
+    # [§6.2] tkinter 并发守卫：在锁内调用，避免并发打开多个对话框导致 Tcl 解释器冲突
+    async with _tkinter_lock:
+        try:
+            selected = await asyncio.to_thread(choose)
+        except Exception as error:
+            # [P0-9] 不把异常原文回带（含本机绝对路径），只写日志
+            logger.exception("[P0-9] 打开保存窗口失败: %s", error)
+            raise HTTPException(status_code=500, detail="无法打开保存窗口，请重试") from error
     if not selected:
         return {"cancelled": True}
     target = Path(selected).expanduser().resolve()
@@ -2540,6 +3620,124 @@ async def export_storage(includeConfig: bool = True, includeProject: bool = True
     return result
 
 
+async def _stream_import_to_temp(request: Request, source: Path) -> int:
+    """[R-34] 上传流 → 临时文件，边写边计字节数，返回实际写入量。
+
+    必须**边写边拒**：先落盘再检查会让一个超大包先在磁盘上完整存在过。
+    """
+    written = 0
+    with source.open("wb") as target:
+        async for chunk in request.stream():
+            written += len(chunk)
+            if written > MAX_IMPORT_BYTES:
+                raise HTTPException(status_code=400, detail="导入数据包过大")
+            target.write(chunk)
+    return written
+
+
+def _validate_import_archive(archive) -> tuple[str, set[str], dict[str, int]]:
+    """[R-34] 校验包结构与 manifest，返回 (root, 成员名集合, 字节预算)。"""
+    _check_import_zip_budget(archive)
+    names = {zip_member_path(name, DATA_DIR).as_posix() for name in archive.namelist()}
+    root = "zhenhui-canvas-backup/"
+    manifest_name = f"{root}manifest.json"
+    if manifest_name not in names:
+        raise HTTPException(status_code=400, detail="不是有效的 ZhenHui Canvas 数据包")
+    # [R-11] 元数据成员与项目成员共享同一个「实际解压字节数」预算：此前它们走
+    # archive.read() 整块入内存且完全不计数，是预算里唯一的敞口。
+    budget = {"extracted": 0}
+    manifest = json.loads(_read_zip_member(archive, manifest_name, budget).decode("utf-8"))
+    # [R-34] version 可能是字符串、null 等任意 JSON 标量，int() 会抛 TypeError/ValueError
+    # 冒泡成 500；损坏或恶意数据包应当按 400 拒绝，与其它拒绝路径保持一致。
+    try:
+        version = int(manifest.get("version", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="只支持多项目数据包")
+    if version != 2:
+        raise HTTPException(status_code=400, detail="只支持多项目数据包")
+    return root, names, budget
+
+
+def _read_import_project_index(archive, root: str, budget: dict) -> bytes:
+    """[R-34] 读取并校验项目索引；返回原始字节，供后续解压阶段复用而不必二次读取。"""
+    index_bytes = _read_zip_member(archive, f"{root}projects.json", budget)
+    imported_index = json.loads(index_bytes.decode("utf-8"))
+    if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
+        raise HTTPException(status_code=400, detail="项目索引无效")
+    return index_bytes
+
+
+def _import_config_from_archive(archive, root: str, budget: dict) -> tuple[list, list]:
+    """[R-34] 导入配置（**会改写线上设置**），返回 (无法解密的条目, 合并提示)。
+
+    调用方必须在调用**之前**把 applied_config 置位：本函数内部就会写盘，
+    等到它返回再置位，异常路径就会跳过回滚。
+    """
+    imported = json.loads(_read_zip_member(archive, f"{root}settings.json", budget).decode("utf-8"))
+    _decrypt_api_keys(imported)
+    restored = normalize_settings(imported)
+    # [R-07] 不静默改写既有平台的连接目标：见 _merge_imported_settings
+    restored, notices = _merge_imported_settings(restored)
+    undecryptable = [p.get("id") for p in restored.get("platforms", []) if is_encrypted(str(p.get("apiKey", "")))]
+    translation = restored.get("translationPlatform") or {}
+    if is_encrypted(str(translation.get("apiKey", ""))):
+        undecryptable.append("translationPlatform")
+    if undecryptable:
+        logger.warning(f"备份中的 API Key 无法在本机解密（.key 不匹配），需在设置中重新填写: {undecryptable}")
+    _write_settings(restored)
+    return undecryptable, notices
+
+
+def _stage_import_projects(archive, names, root: str, budget: dict, index_bytes: bytes) -> Path:
+    """[R-34] 解压到 staging 并校验（**不碰线上数据**），成功返回 staging 路径。
+
+    失败时自行清理 staging：调用方只有在成功返回后才会把路径交给 finally 清理，
+    若这里抛异常，staging 变量根本不会被赋值，残留就只能靠本函数的自清理兜住。
+    """
+    staging = DATA_DIR / f".import-staging-{uuid.uuid4().hex}"
+    try:
+        _extract_import_projects(archive, names, root, staging, budget, index_bytes)
+        _validate_staged_projects(staging)  # [P0-3] 落盘前先校验，恶意 payload 直接拒绝
+        _validate_staged_assets(staging)    # [R-10] 资源内容按魔数复核
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return staging
+
+
+async def _build_import_result(include_config: bool, include_project: bool, undecryptable: list, config_notices: list) -> dict:
+    """[R-34] 构造导入结果，并对导入后的项目各广播一次，让已连接的客户端刷新。"""
+    result = {"success": True, "imported": {}, **storage_layout()}
+    if include_config:
+        result["imported"]["config"] = True
+        notices = []
+        if undecryptable:
+            notices.append(f"以下 API Key 无法在本机解密（备份密钥 .key 不匹配），需在设置中重新填写：{'、'.join(undecryptable)}")
+            result["undecryptable"] = undecryptable
+        # [R-07] 把「接口地址被保留为本机值」这类差异如实告诉用户，而不是静默处理
+        notices.extend(config_notices)
+        if notices:
+            result["notice"] = "；".join(notices)
+    if include_project:
+        index = _read_index()
+        result["imported"]["project"] = True
+        result["imported"]["projectCount"] = len(index.get("projects", []))
+        for project in index.get("projects", []):
+            # [P0-1] 索引项缺 id 时不要 KeyError（会让已成功的导入以 500 收场）
+            project_id = project.get("id") if isinstance(project, dict) else None
+            if not project_id:
+                continue
+            path = _project_path(project_id) / "project.json"
+            if path.is_file():
+                try:
+                    payload = project_dict(ProjectLoadModel(**json.loads(path.read_text(encoding="utf-8"))))
+                except (OSError, ValueError):
+                    logger.error("[P0-1] 导入后广播读取项目失败，跳过: %s", project_id)
+                    continue
+                await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), project_id=project_id)
+    return result
+
+
 @app.post("/api/storage/import")
 async def import_storage(request: Request, includeConfig: bool = True, includeProject: bool = True):
     if not includeConfig and not includeProject:
@@ -2547,28 +3745,22 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
     source = DATA_DIR / f".import-{uuid.uuid4().hex}.zip"
     staging = None
     backup = None
+    # intent 标记：在**真正改动线上数据之前**置位。旧实现把标记置在写操作之后，
+    # 写操作自己抛异常（如 TypeError）时标记仍为 False → 跳过回滚留下半损坏状态。
+    # 同时它也让「还没动过任何数据就失败」的路径跳过整段回滚，避免无谓的 IO 放大。
     applied_config = False
     applied_project = False
-    written = 0
     undecryptable = []
+    config_notices = []
     try:
-        with source.open("wb") as target:
-            async for chunk in request.stream():
-                written += len(chunk)
-                if written > MAX_IMPORT_BYTES:
-                    raise HTTPException(status_code=400, detail="导入数据包过大")
-                target.write(chunk)
+        # [R-34] 各阶段已拆成具名函数（见上方），本函数只保留**编排与失败语义**：
+        # 哪个阶段会写盘、哪个阶段失败会留下半成品，这些都被封装进各自的实现了。
+        # 返回值是包的实际字节数：接口承诺了它，调用方就用起来 —— 导入体积是排查
+        # 「导入很慢 / 包是不是超大」这类反馈时唯一现成的线索，丢掉太可惜。
+        written = await _stream_import_to_temp(request, source)
+        logger.info("导入包已接收 %d 字节", written)
         with zipfile.ZipFile(source) as archive:
-            _check_import_zip_budget(archive)
-            names = {zip_member_path(name, DATA_DIR).as_posix() for name in archive.namelist()}
-            root = "zhenhui-canvas-backup/"
-            manifest_name = f"{root}manifest.json"
-            if manifest_name not in names:
-                raise HTTPException(status_code=400, detail="不是有效的 ZhenHui Canvas 数据包")
-            manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
-            if int(manifest.get("version", 0)) != 2:
-                raise HTTPException(status_code=400, detail="只支持多项目数据包")
-
+            root, names, budget = _validate_import_archive(archive)
             has_config_in_zip = f"{root}settings.json" in names
             has_project_in_zip = f"{root}projects.json" in names and f"{root}templates/prompt-templates.json" in names
             will_import_config = includeConfig and has_config_in_zip
@@ -2583,73 +3775,53 @@ async def import_storage(request: Request, includeConfig: bool = True, includePr
 
             includeConfig = will_import_config
             includeProject = will_import_project
+            index_bytes = b""
             if includeProject:
-                imported_index = json.loads(archive.read(f"{root}projects.json").decode("utf-8"))
-                if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
-                    raise HTTPException(status_code=400, detail="项目索引无效")
+                index_bytes = _read_import_project_index(archive, root, budget)
             backup = create_backup(includeConfig, includeProject)
             if includeConfig:
-                imported = json.loads(archive.read(f"{root}settings.json").decode("utf-8"))
-                _decrypt_api_keys(imported)
-                restored = normalize_settings(imported)
-                undecryptable = [p.get("id") for p in restored.get("platforms", []) if is_encrypted(str(p.get("apiKey", "")))]
-                translation = restored.get("translationPlatform") or {}
-                if is_encrypted(str(translation.get("apiKey", ""))):
-                    undecryptable.append("translationPlatform")
-                if undecryptable:
-                    logger.warning(f"备份中的 API Key 无法在本机解密（.key 不匹配），需在设置中重新填写: {undecryptable}")
-                _write_settings(restored)
+                # 写盘发生在 _import_config_from_archive 内部，标记必须在调用前就置位
                 applied_config = True
+                undecryptable, config_notices = _import_config_from_archive(archive, root, budget)
             if includeProject:
-                staging = DATA_DIR / f".import-staging-{uuid.uuid4().hex}"
-                _extract_import_projects(archive, names, root, staging)
-                _validate_staged_projects(staging)  # [P0-3] 落盘前先校验，恶意 payload 直接拒绝
+                # staging 阶段不碰线上数据；真正替换是下面这句 swap
+                staging = _stage_import_projects(archive, names, root, budget, index_bytes)
                 applied_project = True
                 _swap_imported_project_dirs(staging)
-    except HTTPException:
-        if backup and (applied_config or applied_project):
-            try:
-                _restore_backup(backup, applied_config, applied_project)
-            except Exception:
-                logger.exception("导入失败后回滚备份失败")
+    except HTTPException as error:
+        # 最常见的失败出口（校验不通过、包结构不对、路径逃逸…）。回滚失败必须体现在
+        # 响应里，否则用户只看到「数据包无效」，不知道线上数据可能已被部分替换。
+        if not _rollback_import(backup, applied_config, applied_project):
+            error.detail = f"{error.detail}{ROLLBACK_FAILED_SUFFIX}"
         raise
     except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:
-        if backup and (applied_config or applied_project):
-            try:
-                _restore_backup(backup, applied_config, applied_project)
-            except Exception:
-                logger.exception("导入失败后回滚备份失败")
+        rollback_ok = _rollback_import(backup, applied_config, applied_project)
         # [P0-9] 异常原文可能含本机路径/内部结构，只写日志；响应仅回错误类型
         logger.warning("[P0-9] 导入数据包无效: %s", error)
-        raise HTTPException(status_code=400, detail=f"数据包无效或已损坏（{type(error).__name__}）") from error
+        detail = f"数据包无效或已损坏（{type(error).__name__}）"
+        if not rollback_ok:
+            detail += ROLLBACK_FAILED_SUFFIX
+        raise HTTPException(status_code=400, detail=detail) from error
+    except asyncio.CancelledError:
+        # 请求被取消（客户端断开 / 服务关闭）属于协作式信号，回滚后原样向上传递，不能当作失败吞掉。
+        # 这条没有响应可写，所以失败只能进日志（运维据此排查）。
+        if not _rollback_import(backup, applied_config, applied_project):
+            logger.error("导入请求被取消且自动回滚未成功，数据可能处于不完整状态（导入前的备份仍在备份目录）")
+        raise
+    except Exception as error:
+        # 兜底回滚：此前 KeyError / TypeError / AttributeError / RuntimeError 一类异常
+        # 完全不走回滚，直接冒泡成 500，而此时目录/索引可能已被部分替换 —— 数据半损坏。
+        rollback_ok = _rollback_import(backup, applied_config, applied_project)
+        logger.exception("导入过程发生未预期错误")
+        # 只有确认回滚成功才敢说「已回滚」：回滚失败时数据确实可能不完整，
+        # 此时必须如实告知并指向可用的恢复途径（备份包仍在 BACKUP_DIR）。
+        detail = "导入失败，已回滚到导入前的状态" if rollback_ok else f"导入失败{ROLLBACK_FAILED_SUFFIX}"
+        raise HTTPException(status_code=500, detail=detail) from error
     finally:
         source.unlink(missing_ok=True)
         if staging:
             shutil.rmtree(staging, ignore_errors=True)
-    result = {"success": True, "imported": {}, **storage_layout()}
-    if includeConfig:
-        result["imported"]["config"] = True
-        if undecryptable:
-            result["notice"] = f"以下 API Key 无法在本机解密（备份密钥 .key 不匹配），需在设置中重新填写：{'、'.join(undecryptable)}"
-            result["undecryptable"] = undecryptable
-    if includeProject:
-        index = _read_index()
-        result["imported"]["project"] = True
-        result["imported"]["projectCount"] = len(index.get("projects", []))
-        for project in index.get("projects", []):
-            # [P0-1] 索引项缺 id 时不要 KeyError（会让已成功的导入以 500 收场）
-            project_id = project.get("id") if isinstance(project, dict) else None
-            if not project_id:
-                continue
-            path = _project_path(project_id) / "project.json"
-            if path.is_file():
-                try:
-                    payload = project_dict(ProjectModel(**json.loads(path.read_text(encoding="utf-8"))))
-                except (OSError, ValueError):
-                    logger.error("[P0-1] 导入后广播读取项目失败，跳过: %s", project_id)
-                    continue
-                await broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), project_id=project_id)
-    return result
+    return await _build_import_result(includeConfig, includeProject, undecryptable, config_notices)
 
 
 @app.get("/api/projects")
@@ -2782,7 +3954,8 @@ async def load_project_by_id(project_id: str):
         payload = upgrade_project(json.loads(path.read_text(encoding="utf-8")))  # [R5] /api/project 的 load_project 委托至此，共用同一入口
         if not isinstance(payload, dict):
             raise ValueError("项目数据不是 JSON 对象")
-        return project_dict(ProjectModel(**payload))
+        # [D-14] 读盘走 ProjectLoadModel：不加规模/视口上限，超限的存量项目也必须能打开
+        return project_dict(ProjectLoadModel(**payload))
     except (OSError, ValueError) as error:
         # [P0-1] 项目文件损坏 / 结构非法 / 内层校验失败（pydantic ValidationError 继承
         # ValueError）时隔离现场并回退空项目，避免单个坏文件让项目永久打不开、用户只能手工删文件。
@@ -2796,11 +3969,26 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = {}
     if path.exists():
-        try: existing = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError): pass
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # [L-13] 此前是 `except (OSError, ValueError): pass`：读既有文件失败时 existing
+            # 退化成 {}，于是下面 [R11] 的 409 冲突判定被**整条跳过**（existing_revision 变
+            # None），`payload["revision"]` 从 1 重新开始 —— revision 基线被静默清零，
+            # 「其他窗口已更新」的保护随之失效，且日志里没有任何痕迹。
+            #
+            # 这里选择「记日志后继续写」而不是 fail-closed：文件已经不可解析，不存在
+            # 「被覆盖的可读数据」；拒绝写入会让用户在项目文件损坏时彻底无法保存，
+            # 而 [P0-1] 的损坏隔离机制会在 GET 侧兜住现场。可观测性由这条 error 保证。
+            logger.error(
+                "[L-13] 读取既有项目文件失败，本次保存将重置 revision 基线（409 冲突保护本次不生效）: %s",
+                path,
+            )
     payload = project_dict(project)
     # [R11] 区分"字段缺失"(legacy 无基线) 与显式 revision=0：仅存量文件带 revision 时才判过期。
-    # 前端回显服务端 revision（main.js :306 发送 / :479 回填，409 时重载），不自增，< 判定安全。
+    # 前端回显服务端 revision（main.js 的 projectSnapshot() 发送 / applyProject() 回填，409 时重载），
+    # 不自增，< 判定安全。
+    # 注：此处刻意引用**函数名**而非行号 —— 原注释写 `main.js :306 / :479`，早已漂移失效。
     # 版本值统一走安全转换：磁盘残留脏数据或客户端传非数字时回退默认值，不抛 ValueError→500。
     def _safe_int(value, default=None):
         if value is None:
@@ -2828,7 +4016,7 @@ async def save_project_by_id(project_id: str, project: ProjectModel, request: Re
 async def get_project_asset(project_id: str, kind: str, filename: str):
     target = asset_path(kind, filename, project_id)
     if not target.is_file(): raise HTTPException(status_code=404, detail="图片资源不存在")
-    return FileResponse(target, media_type=image_media_type(filename))
+    return asset_file_response(target, filename)
 
 @app.delete("/api/projects/{project_id}/assets/{kind}/{filename}")
 async def delete_project_asset(project_id: str, kind: str, filename: str):
@@ -2860,6 +4048,9 @@ async def update_general_settings(settings: GeneralSettingsModel, request: Reque
 
 @app.get("/api/settings/general/stream")
 async def general_settings_stream(request: Request, clientId: str = ""):
+    # [F-08] 先限流再建队列：超限直接 429，不要留下一个没人消费的队列
+    _enforce_sse_limit(GENERAL_SETTINGS_SUBSCRIBERS, clientId)
+    # ↑ 与下面的 add 之间**不得插入 await**：见 _enforce_sse_limit 的「原子性前提」
     queue = asyncio.Queue(maxsize=SSE_QUEUE_MAXSIZE)
     queue.client_id = clientId
     GENERAL_SETTINGS_SUBSCRIBERS.add(queue)
@@ -2910,10 +4101,14 @@ async def save_project(project: ProjectModel, request: Request):
 
 @app.get("/api/project/stream")
 async def project_stream(request: Request, clientId: str = "", projectId: str = ""):
+    # [F-08] 先限流再建队列：超限直接 429，不要留下一个没人消费的队列
+    _enforce_sse_limit(PROJECT_SUBSCRIBERS, clientId)
+    # ↑ 与下面的 add 之间**不得插入 await**：见 _enforce_sse_limit 的「原子性前提」
     queue: asyncio.Queue = asyncio.Queue(maxsize=SSE_QUEUE_MAXSIZE)
     queue.client_id = clientId
     queue.project_id = projectId
     PROJECT_SUBSCRIBERS.add(queue)
+    _index_project_subscriber(queue)
 
     async def event_generator():
         try:
@@ -2940,15 +4135,17 @@ async def project_stream(request: Request, clientId: str = "", projectId: str = 
                 yield f"data: {message}\n\n"
         finally:
             PROJECT_SUBSCRIBERS.discard(queue)
+            _unindex_project_subscriber(queue)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-# 部分资源管理路由已迁移至 api/asset.py（共 3 条；projects/templates 资源路由仍在下方）
-# @app.post("/api/assets")
-# @app.get("/api/assets/{kind}/{filename}")
-# @app.delete("/api/assets/{kind}/{filename}")
+# [R-38] 部分资源管理路由已迁移至 api/asset.py（共 3 条；projects/templates 资源路由仍在下方）
 
 # 启动服务
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    # [审查修正] 传自定义 log_config：uvicorn 默认会给自己的 logger 装独立 handler
+    # （propagate=False），那些 handler 不经过 _MaskingFormatter —— 未处理异常的 traceback
+    # 会经 uvicorn.error 明文打进控制台。UVICORN_LOG_CONFIG 把 default/access 两个
+    # formatter 换成脱敏子类。详见文件上方「uvicorn 自身 handler 的脱敏」注释块。
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_config=UVICORN_LOG_CONFIG)

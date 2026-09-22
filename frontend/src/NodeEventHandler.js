@@ -441,13 +441,14 @@ export class NodeEventHandler {
             clearDropIndicator();
             const kind = item.dataset.inputKind;
             const siblings = [...list.querySelectorAll(`.generation-input-item[data-input-kind="${kind}"]:not(.is-dragging)`)];
-            const target = siblings.find((sibling) => {
-              const rect = sibling.getBoundingClientRect();
-              return moveEvent.clientX < rect.left + rect.width / 2;
-            });
+            // [R-26] 先一次性量完再比较：在 find 回调里逐个 getBoundingClientRect，
+            // 会把「读布局」与随后的 classList 写入交错开来，触发强制同步布局
+            // （layout thrashing）。先收集完，浏览器只需计算一次布局。
+            const measured = siblings.map((sibling) => ({ sibling, rect: sibling.getBoundingClientRect() }));
+            const target = measured.find(({ rect }) => moveEvent.clientX < rect.left + rect.width / 2);
             if (target) {
-              target.classList.add('is-drop-before');
-              dropBefore = target;
+              target.sibling.classList.add('is-drop-before');
+              dropBefore = target.sibling;
               return;
             }
             const last = siblings.at(-1);
@@ -476,7 +477,13 @@ export class NodeEventHandler {
               && finishEvent.clientY >= rect.top && finishEvent.clientY <= rect.bottom;
             if (droppedInside && dropBefore !== undefined) {
               list.insertBefore(item, dropBefore);
-              this.nm.commitGenerationInputOrder(id, list);
+              // [§5.2] 若拖拽过程中触发了 refreshNode（如用户在拖拽时点击其他按钮导致节点重建），
+              // 闭包捕获的 `list` 已脱离文档。必须重新查询当前节点容器内的 list（含 item）。
+              const node = this.nm.nodes.get(id);
+              const currentList = node?.container?.querySelector('.generation-input-list');
+              if (currentList) {
+                this.nm.commitGenerationInputOrder(id, currentList);
+              }
             }
             clearDropIndicator();
             list.classList.remove('is-sorting');
@@ -764,25 +771,36 @@ export class NodeEventHandler {
       this.nm.startDrag(dragId, node.x, node.y, point.x, point.y);
       node.container.classList.add('dragging');
       container.setPointerCapture?.(e.pointerId);
+      document.addEventListener('pointermove', onDragMove, true);
+      document.addEventListener('pointerup', onDragEnd, true);
+      document.addEventListener('pointercancel', onDragEnd, true);
     });
 
-    container.addEventListener('pointermove', (e) => {
+    // 拖拽期间节点可能被 refreshNode 整体换掉容器元素（SSE 广播、生成结果回填、
+    // 图片加载完成等都会触发），而 move/up 原先挂在 container 上 —— 旧元素一被
+    // replaceWith，这两个监听就随之失效，finish 永不执行：dragging 状态卡死，
+    // 节点既不再跟随光标、也拖不动了。因此改挂 document，在拖拽开始时绑定、
+    // 结束时解绑；结束时的目标容器按 id 现查，避免只清掉已脱离文档的旧元素。
+    const onDragMove = (event) => {
       if (!this.nm.dragging) return;
-      const point = this.nm.clientToWorld(e.clientX, e.clientY);
+      const point = this.nm.clientToWorld(event.clientX, event.clientY);
       this.nm.updateDrag(point.x, point.y);
-    });
+    };
 
-    const finish = (e) => {
+    const onDragEnd = (event) => {
+      document.removeEventListener('pointermove', onDragMove, true);
+      document.removeEventListener('pointerup', onDragEnd, true);
+      document.removeEventListener('pointercancel', onDragEnd, true);
       if (!this.nm.dragging) return;
+      const dragId = this.nm.dragging.id;
       const dragContainer = this.nm.dragging.container;
       this.nm.endDrag();
       dragContainer?.classList.remove('dragging');
-      container.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));
-      if (container.hasPointerCapture?.(e.pointerId)) container.releasePointerCapture(e.pointerId);
+      this.nm.nodes.get(dragId)?.container?.classList.remove('dragging');
+      document.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));
+      if (container.hasPointerCapture?.(event.pointerId)) container.releasePointerCapture(event.pointerId);
     };
 
-    container.addEventListener('pointerup', finish);
-    container.addEventListener('pointercancel', finish);
     container.addEventListener('pointerenter', () => container.classList.add('hover'));
     container.addEventListener('pointerleave', () => container.classList.remove('hover'));
   }

@@ -1,3 +1,4 @@
+import { STORAGE_KEYS } from './storageKeys.js';
 import {
   DEFAULT_GROUP_ID,
   MAX_GROUP_NAME_LENGTH,
@@ -16,8 +17,10 @@ import {
   validateTemplateInput,
 } from './promptTemplateState.js';
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
+import { errorHandler } from './ErrorHandler.js';
+import { trapFocus } from './focusTrap.js';
 
-const VIEW_MODE_STORAGE_KEY = 'zhenhui-prompt-template-view';
+const VIEW_MODE_STORAGE_KEY = STORAGE_KEYS.promptTemplateView;
 
 export class PromptTemplateLibrary {
   constructor({ icons, onApplyPrompt, onPersistImage = null, onPersistState = null }) {
@@ -87,10 +90,18 @@ export class PromptTemplateLibrary {
 
   persistState() {
     const snapshot = this.serializeState();
+    // 链首的 `.catch(() => {})` 是**刻意的**：它只负责把上一环的拒绝「吃掉」，
+    // 否则一次失败会让后续所有入队保存被短路、模板库再也存不进去。它不掩盖本次失败 ——
+    // 本次失败由链尾的 catch 处理。
+    // [M12/L13] 但链尾此前只有 console.warn：用户改了模板、看到界面正常，实际没存进去。
+    // 补上可见反馈（保留日志，便于与后端日志对齐排查）。
     this.persistQueue = this.persistQueue
       .catch(() => {})
       .then(() => this.onPersistState?.(snapshot))
-      .catch((error) => console.warn('模板库保存失败：', error));
+      .catch((error) => {
+        console.warn('模板库保存失败：', error);
+        errorHandler.show('提示词模板保存失败，本次改动可能未被保存，请稍后重试', 6000);
+      });
   }
 
   restoreState(payload) {
@@ -205,6 +216,10 @@ export class PromptTemplateLibrary {
     this.ui.selectedTemplateId = viewMode === 'list' ? (filterTemplates(this.state)[0]?.id || null) : null;
     this.render();
     this.root.classList.add('is-open');
+    // [7.6 / WCAG 2.4.3 A] 让 aria-modal="true" 名副其实：背景 inert + Tab 圈在模态内。
+    // 本类内部还有「模板大图预览」「分组管理」两个子对话框，但它们都在 this.root 之内，
+    // 同一层陷阱即可覆盖。restoreFocus:false —— 本类已用 returnFocus 归还焦点。
+    this.focusTrap = trapFocus(this.root, { restoreFocus: false });
     requestAnimationFrame(() => this.root.querySelector('[data-autofocus]')?.focus());
   }
 
@@ -214,6 +229,8 @@ export class PromptTemplateLibrary {
     this.ui.imageViewerOpen = false;
     this.imageViewerTrigger = null;
     this.root.classList.remove('is-open');
+    this.focusTrap?.release();
+    this.focusTrap = null;
     this.root.replaceChildren();
     this.target = null;
     this.returnFocus?.focus();
@@ -754,11 +771,22 @@ export class PromptTemplateLibrary {
       this.ui.query = event.target.value;
       this.ui.mode = 'detail';
       this.syncSelection();
-      const workspace = this.root.querySelector('.prompt-template-workspace, .prompt-template-grid');
-      if (!workspace) return;
-      const gridScroll = workspace.matches('.prompt-template-grid') ? workspace.scrollTop : 0;
-      workspace.outerHTML = this.renderWorkspace();
-      this.root.querySelector('.prompt-template-grid')?.scrollTo(0, gridScroll);
+      // [§5.7] 搜索时只更新模板列表，不重建整个 workspace（避免清空右侧正在编辑的表单）
+      if (this.ui.viewMode === 'grid') {
+        // 网格模式：替换整个网格（网格模式没有独立的表单区，可以全量替换）
+        const workspace = this.root.querySelector('.prompt-template-workspace, .prompt-template-grid');
+        if (!workspace) return;
+        const gridScroll = workspace.matches('.prompt-template-grid') ? workspace.scrollTop : 0;
+        workspace.outerHTML = this.renderWorkspace();
+        this.root.querySelector('.prompt-template-grid')?.scrollTo(0, gridScroll);
+      } else {
+        // 列表模式：只替换左侧列表，保持右侧表单/详情区不变
+        const list = this.root.querySelector('.prompt-template-list');
+        if (!list) return;
+        const listScroll = list.scrollTop;
+        list.outerHTML = this.renderTemplateList();
+        this.root.querySelector('.prompt-template-list')?.scrollTo(0, listScroll);
+      }
       return;
     }
     if (event.target.closest?.('[data-role="template-form"]')) {
@@ -1139,6 +1167,21 @@ export class PromptTemplateLibrary {
   }
 
   handleKeydown(event) {
+    // [7.6 / WCAG 2.1.1 A + 4.1.2 A] 本组件有两处自建 `role="button" tabindex="0"` 的 div
+    // （模板卡片 / 模板正文），此前只处理 Escape —— 键盘用户能聚焦、读屏会播报「按钮」，
+    // 但按 Enter/Space 毫无反应，比不可聚焦更迷惑。这里把 Enter/Space 映射为 click，
+    // 与原生按钮行为对齐。
+    // 只认「焦点元素自身」就是该 role=button 的情况（用 getAttribute 而非 closest），
+    // 避免卡片内部嵌套的原生按钮被祖先卡片抢走激活。
+    if (event.key === 'Enter' || event.key === ' ') {
+      const target = event.target;
+      const isSelfRoleButton = target?.getAttribute?.('role') === 'button' && target.hasAttribute('tabindex');
+      if (isSelfRoleButton && this.root.contains(target)) {
+        event.preventDefault();
+        target.click();
+        return;
+      }
+    }
     if (event.key !== 'Escape' || !this.root.classList.contains('is-open')) return;
     if (this.ui.imageViewerOpen) {
       this.closeImageViewer();

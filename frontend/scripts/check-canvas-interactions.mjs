@@ -1,9 +1,152 @@
+// [7.1 门禁升级] 本脚本原来全部是源码文本正则断言。选中、框选、删除、连线这几组
+// 是可以在 Node 下真跑的（它们只操作 nodes Map 与 connections 数组），改为 import 后
+// **真跑**——文本断言只看"方法体里有没有 this.selectedIds.add"，把实现改成空操作
+// 只要那几个字还在就会假绿。
+//
+// 仍保留文本断言的部分是本质约束：main.js 在 Node 下不可 import（模块加载即访问 window），
+// EventRouter / NodeEventHandler 的事件绑定需要真实 DOM 事件，canvas.html 是样式文本。
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 
+import { NodeManager } from '../src/NodeManager.js';
+import { ConnectionManager } from '../src/ConnectionManager.js';
+import { IMAGE_GENERATION_TYPE } from '../src/constants.js';
+
+// selectNode 在收尾时读 document.activeElement 判断是否需要让 Agent 输入框失焦。
+// Node 下没有 document，给一个最小桩即可，不影响选中行为本身。
+globalThis.document = globalThis.document || { activeElement: null };
+
 const here = dirname(fileURLToPath(import.meta.url));
+
+// ---------------------------------------------------------------------------
+// 行为面：选中 / 框选 / 删除
+// ---------------------------------------------------------------------------
+const manager = Object.create(NodeManager.prototype);
+manager.nodes = new Map();
+manager.selectedIds = new Set();
+manager.selectedId = null;
+manager.state = { connectionManager: null, requestMinimapRender() {}, agentPanel: null };
+// 这些在选中/删除路径上会触碰真实 DOM，桩掉后选中与删除的数据行为仍是真实实现。
+manager.updateParamPanels = () => {};
+manager.updateFloatingToolbar = () => {};
+manager.scheduleHistory = () => {};
+manager.hideFloatingToolbar = () => {};
+manager.closeGenerationMenu = () => {};
+
+const addNode = (id, extra = {}) => manager.nodes.set(id, { id, type: 'text', x: 0, y: 0, w: 100, h: 80, data: {}, ...extra });
+addNode(1, { x: 0, y: 0 });
+addNode(2, { x: 300, y: 0 });
+addNode(3, { x: 0, y: 300, type: IMAGE_GENERATION_TYPE });
+
+// 全选必须选中每一个节点，且活动节点是最后一个
+assert.equal(manager.selectAllNodes(), true, 'selectAllNodes must report success when nodes exist');
+assert.deepEqual([...manager.selectedIds].sort(), [1, 2, 3], 'selectAllNodes must select every node');
+assert.equal(manager.state.selectedNodeIds.size, 3, 'the selection mirror must be updated');
+
+// 单选必须清空之前的选择
+manager.selectNode(2);
+assert.deepEqual([...manager.selectedIds], [2], 'a plain select must replace the previous selection');
+assert.equal(manager.selectedId, 2, 'the active node must be the one just selected');
+assert.equal(manager.state.selectedNodeId, 2, 'the selection mirror must follow the active node');
+
+// Shift 切换：已选的取消，未选的加入
+manager.toggleNodeSelection(1);
+assert.deepEqual([...manager.selectedIds].sort(), [1, 2], 'toggle must add an unselected node');
+manager.toggleNodeSelection(2);
+assert.deepEqual([...manager.selectedIds], [1], 'toggle must remove an already selected node');
+assert.equal(manager.selectedId, 1, 'removing the active node must fall back to a remaining one');
+
+// 不存在的节点必须被忽略
+const before = [...manager.selectedIds];
+manager.selectNode(99);
+manager.toggleNodeSelection(99);
+assert.deepEqual([...manager.selectedIds], before, 'selecting a missing node must not change the selection');
+
+// 框选：只选与矩形相交的节点，且默认累加
+manager.deselectAll(false);
+manager.selectNodesInRect({ x: -10, y: -10, w: 120, h: 100 }, false);
+assert.deepEqual([...manager.selectedIds], [1], 'box selection must select only intersecting nodes');
+manager.selectNodesInRect({ x: 290, y: -10, w: 120, h: 100 }, true);
+assert.deepEqual([...manager.selectedIds].sort(), [1, 2], 'an additive box selection must keep the previous selection');
+// 不相交的矩形不应改变选择
+manager.selectNodesInRect({ x: 1000, y: 1000, w: 10, h: 10 }, false);
+assert.equal(manager.selectedIds.size, 0, 'a box selection over empty space must clear the selection when not additive');
+
+// 恢复选择：只保留仍然存在的节点
+manager.restoreSelection([2, 99, 3]);
+assert.deepEqual([...manager.selectedIds].sort(), [2, 3], 'restore must keep only nodes that still exist');
+assert.equal(manager.selectedId, 3, 'the active node must be the last restored one');
+
+// 删除：删除选中节点必须同时移除其连线，并刷新选择
+const removedConnections = [];
+manager.state.connectionManager = { removeConnectionsForNode(id) { removedConnections.push(id); } };
+manager.deleteSelectedNode();
+assert.equal(manager.nodes.has(2), false, 'deleteSelectedNode must remove every selected node');
+assert.equal(manager.nodes.has(3), false, 'deleteSelectedNode must remove every selected node');
+assert.equal(manager.nodes.has(1), true, 'nodes that were not selected must stay');
+assert.deepEqual(removedConnections.sort(), [2, 3], 'deleting a node must drop its connections');
+assert.equal(manager.selectedIds.size, 0, 'the selection must be empty after deleting everything selected');
+
+// 没有选中时删除必须返回 false 且不删任何东西
+const remaining = manager.nodes.size;
+assert.equal(manager.deleteSelectedNode(), false, 'deleting with nothing selected must report failure');
+assert.equal(manager.nodes.size, remaining, 'a no-op delete must not remove nodes');
+
+// 空画布全选必须返回 false
+manager.nodes.clear();
+assert.equal(manager.selectAllNodes(), false, 'selectAllNodes on an empty canvas must report failure');
+
+// ---------------------------------------------------------------------------
+// 行为面：连线的类型约束与增删
+// ---------------------------------------------------------------------------
+const nodes = new Map();
+nodes.set(1, { id: 1, type: 'text' });
+nodes.set(2, { id: 2, type: IMAGE_GENERATION_TYPE });
+nodes.set(3, { id: 3, type: 'preview' });
+const connectionManager = Object.create(ConnectionManager.prototype);
+connectionManager.connections = [];
+connectionManager.state = {
+  nodeManager: { nodes, updateParamPanels() {}, fitGenerationRatioToFirstImage() {} },
+  scheduleHistoryCapture() {},
+  saveProject() {},
+};
+// redrawConnection 会 new PIXI.Graphics，桩掉后连线的数据行为仍是真实实现。
+connectionManager.redrawConnection = () => {};
+
+assert.equal(connectionManager.canConnectTypes('preview', IMAGE_GENERATION_TYPE), false, 'a preview node must not be a connection source');
+assert.equal(connectionManager.canConnectTypes('text', 'preview'), false, 'only image generation may feed a preview node');
+assert.equal(connectionManager.canConnectTypes(IMAGE_GENERATION_TYPE, 'preview'), true, 'image generation must be allowed to feed a preview node');
+assert.equal(connectionManager.canConnectTypes('text', IMAGE_GENERATION_TYPE), true, 'a text node must be allowed to feed image generation');
+
+assert.equal(connectionManager.createConnection(1, 2), true, 'a compatible pair must connect');
+assert.equal(connectionManager.connections.length, 1, 'the connection must be recorded');
+assert.equal(connectionManager.createConnection(1, 2), false, 'a duplicate connection must be rejected');
+assert.equal(connectionManager.createConnection(3, 2), false, 'a preview source must be rejected');
+assert.equal(connectionManager.createConnection(1, 1), false, 'a node must not connect to itself');
+assert.equal(connectionManager.connections.length, 1, 'rejected connections must not be recorded');
+
+assert.equal(connectionManager.removeConnection(1, 2), true, 'an existing connection must be removable');
+assert.equal(connectionManager.connections.length, 0, 'removing a connection must drop it');
+assert.equal(connectionManager.removeConnection(1, 2), false, 'removing a missing connection must report failure');
+
+connectionManager.connections = [
+  { fromNodeId: 1, toNodeId: 2 },
+  { fromNodeId: 2, toNodeId: 3 },
+  { fromNodeId: 1, toNodeId: 3 },
+];
+connectionManager.removeConnectionsForNode(2);
+assert.deepEqual(
+  connectionManager.connections.map((connection) => [connection.fromNodeId, connection.toNodeId]),
+  [[1, 3]],
+  'removing a node must drop only the connections touching it',
+);
+
+// ---------------------------------------------------------------------------
+// 结构面：事件绑定 / 历史栈 / 样式仍用文本断言（需要真实 DOM 或不可 import 的模块）
+// ---------------------------------------------------------------------------
+
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
 const routerSource = readFileSync(join(here, '..', 'src', 'EventRouter.js'), 'utf8');
 const eventSource = readFileSync(join(here, '..', 'src', 'NodeEventHandler.js'), 'utf8');
@@ -16,7 +159,7 @@ assert.doesNotMatch(mainSource, /NODE_GLOW|nodeGlow|ActiveGlow|activeGlow|glow-o
 
 assert.match(
   mainSource,
-  /const INTERACTION_MODE_STORAGE_KEY = 'zhenhui-canvas-interaction-mode'/,
+  /const INTERACTION_MODE_STORAGE_KEY = STORAGE_KEYS.interactionMode/,
   'interaction mode should use a stable local preference key'
 );
 
@@ -104,7 +247,16 @@ assert.match(
 
 assert.match(
   mainSource,
-  /function captureCanvasHistory\(\)[\s\S]*?canvasUndoStack\.push\(canvasHistoryCurrent\)[\s\S]*?canvasRedoStack\.length = 0[\s\S]*?canvasHistoryCurrent = next/,
+  // [R-21] 裁剪条件必须带 `stack.length > 1` 守卫：单份快照本身就超预算时，
+  // 没有守卫会把刚 push 的这份也 shift 掉，栈变空 —— 用户点撤销毫无反应。
+  /while \(stack\.length > 1 && \(stack\.length > CANVAS_HISTORY_LIMIT \|\| canvasHistoryChars\[kind\] > CANVAS_HISTORY_BUDGET_CHARS\)\)/,
+  'history trimming must never drop the last remaining snapshot'
+);
+
+assert.match(
+  mainSource,
+  // [R-21] 栈操作已收进 canvasHistoryPush/Clear helper（带字节预算），语义不变
+  /function captureCanvasHistory\(\)[\s\S]*?canvasHistoryPush\('undo', canvasHistoryCurrent\)[\s\S]*?canvasHistoryClear\('redo'\)[\s\S]*?canvasHistoryCurrent = next/,
   'capturing a new canvas state should save the previous state and clear the redo branch'
 );
 
@@ -116,13 +268,13 @@ assert.match(
 
 assert.match(
   mainSource,
-  /function undoCanvas\(\)[\s\S]*?canvasRedoStack\.push\(canvasHistoryCurrent\)[\s\S]*?restoreCanvasHistory\(target\)/,
+  /function undoCanvas\(\)[\s\S]*?canvasHistoryPush\('redo', canvasHistoryCurrent\)[\s\S]*?restoreCanvasHistory\(target\)/,
   'undo should move the current state to the redo stack'
 );
 
 assert.match(
   mainSource,
-  /function redoCanvas\(\)[\s\S]*?canvasUndoStack\.push\(canvasHistoryCurrent\)[\s\S]*?restoreCanvasHistory\(target\)/,
+  /function redoCanvas\(\)[\s\S]*?canvasHistoryPush\('undo', canvasHistoryCurrent\)[\s\S]*?restoreCanvasHistory\(target\)/,
   'redo should move the current state back to the undo stack'
 );
 

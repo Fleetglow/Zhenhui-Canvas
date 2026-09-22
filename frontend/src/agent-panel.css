@@ -350,8 +350,8 @@ html {
   margin-bottom: 8px;
   padding: 6px 10px;
   border-radius: var(--Radius-6);
-  background: var(--Colors-Warning-3);
-  color: var(--Colors-Warning-11);
+  background: var(--Colors-Semantic-Warning-3);
+  color: var(--Colors-Semantic-Warning-11);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -374,7 +374,7 @@ html {
   user-select: none;
 }
 .agent-message-thinking-content summary:hover {
-  color: var(--Text-First);
+  color: var(--Text-Main);
 }
 .agent-thinking-text {
   margin-top: 8px;
@@ -416,7 +416,7 @@ html {
 .agent-completion-detail {
   padding-top: 5px;
   border-top: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
-  color: var(--Colors-Warning-11) !important;
+  color: var(--Colors-Semantic-Warning-11) !important;
   font-size: 11px;
 }
 .agent-message-completion.is-stopped {
@@ -579,7 +579,7 @@ html {
   padding: 4px;
   color: var(--Text-Main);
   background-color: var(--Panel-solid);
-  border-radius: var(--Radius-full);
+  border-radius: var(--Radius-9999);
   box-shadow: var(--panel-shadow);
 }
 .agent-compose {
@@ -877,4 +877,15 @@ html {
   .agent-page-toast {
     right: 8px;
   }
+}
+
+/* [7.6 / WCAG 2.4.7 AA] 键盘焦点可见性
+   以下控件此前只有 `outline: none` 而无任何替代焦点指示 —— 键盘用户完全看不到焦点位置。
+   统一补 :focus-visible 焦点环（与文件内既有 .agent-icon-button:focus-visible 写法一致）。 */
+.agent-session-name-input:focus-visible,
+.agent-results > button:focus-visible,
+.agent-input:focus-visible,
+.agent-model-group select:focus-visible {
+  outline: 2px solid var(--Colors-Accent-Accent-9);
+  outline-offset: 1px;
 }

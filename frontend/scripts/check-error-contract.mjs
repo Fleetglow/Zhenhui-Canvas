@@ -3,10 +3,10 @@
 // 为什么不能只做「文件里出现 error / detail 两个字符串」的弱断言：
 //   那种断言在「某个 handler 只回 detail」的回归下依然会通过（因为文件别处仍有 error 字样）。
 // 本脚本改用**构造点级别的静态分析**：
-//   1) 抽取所有 error 响应体的构造点（JSONResponse content=、ApiError.to_dict），
+//   1) 抽取所有 error 响应体的构造点（JSONResponse content=、_error_body），
 //      逐个要求其解析结果同时含 error 与 detail；
 //   2) 显式检测「只含 detail」的回归模式（本任务修复的 RequestSizeLimitMiddleware 原状）；
-//   3) 校验 raise HTTPException / ApiError 的异常均被已注册的 handler 收口，
+//   3) 校验 raise HTTPException 的异常均被已注册的 handler 收口，
 //      从而保证 R36 等新增 400 文案自动获得双键，无需单独登记；
 //   4) 校验前端消费单一来源常量 ERROR_MESSAGE_KEYS，防止键顺序在多处硬编码漂移。
 //
@@ -23,7 +23,6 @@ const read = (...parts) => readFileSync(join(backendRoot, ...parts), 'utf8');
 
 const mainSource = read('main.py');
 const errorHandlerSource = read('middleware', 'error_handler.py');
-const apiErrorSource = read('utils', 'api_error.py');
 const frontendErrorSource = readFileSync(join(here, '..', 'src', 'ErrorHandler.js'), 'utf8');
 
 // ---------------------------------------------------------------------------
@@ -32,7 +31,7 @@ const frontendErrorSource = readFileSync(join(here, '..', 'src', 'ErrorHandler.j
 
 // 允许「构造点返回双键体」的两种合法形态：
 //   a) 字面量 dict 同时含 "error" 与 "detail"（键顺序/额外键如 "details" 不限）
-//   b) 委托给共享 helper（_error_body）或 ApiError.to_dict()
+//   b) 委托给共享 helper（_error_body）
 const hasErrorKey = /"error"\s*:/;
 const hasDetailKey = /"detail"\s*:/;
 
@@ -122,20 +121,17 @@ assert.ok(
   'RequestSizeLimitMiddleware 的 400/413 分支应全部经由 _error_body（扫描到的调用数偏少）'
 );
 
-// ApiError.to_dict 的双键
-assert.match(
-  apiErrorSource,
-  /result = \{"error": self\.message, "detail": self\.message\}/,
-  'ApiError.to_dict 必须返回 error 与 detail 双键'
-);
+// 注：[7.7 死代码清理] 原先这里还有一条「ApiError.to_dict 必须返回双键」的断言，
+// 但 `ApiError` 全仓**零 raise**（定义/注册/处理器/导出四处齐备却无人使用），
+// 已随 utils/api_error.py 一并删除。双键契约的覆盖面由下面「所有 JSONResponse 构造点
+// 逐点判定」+「_error_body helper」+「HTTPException handler 双键」共同保证。
 
 // ---------------------------------------------------------------------------
-// 3) 异常收口：所有 raise HTTPException / ApiError 须由已注册 handler 补双键
+// 3) 异常收口：所有 raise HTTPException 须由已注册 handler 补双键
 // ---------------------------------------------------------------------------
 for (const key of [
   'app.add_exception_handler(HTTPException, http_exception_handler)',
   'app.add_exception_handler(StarletteHTTPException, http_exception_handler)',
-  'app.add_exception_handler(ApiError, api_error_handler)',
 ]) {
   assert.ok(mainSource.includes(key), `缺少异常处理器注册：${key}`);
 }

@@ -515,7 +515,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 400, response.text)
         payload = response.json()
-        self.assertEqual(payload["detail"], "第 2 张图片地址无效或图片超过 50MB")
+        self.assertEqual(payload["detail"], "第 2 张图片地址无效、不支持远程地址或图片超过 50MB")
         self.assertEqual(payload["error"], payload["detail"])
         self.assertFalse(any(item["path"] == "/v1/chat/completions" for item in FakeImageUpstream.requests))
 

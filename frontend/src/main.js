@@ -11,7 +11,13 @@ import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { GenerationLog } from './GenerationLog.js';
 import { SettingsPanel } from './SettingsPanel.js';
-import { connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './settingsStore.js';
+import { connectGeneralSettingsSync, loadGeneralSettings, readSetting, setSettingsErrorHandler } from './settingsStore.js';
+import * as projectDraftStore from './projectDraftStore.js';
+import { createSaveRetryScheduler, SAVE_RETRY_SLOW_DELAY } from './projectSaveRetry.js';
+// [R-39] localStorage 键名的唯一真相源（此前这些字符串散落在 6 个文件里）
+import { STORAGE_KEYS } from './storageKeys.js';
+import { createSseReconnect } from './sseReconnect.js';
+import { describeSseFailure } from './sseDiagnostics.js';
 import { mergePrompt } from './promptTemplateState.js';
 import { AgentPanel } from './AgentPanel.js';
 import { errorHandler } from './ErrorHandler.js';
@@ -28,11 +34,24 @@ const SUPPORTED_IMAGE_FILE = /\.(?:png|jpe?g|webp|gif|avif|bmp)$/i;
 const SUPPORTED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp']);
 const NODE_CLIPBOARD_TYPE = 'application/x-zhenhui-canvas-nodes';
 const NODE_CLIPBOARD_TEXT = 'zhenhui-canvas:nodes';
-const INTERACTION_MODE_STORAGE_KEY = 'zhenhui-canvas-interaction-mode';
-const MINIMAP_VISIBLE_KEY = 'zhenhui-canvas-minimap-visible';
-const GRID_VISIBLE_KEY = 'zhenhui-canvas-grid-visible';
-const SNAP_ENABLED_KEY = 'zhenhui-canvas-snap-enabled';
-const PENDING_PROJECT_SAVE_KEY = 'zhenhui-canvas-pending-project-save';
+const INTERACTION_MODE_STORAGE_KEY = STORAGE_KEYS.interactionMode;
+const MINIMAP_VISIBLE_KEY = STORAGE_KEYS.minimapVisible;
+// [R-24] 小地图节点聚合阈值与网格划分。
+// 小地图只有约 156×108 px，上千个节点会渲染成上千个互相重叠的 3px 方块 ——
+// DOM 数与布局成本随节点数线性增长。超过阈值后按网格合并同格节点（DOM 上限即网格数），
+// 稀疏处仍是一格一个节点，视觉基本一致。
+//
+// 双阈值滞回：只在 300 之上开启、跌到 250 以下才关闭。单阈值时节点数在 300 上下波动会让
+// 渲染在两种模式间来回切换，而缓存 key 的命名空间随之变化（节点 id ↔ 格坐标），
+// 每次切换都等于全量重建 DOM。
+const MINIMAP_CLUSTER_THRESHOLD = 300;
+const MINIMAP_CLUSTER_EXIT_THRESHOLD = 250;
+// 网格边长按小地图实际宽度推导（不再写死 8px）：156 / 20 ≈ 8，与原来一致，
+// 但小地图尺寸变化时不会失配。
+const MINIMAP_CLUSTER_DIVISIONS = 20;
+const GRID_VISIBLE_KEY = STORAGE_KEYS.gridVisible;
+const SNAP_ENABLED_KEY = STORAGE_KEYS.snapEnabled;
+// 草稿键由 projectDraftStore 统一管理（沿用同一前缀，见 projectDraftStore.DRAFT_KEY_PREFIX）。
 
 function readInteractionMode() {
   try {
@@ -129,23 +148,43 @@ const state = {
 };
 
 const PROJECT_SAVE_DELAY = 300;
+// [R-28] 单次保存请求的超时：后端挂起时 fetch 永不 settle，会让 projectSaveBusy 永久为 true，
+// 等待在途请求的调用方随之无限自旋。超时后主动 abort，把「永不返回」变成一次可重试的失败。
+// 注意超时只覆盖 fetch + 读 body（计时器在 finally 才清），不覆盖 fetch 之前的序列化。
+const PROJECT_SAVE_TIMEOUT = 20000;
+// [R-28] 等待在途保存请求的自旋上限（次数 × 50ms）。
+// 必须覆盖在途请求自己的超时窗口：等待方若比被等待者先放弃，就会在请求其实即将成功时
+// 返回 false（force 路径尤其明显：调用方会据此认为保存失败）。所以按超时推导，再留一点余量。
+const PROJECT_SAVE_SPIN_LIMIT = Math.ceil(PROJECT_SAVE_TIMEOUT / 50) + 20;
 const CANVAS_HISTORY_LIMIT = 30;
-// 项目实时同步（SSE）重连退避：非 200 响应时浏览器不会自动重连，必须自己接管；
-// 1s→2s→4s…上限 30s，避免后端未就绪时的重连风暴。
-const PROJECT_SYNC_RETRY_INITIAL = 1000;
-const PROJECT_SYNC_RETRY_MAX = 30000;
-const PROJECT_SYNC_NOTICE_AFTER = 3;
 let projectReady = false;
 let projectSaveBusy = false;
+// 在途保存期间又产生了新改动：结束后必须补存一次，否则这些改动要等下一次编辑才落盘
+// （fetch 在途时编辑事件触发的保存会被 busy 挡掉，见 saveProject 顶部）。
+let projectSaveDirty = false;
 let projectRetryAt = 0;
 let lastSavedProject = '';
 let lastSavedDataHash = '';
 let projectSaveTimer = null;
+let projectSaveFailures = 0;
 let projectSaveNoticeShown = false;
-let projectSyncSource = null;
-let projectSyncRetryTimer = null;
-let projectSyncRetryDelay = PROJECT_SYNC_RETRY_INITIAL;
-let projectSyncFailures = 0;
+// 加载失败提示只弹一次：loadProject 会被 409 冲突重载等路径反复调用，
+// 重复弹同一个提示只会把真正的后续错误刷走。
+let projectLoadNoticeShown = false;
+// 失败重试的排程交给可测的排程器：退避、上限、撞上在途请求时的续链都在那里实现，
+// 并由 tests/projectSaveRetry.test.js 覆盖（第一版修复恰恰漏在这里且无测试）。
+const projectSaveRetry = createSaveRetryScheduler({
+  run: () => saveProject(),
+  isBusy: () => projectSaveBusy,
+  onSlowMode: (attempt) => {
+    console.warn(`项目保存连续失败 ${attempt} 次，已降为每 ${Math.round(SAVE_RETRY_SLOW_DELAY / 1000)} 秒低频重试`);
+    errorHandler.show('项目保存持续失败，已降为低频自动重试；数据仍保留在页面中，请勿关闭页面', 10000);
+  },
+});
+// 项目实时同步（SSE）：所有权、退避、失败计数与告警阈值统一交给 sseReconnect.js，
+// 与设置流共用一份实现（两处的清零时机此前已经漂移，见该模块头部说明）。
+// 懒创建：这样 main.js 被局部求值时不会因为多一个模块级全局而需要额外替身。
+let projectSyncStream = null;
 let canvasHistoryCurrent = '';
 let canvasHistoryTimer = null;
 let canvasHistoryRestoring = false;
@@ -154,10 +193,95 @@ const canvasHistoryPendingActions = [];
 const canvasUndoStack = [];
 const canvasRedoStack = [];
 
+// [R-21] 撤销/重做快照的常驻体积预算（单位是**字符数**，即 UTF-16 码元）。
+//
+// 原来只按条数（CANVAS_HISTORY_LIMIT=30）限制：大画布上单份快照可达数 MB，30 份就是
+// 上百 MB 常驻。加体积上限后，快照越大可撤销步数越少，把内存封顶。
+//
+// 注意这不是精确的「字节」：JSON 是纯 ASCII 时 1 字符 ≈ 1 字节，但含中文/emoji 时 V8 内部
+// 按 2 字节/码元（UTF-8 下更多），实际内存可能高于该数值。作为封顶阈值够用，但不要按字节理解。
+//
+// 为什么不改成「结构化快照」：结构化只省掉 restore 时的一次 JSON.parse（CPU），
+// 但栈里常驻 30 份 JS 对象，其占用反而**大于** 30 份紧凑的 JSON 字符串 ——
+// 与「常驻内存显著下降」的预期相反。真正的内存改善需要增量 patch（只存差异），
+// 那要重构 NodeManager 的变更通知，风险远高于本轮收益，故暂不落地。
+const CANVAS_HISTORY_BUDGET_CHARS = 24 * 1024 * 1024;
+const canvasHistoryChars = { undo: 0, redo: 0 };
+// [D-25] 提示按栈分别记录「已提示过」：撤销栈与重做栈的容量上限彼此独立，
+// 共用一个标志会让先触顶的那个把另一个的提示吞掉。
+const canvasHistoryWarned = {
+  count: { undo: false, redo: false },
+  budget: { undo: false, redo: false },
+};
+
+function canvasHistoryPush(kind, snapshot) {
+  const stack = kind === 'undo' ? canvasUndoStack : canvasRedoStack;
+  stack.push(snapshot);
+  canvasHistoryChars[kind] += snapshot.length;
+  // 超条数或超预算都从最老的一份开始丢：撤销步数自适应减少，而不是让内存无限涨。
+  // 条件必须是 `stack.length > 1`：否则单份快照本身就超预算时，会把刚 push 进去的
+  // 这份也 shift 掉，栈变空 —— 用户点撤销毫无反应，且此前没有任何提示。
+  let droppedForCount = false;
+  let droppedForBudget = false;
+  while (stack.length > 1 && (stack.length > CANVAS_HISTORY_LIMIT || canvasHistoryChars[kind] > CANVAS_HISTORY_BUDGET_CHARS)) {
+    const overCount = stack.length > CANVAS_HISTORY_LIMIT;
+    const dropped = stack.shift();
+    canvasHistoryChars[kind] -= dropped.length;
+    if (overCount) droppedForCount = true;
+    else droppedForBudget = true;
+  }
+  // [D-25] 步数被压缩这件事此前只进控制台，用户毫不知情：撤销到一半突然没反应，
+  // 第一反应是「撤销坏了」。这里各提示一次（不重复打扰），并保留控制台留痕供排障。
+  //
+  // 文案必须按 kind 区分：本函数同时服务两个栈 —— captureCanvasHistory / undoCanvas 推
+  // 'undo'，而 undoCanvas 在恢复前会把「当前状态」推进 'redo'。丢弃的永远是**该栈最老
+  // 的一份**：推 'redo' 时丢的是最早被撤销的那批状态，若沿用「更早的操作无法再撤销」
+  // 就成了错误的数据丢弃告知（用户以为撤销栈满了，实际是重做栈满了）。
+  const historyLabel = kind === 'undo' ? '撤销' : '重做';
+  if (droppedForCount && !canvasHistoryWarned.count[kind]) {
+    canvasHistoryWarned.count[kind] = true;
+    console.warn(`[D-25] ${historyLabel}历史已达 ${CANVAS_HISTORY_LIMIT} 步上限，更早的操作已丢弃`);
+    notifyHistoryCapped(
+      kind === 'undo'
+        ? `撤销历史已达上限（${CANVAS_HISTORY_LIMIT} 步），更早的操作无法再撤销`
+        : `重做历史已达上限（${CANVAS_HISTORY_LIMIT} 步），更早撤销的操作无法再重做`,
+    );
+  }
+  if (droppedForBudget && !canvasHistoryWarned.budget[kind]) {
+    canvasHistoryWarned.budget[kind] = true;
+    console.warn(`[R-21] 画布快照超出历史预算，${historyLabel}步数已被压缩（画布越大可${historyLabel}步数越少）`);
+    notifyHistoryCapped(`画布内容较大，可${historyLabel}的步数已被压缩（少于平常）`);
+  }
+}
+
+// 此 typeof 守卫**只服务于 check-*.mjs 的 vm 切片求值**：那些脚本把 main.js 按字符串
+// 切片后在 vm 里执行，未必提供 errorHandler 桩。生产 ESM 路径下 import 绑定在模块求值
+// 前就已初始化，守卫恒为 false —— 请勿当死代码清理掉，删了契约脚本会崩。
+function notifyHistoryCapped(message) {
+  if (typeof errorHandler === 'undefined' || typeof errorHandler.show !== 'function') return;
+  errorHandler.show(message, 6000);
+}
+
+function canvasHistoryPop(kind) {
+  const stack = kind === 'undo' ? canvasUndoStack : canvasRedoStack;
+  const item = stack.pop();
+  if (item !== undefined) canvasHistoryChars[kind] -= item.length;
+  return item;
+}
+
+function canvasHistoryClear(kind) {
+  (kind === 'undo' ? canvasUndoStack : canvasRedoStack).length = 0;
+  canvasHistoryChars[kind] = 0;
+}
+
 // 成功音效
 let successAudio = null;
 let audioUnlocked = false;
 
+// 以下两处 catch 是**刻意的容错**（不是漏了反馈），复核时不要按「静默失败」改：
+//   ① 浏览器的自动播放策略会拒绝未交互前的 play()，这是规范行为、不是故障；
+//   ② 音效纯属锦上添花，为它弹 toast 反而是噪音。
+// 但失败必须**可观测**，所以保留 console.debug —— 用户反馈「没声音」时能据此定位。
 function initSuccessAudio() {
   if (!successAudio) {
     successAudio = new Audio('/sounds/success.mp3');
@@ -174,15 +298,22 @@ function unlockAudio() {
     successAudio.currentTime = 0;
     successAudio.muted = false;
     audioUnlocked = true;
-  }).catch(() => {});
+  }).catch((error) => {
+    // 自动播放被拒 → 保持 audioUnlocked=false，用户首次交互后会再试一次
+    console.debug('[audio] 预解锁失败（自动播放策略），将在首次交互后重试:', error?.name);
+  });
 }
 
 function playSuccessSound() {
   if (!successAudio || !audioUnlocked) return;
   try {
     successAudio.currentTime = 0;
-    successAudio.play().catch(() => {});
-  } catch (e) {}
+    successAudio.play().catch((error) => {
+      console.debug('[audio] 播放成功音效失败:', error?.name);
+    });
+  } catch (error) {
+    console.debug('[audio] 播放成功音效异常:', error);
+  }
 }
 
 // 暴露给 NodeManager 使用
@@ -208,8 +339,8 @@ function resetCanvasHistory() {
   clearTimeout(canvasHistoryTimer);
   canvasHistoryTimer = null;
   canvasHistoryPendingActions.length = 0;
-  canvasUndoStack.length = 0;
-  canvasRedoStack.length = 0;
+  canvasHistoryClear('undo');
+  canvasHistoryClear('redo');
   canvasHistoryCurrent = canvasHistorySnapshot();
 }
 
@@ -222,9 +353,8 @@ function captureCanvasHistory() {
     return;
   }
   if (next === canvasHistoryCurrent) return;
-  canvasUndoStack.push(canvasHistoryCurrent);
-  if (canvasUndoStack.length > CANVAS_HISTORY_LIMIT) canvasUndoStack.shift();
-  canvasRedoStack.length = 0;
+  canvasHistoryPush('undo', canvasHistoryCurrent);
+  canvasHistoryClear('redo');
   canvasHistoryCurrent = next;
 }
 
@@ -260,6 +390,11 @@ function restoreCanvasHistory(serialized) {
     state.nodeManager?.restoreSelection(selectedIds);
     canvasHistoryCurrent = serialized;
     scheduleMinimapRender();
+    // [M2] 撤销/重做**改变了画布内容**，但此前完全不触发保存：右下角状态点仍是「已保存」，
+    // 而服务端拿到的还是旧内容 —— 与 C1 同源的「谎报」问题。此前唯一的兜底是 pagehide
+    // 时补一次 saveProject(true)，一旦页面被强杀/崩溃，撤销结果就丢了。
+    // scheduleProjectSave 内部先比对哈希：若撤销恰好回到已保存状态，状态点保持「已保存」。
+    scheduleProjectSave();
   } finally {
     canvasHistoryRestoring = false;
   }
@@ -276,14 +411,13 @@ function undoCanvas() {
   // 如果当前状态还未成为历史，立即捕获
   const currentSnapshot = canvasHistorySnapshot();
   if (currentSnapshot !== canvasHistoryCurrent) {
-    canvasUndoStack.push(canvasHistoryCurrent);
-    if (canvasUndoStack.length > CANVAS_HISTORY_LIMIT) canvasUndoStack.shift();
-    canvasRedoStack.length = 0;
+    canvasHistoryPush('undo', canvasHistoryCurrent);
+    canvasHistoryClear('redo');
     canvasHistoryCurrent = currentSnapshot;
   }
   if (!canvasUndoStack.length) return false;
-  const target = canvasUndoStack.pop();
-  canvasRedoStack.push(canvasHistoryCurrent);
+  const target = canvasHistoryPop('undo');
+  canvasHistoryPush('redo', canvasHistoryCurrent);
   restoreCanvasHistory(target);
   return true;
 }
@@ -299,13 +433,12 @@ function redoCanvas() {
   // 如果当前状态还未成为历史，立即捕获
   const currentSnapshot = canvasHistorySnapshot();
   if (currentSnapshot !== canvasHistoryCurrent) {
-    canvasUndoStack.push(canvasHistoryCurrent);
-    if (canvasUndoStack.length > CANVAS_HISTORY_LIMIT) canvasUndoStack.shift();
+    canvasHistoryPush('undo', canvasHistoryCurrent);
     canvasHistoryCurrent = currentSnapshot;
   }
   if (!canvasRedoStack.length) return false;
-  const target = canvasRedoStack.pop();
-  canvasUndoStack.push(canvasHistoryCurrent);
+  const target = canvasHistoryPop('redo');
+  canvasHistoryPush('undo', canvasHistoryCurrent);
   restoreCanvasHistory(target);
   return true;
 }
@@ -401,32 +534,109 @@ async function savePromptTemplates(payload) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
 }
 
-function pendingSaveKey() {
-  return `${PENDING_PROJECT_SAVE_KEY}:${state.projectId || ''}`;
+// 草稿读写全部委托给 projectDraftStore（纯逻辑、可单测）；这里只负责「何时调用」。
+function draftProjectId() {
+  return state.projectId || '';
 }
 
 function stashPendingProject(serialized) {
-  try { localStorage.setItem(pendingSaveKey(), serialized); } catch {}
+  // 注意：这里**不清**「恢复失败次数」。计数衡量的是跨会话的连续恢复失败，
+  // 若每次写草稿都清零，「应用失败 → 关闭时又落了新草稿 → 计数归零」会让隔离永远触发不了。
+  if (projectDraftStore.writeDraft(localStorage, draftProjectId(), serialized)) return true;
+  // 不能静默：配额超限时草稿会写不进去，而页面正在关闭、已无法可靠提示，
+  // 因此落一个全局标记，下次启动时告知用户「上次关闭时有改动没能缓存」。
+  console.error('[project] 关闭时缓存草稿失败（可能是 localStorage 配额超限）');
+  projectDraftStore.markStashFailure(localStorage);
+  return false;
 }
 
-function takePendingProject() {
-  try {
-    const key = pendingSaveKey();
-    const value = localStorage.getItem(key);
-    if (value != null) localStorage.removeItem(key);
-    return value;
-  } catch {
-    return null;
+// 只读取、不删除。删除必须发生在「解析成功 → 应用成功 → 保存成功」之后：
+// 此前是「先 removeItem 再返回」，一旦 JSON.parse 或 applyProject 抛错，
+// 草稿已经没了，用户自上次成功保存之后的编辑会永久丢失。
+function readPendingProject() {
+  return projectDraftStore.readDraft(localStorage, draftProjectId());
+}
+
+function clearPendingProject() {
+  projectDraftStore.clearDraft(localStorage, draftProjectId());
+}
+
+// 上次关闭时草稿都没写进去，说明那次会话很可能丢过数据——补一次可见提示。
+function warnPendingSaveFailure() {
+  const at = projectDraftStore.takeStashFailure(localStorage);
+  if (at == null) return;
+  const when = new Date(at);
+  const label = Number.isNaN(when.getTime()) ? '上次关闭时' : `上次关闭时（${when.toLocaleString()}）`;
+  errorHandler.show(`${label}有改动未能缓存到本地，可能已丢失；建议检查项目内容是否完整`, 10000);
+}
+
+/**
+ * 一次草稿恢复失败（解析不了或应用抛错）的记账：跨会话累计，达上限转入隔离键。
+ * 隔离后原键被移除，不再每次启动静默重放一次失败。
+ */
+function registerDraftFailure(summary) {
+  const attempts = projectDraftStore.bumpRestoreAttempts(localStorage, draftProjectId());
+  if (attempts < projectDraftStore.RESTORE_ATTEMPT_LIMIT) {
+    errorHandler.show(`${summary}（第 ${attempts} 次），已保留草稿，下次启动会再试`, 8000);
+    return;
   }
+  const quarantined = projectDraftStore.quarantineDraft(localStorage, draftProjectId());
+  errorHandler.show(quarantined
+    ? `${summary}已连续失败 ${attempts} 次，草稿已转入本地隔离副本并停止自动重放，请检查项目内容`
+    : `${summary}已连续失败 ${attempts} 次，但隔离副本也写入失败，草稿仍保留在本地`, 10000);
+}
+
+// applyProject 可能改到一半才抛错；残缺画布留给用户继续编辑会把残缺状态写回服务器，
+// 所以失败后回到上一次已保存的快照（lastSavedProject 此刻仍是服务器那份）。
+function restoreSavedSnapshot() {
+  const saved = projectDraftStore.parseDraft(lastSavedProject);
+  if (!saved.ok) return;
+  try {
+    applyProject(saved.value);
+  } catch (error) {
+    console.warn('草稿应用失败后回退到已保存快照也失败：', error);
+  }
+}
+
+async function recoverPendingDraft() {
+  const pending = readPendingProject();
+  if (!pending || pending === lastSavedProject) return;
+  const parsed = projectDraftStore.parseDraft(pending);
+  if (!parsed.ok) {
+    // 解析失败时保留草稿：删了就再也找不回来。
+    console.warn('未保存草稿解析失败，草稿已保留：', parsed.reason);
+    registerDraftFailure('未保存草稿内容已损坏、无法解析');
+    return;
+  }
+  try {
+    applyProject(parsed.value);
+  } catch (error) {
+    // 应用失败此前只有 console.warn：用户看到的是「已恢复」的画布，实际每次启动都在静默失败。
+    console.warn('未保存草稿应用失败（草稿已保留）：', error);
+    restoreSavedSnapshot();
+    registerDraftFailure('未保存草稿恢复失败');
+    return;
+  }
+  const saved = await saveProject(true);
+  if (!saved) {
+    console.warn('未保存草稿已恢复到画布，但尚未写回服务器，草稿继续保留以便下次重试');
+    return;
+  }
+  clearPendingProject();
+  projectDraftStore.clearRestoreAttempts(localStorage, draftProjectId());
+  // 本项目已有一份内容安全落到服务器，隔离副本不再是唯一副本，回收配额。
+  projectDraftStore.clearCorruptDraft(localStorage, draftProjectId());
 }
 
 async function loadProject({ recoverPending = true } = {}) {
   let createdInitialNode = false;
+  let loaded = false;
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const project = await response.json();
     applyProject(project);
+    loaded = true;
     if (new URLSearchParams(location.search).get('new') === '1' && !project.nodes?.length) {
       const canvas = state.app.canvas.getBoundingClientRect();
       const nodeId = state.nodeManager.createNode('image-generation', (canvas.width / 2 - state.position.x) / state.scale - DEFAULT_NODE_WIDTH / 2, (canvas.height / 2 - state.position.y) / state.scale - 100);
@@ -434,161 +644,237 @@ async function loadProject({ recoverPending = true } = {}) {
       createdInitialNode = true;
     }
   } catch (error) {
-    console.warn('项目恢复失败，将使用空白画布：', error);
+    // 加载失败时**绝不能**把当前画布登记为「已保存基线」：此刻画布是空白或残缺的，
+    // 一旦登记，后续任何编辑都会 PUT 覆盖服务端那份完好的项目，而状态点还显示
+    // 「已保存」—— 用户完全无从察觉。这里保持 projectReady=false 阻断自动保存
+    // （saveProject 顶部据此直接返回），并明确告知用户去刷新，而不是假装一切正常。
+    console.warn('项目加载失败，已暂停自动保存以避免覆盖服务器数据：', error);
+    projectReady = false;
+    setProjectSaveStatus(false);
+    if (!projectLoadNoticeShown) {
+      projectLoadNoticeShown = true;
+      errorHandler.show('项目加载失败，已暂停自动保存以避免覆盖服务器上的数据；请刷新页面重试', 10000);
+    }
   } finally {
-    lastSavedProject = JSON.stringify(projectSnapshot());
-    lastSavedDataHash = projectDataHash();
-    projectReady = true;
-    setProjectSaveStatus(true);
-    if (createdInitialNode) await saveProject(true);
+    if (loaded) {
+      lastSavedProject = JSON.stringify(projectSnapshot());
+      lastSavedDataHash = projectDataHash();
+      projectReady = true;
+      setProjectSaveStatus(true);
+      if (createdInitialNode) await saveProject(true);
+    }
     if (recoverPending) {
-      const pending = takePendingProject();
-      if (pending && pending !== lastSavedProject) {
-        try {
-          applyProject(JSON.parse(pending));
-          await saveProject(true);
-        } catch (error) {
-          console.warn('未保存草稿恢复失败：', error);
-        }
-      }
+      await recoverPendingDraft();
+      warnPendingSaveFailure();
     }
   }
 }
 
-async function saveProject(force = false) {
-  if (!projectReady || projectRetryAt === Infinity || (!force && (projectSaveBusy || Date.now() < projectRetryAt))) return;
-  if (projectSaveBusy) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    return saveProject(force);
+// 与 projectDraftStore.parseDraft 对偶：序列化失败不抛异常，交由调用方决定怎么续链。
+function serializeProject() {
+  try {
+    return { ok: true, serialized: JSON.stringify(projectSnapshot()) };
+  } catch (error) {
+    return { ok: false, error };
   }
-  const serialized = JSON.stringify(projectSnapshot());
+}
+
+async function saveProject(force = false, spinAttempt = 0) {
+  if (!projectReady || projectRetryAt === Infinity) return false;
+  if (!force && projectSaveBusy) {
+    // 在途保存期间的编辑不能静默丢弃：请求返回后成功分支会用「已发送快照」的哈希做比对，
+    // 若此处只 return false 而不留下任何痕迹，这次改动就要等到下一次编辑才可能落盘。
+    // 标记 dirty，由 finally 在请求结束后补排一次保存。
+    projectSaveDirty = true;
+    return false;
+  }
+  if (!force && Date.now() < projectRetryAt) {
+    // 处在退避窗口内。此前这里只是静默 return，而唯一的排程入口 scheduleProjectSave
+    // 只在编辑事件里被调用 —— 于是「后端短暂不可用 + 用户停止编辑」时，
+    // 数据会一直滞留在内存里再也没有重试机会。现在显式重新排程。
+    scheduleProjectRetry();
+    return false;
+  }
+  if (projectSaveBusy) {
+    // [R-28] 有限次自旋：原实现每 50ms 无上限递归，后端挂起时会无限累积等待。
+    // 自旋上限按 PROJECT_SAVE_TIMEOUT 推导，保证等待方不会比在途请求更早放弃
+    // （force 路径的调用方会依据返回值判断保存成败）。
+    // 注意：非 force 调用在上面已提前返回，所以能走到这里自旋的只有 force 路径。
+    if (spinAttempt >= PROJECT_SAVE_SPIN_LIMIT) {
+      projectSaveDirty = true;
+      scheduleProjectRetry();
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return saveProject(force, spinAttempt + 1);
+  }
+  // 序列化必须显式接住：它发生在 fetch 之前，抛错会让本函数返回 rejected promise，
+  // 而从排程器/防抖定时器里调用时没人接这个拒绝 —— 重试链会在这里静默断掉。
+  const snapshot = serializeProject();
+  if (!snapshot.ok) {
+    setProjectSaveStatus(false);
+    projectSaveFailures += 1;
+    console.error('画布数据序列化失败，本次未发起保存：', snapshot.error);
+    if (!projectSaveNoticeShown) {
+      projectSaveNoticeShown = true;
+      errorHandler.show('画布数据无法序列化，本次未保存；正在重试，请尝试撤销最近的改动', 8000);
+    }
+    scheduleProjectRetry();
+    return false;
+  }
+  const serialized = snapshot.serialized;
   if (!force && serialized === lastSavedProject) {
     setProjectSaveStatus(true);
-    return;
+    return true;
   }
   setProjectSaveStatus(false);
   projectSaveBusy = true;
+  // [R-18] 与 serialized 同一时刻、同一内存状态下取哈希，作为「本次真正发出去的内容」的指纹。
+  // 必须在 await 之前取：此前是在响应之后重算 projectDataHash()，取到的是**响应时刻内存**
+  // 的哈希（可能已含在途期间的编辑），却被记成已落盘 —— 于是那些编辑会被判成「无变化」
+  // 而永不落盘，UI 还显示「已保存」。
+  const sentHash = projectDataHash();
   // 记录真实状态码：catch 里需要区分「4xx 请求本身有问题，重试不会自愈」与「5xx/网络错误」
   let saveStatus = 0;
+  // [R-28] 超时保护：后端挂起时 fetch 永不 settle，projectSaveBusy 会永久为 true，
+  // 于是等待在途请求的调用方都在自旋里空转（非 force 调用会直接返回 false）。
+  // 超时主动 abort，把「永不返回」变成一次可重试的失败；计时器在 finally 才清，
+  // 因此覆盖 fetch 与后续读 body。注意超时 != 未写入：服务端可能已收下并落盘，
+  // 提示文案因此避免「数据未写入磁盘」这类绝对表述。
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), PROJECT_SAVE_TIMEOUT);
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID },
       body: serialized,
       keepalive: force && new Blob([serialized]).size <= 60 * 1024,
+      signal: controller.signal,
     });
     saveStatus = response.status;
     if (response.status === 404) {
+      // 终态：项目已不在服务器上，重试没有意义。不再走下面的通用提示，
+      // 否则会补一条「将自动重试」，与这里的判定互相矛盾。
       projectRetryAt = Infinity;
-      try { localStorage.removeItem(pendingSaveKey()); } catch {}
-      throw new Error('HTTP 404');
+      clearProjectRetry();
+      setProjectSaveStatus(false);
+      // 不删草稿：服务端项目已不存在时，本地草稿很可能是唯一副本。
+      errorHandler.show('项目在服务器上已不存在，本地改动无法保存且不会重试；草稿已保留在本地，未删除', 10000);
+      console.warn('项目保存遇到 404：服务端项目不存在，已进入终态');
+      return false;
     }
     if (response.status === 409) {
       await loadProject({ recoverPending: false });
-      return;
+      return false;
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     state.projectRevision = Number((await response.json()).revision) || state.projectRevision;
     lastSavedProject = serialized;
-    lastSavedDataHash = projectDataHash();
-    try { localStorage.removeItem(pendingSaveKey()); } catch {}
+    lastSavedDataHash = sentHash;
+    clearPendingProject();
     projectRetryAt = 0;
+    projectSaveFailures = 0;
     projectSaveNoticeShown = false;
+    clearProjectRetry();
+    // 在途期间若又发生变更（SSE 同步应用、生成结果回填、导入/撤销恢复等不经过编辑事件的
+    // 路径），当前哈希会与已发送快照的哈希不同 —— 立刻再排一次保存，而不是谎报「已保存」。
     if (projectDataHash() !== lastSavedDataHash) scheduleProjectSave();
     else setProjectSaveStatus(true);
+    return true;
   } catch (error) {
-    if (projectRetryAt !== Infinity) projectRetryAt = Date.now() + 5000;
     setProjectSaveStatus(false);
-    // 4xx 说明请求本身不合法（如 422 字段校验失败），重试不会自愈：只靠保存点变「未保存」
-    // 加 5s 静默空转，对用户等同丢数据，所以必须给一次可见提示。
-    // 5xx / 网络错误仍按原策略静默重试，不打扰用户。重试策略本身不改。
-    if (saveStatus >= 400 && saveStatus < 500 && saveStatus !== 409 && !projectSaveNoticeShown) {
+    projectSaveFailures += 1;
+    // 4xx 说明请求本身不合法（如 422 字段校验失败），重试不会自愈，必须立刻提示。
+    // 5xx / 网络错误按退避重试，但连续失败到一定次数也必须提示 ——
+    // 否则后端长时间不可用时，用户看到的是「已保存」的静默假象。
+    const isClientError = saveStatus >= 400 && saveStatus < 500 && saveStatus !== 409;
+    if (!projectSaveNoticeShown && (isClientError || projectDraftStore.shouldNoticeFailure(projectSaveFailures))) {
       projectSaveNoticeShown = true;
-      errorHandler.show(`项目保存失败（HTTP ${saveStatus}），数据未写入磁盘，请重新加载页面后重试`, 8000);
+      // [R-28] abort 由上面的超时触发，区别于普通的连接失败。
+      // 文案不写「数据未写入磁盘」：超时 abort 时服务端可能已经收下并落盘，绝对表述会误导用户。
+      const reason = saveStatus ? `HTTP ${saveStatus}` : (error?.name === 'AbortError' ? '请求超时' : '网络错误');
+      errorHandler.show(`项目保存失败（${reason}），本次改动可能未保存成功，将自动重试；请留意右下角保存状态`, 8000);
     }
     console.warn('项目自动保存失败：', error);
+    // 关键：失败后必须自己续上重试链。此前只有「退避窗口内的调用」才会排程，
+    // 而真正失败的这一次不排程 —— 用户一旦停止编辑就再也没有下一次机会。
+    if (projectRetryAt !== Infinity) scheduleProjectRetry();
+    return false;
   } finally {
+    clearTimeout(timeoutId);
     projectSaveBusy = false;
+    // 在途期间累积的改动在此补一次保存。放在 finally 里，成功/失败/404 终态都会走到；
+    // 404 时 projectRetryAt 已是 Infinity，scheduleProjectSave 内部会走哈希比对，
+    // 即便排程也只会被 saveProject 的终态判断拦下，不会产生无效请求。
+    if (projectSaveDirty) {
+      projectSaveDirty = false;
+      scheduleProjectSave();
+    }
   }
 }
 
-function closeProjectSyncSource() {
-  if (!projectSyncSource) return;
-  const source = projectSyncSource;
-  projectSyncSource = null;
-  source.onopen = null;
-  source.onmessage = null;
-  source.onerror = null;
-  source.close();
+function clearProjectRetry() {
+  projectSaveRetry.reset();
 }
 
-function scheduleProjectSyncReconnect() {
-  if (projectSyncRetryTimer) return;
-  const delay = projectSyncRetryDelay;
-  projectSyncRetryDelay = Math.min(projectSyncRetryDelay * 2, PROJECT_SYNC_RETRY_MAX);
-  projectSyncRetryTimer = setTimeout(() => {
-    projectSyncRetryTimer = null;
-    connectProjectSync();
-  }, delay);
+// 失败后排程下一次尝试：失败的那一次**自己**必须续链，否则用户一停止编辑就没有下一次机会。
+function scheduleProjectRetry() {
+  if (projectSaveRetry.schedule()) projectRetryAt = projectSaveRetry.nextAttemptAt;
+}
+
+function handleSyncedProjectMessage(event) {
+  try {
+    const project = JSON.parse(event.data);
+    if (projectDataHash() !== lastSavedDataHash) return;
+
+    // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
+    const oldNodes = state.nodeManager?.nodes;
+    let hasNewSuccess = false;
+    if (oldNodes && Array.isArray(project?.nodes)) {
+      for (const newNode of project.nodes) {
+        const oldNode = oldNodes.get(newNode.id);
+        const oldStatus = oldNode?.data?.status;
+        const newStatus = newNode.data?.status;
+        if (oldStatus === 'generating' && newStatus === 'success') {
+          hasNewSuccess = true;
+          break;
+        }
+      }
+    }
+
+    applyProject(project, true);
+    resetCanvasHistory();
+    if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
+    lastSavedProject = JSON.stringify(projectSnapshot());
+    lastSavedDataHash = projectDataHash();
+    setProjectSaveStatus(true);
+
+    // 播放成功音效
+    if (hasNewSuccess) playSuccessSound();
+  } catch (error) {
+    console.warn('项目实时同步应用失败：', error);
+  }
 }
 
 function connectProjectSync() {
-  if (projectSyncSource) return;
-  const url = `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}&projectId=${encodeURIComponent(state.projectId || '')}`;
-  const source = new EventSource(url);
-  projectSyncSource = source;
-  source.onopen = () => {
-    // 连接恢复：退避与失败计数归零。后端的心跳是 SSE 注释行（`: ping`），
-    // 注释不会触发任何回调，因此心跳不会被误判为错误。
-    projectSyncRetryDelay = PROJECT_SYNC_RETRY_INITIAL;
-    projectSyncFailures = 0;
-  };
-  source.onmessage = (event) => {
-    try {
-      const project = JSON.parse(event.data);
-      if (projectDataHash() !== lastSavedDataHash) return;
-      
-      // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
-      const oldNodes = state.nodeManager?.nodes;
-      let hasNewSuccess = false;
-      if (oldNodes && Array.isArray(project?.nodes)) {
-        for (const newNode of project.nodes) {
-          const oldNode = oldNodes.get(newNode.id);
-          const oldStatus = oldNode?.data?.status;
-          const newStatus = newNode.data?.status;
-          if (oldStatus === 'generating' && newStatus === 'success') {
-            hasNewSuccess = true;
-            break;
-          }
+  if (!projectSyncStream) {
+    projectSyncStream = createSseReconnect({
+      label: '项目实时同步',
+      url: () => `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}&projectId=${encodeURIComponent(state.projectId || '')}`,
+      onMessage: handleSyncedProjectMessage,
+      onStatus: ({ state: status, message, notice }) => {
+        // 后端的心跳是 SSE 注释行（`: ping`），注释不触发任何回调，
+        // 所以「稳定这么久才算恢复」不会被心跳误判成断线。
+        if (status === 'online') return;
+        console.warn(message);
+        if (notice) {
+          describeSseFailure('project', '项目实时同步已断开，正在自动重试…')
+            .then((text) => errorHandler.show(text, 6000));
         }
-      }
-      
-      applyProject(project, true);
-      resetCanvasHistory();
-      if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
-      lastSavedProject = JSON.stringify(projectSnapshot());
-      lastSavedDataHash = projectDataHash();
-      setProjectSaveStatus(true);
-      
-      // 播放成功音效
-      if (hasNewSuccess) playSuccessSound();
-    } catch (error) {
-      console.warn('项目实时同步应用失败：', error);
-    }
-  };
-  source.onerror = () => {
-    if (projectSyncSource !== source) return;
-    const reason = source.readyState === EventSource.CLOSED ? '连接已关闭' : '连接中断';
-    // 主动接管重连：非 200 响应（如后端未就绪/项目不存在）时浏览器不会自动重连，
-    // 保留原实例又会与内置重连叠加出双连接，所以统一关闭后按退避重建。
-    closeProjectSyncSource();
-    projectSyncFailures += 1;
-    if (projectSyncFailures === PROJECT_SYNC_NOTICE_AFTER) {
-      errorHandler.show('项目实时同步已断开，正在自动重试…', 6000);
-    }
-    console.warn(`项目实时同步${reason}，${Math.round(projectSyncRetryDelay / 1000)} 秒后重连`);
-    scheduleProjectSyncReconnect();
-  };
+      },
+    });
+  }
+  return projectSyncStream.connect();
 }
 
 function scheduleProjectSave() {
@@ -605,8 +891,14 @@ function scheduleProjectSave() {
 function startProjectAutosave() {
   clearTimeout(projectSaveTimer);
   window.addEventListener('pagehide', () => {
-    const serialized = JSON.stringify(projectSnapshot());
-    if (serialized !== lastSavedProject) stashPendingProject(serialized);
+    const snapshot = serializeProject();
+    if (!snapshot.ok) {
+      // 关闭时已经无法可靠提示用户；序列化失败意味着这次既落不了草稿也发不出 PUT，
+      // 记日志，下一次进入项目时由退避链继续处理。
+      console.error('[project] 关闭时序列化画布失败：', snapshot.error);
+      return;
+    }
+    if (snapshot.serialized !== lastSavedProject) stashPendingProject(snapshot.serialized);
     saveProject(true);
   });
 }
@@ -863,7 +1155,7 @@ function applyBoxSelectTheme() {
 }
 
 function applyStoredTheme() {
-  const storedTheme = localStorage.getItem('zhenhui-canvas-theme');
+  const storedTheme = localStorage.getItem(STORAGE_KEYS.theme);
   if (storedTheme === 'dark') {
     document.documentElement.dataset.theme = 'dark';
   } else {
@@ -1056,6 +1348,11 @@ async function init() {
   resetCanvasHistory();
   startProjectAutosave();
   connectProjectSync();
+  // 设置保存/同步失败时给出可见提示：此前这类失败只进 console，
+  // 用户会以为设置已保存，重启后又被后端值覆盖。
+  // 界面一致性由 SettingsPanel 自己订阅 settingsStore 的回滚事件处理（两个宿主都覆盖），
+  // 这里只负责「告诉用户」，不再越权整块重渲染面板。
+  setSettingsErrorHandler((message) => errorHandler.show(message, 6000));
   connectGeneralSettingsSync((settings) => state.settingsPanel?.applyGeneralSettings(settings));
 
   // 绘制网格
@@ -1149,10 +1446,10 @@ const PRESET_COLORS = {
 
 function loadCanvasBgState() {
   try {
-    state.canvasBgLight = localStorage.getItem('zhenhui-canvas-bg-light') || null;
-    state.canvasBgDark = localStorage.getItem('zhenhui-canvas-bg-dark') || null;
-    const recentLight = localStorage.getItem('zhenhui-canvas-bg-recent-light');
-    const recentDark = localStorage.getItem('zhenhui-canvas-bg-recent-dark');
+    state.canvasBgLight = localStorage.getItem(STORAGE_KEYS.canvasBgLight) || null;
+    state.canvasBgDark = localStorage.getItem(STORAGE_KEYS.canvasBgDark) || null;
+    const recentLight = localStorage.getItem(STORAGE_KEYS.canvasBgRecentLight);
+    const recentDark = localStorage.getItem(STORAGE_KEYS.canvasBgRecentDark);
     state.recentColorsLight = recentLight ? JSON.parse(recentLight) : [];
     state.recentColorsDark = recentDark ? JSON.parse(recentDark) : [];
   } catch {
@@ -1182,10 +1479,10 @@ function getCurrentRecentColors() {
 function setCurrentRecentColors(colors) {
   if (getCurrentThemeKey() === 'dark') {
     state.recentColorsDark = colors;
-    localStorage.setItem('zhenhui-canvas-bg-recent-dark', JSON.stringify(colors));
+    localStorage.setItem(STORAGE_KEYS.canvasBgRecentDark, JSON.stringify(colors));
   } else {
     state.recentColorsLight = colors;
-    localStorage.setItem('zhenhui-canvas-bg-recent-light', JSON.stringify(colors));
+    localStorage.setItem(STORAGE_KEYS.canvasBgRecentLight, JSON.stringify(colors));
   }
 }
 
@@ -1275,10 +1572,10 @@ function setCanvasBgColor(hex, { skipRecent = false } = {}) {
   const theme = getCurrentThemeKey();
   if (theme === 'dark') {
     state.canvasBgDark = normalized;
-    localStorage.setItem('zhenhui-canvas-bg-dark', normalized);
+    localStorage.setItem(STORAGE_KEYS.canvasBgDark, normalized);
   } else {
     state.canvasBgLight = normalized;
-    localStorage.setItem('zhenhui-canvas-bg-light', normalized);
+    localStorage.setItem(STORAGE_KEYS.canvasBgLight, normalized);
   }
 
   if (!skipRecent) addToRecentColors(normalized);
@@ -1290,10 +1587,10 @@ function resetCanvasBgColor() {
   const theme = getCurrentThemeKey();
   if (theme === 'dark') {
     state.canvasBgDark = null;
-    localStorage.removeItem('zhenhui-canvas-bg-dark');
+    localStorage.removeItem(STORAGE_KEYS.canvasBgDark);
   } else {
     state.canvasBgLight = null;
-    localStorage.removeItem('zhenhui-canvas-bg-light');
+    localStorage.removeItem(STORAGE_KEYS.canvasBgLight);
   }
   applyThemeToCanvas();
   updateColorPanel();
@@ -1346,6 +1643,10 @@ function updateColorPanel() {
   previewDot.style.left = `${hsv.s * 100}%`;
   previewDot.style.top = `${(1 - hsv.v) * 100}%`;
   hueThumb.style.left = `${(hsv.h / 360) * 100}%`;
+  // [7.6] 2D 取色区的无障碍值：role="slider" 需要 aria-valuenow，
+  // 而二维信息（饱和度 + 明度）用 aria-valuetext 一并播报给读屏。
+  preview.setAttribute('aria-valuenow', String(Math.round(hsv.v * 100)));
+  preview.setAttribute('aria-valuetext', `饱和度 ${Math.round(hsv.s * 100)}%，明度 ${Math.round(hsv.v * 100)}%`);
 
   presets.innerHTML = getCurrentPresetColors().map((c) => {
     const isSelected = c.toLowerCase() === current.toLowerCase();
@@ -1377,10 +1678,10 @@ function toggleTheme() {
   const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   if (nextTheme === 'dark') {
     document.documentElement.dataset.theme = 'dark';
-    localStorage.setItem('zhenhui-canvas-theme', 'dark');
+    localStorage.setItem(STORAGE_KEYS.theme, 'dark');
   } else {
     delete document.documentElement.dataset.theme;
-    localStorage.setItem('zhenhui-canvas-theme', 'light');
+    localStorage.setItem(STORAGE_KEYS.theme, 'light');
   }
   updateThemeButton();
   state.nodeManager?.refreshTheme();
@@ -1597,6 +1898,8 @@ function scheduleMinimapRender() {
 state.requestMinimapRender = scheduleMinimapRender;
 
 let minimapNodeCache = new Map();
+// [R-24] 上一次渲染是否处于聚合模式，用于阈值滞回（避免 300 上下抖动导致全量重建）。
+let minimapClusterMode = false;
 
 function renderMinimap() {
   const content = document.getElementById('minimap-content');
@@ -1616,6 +1919,14 @@ function renderMinimap() {
   const nodeMap = state.nodeManager?.nodes;
   const newCache = new Map();
   if (nodeMap && nodeMap.size > 0) {
+    // [R-24] 节点数超过阈值时按网格聚合：key 从「节点 id」换成「格坐标」，
+    // 同格节点合并成一个矩形 DOM，DOM 数量上限即网格数量（约 20×14），
+    // 与节点总数解耦。未超阈值时每格本来就只有一个节点，行为与原来完全一致。
+    const cluster = nodeMap.size > MINIMAP_CLUSTER_THRESHOLD
+      || (minimapClusterMode && nodeMap.size > MINIMAP_CLUSTER_EXIT_THRESHOLD);
+    minimapClusterMode = cluster;
+    const cellSize = Math.max(4, Math.round(mapW / MINIMAP_CLUSTER_DIVISIONS));
+    const cells = new Map();
     nodeMap.forEach((node, id) => {
       const r = getNodeRect(node);
       const left   = ox + (r.x - bounds.x) * scale;
@@ -1623,10 +1934,43 @@ function renderMinimap() {
       const width  = Math.max(3, r.w * scale);
       const height = Math.max(3, r.h * scale);
       const isSelected = state.selectedNodeIds?.has?.(id) || state.selectedNodeId === id;
-      const hash = `${left.toFixed(1)},${top.toFixed(1)},${width.toFixed(1)},${height.toFixed(1)},${isSelected}`;
-      const old = minimapNodeCache.get(id);
+      const key = cluster
+        ? `${Math.floor(left / cellSize)},${Math.floor(top / cellSize)}`
+        : id;
+      const cell = cells.get(key);
+      if (!cell) {
+        cells.set(key, {
+          key, cluster, count: 1, selectedCount: isSelected ? 1 : 0,
+          left, top, right: left + width, bottom: top + height,
+        });
+        return;
+      }
+      cell.left = Math.min(cell.left, left);
+      cell.top = Math.min(cell.top, top);
+      cell.right = Math.max(cell.right, left + width);
+      cell.bottom = Math.max(cell.bottom, top + height);
+      cell.count += 1;
+      if (isSelected) cell.selectedCount += 1;
+    });
+    cells.forEach((cell) => {
+      // 聚合块裁剪到所属格内：节点只按左上角分桶、矩形却取格内包围盒并集，
+      // 大节点会把块拉到相邻格，造成相邻簇互相重叠、可读性下降。
+      if (cell.cluster && cell.count > 1) {
+        const [col, row] = cell.key.split(',').map(Number);
+        cell.right = Math.min(cell.right, (col + 1) * cellSize);
+        cell.bottom = Math.min(cell.bottom, (row + 1) * cellSize);
+      }
+      const width = Math.max(3, cell.right - cell.left);
+      const height = Math.max(3, cell.bottom - cell.top);
+      // 只有「格内节点全部被选中」才算选中：此前任一节点选中就把整格标成选中，
+      // 同格内未选中的节点会被误显示为已选中。部分选中另给一个半选态，
+      // 否则部分选中会从「误报已选」变成「完全无提示」。
+      const selected = cell.selectedCount > 0 && cell.selectedCount === cell.count;
+      const partial = cell.selectedCount > 0 && !selected;
+      const hash = `${cell.left.toFixed(1)},${cell.top.toFixed(1)},${width.toFixed(1)},${height.toFixed(1)},${selected},${partial},${cell.count}`;
+      const old = minimapNodeCache.get(cell.key);
       if (old?.hash === hash) {
-        newCache.set(id, old);
+        newCache.set(cell.key, old);
         return;
       }
 
@@ -1634,16 +1978,26 @@ function renderMinimap() {
       if (!el) {
         el = document.createElement('div');
         el.className = 'minimap-node';
-        el.dataset.nodeId = id;
         content.appendChild(el);
       }
-      el.className = `minimap-node${isSelected ? ' selected' : ''}`;
-      el.style.left = `${left}px`;
-      el.style.top = `${top}px`;
+      // 聚合态下 key 是格坐标（"12,7"），不能占用 data-node-id ——
+      // 全仓的 nodeId 都是数值型节点 id 语义，塞进格坐标会污染按属性做通用查询的代码。
+      if (cell.cluster) {
+        delete el.dataset.nodeId;
+        el.dataset.cellKey = cell.key;
+      } else {
+        delete el.dataset.cellKey;
+        el.dataset.nodeId = cell.key;
+      }
+      el.className = `minimap-node${selected ? ' selected' : ''}${partial ? ' is-partial' : ''}${cell.count > 1 ? ' is-clustered' : ''}`;
+      el.style.left = `${cell.left}px`;
+      el.style.top = `${cell.top}px`;
       el.style.width = `${width}px`;
       el.style.height = `${height}px`;
-      newCache.set(id, { hash, el });
+      newCache.set(cell.key, { hash, el });
     });
+  } else {
+    minimapClusterMode = false;
   }
 
   minimapNodeCache.forEach((entry, id) => {
@@ -2009,17 +2363,22 @@ async function openProjectHome() {
 
 async function renameProject(newName) {
   if (!state.projectId || !newName?.trim()) return false;
+  const trimmed = newName.trim();
   try {
-    await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
+    const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newName.trim() })
+      body: JSON.stringify({ name: trimmed })
     });
+    // [M1] 此前**完全不看响应状态**：服务端 500/404/409 时本地照样把标题改成新名字并
+    // 返回 true，界面与服务器长期不一致（刷新即回退），且没有任何提示。
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const label = document.querySelector('.project-name-display');
-    if (label) label.textContent = newName.trim();
+    if (label) label.textContent = trimmed;
     return true;
   } catch (error) {
     console.error('重命名失败', error);
+    errorHandler.show('项目重命名失败，名称未保存，请稍后重试', 6000);
     return false;
   }
 }
@@ -2043,9 +2402,11 @@ function startEditProjectName() {
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
   let isFinishing = false;
+  const abortController = new AbortController();
   const finishEdit = async (shouldSave = true) => {
     if (isFinishing) return;
     isFinishing = true;
+    abortController.abort();
     const newName = input.value.trim();
     if (shouldSave && newName && newName !== currentName) {
       const success = await renameProject(newName);
@@ -2059,7 +2420,6 @@ function startEditProjectName() {
       newDisplay.textContent = currentName;
       input.replaceWith(newDisplay);
     }
-    document.removeEventListener('pointerdown', outsideClickHandler, true);
   };
   const outsideClickHandler = (e) => {
     if (!e.target.closest('.project-name-input') && !e.target.closest('.project-name-panel')) {
@@ -2067,9 +2427,7 @@ function startEditProjectName() {
       finishEdit(true);
     }
   };
-  setTimeout(() => {
-    document.addEventListener('pointerdown', outsideClickHandler, true);
-  }, 100);
+  document.addEventListener('pointerdown', outsideClickHandler, { capture: true, signal: abortController.signal });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -2078,7 +2436,7 @@ function startEditProjectName() {
       e.preventDefault();
       finishEdit(false);
     }
-  });
+  }, { signal: abortController.signal });
 }
 
 
@@ -2331,23 +2689,18 @@ function knifeHitsConnection(a, b, connection) {
 function applyKnifeCut(from, to) {
   if (!state.connectionManager || !from || !to) return;
 
+  // [P1-4.2] 直接遍历活节点/活连线对象，去掉每 pointermove 都跑的 serializeNodes /
+  // serializeConnections 全量深拷贝（getNodeRect 与 knifeHitsConnection 本就吃活对象）。
   const nodeHits = new Set();
-  const nodes = state.nodeManager.serializeNodes();
-  nodes.forEach((node) => {
-    const rect = getNodeRect(node);
-    if (segmentIntersectsRect(from, to, rect)) {
-      nodeHits.add(node.id);
-    }
-  });
+  for (const node of state.nodeManager.nodes.values()) {
+    if (segmentIntersectsRect(from, to, getNodeRect(node))) nodeHits.add(node.id);
+  }
 
-  const connections = state.connectionManager.serializeConnections();
   const toRemove = [];
-  connections.forEach((conn) => {
-    if (nodeHits.has(conn.fromNodeId) || nodeHits.has(conn.toNodeId)) return;
-    if (knifeHitsConnection(from, to, conn)) {
-      toRemove.push(conn);
-    }
-  });
+  for (const conn of state.connectionManager.connections) {
+    if (nodeHits.has(conn.fromNodeId) || nodeHits.has(conn.toNodeId)) continue;
+    if (knifeHitsConnection(from, to, conn)) toRemove.push(conn);
+  }
 
   if (toRemove.length === 0) return;
 
@@ -2506,4 +2859,37 @@ init().then(() => {
   });
 
   // 图片拖拽保护与 MutationObserver 已由 EventRouter.bindCanvasInteraction 统一处理
-}).catch(console.error);
+}).catch((error) => {
+  // [M8] 此前这里只有 `console.error`：init 失败（PixiJS 初始化失败、settings 接口 5xx、
+  // 画布容器尺寸为 0、主题/图标注入抛错…）时用户看到的是**纯白页面**，连「出错了」都不知道，
+  // 只能反复刷新。与后端「失败要可观测、不能静默」是同一条原则，反向推广到前端。
+  console.error('画布初始化失败', error);
+  const message = '画布初始化失败，请刷新页面重试；若反复出现，请确认后端服务已启动。';
+  // 双保险：errorHandler.init() 是 init() 的第一行，正常情况下可用；但它本身或 PixiJS
+  // 之前的那几步抛错时它可能没初始化成功 —— 那种情况下再往 DOM 里插一条可见提示，
+  // 避免退化成「白屏且无任何说明」这个最糟的形态。
+  //
+  // ⚠️ 判定不能用「show() 有没有抛异常」：ErrorHandler.show 在 container 尚未创建时
+  // 是 `if (!this.container) return;` —— **静默早退，不抛错**。必须直接查 container。
+  let notified = false;
+  try {
+    if (errorHandler.container) {
+      errorHandler.show(message, 15000);
+      notified = true;
+    }
+  } catch (notifyError) {
+    console.error('错误提示组件不可用', notifyError);
+  }
+  if (!notified && !document.querySelector('.fatal-init-error')) {
+    const banner = document.createElement('div');
+    banner.className = 'fatal-init-error';
+    banner.setAttribute('role', 'alert');
+    banner.textContent = message;
+    // 内联样式是刻意的：这是「样式表本身可能没加载成功」时的兜底，不能依赖外部 CSS。
+    banner.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;'
+      + 'padding:32px;text-align:center;z-index:2147483647;'
+      + 'background:var(--Background-Canvas, #F3F5F8);color:var(--Text-Main, #1F2328);'
+      + 'font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;';
+    document.body.appendChild(banner);
+  }
+});
