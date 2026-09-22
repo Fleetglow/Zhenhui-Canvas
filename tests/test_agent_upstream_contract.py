@@ -45,8 +45,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_agent_upstream_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+
+
+backend = main.application
 
 
 PLATFORM_ID = "demo"
@@ -134,18 +137,18 @@ def client(upstream, tmp_path):
     `with` 进入 TestClient 才会跑 lifespan —— `app.state.http_client` 等依赖
     是在那里注册的，不走 lifespan 则整条链路根本起不来（那正是 R-33 要防的）。
     """
-    original_data_dir = backend.DATA_DIR
-    backend.set_data_dir(tmp_path, persist=False)
+    original_data_dir = backend.config.data_dir
+    backend.storage.set_data_dir(tmp_path, persist=False)
     try:
         with TestClient(backend.app, base_url="http://127.0.0.1") as test_client:
             yield test_client
     finally:
-        backend.set_data_dir(original_data_dir, persist=False)
+        backend.storage.set_data_dir(original_data_dir, persist=False)
 
 
 def _save_platform(upstream, text_models):
     """把平台写进当前数据目录的 settings.json（凭据走真实加密/解密路径）。"""
-    backend.save_settings({
+    backend.settings.save_settings({
         "activePlatformId": PLATFORM_ID,
         "platforms": [{
             "id": PLATFORM_ID,

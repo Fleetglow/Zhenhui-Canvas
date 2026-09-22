@@ -6,8 +6,16 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 spec = importlib.util.spec_from_file_location("zhenhui_canvas_backend", BACKEND)
-backend = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(main)
+from fastapi import HTTPException
+from models import PlatformValidationDraft
+from models import ProjectModel
+from upstream.adapt import classify_upstream_model
+from utils import is_encrypted
+import services.common as common
+
+backend = main.application
 
 
 class ApiSettingsTest(unittest.TestCase):
@@ -22,18 +30,18 @@ class ApiSettingsTest(unittest.TestCase):
                 ],
             }
 
-            backend.save_settings(payload, settings_file)
-            stored = backend.load_settings(settings_file)["platforms"]
+            backend.settings.save_settings(payload, settings_file)
+            stored = backend.settings.load_settings(settings_file)["platforms"]
 
             self.assertEqual(stored[0]["protocol"], "openai")
             self.assertEqual(stored[1]["protocol"], "openai")
 
     def test_upstream_models_are_classified_like_infinite_canvas(self):
-        self.assertEqual(backend.classify_upstream_model("gpt-image-2"), "image")
-        self.assertEqual(backend.classify_upstream_model("gemini-3-pro-image"), "image")
-        self.assertEqual(backend.classify_upstream_model("sora-2"), "video")
-        self.assertEqual(backend.classify_upstream_model("kling-v3-image-to-video"), "video")
-        self.assertEqual(backend.classify_upstream_model("gpt-5.5"), "text")
+        self.assertEqual(classify_upstream_model("gpt-image-2"), "image")
+        self.assertEqual(classify_upstream_model("gemini-3-pro-image"), "image")
+        self.assertEqual(classify_upstream_model("sora-2"), "video")
+        self.assertEqual(classify_upstream_model("kling-v3-image-to-video"), "video")
+        self.assertEqual(classify_upstream_model("gpt-5.5"), "text")
 
     def test_project_model_ignores_legacy_prompt_templates(self):
         templates = {
@@ -43,9 +51,9 @@ class ApiSettingsTest(unittest.TestCase):
             "nextTemplateId": 101,
             "nextGroupId": 100,
         }
-        dumped = backend.project_dict(backend.ProjectModel(promptTemplates=templates))
+        dumped = common.project_dict(ProjectModel(promptTemplates=templates))
         self.assertNotIn("promptTemplates", dumped)
-        self.assertNotIn("promptTemplates", backend.project_dict(backend.ProjectModel()))
+        self.assertNotIn("promptTemplates", common.project_dict(ProjectModel()))
 
     def test_api_key_is_persisted_but_only_mask_is_public(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -62,13 +70,13 @@ class ApiSettingsTest(unittest.TestCase):
                 }],
             }
 
-            backend.save_settings(payload, settings_file)
+            backend.settings.save_settings(payload, settings_file)
             stored = json.loads(settings_file.read_text(encoding="utf-8"))
-            self.assertTrue(backend.is_encrypted(stored["platforms"][0]["apiKey"]))
+            self.assertTrue(is_encrypted(stored["platforms"][0]["apiKey"]))
             self.assertNotEqual(stored["platforms"][0]["apiKey"], "secret-6D4P")
-            self.assertEqual(backend.load_settings(settings_file)["platforms"][0]["apiKey"], "secret-6D4P")
+            self.assertEqual(backend.settings.load_settings(settings_file)["platforms"][0]["apiKey"], "secret-6D4P")
 
-            public = backend.public_settings(backend.load_settings(settings_file))
+            public = backend.settings.public_settings(backend.settings.load_settings(settings_file))
             platform = public["platforms"][0]
             self.assertTrue(platform["hasApiKey"])
             self.assertTrue(platform["apiKeyMask"].endswith("6D4P"))
@@ -76,15 +84,15 @@ class ApiSettingsTest(unittest.TestCase):
 
     def test_same_hostname_and_https_downgrade_predicates(self):
         """[R-4] 域名判定与「https→http 降级」判定各自独立：只比 hostname 会让降级被放行。"""
-        self.assertTrue(backend._same_hostname("https://api.example.com", "http://api.example.com"))
-        self.assertTrue(backend._same_hostname("https://api.example.com", "https://api.example.com/v1"))
-        self.assertFalse(backend._same_hostname("https://api.example.com", "https://other.example.com"))
-        self.assertFalse(backend._same_hostname("api.example.com", "https://api.example.com"))
+        self.assertTrue(common._same_hostname("https://api.example.com", "http://api.example.com"))
+        self.assertTrue(common._same_hostname("https://api.example.com", "https://api.example.com/v1"))
+        self.assertFalse(common._same_hostname("https://api.example.com", "https://other.example.com"))
+        self.assertFalse(common._same_hostname("api.example.com", "https://api.example.com"))
 
-        self.assertTrue(backend._is_https_downgrade("http://api.example.com", "https://api.example.com"))
-        self.assertFalse(backend._is_https_downgrade("https://api.example.com", "https://api.example.com"))
-        self.assertFalse(backend._is_https_downgrade("http://api.example.com", "http://api.example.com"))
-        self.assertFalse(backend._is_https_downgrade("https://api.example.com", "http://api.example.com"))
+        self.assertTrue(common._is_https_downgrade("http://api.example.com", "https://api.example.com"))
+        self.assertFalse(common._is_https_downgrade("https://api.example.com", "https://api.example.com"))
+        self.assertFalse(common._is_https_downgrade("http://api.example.com", "http://api.example.com"))
+        self.assertFalse(common._is_https_downgrade("https://api.example.com", "http://api.example.com"))
 
     def test_scheme_downgrade_draft_is_rejected_instead_of_reusing_saved_key(self):
         """[R-4] 草稿把已保存的 https 平台改成 http 时，不得复用真实密钥（否则密钥明文外发）。
@@ -93,7 +101,7 @@ class ApiSettingsTest(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "demo",
                 "platforms": [{
                     "id": "demo",
@@ -102,29 +110,29 @@ class ApiSettingsTest(unittest.TestCase):
                     "apiKey": "secret-6D4P",
                 }],
             }, settings_file)
-            original = backend.SETTINGS_FILE
-            backend.SETTINGS_FILE = settings_file
+            original = backend.config.settings_file
+            backend.config.settings_file = settings_file
             try:
                 # 同主机同协议：既有「验证地址」流程仍复用已存密钥，能力不受影响
-                _, api_key = backend.resolve_platform_validation_draft(
-                    "demo", backend.PlatformValidationDraft(baseURL="https://api.example.com/v1", apiKey="")
+                _, api_key = backend.upstream.resolve_platform_validation_draft(
+                    "demo", PlatformValidationDraft(baseURL="https://api.example.com/v1", apiKey="")
                 )
                 self.assertEqual(api_key, "secret-6D4P")
 
-                with self.assertRaises(backend.HTTPException) as context:
-                    backend.resolve_platform_validation_draft(
-                        "demo", backend.PlatformValidationDraft(baseURL="http://api.example.com/v1", apiKey="")
+                with self.assertRaises(HTTPException) as context:
+                    backend.upstream.resolve_platform_validation_draft(
+                        "demo", PlatformValidationDraft(baseURL="http://api.example.com/v1", apiKey="")
                     )
                 self.assertEqual(context.exception.status_code, 400)
                 self.assertIn("协议从 https 降为 http", context.exception.detail)
             finally:
-                backend.SETTINGS_FILE = original
+                backend.config.settings_file = original
 
     def test_http_to_https_upgrade_still_reuses_saved_key(self):
         """[R-4] 反向不误伤：已保存 http、草稿改成 https（同域名、更安全）应继续复用密钥。"""
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "demo",
                 "platforms": [{
                     "id": "demo",
@@ -133,22 +141,22 @@ class ApiSettingsTest(unittest.TestCase):
                     "apiKey": "secret-6D4P",
                 }],
             }, settings_file)
-            original = backend.SETTINGS_FILE
-            backend.SETTINGS_FILE = settings_file
+            original = backend.config.settings_file
+            backend.config.settings_file = settings_file
             try:
-                base_url, api_key = backend.resolve_platform_validation_draft(
-                    "demo", backend.PlatformValidationDraft(baseURL="https://api.example.com/v1", apiKey="")
+                base_url, api_key = backend.upstream.resolve_platform_validation_draft(
+                    "demo", PlatformValidationDraft(baseURL="https://api.example.com/v1", apiKey="")
                 )
                 self.assertEqual(base_url, "https://api.example.com/v1")
                 self.assertEqual(api_key, "secret-6D4P")
             finally:
-                backend.SETTINGS_FILE = original
+                backend.config.settings_file = original
 
     def test_draft_message_points_at_the_real_problem(self):
         """[R-4] 三种拒绝场景的文案必须各自指向真正的原因（用户只能照着提示改）。"""
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "demo",
                 "platforms": [{
                     "id": "demo",
@@ -157,8 +165,8 @@ class ApiSettingsTest(unittest.TestCase):
                     "apiKey": "secret-6D4P",
                 }],
             }, settings_file)
-            original = backend.SETTINGS_FILE
-            backend.SETTINGS_FILE = settings_file
+            original = backend.config.settings_file
+            backend.config.settings_file = settings_file
             try:
                 cases = {
                     "http://other.example.com/v1": "目标地址与已保存平台不同",
@@ -167,14 +175,14 @@ class ApiSettingsTest(unittest.TestCase):
                     "api.example.com": "请输入有效的请求地址",
                 }
                 for draft_base, expected in cases.items():
-                    with self.assertRaises(backend.HTTPException) as context:
-                        backend.resolve_platform_validation_draft(
-                            "demo", backend.PlatformValidationDraft(baseURL=draft_base, apiKey="")
+                    with self.assertRaises(HTTPException) as context:
+                        backend.upstream.resolve_platform_validation_draft(
+                            "demo", PlatformValidationDraft(baseURL=draft_base, apiKey="")
                         )
                     self.assertEqual(context.exception.status_code, 400, draft_base)
                     self.assertIn(expected, context.exception.detail, draft_base)
             finally:
-                backend.SETTINGS_FILE = original
+                backend.config.settings_file = original
 
     # --- [H-02] §2.3 改 baseURL 时必须重填密钥（**主写入路径** save_settings）---------
     #
@@ -193,7 +201,7 @@ class ApiSettingsTest(unittest.TestCase):
             "apiKey": "secret-6D4P",
         }
         seed.update(platform)
-        backend.save_settings({"activePlatformId": seed["id"], "platforms": [seed]}, settings_file)
+        backend.settings.save_settings({"activePlatformId": seed["id"], "platforms": [seed]}, settings_file)
         return seed
 
     def test_reusable_saved_key_unit_branches(self):
@@ -202,7 +210,7 @@ class ApiSettingsTest(unittest.TestCase):
         端口不同**仍视为同主机**（既有行为，本次刻意不改）——这里把它写成显式断言，
         让「端口不参与判定」这个残留风险是被记录在案的有意选择，而不是被悄悄忽略。
         """
-        reusable = backend._reusable_saved_api_key
+        reusable = backend.settings._reusable_saved_api_key
         # 同主机（含大小写差异、路径差异）→ 复用
         self.assertEqual(reusable("k", "https://api.example.com/v1", "https://api.example.com/v2", "P"), "k")
         self.assertEqual(reusable("k", "https://API.Example.com/v1", "https://api.example.com/v1", "P"), "k")
@@ -213,11 +221,11 @@ class ApiSettingsTest(unittest.TestCase):
         # 没有已保存密钥 → 空串
         self.assertEqual(reusable("", "https://api.example.com", "https://api.example.com", "P"), "")
         # 不同主机 → 拒绝
-        with self.assertRaises(backend.HTTPException) as other_host:
+        with self.assertRaises(HTTPException) as other_host:
             reusable("k", "https://api.example.com/v1", "https://evil.example.com/v1", "P")
         self.assertEqual(other_host.exception.status_code, 400)
         # 同主机 https→http 降级 → 拒绝（密钥会以明文发出）
-        with self.assertRaises(backend.HTTPException) as downgrade:
+        with self.assertRaises(HTTPException) as downgrade:
             reusable("k", "https://api.example.com/v1", "http://api.example.com/v1", "P")
         self.assertEqual(downgrade.exception.status_code, 400)
 
@@ -226,7 +234,7 @@ class ApiSettingsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
             self._seed_platform(settings_file)
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "demo",
                 "platforms": [{
                     "id": "demo",
@@ -236,7 +244,7 @@ class ApiSettingsTest(unittest.TestCase):
                     "imageModels": ["gpt-image-2"],
                 }],
             }, settings_file)
-            stored = backend.load_settings(settings_file)["platforms"][0]
+            stored = backend.settings.load_settings(settings_file)["platforms"][0]
             self.assertEqual(stored["name"], "改名后的平台", "非密钥字段必须照常写入")
             self.assertEqual(stored["imageModels"], ["gpt-image-2"])
             self.assertEqual(stored["apiKey"], "secret-6D4P", "同主机且未改密钥时应回填已保存密钥")
@@ -247,8 +255,8 @@ class ApiSettingsTest(unittest.TestCase):
             settings_file = Path(directory) / "settings.json"
             self._seed_platform(settings_file)
             before = settings_file.read_text(encoding="utf-8")
-            with self.assertRaises(backend.HTTPException) as context:
-                backend.save_settings({
+            with self.assertRaises(HTTPException) as context:
+                backend.settings.save_settings({
                     "activePlatformId": "demo",
                     "platforms": [{
                         "id": "demo",
@@ -264,7 +272,7 @@ class ApiSettingsTest(unittest.TestCase):
                 settings_file.read_text(encoding="utf-8"), before,
                 "被拒绝的保存不得改动 settings.json",
             )
-            stored = backend.load_settings(settings_file)["platforms"][0]
+            stored = backend.settings.load_settings(settings_file)["platforms"][0]
             self.assertEqual(stored["baseURL"], "https://api.example.com/v1")
             self.assertEqual(stored["apiKey"], "secret-6D4P")
 
@@ -273,7 +281,7 @@ class ApiSettingsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
             self._seed_platform(settings_file, baseURL="http://api.example.com/v1")
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "demo",
                 "platforms": [{
                     "id": "demo",
@@ -282,7 +290,7 @@ class ApiSettingsTest(unittest.TestCase):
                     "apiKey": "",
                 }],
             }, settings_file)
-            stored = backend.load_settings(settings_file)["platforms"][0]
+            stored = backend.settings.load_settings(settings_file)["platforms"][0]
             self.assertEqual(stored["baseURL"], "https://api.example.com/v1")
             self.assertEqual(stored["apiKey"], "secret-6D4P")
 
@@ -295,7 +303,7 @@ class ApiSettingsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
             self._seed_platform(settings_file, baseURL="https://")
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "demo",
                 "platforms": [{
                     "id": "demo",
@@ -304,7 +312,7 @@ class ApiSettingsTest(unittest.TestCase):
                     "apiKey": "",
                 }],
             }, settings_file)
-            stored = backend.load_settings(settings_file)["platforms"][0]
+            stored = backend.settings.load_settings(settings_file)["platforms"][0]
             self.assertEqual(stored["baseURL"], "https://other.example.com/v1")
             self.assertEqual(stored["apiKey"], "secret-6D4P", "已保存侧无 hostname 时不能误判为「地址变更」")
 
@@ -312,7 +320,7 @@ class ApiSettingsTest(unittest.TestCase):
         """[H-02] translationPlatform 分支同样受护栏保护（它是一条独立的回填路径）。"""
         with tempfile.TemporaryDirectory() as directory:
             settings_file = Path(directory) / "settings.json"
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "",
                 "platforms": [],
                 "translationPlatform": {
@@ -322,18 +330,18 @@ class ApiSettingsTest(unittest.TestCase):
                 },
             }, settings_file)
             # 同主机改其他字段 → 回填
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "",
                 "platforms": [],
                 "translationPlatform": {"name": "翻译优化（改名）", "baseURL": "https://api.example.com/v1", "apiKey": ""},
             }, settings_file)
             self.assertEqual(
-                backend.load_settings(settings_file)["translationPlatform"]["apiKey"], "trans-secret",
+                backend.settings.load_settings(settings_file)["translationPlatform"]["apiKey"], "trans-secret",
             )
             # 改到不同主机 → 拒绝
             before = settings_file.read_text(encoding="utf-8")
-            with self.assertRaises(backend.HTTPException) as context:
-                backend.save_settings({
+            with self.assertRaises(HTTPException) as context:
+                backend.settings.save_settings({
                     "activePlatformId": "",
                     "platforms": [],
                     "translationPlatform": {"name": "翻译优化", "baseURL": "https://evil.example.com/v1", "apiKey": ""},
@@ -353,18 +361,18 @@ class ApiSettingsTest(unittest.TestCase):
             settings_file = Path(directory) / "settings.json"
             self._seed_platform(settings_file)
             # ① 同主机：纯空白 → 必须回填已保存密钥，不得被覆盖成空白
-            backend.save_settings({
+            backend.settings.save_settings({
                 "activePlatformId": "demo",
                 "platforms": [{"id": "demo", "name": "柏拉图AI", "baseURL": "https://api.example.com/v1", "apiKey": "   "}],
             }, settings_file)
             self.assertEqual(
-                backend.load_settings(settings_file)["platforms"][0]["apiKey"], "secret-6D4P",
+                backend.settings.load_settings(settings_file)["platforms"][0]["apiKey"], "secret-6D4P",
                 "纯空白密钥不得把已保存的真实密钥覆盖成空白",
             )
             # ② 跨主机：纯空白同样必须被拦（否则就是护栏绕过）
             before = settings_file.read_text(encoding="utf-8")
-            with self.assertRaises(backend.HTTPException) as context:
-                backend.save_settings({
+            with self.assertRaises(HTTPException) as context:
+                backend.settings.save_settings({
                     "activePlatformId": "demo",
                     "platforms": [{"id": "demo", "name": "柏拉图AI", "baseURL": "https://evil.example.com/v1", "apiKey": "   "}],
                 }, settings_file)
@@ -389,24 +397,24 @@ class TestBlankSecretJudgement(unittest.TestCase):
 
     def _seed(self, directory):
         path = Path(directory) / "settings.json"
-        backend.save_settings({
+        backend.settings.save_settings({
             "activePlatformId": "p1",
             "platforms": [{"id": "p1", "name": "P1", "baseURL": self.BASE, "apiKey": self.REAL_KEY}],
         }, path)
         return path
 
     def _put(self, path, api_key, base_url=None):
-        backend.save_settings({
+        backend.settings.save_settings({
             "activePlatformId": "p1",
             "platforms": [{"id": "p1", "name": "P1", "baseURL": base_url or self.BASE, "apiKey": api_key}],
         }, path)
-        return backend.load_settings(path)["platforms"][0]["apiKey"]
+        return backend.settings.load_settings(path)["platforms"][0]["apiKey"]
 
     def test_unit_predicate_covers_invisible_and_whitespace(self):
         for value in self.INVISIBLE + self.WHITESPACE:
-            self.assertTrue(backend._is_blank_secret(value), f"{value!r} 应判为「未提供」")
+            self.assertTrue(backend.settings._is_blank_secret(value), f"{value!r} 应判为「未提供」")
         for value in self.REAL_KEYS:
-            self.assertFalse(backend._is_blank_secret(value), f"{value!r} 不应判为「未提供」")
+            self.assertFalse(backend.settings._is_blank_secret(value), f"{value!r} 不应判为「未提供」")
 
     def test_invisible_char_is_treated_as_unprovided_and_backfills_saved_key(self):
         for value in self.INVISIBLE:
@@ -418,7 +426,7 @@ class TestBlankSecretJudgement(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 path = self._seed(directory)
                 before = path.read_text(encoding="utf-8")
-                with self.assertRaises(backend.HTTPException) as context:
+                with self.assertRaises(HTTPException) as context:
                     self._put(path, value, "https://evil.example.com/v1")
                 self.assertEqual(context.exception.status_code, 400)
                 self.assertEqual(path.read_text(encoding="utf-8"), before)

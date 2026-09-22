@@ -33,8 +33,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_import_rejections_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+
+
+backend = main.application
 
 ROOT = "zhenhui-canvas-backup/"
 PROJECT_ID = "a" * 32
@@ -126,9 +129,9 @@ class TestImportRejections:
 
     def test_rejected_import_leaves_no_staging_residue(self):
         """被拒后不应留下残留目录 —— 否则多次失败会慢慢堆满数据目录。"""
-        before = {path.name for path in backend.DATA_DIR.iterdir()} if backend.DATA_DIR.exists() else set()
+        before = {path.name for path in backend.config.data_dir.iterdir()} if backend.config.data_dir.exists() else set()
         assert _post(_package(include_manifest=False)).status_code == 400
-        after = {path.name for path in backend.DATA_DIR.iterdir()}
+        after = {path.name for path in backend.config.data_dir.iterdir()}
         staging = {name for name in after - before if name.startswith(".import-")}
         assert not staging, f"被拒的导入留下了临时文件：{staging}"
 
@@ -151,7 +154,7 @@ class TestImportRollbackAcrossStages:
         否则「导入前的配置」这一种子会残留给后面所有读 /api/settings 的用例，
         把「跨用例洁净」变成隐式前提。
         """
-        settings_file = backend.SETTINGS_FILE
+        settings_file = backend.config.settings_file
         original = settings_file.read_bytes() if settings_file.is_file() else None
         try:
             yield
@@ -163,7 +166,7 @@ class TestImportRollbackAcrossStages:
 
     @staticmethod
     def _seed_local_settings():
-        backend._write_settings(backend.normalize_settings({
+        backend.settings._write_settings(backend.settings.normalize_settings({
             "platforms": [{
                 "id": "local-platform",
                 "name": "本机平台",

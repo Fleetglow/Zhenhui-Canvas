@@ -41,11 +41,15 @@ import pytest
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhc_backend_middleware", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-sys.modules["zhc_backend_middleware"] = backend
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+sys.modules["zhc_backend_middleware"] = main
+_spec.loader.exec_module(main)
+import middleware.security as middleware_security
+import middleware.security as security
 
-M = backend.RequestSizeLimitMiddleware
+backend = main.application
+
+M = security.RequestSizeLimitMiddleware
 MiB = 1024 ** 2
 GiB = 1024 ** 3
 
@@ -135,7 +139,7 @@ class TestPathLimitsConstants:
         assert set(M.PATH_LIMITS) == {"/api/storage/import"}
 
     def test_import_limit_equals_max_import_bytes_and_is_2gib(self):
-        assert M.PATH_LIMITS["/api/storage/import"] == backend.MAX_IMPORT_BYTES == 2 * GiB
+        assert M.PATH_LIMITS["/api/storage/import"] == middleware_security.MAX_IMPORT_BYTES == 2 * GiB
 
     def test_default_body_limit_is_100mib(self):
         assert M.MAX_BODY == 100 * MiB

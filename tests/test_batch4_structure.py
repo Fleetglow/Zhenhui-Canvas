@@ -23,8 +23,20 @@ from fastapi.testclient import TestClient
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_batch4_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+from models import ImageGenerateRequest
+from models import ProjectLoadModel
+from models import ProjectModel
+from models import TranslateOptimizeRequest
+from utils import asset_file_response
+from utils import atomic_write_bytes
+from utils import atomic_write_text
+from utils import quarantine_corrupt_file
+from utils import sniff_image_mime
+import constants
+
+backend = main.application
 
 
 def _run(coro):
@@ -46,24 +58,24 @@ from models.schemas import (  # noqa: E402
 class TestExtractedHelpers:
     def test_atomic_write_helpers_come_from_utils(self):
         # 函数体已搬走，但 main 模块里同名可调用，保证调用点零改动
-        assert backend.atomic_write_text is not None
-        assert backend.atomic_write_bytes is not None
-        assert backend.quarantine_corrupt_file is not None
-        assert backend.sniff_image_mime is not None
-        assert backend.asset_file_response is not None
+        assert atomic_write_text is not None
+        assert atomic_write_bytes is not None
+        assert quarantine_corrupt_file is not None
+        assert sniff_image_mime is not None
+        assert asset_file_response is not None
 
     def test_atomic_write_text_leaves_no_temp_file(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "sub" / "a.json"
-            backend.atomic_write_text(target, '{"ok": true}')
+            atomic_write_text(target, '{"ok": true}')
             assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
             # 唯一 tmp 名，正常路径下不应残留
             assert not any(p.name.startswith(".a.json.") for p in target.parent.iterdir())
 
     def test_sniff_image_mime_still_detects_by_magic(self):
-        assert backend.sniff_image_mime(b"\x89PNG\r\n\x1a\nrest") == "image/png"
-        assert backend.sniff_image_mime(b"\xff\xd8\xffrest") == "image/jpeg"
-        assert backend.sniff_image_mime(b"not an image at all") is None
+        assert sniff_image_mime(b"\x89PNG\r\n\x1a\nrest") == "image/png"
+        assert sniff_image_mime(b"\xff\xd8\xffrest") == "image/jpeg"
+        assert sniff_image_mime(b"not an image at all") is None
 
 
 # ---------------------------------------------------------------------------
@@ -74,13 +86,13 @@ class TestExtractedHelpers:
 
 class TestGenerationStoreRename:
     def _setup(self, directory):
-        old_projects = backend.PROJECTS_DIR
-        backend.PROJECTS_DIR = Path(directory) / "projects"
+        old_projects = backend.config.projects_dir
+        backend.config.projects_dir = Path(directory) / "projects"
         return old_projects
 
     def test_new_name_is_image_tasks(self):
-        assert backend.GENERATION_STORE_NAME == "image-tasks.json"
-        assert backend.LEGACY_GENERATION_STORE_NAME == "agent-tasks.json"
+        assert constants.GENERATION_STORE_NAME == "image-tasks.json"
+        assert constants.LEGACY_GENERATION_STORE_NAME == "agent-tasks.json"
 
     def test_legacy_file_is_still_readable(self):
         """只有旧名文件时，数据必须还能读回来 —— 否则老数据会静默消失。"""
@@ -88,15 +100,15 @@ class TestGenerationStoreRename:
             old = self._setup(directory)
             try:
                 project_id = "c" * 32
-                project_dir = backend.PROJECTS_DIR / project_id
+                project_dir = backend.config.projects_dir / project_id
                 project_dir.mkdir(parents=True)
                 legacy = project_dir / "agent-tasks.json"
                 legacy.write_text(json.dumps({"j1": {"status": "generating"}}), encoding="utf-8")
 
-                store = backend.generation_store.read(project_id)
+                store = backend.jobs.generation_store.read(project_id)
                 assert store == {"j1": {"status": "generating"}}
             finally:
-                backend.PROJECTS_DIR = old
+                backend.config.projects_dir = old
 
     def test_write_lands_on_new_name_and_clears_legacy(self):
         """写入只落新名，并在成功后清掉旧名文件，完成迁移。"""
@@ -104,21 +116,21 @@ class TestGenerationStoreRename:
             old = self._setup(directory)
             try:
                 project_id = "d" * 32
-                project_dir = backend.PROJECTS_DIR / project_id
+                project_dir = backend.config.projects_dir / project_id
                 project_dir.mkdir(parents=True)
                 legacy = project_dir / "agent-tasks.json"
                 legacy.write_text(json.dumps({"j1": {"status": "generating"}}), encoding="utf-8")
 
-                _run(backend.generation_store.write(project_id, {"j1": {"status": "success"}}))
+                _run(backend.jobs.generation_store.write(project_id, {"j1": {"status": "success"}}))
 
                 new_file = project_dir / "image-tasks.json"
                 assert new_file.is_file(), "应写入新文件名"
                 assert not legacy.exists(), "迁移完成后旧名文件应被清理"
-                assert backend.generation_store.read(project_id) == {"j1": {"status": "success"}}
+                assert backend.jobs.generation_store.read(project_id) == {"j1": {"status": "success"}}
             finally:
-                backend.PROJECTS_DIR = old
-                backend.generation_job_projects.clear()
-                backend.GENERATION_JOB_INDEX.clear()
+                backend.config.projects_dir = old
+                backend.runtime.generation_job_projects.clear()
+                backend.runtime.generation_job_index.clear()
 
     def test_reindex_reads_both_names_without_duplicating(self):
         """新旧文件名共存时，同一项目只能被索引一次。"""
@@ -127,31 +139,31 @@ class TestGenerationStoreRename:
             try:
                 legacy_project = "e" * 32
                 modern_project = "f" * 32
-                (backend.PROJECTS_DIR / legacy_project).mkdir(parents=True)
-                (backend.PROJECTS_DIR / modern_project).mkdir(parents=True)
-                (backend.PROJECTS_DIR / legacy_project / "agent-tasks.json").write_text(
+                (backend.config.projects_dir / legacy_project).mkdir(parents=True)
+                (backend.config.projects_dir / modern_project).mkdir(parents=True)
+                (backend.config.projects_dir / legacy_project / "agent-tasks.json").write_text(
                     json.dumps({"old": {"status": "generating"}}), encoding="utf-8")
-                (backend.PROJECTS_DIR / modern_project / "image-tasks.json").write_text(
+                (backend.config.projects_dir / modern_project / "image-tasks.json").write_text(
                     json.dumps({"new": {"status": "generating"}}), encoding="utf-8")
 
-                backend.generation_job_projects.clear()
-                backend.GENERATION_JOB_INDEX.clear()
-                backend.reindex_job_stores()
+                backend.runtime.generation_job_projects.clear()
+                backend.runtime.generation_job_index.clear()
+                backend.jobs.reindex_job_stores()
 
-                assert backend.generation_job_projects.get("old") == legacy_project
-                assert backend.generation_job_projects.get("new") == modern_project
-                assert backend.GENERATION_JOB_INDEX[legacy_project] == {"old"}
-                assert backend.GENERATION_JOB_INDEX[modern_project] == {"new"}
+                assert backend.runtime.generation_job_projects.get("old") == legacy_project
+                assert backend.runtime.generation_job_projects.get("new") == modern_project
+                assert backend.runtime.generation_job_index[legacy_project] == {"old"}
+                assert backend.runtime.generation_job_index[modern_project] == {"new"}
             finally:
-                backend.PROJECTS_DIR = old
-                backend.generation_job_projects.clear()
-                backend.GENERATION_JOB_INDEX.clear()
+                backend.config.projects_dir = old
+                backend.runtime.generation_job_projects.clear()
+                backend.runtime.generation_job_index.clear()
 
     def test_ttl_constants_are_separate(self):
         # 拆分的全部意义是「后续可以各自调整」，所以只断言两个名字都独立存在且有效，
         # 不断言当前值相等 —— 那会把「暂时相同」固化成契约，将来合法地调开值反而报错。
-        assert backend.GENERATION_JOB_TTL > 0
-        assert backend.AGENT_CHAT_JOB_TTL > 0
+        assert constants.GENERATION_JOB_TTL > 0
+        assert constants.AGENT_CHAT_JOB_TTL > 0
 
     def test_both_names_present_merges_legacy_only_jobs(self):
         """新旧文件名并存时，旧名里新名没有的 job 不能被丢弃。
@@ -163,7 +175,7 @@ class TestGenerationStoreRename:
             old = self._setup(directory)
             try:
                 project_id = "a" * 32
-                project_dir = backend.PROJECTS_DIR / project_id
+                project_dir = backend.config.projects_dir / project_id
                 project_dir.mkdir(parents=True)
                 (project_dir / "image-tasks.json").write_text(
                     json.dumps({"shared": {"status": "success"}}), encoding="utf-8")
@@ -171,18 +183,18 @@ class TestGenerationStoreRename:
                     json.dumps({"shared": {"status": "generating"}, "legacy_only": {"status": "error"}}),
                     encoding="utf-8")
 
-                store = backend.generation_store.read(project_id)
+                store = backend.jobs.generation_store.read(project_id)
                 # 同 id 以新名为准，旧名独有的 job 必须保留
                 assert store["shared"] == {"status": "success"}
                 assert store["legacy_only"] == {"status": "error"}
 
-                _run(backend.generation_store.write(project_id, store))
+                _run(backend.jobs.generation_store.write(project_id, store))
                 assert not (project_dir / "agent-tasks.json").exists()
-                assert backend.generation_store.read(project_id) == store
+                assert backend.jobs.generation_store.read(project_id) == store
             finally:
-                backend.PROJECTS_DIR = old
-                backend.generation_job_projects.clear()
-                backend.GENERATION_JOB_INDEX.clear()
+                backend.config.projects_dir = old
+                backend.runtime.generation_job_projects.clear()
+                backend.runtime.generation_job_index.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -205,18 +217,18 @@ class TestDefensiveConstraints:
         assert "127.0.0.1" in entries and "localhost" in entries
 
     def test_prompt_within_limit_is_accepted(self):
-        request = backend.ImageGenerateRequest(platformId="p", model="m", prompt="x" * 2000)
+        request = ImageGenerateRequest(platformId="p", model="m", prompt="x" * 2000)
         assert len(request.prompt) == 2000
 
     def test_prompt_over_limit_is_rejected(self):
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            backend.ImageGenerateRequest(platformId="p", model="m", prompt="x" * (MAX_PROMPT_LENGTH + 1))
+            ImageGenerateRequest(platformId="p", model="m", prompt="x" * (MAX_PROMPT_LENGTH + 1))
 
     def test_empty_prompt_still_allowed_for_image_editing(self):
         # 图生图/编辑场景「只给参考图、不写提示词」是合法用法，不能强制非空
-        request = backend.ImageGenerateRequest(platformId="p", model="m")
+        request = ImageGenerateRequest(platformId="p", model="m")
         assert request.prompt == ""
 
     def test_viewport_rejects_non_finite_values(self):
@@ -224,29 +236,29 @@ class TestDefensiveConstraints:
 
         for bad in (float("nan"), float("inf")):
             with pytest.raises(ValidationError):
-                backend.ProjectModel(viewport={"x": bad, "y": 0, "scale": 1})
+                ProjectModel(viewport={"x": bad, "y": 0, "scale": 1})
 
     def test_viewport_rejects_absurd_coordinates(self):
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            backend.ProjectModel(viewport={"x": 1e12, "y": 0, "scale": 1})
+            ProjectModel(viewport={"x": 1e12, "y": 0, "scale": 1})
 
     def test_viewport_tolerates_legacy_missing_or_odd_values(self):
         # 老项目可能存了 null 或字符串坐标 —— 拒绝会让整个项目加载失败，代价更高
-        assert backend.ProjectModel(viewport={}).viewport == {}
-        assert backend.ProjectModel(viewport={"x": None, "y": None, "scale": None}).viewport["x"] is None
-        assert backend.ProjectModel(viewport={"x": "0", "y": "0", "scale": "1"}).viewport["x"] == "0"
+        assert ProjectModel(viewport={}).viewport == {}
+        assert ProjectModel(viewport={"x": None, "y": None, "scale": None}).viewport["x"] is None
+        assert ProjectModel(viewport={"x": "0", "y": "0", "scale": "1"}).viewport["x"] == "0"
 
     def test_project_size_limits(self):
         from pydantic import ValidationError
 
         # 合法规模放行
-        small = backend.ProjectModel(nodes=[{"id": 1, "type": "text"}] * 10)
+        small = ProjectModel(nodes=[{"id": 1, "type": "text"}] * 10)
         assert len(small.nodes) == 10
         # 超限拒绝（写入/导入入口）
         with pytest.raises(ValidationError):
-            backend.ProjectModel(nodes=[{"id": 1}] * (MAX_PROJECT_NODES + 1))
+            ProjectModel(nodes=[{"id": 1}] * (MAX_PROJECT_NODES + 1))
 
     def test_load_model_tolerates_oversized_legacy_project(self):
         """[D-14] 超限的存量项目必须还能读出来。
@@ -255,7 +267,7 @@ class TestDefensiveConstraints:
         `except (OSError, ValueError)` 兜底 —— 那条分支会隔离原文件并返回空项目。
         读盘模型不设上限，就是为了避免「打开一次画布，数据就消失」。
         """
-        oversized = backend.ProjectLoadModel(
+        oversized = ProjectLoadModel(
             nodes=[{"id": 1, "type": "text"}] * (MAX_PROJECT_NODES + 1),
             viewport={"x": MAX_VIEWPORT_COORDINATE * 10, "y": 0, "scale": MAX_VIEWPORT_SCALE * 10},
         )
@@ -265,13 +277,13 @@ class TestDefensiveConstraints:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            backend.ProjectLoadModel(nodes=[{"id": 1, "data": []}])
+            ProjectLoadModel(nodes=[{"id": 1, "data": []}])
 
     def test_viewport_error_message_is_not_scientific_notation(self):
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError) as info:
-            backend.ProjectModel(viewport={"x": MAX_VIEWPORT_COORDINATE + 1, "y": 0, "scale": 1})
+            ProjectModel(viewport={"x": MAX_VIEWPORT_COORDINATE + 1, "y": 0, "scale": 1})
         assert "1e+09" not in str(info.value)
 
     def test_huge_integer_coordinate_is_rejected_not_crashing(self):
@@ -280,14 +292,14 @@ class TestDefensiveConstraints:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            backend.ProjectModel(viewport={"x": 10 ** 400, "y": 0, "scale": 1})
+            ProjectModel(viewport={"x": 10 ** 400, "y": 0, "scale": 1})
 
     def test_translate_optimize_text_has_length_limit(self):
         from pydantic import ValidationError
 
-        assert backend.TranslateOptimizeRequest(action="translate", text="短文本").text == "短文本"
+        assert TranslateOptimizeRequest(action="translate", text="短文本").text == "短文本"
         with pytest.raises(ValidationError):
-            backend.TranslateOptimizeRequest(action="translate", text="x" * (MAX_PROMPT_LENGTH + 1))
+            TranslateOptimizeRequest(action="translate", text="x" * (MAX_PROMPT_LENGTH + 1))
 
 
 # ---------------------------------------------------------------------------
@@ -306,38 +318,38 @@ class TestSseSubscriberLimits:
     def test_global_limit_returns_429(self):
         from fastapi import HTTPException
 
-        subscribers = {self._queue(f"c{index}") for index in range(backend.SSE_MAX_SUBSCRIBERS)}
+        subscribers = {self._queue(f"c{index}") for index in range(constants.SSE_MAX_SUBSCRIBERS)}
         with pytest.raises(HTTPException) as excinfo:
-            backend._enforce_sse_limit(subscribers, "newcomer")
+            backend.sse._enforce_sse_limit(subscribers, "newcomer")
         assert excinfo.value.status_code == 429
 
     def test_per_client_limit_returns_429(self):
         from fastapi import HTTPException
 
         # 同一页面开满上限；全局还远未满，此时应命中「单 clientId」限制
-        subscribers = {self._queue("same") for _ in range(backend.SSE_MAX_SUBSCRIBERS_PER_CLIENT)}
+        subscribers = {self._queue("same") for _ in range(constants.SSE_MAX_SUBSCRIBERS_PER_CLIENT)}
         with pytest.raises(HTTPException) as excinfo:
-            backend._enforce_sse_limit(subscribers, "same")
+            backend.sse._enforce_sse_limit(subscribers, "same")
         assert excinfo.value.status_code == 429
 
     def test_other_clients_unaffected_by_per_client_limit(self):
         # 别人占满了自己的额度，不影响新页面接入
-        subscribers = {self._queue("busy") for _ in range(backend.SSE_MAX_SUBSCRIBERS_PER_CLIENT)}
-        backend._enforce_sse_limit(subscribers, "fresh")  # 不应抛
+        subscribers = {self._queue("busy") for _ in range(constants.SSE_MAX_SUBSCRIBERS_PER_CLIENT)}
+        backend.sse._enforce_sse_limit(subscribers, "fresh")  # 不应抛
 
     def test_below_limits_passes(self):
-        backend._enforce_sse_limit(set(), "abc")
+        backend.sse._enforce_sse_limit(set(), "abc")
         subscribers = {self._queue(f"c{i}") for i in range(3)}
-        backend._enforce_sse_limit(subscribers, "abc")
+        backend.sse._enforce_sse_limit(subscribers, "abc")
 
     def test_anonymous_client_only_bound_by_global_limit(self):
         # 未带 clientId 的订阅无法归属页面，只受全局上限约束
-        backend._enforce_sse_limit(set(), "")
+        backend.sse._enforce_sse_limit(set(), "")
         from fastapi import HTTPException
 
-        subscribers = {self._queue("") for _ in range(backend.SSE_MAX_SUBSCRIBERS)}
+        subscribers = {self._queue("") for _ in range(constants.SSE_MAX_SUBSCRIBERS)}
         with pytest.raises(HTTPException):
-            backend._enforce_sse_limit(subscribers, "")
+            backend.sse._enforce_sse_limit(subscribers, "")
 
 
 class _FakeSseSubscriber:
@@ -390,17 +402,17 @@ class TestSseLimitEndpoint:
     @pytest.fixture(autouse=True)
     def _isolated_subscribers(self):
         # 端点会往模块级订阅集合里塞真实队列；用占位对象替换，结束后恢复原集合。
-        saved = set(backend.GENERAL_SETTINGS_SUBSCRIBERS)
-        backend.GENERAL_SETTINGS_SUBSCRIBERS.clear()
+        saved = set(backend.runtime.general_settings_subscribers)
+        backend.runtime.general_settings_subscribers.clear()
         try:
             yield
         finally:
-            backend.GENERAL_SETTINGS_SUBSCRIBERS.clear()
-            backend.GENERAL_SETTINGS_SUBSCRIBERS.update(saved)
+            backend.runtime.general_settings_subscribers.clear()
+            backend.runtime.general_settings_subscribers.update(saved)
 
     @staticmethod
     def _occupy(count: int, client_id: str = "") -> None:
-        backend.GENERAL_SETTINGS_SUBSCRIBERS.update(
+        backend.runtime.general_settings_subscribers.update(
             _FakeSseSubscriber(client_id) for _ in range(count)
         )
 
@@ -409,14 +421,14 @@ class TestSseLimitEndpoint:
         return TestClient(backend.app, base_url="http://127.0.0.1")
 
     def test_global_limit_returns_429(self):
-        self._occupy(backend.SSE_MAX_SUBSCRIBERS, "other")
+        self._occupy(constants.SSE_MAX_SUBSCRIBERS, "other")
         with self._client() as client:
             response = client.get(self.STREAM_PATH, params={"clientId": "newcomer"})
         assert response.status_code == 429
 
     def test_per_client_limit_returns_429(self):
         # 全局远未满，只有同一 clientId 开满 —— 必须命中单客户端限制
-        self._occupy(backend.SSE_MAX_SUBSCRIBERS_PER_CLIENT, "same")
+        self._occupy(constants.SSE_MAX_SUBSCRIBERS_PER_CLIENT, "same")
         with self._client() as client:
             response = client.get(self.STREAM_PATH, params={"clientId": "same"})
         assert response.status_code == 429
@@ -425,8 +437,14 @@ class TestSseLimitEndpoint:
         # 正向断言：未超限时必须放行并真的产出首帧 —— 防止将来把限流写成「恒真」也能全绿
         from fastapi.responses import StreamingResponse
 
+        # build_router 返回注入当前应用领域对象的闭包，不再有 main 路由导出。
+        from routes.settings import build_router
+
+        router = build_router(backend.config, backend.runtime, backend.settings, backend.sse)
+        endpoints = [route.endpoint for route in router.routes if route.path == self.STREAM_PATH]
+        assert len(endpoints) == 1
         response = _run(
-            backend.general_settings_stream(_disconnected_request(self.STREAM_PATH), clientId="ok")
+            endpoints[0](_disconnected_request(self.STREAM_PATH), clientId="ok")
         )
         assert isinstance(response, StreamingResponse)
 
@@ -452,17 +470,17 @@ class TestProjectStreamSseLimit:
 
     @pytest.fixture(autouse=True)
     def _isolated_subscribers(self):
-        saved = set(backend.PROJECT_SUBSCRIBERS)
-        backend.PROJECT_SUBSCRIBERS.clear()
+        saved = set(backend.runtime.project_subscribers)
+        backend.runtime.project_subscribers.clear()
         try:
             yield
         finally:
-            backend.PROJECT_SUBSCRIBERS.clear()
-            backend.PROJECT_SUBSCRIBERS.update(saved)
+            backend.runtime.project_subscribers.clear()
+            backend.runtime.project_subscribers.update(saved)
 
     def test_global_limit_returns_429(self):
-        backend.PROJECT_SUBSCRIBERS.update(
-            _FakeSseSubscriber(f"other-{index}") for index in range(backend.SSE_MAX_SUBSCRIBERS)
+        backend.runtime.project_subscribers.update(
+            _FakeSseSubscriber(f"other-{index}") for index in range(constants.SSE_MAX_SUBSCRIBERS)
         )
         with TestClient(backend.app, base_url="http://127.0.0.1") as client:
             response = client.get(self.STREAM_PATH, params={"clientId": "newcomer"})

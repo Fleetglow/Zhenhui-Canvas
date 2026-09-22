@@ -25,8 +25,11 @@ import pytest
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_batch3_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+import services.common as common
+
+backend = main.application
 
 
 def _run(coro):
@@ -49,31 +52,31 @@ class TestAsyncJobStoreWrite:
         # [R-31] 两套 store 已合并为一个参数化的 JobStore，write 由实例方法提供；
         # 原先的 write_generation_job_store / write_agent_chat_job_store 两个模块级
         # 函数随之消失，断言目标改指向两个 store 实例（意图不变）。
-        assert inspect.iscoroutinefunction(backend.generation_store.write)
-        assert inspect.iscoroutinefunction(backend.agent_chat_store.write)
-        assert inspect.iscoroutinefunction(backend.persist_generation_job)
-        assert inspect.iscoroutinefunction(backend.persist_agent_chat_job)
+        assert inspect.iscoroutinefunction(backend.jobs.generation_store.write)
+        assert inspect.iscoroutinefunction(backend.jobs.agent_chat_store.write)
+        assert inspect.iscoroutinefunction(backend.jobs.persist_generation_job)
+        assert inspect.iscoroutinefunction(backend.jobs.persist_agent_chat_job)
 
     def test_write_persists_and_maintains_index(self):
         with tempfile.TemporaryDirectory() as directory:
-            old_projects = backend.PROJECTS_DIR
-            backend.PROJECTS_DIR = Path(directory) / "projects"
+            old_projects = backend.config.projects_dir
+            backend.config.projects_dir = Path(directory) / "projects"
             try:
                 project_id = "a" * 32
 
                 async def scenario():
-                    await backend.generation_store.write(project_id, {"j1": {"status": "generating"}})
-                    return backend.generation_store.read(project_id)
+                    await backend.jobs.generation_store.write(project_id, {"j1": {"status": "generating"}})
+                    return backend.jobs.generation_store.read(project_id)
 
                 store = _run(scenario())
                 assert store == {"j1": {"status": "generating"}}
                 # 反向索引（job_id -> project_id）与正向索引（project -> jobs）都已建立
-                assert backend.generation_job_projects.get("j1") == project_id
-                assert backend.GENERATION_JOB_INDEX.get(project_id) == {"j1"}
+                assert backend.runtime.generation_job_projects.get("j1") == project_id
+                assert backend.runtime.generation_job_index.get(project_id) == {"j1"}
             finally:
-                backend.PROJECTS_DIR = old_projects
-                backend.generation_job_projects.clear()
-                backend.GENERATION_JOB_INDEX.clear()
+                backend.config.projects_dir = old_projects
+                backend.runtime.generation_job_projects.clear()
+                backend.runtime.generation_job_index.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -84,15 +87,15 @@ class TestJobIndexSubset:
         index: dict = {}
         reverse: dict = {}
 
-        backend._sync_job_index(index, reverse, "p1", {"a": 1, "b": 1})
+        common._sync_job_index(index, reverse, "p1", {"a": 1, "b": 1})
         assert index == {"a": "p1", "b": "p1"}
         assert reverse["p1"] == {"a", "b"}
 
-        backend._sync_job_index(index, reverse, "p2", {"c": 1})
+        common._sync_job_index(index, reverse, "p2", {"c": 1})
         assert index == {"a": "p1", "b": "p1", "c": "p2"}
 
         # p1 重新写入且少了 b：只应移除 p1 自己的 b，p2 的 c 必须留下
-        backend._sync_job_index(index, reverse, "p1", {"a": 1})
+        common._sync_job_index(index, reverse, "p1", {"a": 1})
         assert index == {"a": "p1", "c": "p2"}
         assert reverse["p1"] == {"a"}
         assert reverse["p2"] == {"c"}
@@ -100,28 +103,28 @@ class TestJobIndexSubset:
     def test_empty_project_drops_reverse_entry(self):
         index: dict = {}
         reverse: dict = {}
-        backend._sync_job_index(index, reverse, "p1", {"a": 1})
-        backend._sync_job_index(index, reverse, "p1", {})
+        common._sync_job_index(index, reverse, "p1", {"a": 1})
+        common._sync_job_index(index, reverse, "p1", {})
         assert index == {}
         assert "p1" not in reverse
 
     def test_reindex_rebuilds_both_directions(self):
         with tempfile.TemporaryDirectory() as directory:
-            old_projects = backend.PROJECTS_DIR
-            backend.PROJECTS_DIR = Path(directory) / "projects"
+            old_projects = backend.config.projects_dir
+            backend.config.projects_dir = Path(directory) / "projects"
             try:
                 project_id = "b" * 32
-                _run(backend.generation_store.write(project_id, {"j1": {"status": "generating"}}))
+                _run(backend.jobs.generation_store.write(project_id, {"j1": {"status": "generating"}}))
                 # 故意把正向索引弄脏，验证 reindex 会整体重建而不是叠加
-                backend.GENERATION_JOB_INDEX["ghost"] = {"stale"}
-                backend.reindex_job_stores()
-                assert "ghost" not in backend.GENERATION_JOB_INDEX
-                assert backend.GENERATION_JOB_INDEX.get(project_id) == {"j1"}
-                assert backend.generation_job_projects.get("j1") == project_id
+                backend.runtime.generation_job_index["ghost"] = {"stale"}
+                backend.jobs.reindex_job_stores()
+                assert "ghost" not in backend.runtime.generation_job_index
+                assert backend.runtime.generation_job_index.get(project_id) == {"j1"}
+                assert backend.runtime.generation_job_projects.get("j1") == project_id
             finally:
-                backend.PROJECTS_DIR = old_projects
-                backend.generation_job_projects.clear()
-                backend.GENERATION_JOB_INDEX.clear()
+                backend.config.projects_dir = old_projects
+                backend.runtime.generation_job_projects.clear()
+                backend.runtime.generation_job_index.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -129,48 +132,48 @@ class TestJobIndexSubset:
 # ---------------------------------------------------------------------------
 class TestBroadcastProjectIndexing:
     def setup_method(self):
-        self._subscribers = set(backend.PROJECT_SUBSCRIBERS)
-        self._index = dict(backend.PROJECT_SUBSCRIBER_INDEX)
-        backend.PROJECT_SUBSCRIBERS.clear()
-        backend.PROJECT_SUBSCRIBER_INDEX.clear()
+        self._subscribers = set(backend.runtime.project_subscribers)
+        self._index = dict(backend.runtime.project_subscriber_index)
+        backend.runtime.project_subscribers.clear()
+        backend.runtime.project_subscriber_index.clear()
 
     def teardown_method(self):
-        backend.PROJECT_SUBSCRIBERS.clear()
-        backend.PROJECT_SUBSCRIBER_INDEX.clear()
-        backend.PROJECT_SUBSCRIBERS.update(self._subscribers)
-        backend.PROJECT_SUBSCRIBER_INDEX.update(self._index)
+        backend.runtime.project_subscribers.clear()
+        backend.runtime.project_subscriber_index.clear()
+        backend.runtime.project_subscribers.update(self._subscribers)
+        backend.runtime.project_subscriber_index.update(self._index)
 
     def _subscribe(self, client_id, project_id):
         queue = _queue(client_id, project_id)
-        backend.PROJECT_SUBSCRIBERS.add(queue)
-        backend._index_project_subscriber(queue)
+        backend.runtime.project_subscribers.add(queue)
+        backend.sse._index_project_subscriber(queue)
         return queue
 
     def test_only_target_project_receives(self):
         q1 = self._subscribe("c1", "p1")
         q2 = self._subscribe("c2", "p2")
-        _run(backend.broadcast_project("msg", project_id="p1"))
+        _run(backend.sse.broadcast_project("msg", project_id="p1"))
         assert q1.get_nowait() == "msg"
         assert q2.empty(), "非目标项目的订阅者不应收到广播"
 
     def test_exclude_still_respected(self):
         q1 = self._subscribe("c1", "p1")
-        _run(backend.broadcast_project("msg", exclude="c1", project_id="p1"))
+        _run(backend.sse.broadcast_project("msg", exclude="c1", project_id="p1"))
         assert q1.empty(), "exclude 的客户端不应收到自己触发的保存"
 
     def test_without_project_id_broadcasts_to_all(self):
         q1 = self._subscribe("c1", "p1")
         q2 = self._subscribe("c2", "p2")
-        _run(backend.broadcast_project("msg"))
+        _run(backend.sse.broadcast_project("msg"))
         assert q1.get_nowait() == "msg"
         assert q2.get_nowait() == "msg"
 
     def test_unsubscribe_removes_from_index(self):
         q1 = self._subscribe("c1", "p1")
-        backend.PROJECT_SUBSCRIBERS.discard(q1)
-        backend._unindex_project_subscriber(q1)
-        assert "p1" not in backend.PROJECT_SUBSCRIBER_INDEX
-        _run(backend.broadcast_project("msg", project_id="p1"))
+        backend.runtime.project_subscribers.discard(q1)
+        backend.sse._unindex_project_subscriber(q1)
+        assert "p1" not in backend.runtime.project_subscriber_index
+        _run(backend.sse.broadcast_project("msg", project_id="p1"))
         assert q1.empty()
 
 

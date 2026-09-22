@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = readFileSync(join(here, '..', '..', 'backend', 'main.py'), 'utf8');
+const source = readFileSync(join(here, '..', '..', 'backend', 'services', 'upstream.py'), 'utf8');
 const errorSource = readFileSync(join(here, '..', '..', 'backend', 'utils', 'error_handlers.py'), 'utf8');
 const schemaSource = readFileSync(join(here, '..', '..', 'backend', 'models', 'schemas.py'), 'utf8');
 const controllerSource = readFileSync(join(here, '..', 'src', 'GenerationController.js'), 'utf8');

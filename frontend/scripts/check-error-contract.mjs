@@ -13,7 +13,7 @@
 // 退出码 0 = 契约成立。
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,6 +22,7 @@ const backendRoot = join(here, '..', '..', 'backend');
 const read = (...parts) => readFileSync(join(backendRoot, ...parts), 'utf8');
 
 const mainSource = read('main.py');
+const securitySource = read('middleware', 'security.py');
 const errorHandlerSource = read('middleware', 'error_handler.py');
 const frontendErrorSource = readFileSync(join(here, '..', 'src', 'ErrorHandler.js'), 'utf8');
 
@@ -70,6 +71,7 @@ function extractJsonResponses(source) {
 
 const jsonResponseSites = [
   ...extractJsonResponses(mainSource).map((s) => ({ ...s, file: 'main.py' })),
+  ...extractJsonResponses(securitySource).map((s) => ({ ...s, file: 'middleware/security.py' })),
   ...extractJsonResponses(errorHandlerSource).map((s) => ({ ...s, file: 'middleware/error_handler.py' })),
 ];
 
@@ -98,9 +100,9 @@ assert.deepStrictEqual(
 // 显式回归检测：曾经修复的「只含 detail」模式绝不能再出现。
 const detailOnlyPattern = /content\s*=\s*\{\s*"detail"\s*:/;
 assert.doesNotMatch(
-  mainSource,
+  securitySource,
   detailOnlyPattern,
-  'main.py 出现 content={"detail": ...} 单键错误体（RequestSizeLimitMiddleware 回归）'
+  'security.py 出现 content={"detail": ...} 单键错误体（RequestSizeLimitMiddleware 回归）'
 );
 assert.doesNotMatch(
   errorHandlerSource,
@@ -112,12 +114,12 @@ assert.doesNotMatch(
 // 2) 共享 helper 本身必须构造双键
 // ---------------------------------------------------------------------------
 assert.match(
-  mainSource,
+  securitySource,
   /def _error_body\(message: str\) -> dict:[\s\S]*?return \{"error": message, "detail": message\}/,
-  'main.py 的 _error_body helper 必须返回 error 与 detail 双键'
+  'security.py 的 _error_body helper 必须返回 error 与 detail 双键'
 );
 assert.ok(
-  (mainSource.match(/_error_body\(/g) || []).length >= 4,
+  (securitySource.match(/_error_body\(/g) || []).length >= 4,
   'RequestSizeLimitMiddleware 的 400/413 分支应全部经由 _error_body（扫描到的调用数偏少）'
 );
 
@@ -145,10 +147,20 @@ assert.match(
 );
 
 // 至少存在若干 raise HTTPException 站点，确保上面的收口断言确实有意义
-const raisedHttpExceptions = (mainSource.match(/raise HTTPException\(/g) || []).length;
+function pythonSources(dir) {
+  const chunks = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '__pycache__') continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) chunks.push(...pythonSources(path));
+    else if (entry.name.endsWith('.py')) chunks.push(readFileSync(path, 'utf8'));
+  }
+  return chunks;
+}
+const raisedHttpExceptions = pythonSources(backendRoot).join('\n').match(/raise HTTPException\(/g)?.length ?? 0;
 assert.ok(
   raisedHttpExceptions > 0,
-  'main.py 未发现 raise HTTPException，异常收口断言可能已失焦'
+  'backend 未发现 raise HTTPException，异常收口断言可能已失焦'
 );
 
 // ---------------------------------------------------------------------------

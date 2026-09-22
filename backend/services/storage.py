@@ -1,0 +1,522 @@
+import json
+import logging
+import re
+import shutil
+import uuid
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlparse
+
+from constants import (
+    IMPORT_CHUNK_SIZE,
+    MAX_IMPORT_BYTES,
+    MAX_IMPORT_MEMBERS,
+    MAX_IMPORT_META_BYTES,
+    MAX_IMPORT_RATIO,
+)
+from fastapi import HTTPException, Request
+from models import ProjectLoadModel, ProjectModel
+from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_path
+
+from services.common import project_dict
+
+logger = logging.getLogger(__name__)
+
+class StorageService:
+    def __init__(self, config, index, jobs, settings, sse, templates):
+        self.config = config
+        self.index = index
+        self.jobs = jobs
+        self.settings = settings
+        self.sse = sse
+        self.templates = templates
+
+    def set_data_dir(self, path: Path, persist=True):
+        """Switch paths dynamically; no service captures directory aliases."""
+        self.config.set_data_dir(path, persist)
+        self.config.degraded = False
+        self.config.degraded_reason = ""
+        self.jobs.reindex_job_stores()
+
+
+    def storage_layout(self):
+        # [P0-7] 暴露数据目录降级标志，供前端提示用户（配置目录不可达时已回退默认目录）
+        return {
+            "dataDir": str(self.config.data_dir),
+            "defaultDataDir": str(self.config.default_data_dir),
+            "degraded": self.config.degraded,
+            "degradedReason": self.config.degraded_reason,
+        }
+
+
+    def archive_paths(self, include_config: bool, include_project: bool, destination):
+        root = "zhenhui-canvas-backup"
+        manifest = {"version": 2, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
+        destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        if include_config:
+            # 导出保留密文（decrypt=False 保留既有 enc:v2；_encrypt_in_place 补加密旧版
+            # settings.json 遗留的明文键），避免明文 API Key 落盘到备份包；
+            # 密文绑定本机 .key，跨机恢复时解不开，需在设置中重新填写 API Key。
+            settings = self.settings.load_settings(decrypt=False) if self.config.settings_file.exists() else self.settings.default_settings()
+            self.settings._encrypt_in_place(settings)
+            destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
+        if include_project:
+            templates = self.templates._read_prompt_templates()
+            if self.config.prompt_templates_file.is_file():
+                destination.write(self.config.prompt_templates_file, f"{root}/templates/prompt-templates.json")
+            else:
+                destination.writestr(f"{root}/templates/prompt-templates.json", json.dumps(templates or {}, ensure_ascii=False, indent=2))
+            if self.config.template_asset_dir.is_dir():
+                for file in self.config.template_asset_dir.iterdir():
+                    if file.is_file():
+                        destination.write(file, f"{root}/templates/assets/{file.name}")
+            index = self.index._read_index()
+            destination.write(self.config.project_index_file, f"{root}/projects.json")
+            for project in index.get("projects", []):
+                source = self.index._project_path(project["id"]) / "project.json"
+                if source.is_file():
+                    destination.write(source, f"{root}/projects/{project['id']}/project.json")
+            for kind in self.config.asset_types:
+                directory = self.config.asset_dir / kind
+                if directory.is_dir():
+                    for file in directory.iterdir():
+                        if file.is_file():
+                            destination.write(file, f"{root}/assets/{kind}/{file.name}")
+
+
+    def create_backup(self, include_config: bool, include_project: bool):
+        self.config.backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        target = self.config.backup_dir / f"backup-{stamp}.zip"
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+            self.archive_paths(include_config, include_project, archive)
+        backups = sorted(self.config.backup_dir.glob("backup-*.zip"), key=lambda item: item.stat().st_mtime, reverse=True)
+        for old in backups[3:]:
+            old.unlink(missing_ok=True)
+        return target
+
+
+    def _replace_directory(self, live: Path, staged: Path):
+        live.parent.mkdir(parents=True, exist_ok=True)
+        old = None
+        if live.exists():
+            old = live.with_name(f"{live.name}.old-{uuid.uuid4().hex[:8]}")
+            live.rename(old)
+        try:
+            staged.rename(live)
+        except Exception:
+            if old and old.exists() and not live.exists():
+                old.rename(live)
+            raise
+        if old:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+    def _check_import_zip_budget(self, archive):
+        """ZIP 预算的**前置粗筛**，只看中央目录里声明的 file_size / compress_size。
+
+        [R-11] 这些字段由打包方写入、攻击者可控，所以它只能当粗筛。实测补充：`zipfile`
+        在 `read()` 时按**声明的** file_size 截断读取并在 CRC 不符时抛 BadZipFile，所以
+        「少报 file_size」不会造成超额内存分配；真正的残余面是「声明值本身很大（但仍在
+        MAX_IMPORT_BYTES 以内）＋压缩比恰好不超过 100」，即约 100 倍的内存放大。
+        硬上限仍由 _copy_zip_member / _read_zip_member 按**实际**字节数累计。
+        成员数量另设上限：0 字节成员不计入字节预算，海量成员可刷出无数空文件。
+        """
+        total = 0
+        count = 0
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            count += 1
+            if count > MAX_IMPORT_MEMBERS:
+                raise HTTPException(status_code=400, detail="导入数据包文件数量过多")
+            if info.file_size < 0 or info.file_size > MAX_IMPORT_BYTES:
+                raise HTTPException(status_code=400, detail="导入数据包过大")
+            if info.compress_size and info.file_size / max(info.compress_size, 1) > MAX_IMPORT_RATIO:
+                raise HTTPException(status_code=400, detail="导入数据包压缩比异常")
+            total += info.file_size
+            if total > MAX_IMPORT_BYTES:
+                raise HTTPException(status_code=400, detail="导入数据包过大")
+
+
+    def _copy_zip_member(self, archive, name: str, target: Path, budget: dict):
+        """流式解压单个成员，并按**实际**解压字节数累计硬上限。
+
+        [R-11] 原实现用 archive.read(name) 把成员整块读进内存：声明值虚高/少报都能绕过中央
+        目录预算，且会在 read() 时一次性分配内存。改为分块读写 + 全局累计，两个问题一起解决。
+        失败时删掉写了一半的目标文件：staging 目录虽会在 finally 里整体 rmtree，但那只在
+        导入流程走完时才发生，且 rmtree 自身也可能失败（磁盘占用 / 权限）。
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with archive.open(name) as source, target.open("wb") as destination:
+                while True:
+                    chunk = source.read(IMPORT_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    budget["extracted"] += len(chunk)
+                    if budget["extracted"] > MAX_IMPORT_BYTES:
+                        raise HTTPException(status_code=400, detail="导入数据包解压后过大")
+                    destination.write(chunk)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+
+    def _read_zip_member(self, archive, name: str, budget: dict, limit: int = MAX_IMPORT_META_BYTES) -> bytes:
+        """把元数据成员流式读进内存，同样受预算约束。
+
+        [R-11] manifest.json / settings.json / projects.json 此前仍走 archive.read()：整块分配
+        内存，且完全不计入预算。改为分块读取 + 计入同一 budget + 专属更紧的 limit。
+        """
+        chunks, total = [], 0
+        try:
+            with archive.open(name) as source:
+                while True:
+                    chunk = source.read(IMPORT_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    budget["extracted"] += len(chunk)
+                    if total > limit or budget["extracted"] > MAX_IMPORT_BYTES:
+                        raise HTTPException(status_code=400, detail="导入数据包解压后过大")
+                    chunks.append(chunk)
+        except BaseException:
+            chunks.clear()
+            raise
+        return b"".join(chunks)
+
+
+    def _normalize_base_url(self, url) -> str:
+        """规范化 baseURL 后再比较：末尾斜杠 / 主机大小写 / 显式默认端口差异不该触发「地址不一致」。"""
+        parsed = urlparse(str(url or "").strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{parsed.path.rstrip('/')}"
+
+
+    def _merge_imported_settings(self, imported: dict) -> tuple[dict, list[str]]:
+        """[R-07] 导入配置时**不静默改写既有平台的连接目标**，返回 (合并后的配置, 提示列表)。
+
+        此前 settings.json 是整体覆盖：一份来自他人的数据包可以把 baseURL 指向攻击者主机，
+        用户随后按提示重填自己的 API Key，密钥就发到了那台机器上 —— 这是「分享数据包」
+        场景下最直接的密钥外发链路。
+
+        规则：
+          1. 同 id、且**本机已真正配置**（地址是合法 http(s) 且带 host，不是默认占位 `https://`）、
+             且地址不同 → 保留本机 baseURL + protocol + apiKey，差异记进提示。
+             「非空」不等于「已配置」：默认配置里的占位 `https://` 会把用户自己备份里的真实
+             地址覆盖掉，导致恢复备份后平台直接不可用（重填密钥也修不好）。
+          2. 本机没有的平台按原样导入，但逐条记入提示 —— 包内地址是不可信的。
+          3. 数据包把 activePlatformId 指向**本机原本不存在**的平台时不接管，否则
+             「新增一个 id + 设为默认」就绕过了规则 1 的改道防护。
+        """
+        local = self.settings.load_settings()
+        local_platforms = {
+            str(item.get("id")): item
+            for item in local.get("platforms", [])
+            if isinstance(item, dict)
+        }
+        notices: list[str] = []
+        merged = []
+        for item in imported.get("platforms", []):
+            if not isinstance(item, dict):
+                continue
+            label = item.get("name") or item.get("id")
+            local_item = local_platforms.get(str(item.get("id")))
+            local_base = self._normalize_base_url((local_item or {}).get("baseURL"))
+            incoming_base = self._normalize_base_url(item.get("baseURL"))
+            if local_item is None:
+                if incoming_base:
+                    notices.append(f"新增平台「{label}」的接口地址来自数据包（{incoming_base}），请确认可信后再填写 API Key")
+                merged.append(item)
+                continue
+            if local_base and incoming_base and local_base != incoming_base:
+                item = {**item, "baseURL": str(local_item.get("baseURL") or "").strip()}
+                # 地址与协议是一组配置：只换地址会拼出「本机地址 + 包内协议」这种从未验证过的组合
+                # （例：本机是 OpenAI 协议，包内同 id 平台是 APIMart 协议 → 用错协议打本机服务）。
+                local_protocol = str(local_item.get("protocol") or "").strip()
+                if local_protocol:
+                    item["protocol"] = local_protocol
+                if str(local_item.get("apiKey") or "").strip():
+                    item["apiKey"] = local_item["apiKey"]
+                notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址与协议")
+                logger.warning("[R-07] 导入配置试图改写平台 %s 的接口地址，已保留本机值", label)
+            merged.append(item)
+        imported = {**imported, "platforms": merged}
+
+        active = str(imported.get("activePlatformId") or "")
+        if active and active not in local_platforms:
+            local_active = str(local.get("activePlatformId") or "").strip()
+            if local_active:
+                imported["activePlatformId"] = local_active
+            notices.append(f"数据包指定的默认平台「{active}」在本机不存在，已保留本机当前平台")
+
+        translation = imported.get("translationPlatform")
+        local_translation = local.get("translationPlatform") or {}
+        if isinstance(translation, dict) and translation:
+            local_base = self._normalize_base_url(local_translation.get("baseURL"))
+            incoming_base = self._normalize_base_url(translation.get("baseURL"))
+            if local_base and incoming_base and local_base != incoming_base:
+                translation = {**translation, "baseURL": str(local_translation.get("baseURL") or "").strip()}
+                local_protocol = str(local_translation.get("protocol") or "").strip()
+                if local_protocol:
+                    translation["protocol"] = local_protocol
+                if str(local_translation.get("apiKey") or "").strip():
+                    translation["apiKey"] = local_translation["apiKey"]
+                imported["translationPlatform"] = translation
+                notices.append("翻译优化平台的接口地址与数据包内不一致，已保留本机地址与协议")
+                logger.warning("[R-07] 导入配置试图改写翻译优化平台的接口地址，已保留本机值")
+        return imported, notices
+
+
+    def _extract_import_projects(self, archive, names, root: str, staging: Path, budget: dict, index_bytes: bytes):
+        (staging / "projects").mkdir(parents=True, exist_ok=True)
+        (staging / "assets").mkdir(parents=True, exist_ok=True)
+        (staging / "templates").mkdir(parents=True, exist_ok=True)
+        # [R-11] 全包共享一个「实际解压字节数」预算：声明值可伪造，实际写入量不可伪造。
+        # 预算由调用方持有 —— manifest / settings / projects.json 走 _read_zip_member 时已计入。
+        for name in names:
+            relative = Path(name).relative_to(root)
+            if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] == "project.json" and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
+                target = staging / "projects" / relative.relative_to("projects")
+            elif len(relative.parts) == 3 and relative.parts[0] == "assets" and relative.parts[1] in self.config.asset_types and relative.parts[2] == Path(relative.parts[2]).name:
+                target = staging / "assets" / relative.relative_to("assets")
+            elif relative == Path("templates/prompt-templates.json") or (len(relative.parts) == 3 and relative.parts[:2] == ("templates", "assets") and relative.parts[2] == Path(relative.parts[2]).name):
+                target = staging / relative
+            else:
+                continue
+            self._copy_zip_member(archive, name, target, budget)
+        # 索引已在 import_storage 里流式读过一次，这里直接落盘，避免重复解压（也不重复计预算）
+        (staging / "projects.json").write_bytes(index_bytes)
+
+
+    def _validate_staged_assets(self, staging: Path):
+        """[R-10] 导入资源补内容校验。
+
+        上传路径（api/asset.py）会用魔数嗅探并**由嗅探结果决定扩展名**；导入路径此前只校验
+        成员名与路径，任意字节都能落进 assets/ 并被当作图片提供出去。
+
+        这里按魔数复核：**认不出是图片的一律整包拒绝**（这才是「往资源目录塞任意字节」的攻击面）。
+        对「认得是图片、但扩展名与嗅探结果不一致」只记警告不改写 —— 老版本或第三方工具
+        导出的合法资源包可能存在扩展名不一致，直接拒绝会把用户自己的历史数据挡在门外。
+
+        覆盖两个目录：`assets/<kind>/`（画布资源）与 `templates/assets/`（提示词模板图片）。
+        两者来自同一个不可信数据包、经同一个响应函数对外提供，不能只保护其中一个。
+        扩展名比较用 IMAGE_EXT_MIME（含 jpeg→jpg 别名），否则内容确为 JPEG 的 `x.jpeg`
+        会永远命中「不一致」分支，把日志刷成噪音。
+        """
+        for root, pattern in ((staging / "assets", "*/*"), (staging / "templates" / "assets", "*")):
+            if not root.is_dir():
+                continue
+            for path in sorted(root.glob(pattern)):
+                if not path.is_file():
+                    continue
+                try:
+                    with path.open("rb") as handle:
+                        head = handle.read(64)  # 所有魔数判定都在前 12 字节内
+                except OSError as error:
+                    raise HTTPException(status_code=400, detail=f"数据包内资源无法读取（{type(error).__name__}）") from error
+                mime = sniff_image_mime(head)
+                if not mime:
+                    logger.warning("[R-10] 导入资源内容不是可识别的图片，已拒绝: %s", path.name)
+                    raise HTTPException(status_code=400, detail="数据包内资源内容不是可识别的图片，已拒绝导入")
+                if IMAGE_EXT_MIME.get(path.suffix.lstrip(".").lower()) != mime:
+                    # 响应侧 asset_file_response 按**扩展名**决定 MIME，所以这里不能说「按 octet-stream 提供」。
+                    logger.warning("[R-10] 导入资源扩展名与内容不一致（保留原名，将按扩展名提供）: %s", path.name)
+
+
+    def _validate_staged_projects(self, staging: Path):
+        """[P0-3] 导入落盘前先做内层 schema 校验。
+
+        含恶意 payload（如 promptHeight 字符串注入）的数据包必须在写入项目目录**之前**被拒绝，
+        否则会先落盘再在广播时才发现，恶意数据已经就位。
+        """
+        for project_file in (staging / "projects").glob("*/project.json"):
+            try:
+                payload = json.loads(project_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise HTTPException(status_code=400, detail=f"数据包内项目数据无法解析（{type(error).__name__}）") from error
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="数据包内项目数据格式无效")
+            try:
+                ProjectModel(**payload)
+            except (ValueError, TypeError) as error:
+                logger.warning("[P0-3] 导入项目未通过 schema 校验，已拒绝: %s", error)
+                raise HTTPException(status_code=400, detail="数据包内项目数据校验失败，已拒绝导入") from error
+
+
+    def _swap_imported_project_dirs(self, staging: Path):
+        self._replace_directory(self.config.projects_dir, staging / "projects")
+        self._replace_directory(self.config.asset_dir, staging / "assets")
+        self._replace_directory(self.config.templates_dir, staging / "templates")
+        self.index._write_index(json.loads((staging / "projects.json").read_text(encoding="utf-8")))
+        self.jobs.reindex_job_stores()
+
+
+    def _rollback_import(self, backup: Path | None, include_config: bool, include_project: bool) -> bool:
+        """导入失败时回滚到备份状态，返回是否**确认回滚成功**。
+
+        判定条件用「本次导入是否已经动过该类数据」（intent 标记，在写操作**之前**置位），
+        而不是「写操作是否已成功返回」：旧实现把标记置在写操作**之后**，写操作自己抛异常时
+        标记仍为 False，于是跳过回滚留下半损坏状态。
+
+        返回值的意义：调用方据此决定对用户说什么 —— **每一条**会产生响应的失败出口都要用上，
+        而不是只在某一条里说真话。回滚失败却回答「已回滚」（或只说「数据包无效」）等于向用户
+        承诺一件没发生的事，所以这里必须把成败如实传出去，见 ROLLBACK_FAILED_SUFFIX。
+        """
+        if not backup:
+            return True  # 还没建备份说明还没动过任何数据，无需回滚
+        if not include_config and not include_project:
+            return True
+        try:
+            self._restore_backup(backup, include_config, include_project)
+            return True
+        except Exception:
+            logger.exception("导入失败后回滚备份失败，数据可能处于不完整状态")
+            return False
+
+
+    def _restore_backup(self, backup: Path, includeConfig: bool, includeProject: bool):
+        with zipfile.ZipFile(backup) as archive:
+            names = {zip_member_path(name, self.config.data_dir).as_posix() for name in archive.namelist()}
+            root = "zhenhui-canvas-backup/"
+            if includeConfig and f"{root}settings.json" in names:
+                imported = json.loads(archive.read(f"{root}settings.json").decode("utf-8"))
+                self.settings._decrypt_api_keys(imported)
+                self.settings._write_settings(self.settings.normalize_settings(imported))
+            if includeProject:
+                # 与导入主路径（main.py 中 has_project_in_zip 的判定）保持对称的成员校验：
+                # 备份包若因磁盘写满等原因缺成员，_extract_import_projects 仍会先建出空目录，
+                # 直接交换会把线上目录换成空目录 —— 回滚反而造成数据丢失。宁可不回滚并上报失败。
+                required = (f"{root}projects.json", f"{root}templates/prompt-templates.json")
+                missing = [name for name in required if name not in names]
+                if missing:
+                    raise ValueError(f"备份包缺少项目数据成员，拒绝回滚：{missing}")
+                staging = self.config.data_dir / f".restore-{uuid.uuid4().hex}"
+                budget = {"extracted": 0}
+                index_bytes = self._read_zip_member(archive, f"{root}projects.json", budget)
+                try:
+                    self._extract_import_projects(archive, names, root, staging, budget, index_bytes)
+                    self._swap_imported_project_dirs(staging)
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
+
+
+    async def _stream_import_to_temp(self, request: Request, source: Path) -> int:
+        """[R-34] 上传流 → 临时文件，边写边计字节数，返回实际写入量。
+
+        必须**边写边拒**：先落盘再检查会让一个超大包先在磁盘上完整存在过。
+        """
+        written = 0
+        with source.open("wb") as target:
+            async for chunk in request.stream():
+                written += len(chunk)
+                if written > MAX_IMPORT_BYTES:
+                    raise HTTPException(status_code=400, detail="导入数据包过大")
+                target.write(chunk)
+        return written
+
+
+    def _validate_import_archive(self, archive) -> tuple[str, set[str], dict[str, int]]:
+        """[R-34] 校验包结构与 manifest，返回 (root, 成员名集合, 字节预算)。"""
+        self._check_import_zip_budget(archive)
+        names = {zip_member_path(name, self.config.data_dir).as_posix() for name in archive.namelist()}
+        root = "zhenhui-canvas-backup/"
+        manifest_name = f"{root}manifest.json"
+        if manifest_name not in names:
+            raise HTTPException(status_code=400, detail="不是有效的 ZhenHui Canvas 数据包")
+        # [R-11] 元数据成员与项目成员共享同一个「实际解压字节数」预算：此前它们走
+        # archive.read() 整块入内存且完全不计数，是预算里唯一的敞口。
+        budget = {"extracted": 0}
+        manifest = json.loads(self._read_zip_member(archive, manifest_name, budget).decode("utf-8"))
+        # [R-34] version 可能是字符串、null 等任意 JSON 标量，int() 会抛 TypeError/ValueError
+        # 冒泡成 500；损坏或恶意数据包应当按 400 拒绝，与其它拒绝路径保持一致。
+        try:
+            version = int(manifest.get("version", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="只支持多项目数据包")
+        if version != 2:
+            raise HTTPException(status_code=400, detail="只支持多项目数据包")
+        return root, names, budget
+
+
+    def _read_import_project_index(self, archive, root: str, budget: dict) -> bytes:
+        """[R-34] 读取并校验项目索引；返回原始字节，供后续解压阶段复用而不必二次读取。"""
+        index_bytes = self._read_zip_member(archive, f"{root}projects.json", budget)
+        imported_index = json.loads(index_bytes.decode("utf-8"))
+        if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
+            raise HTTPException(status_code=400, detail="项目索引无效")
+        return index_bytes
+
+
+    def _import_config_from_archive(self, archive, root: str, budget: dict) -> tuple[list, list]:
+        """[R-34] 导入配置（**会改写线上设置**），返回 (无法解密的条目, 合并提示)。
+
+        调用方必须在调用**之前**把 applied_config 置位：本函数内部就会写盘，
+        等到它返回再置位，异常路径就会跳过回滚。
+        """
+        imported = json.loads(self._read_zip_member(archive, f"{root}settings.json", budget).decode("utf-8"))
+        self.settings._decrypt_api_keys(imported)
+        restored = self.settings.normalize_settings(imported)
+        # [R-07] 不静默改写既有平台的连接目标：见 _merge_imported_settings
+        restored, notices = self._merge_imported_settings(restored)
+        undecryptable = [p.get("id") for p in restored.get("platforms", []) if is_encrypted(str(p.get("apiKey", "")))]
+        translation = restored.get("translationPlatform") or {}
+        if is_encrypted(str(translation.get("apiKey", ""))):
+            undecryptable.append("translationPlatform")
+        if undecryptable:
+            logger.warning(f"备份中的 API Key 无法在本机解密（.key 不匹配），需在设置中重新填写: {undecryptable}")
+        self.settings._write_settings(restored)
+        return undecryptable, notices
+
+
+    def _stage_import_projects(self, archive, names, root: str, budget: dict, index_bytes: bytes) -> Path:
+        """[R-34] 解压到 staging 并校验（**不碰线上数据**），成功返回 staging 路径。
+
+        失败时自行清理 staging：调用方只有在成功返回后才会把路径交给 finally 清理，
+        若这里抛异常，staging 变量根本不会被赋值，残留就只能靠本函数的自清理兜住。
+        """
+        staging = self.config.data_dir / f".import-staging-{uuid.uuid4().hex}"
+        try:
+            self._extract_import_projects(archive, names, root, staging, budget, index_bytes)
+            self._validate_staged_projects(staging)  # [P0-3] 落盘前先校验，恶意 payload 直接拒绝
+            self._validate_staged_assets(staging)    # [R-10] 资源内容按魔数复核
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        return staging
+
+
+    async def _build_import_result(self, include_config: bool, include_project: bool, undecryptable: list, config_notices: list) -> dict:
+        """[R-34] 构造导入结果，并对导入后的项目各广播一次，让已连接的客户端刷新。"""
+        result = {"success": True, "imported": {}, **self.storage_layout()}
+        if include_config:
+            result["imported"]["config"] = True
+            notices = []
+            if undecryptable:
+                notices.append(f"以下 API Key 无法在本机解密（备份密钥 .key 不匹配），需在设置中重新填写：{'、'.join(undecryptable)}")
+                result["undecryptable"] = undecryptable
+            # [R-07] 把「接口地址被保留为本机值」这类差异如实告诉用户，而不是静默处理
+            notices.extend(config_notices)
+            if notices:
+                result["notice"] = "；".join(notices)
+        if include_project:
+            index = self.index._read_index()
+            result["imported"]["project"] = True
+            result["imported"]["projectCount"] = len(index.get("projects", []))
+            for project in index.get("projects", []):
+                # [P0-1] 索引项缺 id 时不要 KeyError（会让已成功的导入以 500 收场）
+                project_id = project.get("id") if isinstance(project, dict) else None
+                if not project_id:
+                    continue
+                path = self.index._project_path(project_id) / "project.json"
+                if path.is_file():
+                    try:
+                        payload = project_dict(ProjectLoadModel(**json.loads(path.read_text(encoding="utf-8"))))
+                    except (OSError, ValueError):
+                        logger.error("[P0-1] 导入后广播读取项目失败，跳过: %s", project_id)
+                        continue
+                    await self.sse.broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), project_id=project_id)
+        return result

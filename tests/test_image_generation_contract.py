@@ -15,8 +15,14 @@ from fastapi.testclient import TestClient
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 spec = importlib.util.spec_from_file_location("zhenhui_canvas_generation_backend", BACKEND)
-backend = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(main)
+from fastapi import HTTPException
+from models import ImageGenerateRequest
+from models import ImageToTextRequest
+import services.upstream as services_upstream
+
+backend = main.application
 
 
 def api_post(path, **kwargs):
@@ -122,14 +128,14 @@ class ImageGenerationContractTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
-        self.original_settings_file = backend.SETTINGS_FILE
-        self.original_asset_dir = backend.ASSET_DIR
-        self.original_initial_poll_delay = backend.INITIAL_POLL_DELAY
-        self.original_poll_interval = backend.POLL_INTERVAL
-        backend.SETTINGS_FILE = root / "settings.json"
-        backend.ASSET_DIR = root / "assets"
-        backend.INITIAL_POLL_DELAY = 0
-        backend.POLL_INTERVAL = 0
+        self.original_settings_file = backend.config.settings_file
+        self.original_asset_dir = backend.config.asset_dir
+        self.original_initial_poll_delay = services_upstream.INITIAL_POLL_DELAY
+        self.original_poll_interval = services_upstream.POLL_INTERVAL
+        backend.config.settings_file = root / "settings.json"
+        backend.config.asset_dir = root / "assets"
+        services_upstream.INITIAL_POLL_DELAY = 0
+        services_upstream.POLL_INTERVAL = 0
         FakeImageUpstream.requests = []
         FakeImageUpstream.task_probe_protocol = "openai"
         FakeImageUpstream.chat_response_type = "json"
@@ -141,14 +147,14 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
-        backend.SETTINGS_FILE = self.original_settings_file
-        backend.ASSET_DIR = self.original_asset_dir
-        backend.INITIAL_POLL_DELAY = self.original_initial_poll_delay
-        backend.POLL_INTERVAL = self.original_poll_interval
+        backend.config.settings_file = self.original_settings_file
+        backend.config.asset_dir = self.original_asset_dir
+        services_upstream.INITIAL_POLL_DELAY = self.original_initial_poll_delay
+        services_upstream.POLL_INTERVAL = self.original_poll_interval
         self.directory.cleanup()
 
     def save_platform(self, protocol, models):
-        backend.save_settings({
+        backend.settings.save_settings({
             "activePlatformId": "demo",
             "platforms": [{
                 "id": "demo",
@@ -159,7 +165,7 @@ class ImageGenerationContractTest(unittest.TestCase):
                 "imageModels": models,
                 "textModels": [],
             }],
-        }, backend.SETTINGS_FILE)
+        }, backend.config.settings_file)
 
     def test_upstream_image_error_preserves_specific_reason(self):
         self.save_platform("openai", ["openai-image"])
@@ -210,7 +216,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         image = response.json()["images"][0]
         self.assertTrue(image["url"].startswith("/api/assets/output/"))
-        output = backend.ASSET_DIR / "output" / image["url"].split("/")[-1]
+        output = backend.config.asset_dir / "output" / image["url"].split("/")[-1]
         self.assertEqual(output.read_bytes(), PNG_BYTES)
         request = next(item for item in FakeImageUpstream.requests if item["method"] == "POST")
         body = json.loads(request["body"])
@@ -240,14 +246,14 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()["ok"])
         self.assertEqual(response.json()["modelCount"], 1)
-        self.assertEqual(backend.load_settings(backend.SETTINGS_FILE)["platforms"][0]["protocol"], "apimart")
+        self.assertEqual(backend.settings.load_settings(backend.config.settings_file)["platforms"][0]["protocol"], "apimart")
 
     def test_address_validation_uses_unsaved_draft_without_persisting_it(self):
         self.save_platform("openai", ["openai-image"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["baseURL"] = "https://saved.invalid"
         settings["platforms"][0]["apiKey"] = "saved-secret"
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
 
         response = api_post("/api/settings/platforms/demo/test-connection", json={
             "baseURL": f"http://127.0.0.1:{self.server.server_port}",
@@ -255,7 +261,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         })
 
         self.assertEqual(response.status_code, 200, response.text)
-        stored = backend.load_settings(backend.SETTINGS_FILE)["platforms"][0]
+        stored = backend.settings.load_settings(backend.config.settings_file)["platforms"][0]
         self.assertEqual(stored["baseURL"], "https://saved.invalid")
         self.assertEqual(stored["apiKey"], "saved-secret")
 
@@ -269,7 +275,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()["ok"])
-        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.load_settings(backend.SETTINGS_FILE)["platforms"]))
+        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.settings.load_settings(backend.config.settings_file)["platforms"]))
 
     def test_unsaved_platform_draft_can_detect_protocol_without_being_persisted(self):
         self.save_platform("openai", ["openai-image"])
@@ -282,7 +288,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["protocol"], "apimart")
-        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.load_settings(backend.SETTINGS_FILE)["platforms"]))
+        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.settings.load_settings(backend.config.settings_file)["platforms"]))
 
     def test_unsaved_platform_draft_can_fetch_models_without_being_persisted(self):
         self.save_platform("openai", ["openai-image"])
@@ -294,7 +300,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["allModels"], ["openai-image"])
-        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.load_settings(backend.SETTINGS_FILE)["platforms"]))
+        self.assertFalse(any(platform["id"] == "unsaved" for platform in backend.settings.load_settings(backend.config.settings_file)["platforms"]))
 
     def test_saved_platform_draft_fetch_models_reuses_stored_api_key(self):
         self.save_platform("openai", ["openai-image"])
@@ -337,7 +343,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_translation_uses_the_separate_platform_first_text_model(self):
         self.save_platform("openai", ["openai-image"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["translationPlatform"] = {
             "name": "翻译优化",
             "baseURL": f"http://127.0.0.1:{self.server.server_port}",
@@ -345,7 +351,7 @@ class ImageGenerationContractTest(unittest.TestCase):
             "protocol": "openai",
             "textModels": ["translation-model", "fallback-model"],
         }
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
 
         response = api_post("/api/translate-optimize", json={
             "action": "translate",
@@ -361,9 +367,9 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_openai_text_generation_uses_saved_credentials_and_text_model(self):
         self.save_platform("openai", ["image-model"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["textModels"] = ["text-model"]
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
 
         response = api_post("/api/generate/text", json={
             "platformId": "demo",
@@ -381,9 +387,9 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_text_generation_combines_prompt_and_image_as_non_streaming_json_request(self):
         self.save_platform("openai", ["image-model"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["textModels"] = ["vision-model"]
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
         response = api_post("/api/generate/text", json={
@@ -407,9 +413,9 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_image_to_text_uses_default_prompt(self):
         self.save_platform("openai", ["image-model"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["textModels"] = ["vision-model"]
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
         response = api_post("/api/image-to-text", json={
@@ -421,7 +427,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         request = next(item for item in FakeImageUpstream.requests if item["path"] == "/v1/chat/completions")
         body = json.loads(request["body"])
-        expected_prompt = backend.ImageToTextRequest(
+        expected_prompt = ImageToTextRequest(
             platformId="demo",
             model="vision-model",
             imageUrls=[image_data],
@@ -431,9 +437,9 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_image_to_text_combines_multiple_images_with_text_model(self):
         self.save_platform("openai", ["image-model"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["textModels"] = ["vision-model"]
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
         response = api_post("/api/image-to-text", json={
@@ -462,9 +468,9 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_vision_non_json_response_reports_content_type(self):
         self.save_platform("openai", ["image-model"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["textModels"] = ["vision-model"]
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
         FakeImageUpstream.chat_response_type = "html"
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
@@ -483,9 +489,9 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_image_to_text_reports_text_only_model(self):
         self.save_platform("openai", ["image-model"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["textModels"] = ["text-only-model"]
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
         response = api_post("/api/image-to-text", json={
@@ -502,9 +508,9 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_image_to_text_reports_invalid_image_index(self):
         self.save_platform("openai", ["image-model"])
-        settings = backend.load_settings(backend.SETTINGS_FILE)
+        settings = backend.settings.load_settings(backend.config.settings_file)
         settings["platforms"][0]["textModels"] = ["vision-model"]
-        backend.save_settings(settings, backend.SETTINGS_FILE)
+        backend.settings.save_settings(settings, backend.config.settings_file)
         image_data = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode()}"
 
         response = api_post("/api/image-to-text", json={
@@ -574,7 +580,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         image = response.json()["images"][0]
-        output = backend.ASSET_DIR / "output" / image["url"].split("/")[-1]
+        output = backend.config.asset_dir / "output" / image["url"].split("/")[-1]
         self.assertEqual(output.read_bytes(), PNG_BYTES)
         self.assertFalse(any(item["path"] == "/image.png" for item in FakeImageUpstream.requests))
         body = json.loads(next(item for item in FakeImageUpstream.requests if item["method"] == "POST")["body"])
@@ -599,7 +605,7 @@ class ImageGenerationContractTest(unittest.TestCase):
 
     def test_openai_reference_image_uses_multipart_edits_endpoint(self):
         self.save_platform("openai", ["openai-edit"])
-        input_dir = backend.ASSET_DIR / "input"
+        input_dir = backend.config.asset_dir / "input"
         input_dir.mkdir(parents=True, exist_ok=True)
         (input_dir / "reference.png").write_bytes(PNG_BYTES)
         response = api_post("/api/generate/image", json={
@@ -622,7 +628,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertIn(b"\xff\xd8\xff", request["body"])
 
     def test_platform_without_credentials_is_rejected(self):
-        request = backend.ImageGenerateRequest(
+        request = ImageGenerateRequest(
             platformId="demo",
             model="image-model",
             prompt="",
@@ -641,8 +647,8 @@ class ImageGenerationContractTest(unittest.TestCase):
             }],
         }
 
-        with self.assertRaises(backend.HTTPException) as context:
-            backend.resolve_image_platform(request, settings)
+        with self.assertRaises(HTTPException) as context:
+            backend.upstream.resolve_image_platform(request, settings)
 
         self.assertEqual(context.exception.status_code, 400)
         self.assertEqual(context.exception.detail, "图片生成平台请求配置不完整")
@@ -663,7 +669,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         }
 
         with self.assertRaises(ValidationError):
-            backend.ImageGenerateRequest(**payload)
+            ImageGenerateRequest(**payload)
 
     def test_http_validation_error_does_not_echo_forbidden_credentials(self):
         response = api_post("/api/generate/image", json={
@@ -692,7 +698,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         self.assertNotIn("must-not-appear-in-error", response.text)
 
     def test_missing_platform_is_rejected(self):
-        request = backend.ImageGenerateRequest(
+        request = ImageGenerateRequest(
             platformId="missing",
             model="image-model",
             prompt="",
@@ -703,14 +709,14 @@ class ImageGenerationContractTest(unittest.TestCase):
             referenceImages=[],
         )
 
-        with self.assertRaises(backend.HTTPException) as context:
-            backend.resolve_image_platform(request, {"platforms": []})
+        with self.assertRaises(HTTPException) as context:
+            backend.upstream.resolve_image_platform(request, {"platforms": []})
 
         self.assertEqual(context.exception.status_code, 400)
         self.assertEqual(context.exception.detail, "图片生成平台不可用")
 
     def test_model_outside_platform_image_models_is_rejected(self):
-        request = backend.ImageGenerateRequest(
+        request = ImageGenerateRequest(
             platformId="demo",
             model="removed-model",
             prompt="",
@@ -729,8 +735,8 @@ class ImageGenerationContractTest(unittest.TestCase):
             }],
         }
 
-        with self.assertRaises(backend.HTTPException) as context:
-            backend.resolve_image_platform(request, settings)
+        with self.assertRaises(HTTPException) as context:
+            backend.upstream.resolve_image_platform(request, settings)
 
         self.assertEqual(context.exception.status_code, 400)
         self.assertEqual(context.exception.detail, "图片生成模型不可用")
@@ -747,11 +753,11 @@ class ImageGenerationContractTest(unittest.TestCase):
         }
         for count in (0, 5):
             with self.subTest(count=count), self.assertRaises(ValidationError):
-                backend.ImageGenerateRequest(**base, count=count)
+                ImageGenerateRequest(**base, count=count)
 
     def test_image_size_override_only_accepts_auto(self):
         with self.assertRaises(ValidationError):
-            backend.ImageGenerateRequest(platformId="demo", model="image-model", size="3:4")
+            ImageGenerateRequest(platformId="demo", model="image-model", size="3:4")
 
     def test_dimensions_outside_supported_range_are_rejected(self):
         base = {
@@ -764,7 +770,7 @@ class ImageGenerationContractTest(unittest.TestCase):
         }
         for width, height in ((15, 1024), (8193, 1024), (1024, 15), (1024, 8193)):
             with self.subTest(width=width, height=height), self.assertRaises(ValidationError):
-                backend.ImageGenerateRequest(**base, width=width, height=height)
+                ImageGenerateRequest(**base, width=width, height=height)
 
 
 if __name__ == "__main__":

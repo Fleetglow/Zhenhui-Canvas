@@ -1,20 +1,8 @@
-"""上游适配层的无状态纯函数（R-30 第一步）。
+"""上游适配层的无状态纯函数。
 
-R-30：从 ``main.py`` 原样搬入（零行为变更，函数体未作任何重构）。
-集中放这里是为了让「怎么把我们的数据编码给上游、怎么把上游响应解码回来」
-这一职责有唯一归属；``main.py`` 以同名 import 后对外暴露，调用点不动。
-
-边界说明（改动前请先确认自己在这一层的哪一侧）：
-- 这里**只**放不依赖存储层 / 事件循环 / 全局可变状态的纯函数；
-- 需要 httpx 客户端的 ``request_*`` 协程留在 ``main.py``（R-30 第二步）；
-- 平台配置解析留在 ``main.py``（R-32 的 platforms 范畴）。
-
-已知未搬入的两项及原因（R-30 第二步一并处理）：
-- ``parse_agent_payload``：读模块全局 ``AGENT_TOOLS``，而
-  ``frontend/scripts/check-agent-tools.mjs`` 用正则把 ``AGENT_TOOLS = {`` 钉在了
-  ``main.py``（用它和前端 OPERATION_LABELS 做清单一致性门禁）。
-- ``convert_reference_to_data_url``：是 async 协程，且依赖全局 ``asset_path``
-  （进而依赖 ASSET_TYPES / ASSET_DIR / project_assets 整套存储层）。
+只放不依赖存储、事件循环、运行时容器的函数。
+需要 httpx 或项目存储的协程在 ``services.upstream.UpstreamService``。
+``AGENT_TOOLS`` 在 ``constants.py``；``parse_agent_payload`` 在 UpstreamService，并引用它。
 """
 
 import base64

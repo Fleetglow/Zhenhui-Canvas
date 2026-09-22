@@ -23,8 +23,11 @@ from fastapi.testclient import TestClient
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 spec = importlib.util.spec_from_file_location("zhenhui_canvas_rollback_backend", BACKEND)
-backend = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(main)
+
+
+backend = main.application
 
 
 def _drain(queue):
@@ -36,13 +39,13 @@ def _drain(queue):
 
 class PushLatestTest(unittest.TestCase):
     def setUp(self):
-        backend.SSE_DROPPED_SNAPSHOTS = 0
+        backend.runtime.sse_dropped_snapshots = 0
 
     def test_keeps_newest_when_queue_full(self):
         queue = asyncio.Queue(maxsize=4)
         for index in range(4):
             queue.put_nowait(f"old-{index}")
-        backend.push_latest(queue, "newest")
+        backend.sse.push_latest(queue, "newest")
         items = _drain(queue)
         self.assertLessEqual(len(items), 4, "不得突破队列上限")
         self.assertEqual(items[-1], "newest", "最新快照必须进队列")
@@ -52,27 +55,27 @@ class PushLatestTest(unittest.TestCase):
         queue = asyncio.Queue(maxsize=2)
         queue.put_nowait("a")
         queue.put_nowait("b")
-        backend.push_latest(queue, "newest")
-        self.assertEqual(backend.SSE_DROPPED_SNAPSHOTS, 1)
+        backend.sse.push_latest(queue, "newest")
+        self.assertEqual(backend.runtime.sse_dropped_snapshots, 1)
         self.assertEqual(_drain(queue), ["b", "newest"])
 
     def test_not_full_does_not_count_drop(self):
         queue = asyncio.Queue(maxsize=4)
-        backend.push_latest(queue, "only")
-        self.assertEqual(backend.SSE_DROPPED_SNAPSHOTS, 0)
+        backend.sse.push_latest(queue, "only")
+        self.assertEqual(backend.runtime.sse_dropped_snapshots, 0)
         self.assertEqual(_drain(queue), ["only"])
 
     def test_does_not_block_producer(self):
         """put_nowait 语义必须保留：生产端不得被慢消费者阻塞。"""
         queue = asyncio.Queue(maxsize=1)
         queue.put_nowait("old")
-        backend.push_latest(queue, "newest")
+        backend.sse.push_latest(queue, "newest")
         self.assertEqual(_drain(queue), ["newest"])
 
 
 class SseStatsTest(unittest.TestCase):
     def test_health_exposes_sse_metrics(self):
-        backend.SSE_DROPPED_SNAPSHOTS = 0
+        backend.runtime.sse_dropped_snapshots = 0
         with TestClient(backend.app, base_url="http://127.0.0.1") as client:
             response = client.get("/api/health")
         self.assertIn(response.status_code, (200, 503), response.text)
@@ -86,31 +89,31 @@ class SseStatsTest(unittest.TestCase):
 class RollbackHelperTest(unittest.TestCase):
     def test_no_backup_is_success_noop(self):
         """还没建备份 = 还没动过数据，视为成功（无需回滚）。"""
-        self.assertTrue(backend._rollback_import(None, True, True))
+        self.assertTrue(backend.storage._rollback_import(None, True, True))
 
     def test_nothing_applied_skips_restore(self):
         """intent 标记都为 False 时不应重放整段恢复（避免早期失败的 IO 放大）。"""
         calls = []
-        original = backend._restore_backup
-        backend._restore_backup = lambda *args: calls.append(args)
+        original = backend.storage._restore_backup
+        backend.storage._restore_backup = lambda *args: calls.append(args)
         try:
-            self.assertTrue(backend._rollback_import(Path("backup.zip"), False, False))
+            self.assertTrue(backend.storage._rollback_import(Path("backup.zip"), False, False))
         finally:
-            backend._restore_backup = original
+            backend.storage._restore_backup = original
         self.assertEqual(calls, [])
 
     def test_returns_false_when_restore_raises(self):
         """回滚失败必须如实返回 False，调用方据此决定对用户说什么。"""
-        original = backend._restore_backup
+        original = backend.storage._restore_backup
 
         def explode(*args):
             raise ValueError("模拟回滚失败")
 
-        backend._restore_backup = explode
+        backend.storage._restore_backup = explode
         try:
-            self.assertFalse(backend._rollback_import(Path("backup.zip"), True, True))
+            self.assertFalse(backend.storage._rollback_import(Path("backup.zip"), True, True))
         finally:
-            backend._restore_backup = original
+            backend.storage._restore_backup = original
 
     def test_restore_backup_rejects_incomplete_backup(self):
         """备份缺项目成员时必须拒绝回滚，而不是把线上目录换成空目录。"""
@@ -124,7 +127,7 @@ class RollbackHelperTest(unittest.TestCase):
                 backup = Path(directory) / "backup.zip"
                 backup.write_bytes(buffer.getvalue())
                 with self.assertRaises(ValueError):
-                    backend._restore_backup(backup, False, True)
+                    backend.storage._restore_backup(backup, False, True)
 
 
 class ImportRollbackIntegrationTest(unittest.TestCase):
@@ -152,9 +155,9 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
         return buffer.getvalue()
 
     def _seed_existing_project(self):
-        index_file = backend.PROJECT_INDEX_FILE
+        index_file = backend.config.project_index_file
         original_index = index_file.read_text(encoding="utf-8") if index_file.exists() else None
-        project_dir = backend.PROJECTS_DIR / self.PROJECT_ID
+        project_dir = backend.config.projects_dir / self.PROJECT_ID
         project_dir.mkdir(parents=True, exist_ok=True)
         (project_dir / "project.json").write_text(json.dumps({
             "version": 1,
@@ -162,7 +165,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
             "nodes": [{"id": 1, "type": "prompt", "data": {"text": "哨兵节点"}}],
             "connections": [],
         }, ensure_ascii=False), encoding="utf-8")
-        index = backend._read_index()
+        index = backend.index._read_index()
         index.setdefault("projects", []).append({
             "id": self.PROJECT_ID,
             "workspaceId": index.get("defaultWorkspaceId", ""),
@@ -171,7 +174,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
             "updatedAt": "2026-01-01T00:00:00",
             "lastOpenedAt": "2026-01-01T00:00:00",
         })
-        backend._write_index(index)
+        backend.index._write_index(index)
         return original_index, index_file, project_dir
 
     def _post_import(self, package: bytes):
@@ -185,7 +188,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
     def test_unexpected_exception_restores_disk_state(self):
         """断言的是**磁盘状态被还原**，而不是「某个内部函数被怎么调用」。"""
         original_index, index_file, project_dir = self._seed_existing_project()
-        original_swap = backend._swap_imported_project_dirs
+        original_swap = backend.storage._swap_imported_project_dirs
 
         calls = {"count": 0}
 
@@ -197,7 +200,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
             if calls["count"] == 1:
                 raise KeyError("模拟未预期异常：旧实现的 except 元组不会捕获它")
 
-        backend._swap_imported_project_dirs = exploding_swap
+        backend.storage._swap_imported_project_dirs = exploding_swap
         try:
             response = self._post_import(self._build_package())
             self.assertEqual(response.status_code, 500, response.text)
@@ -209,7 +212,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
             self.assertEqual(payload.get("revision"), 7, "回滚必须还原到导入前的内容，而不是空目录")
             self.assertEqual(payload["nodes"][0]["data"]["text"], "哨兵节点")
         finally:
-            backend._swap_imported_project_dirs = original_swap
+            backend.storage._swap_imported_project_dirs = original_swap
             shutil.rmtree(project_dir, ignore_errors=True)
             if original_index is None:
                 index_file.unlink(missing_ok=True)
@@ -219,8 +222,8 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
     def test_rollback_failure_is_reported_honestly(self):
         """回滚失败时绝不能回答「已回滚」——那是向用户承诺一件没发生的事。"""
         original_index, index_file, project_dir = self._seed_existing_project()
-        original_swap = backend._swap_imported_project_dirs
-        original_restore = backend._restore_backup
+        original_swap = backend.storage._swap_imported_project_dirs
+        original_restore = backend.storage._restore_backup
 
         def exploding_swap(staging):
             raise KeyError("模拟未预期异常")
@@ -228,8 +231,8 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
         def failing_restore(*args):
             raise OSError("模拟回滚失败")
 
-        backend._swap_imported_project_dirs = exploding_swap
-        backend._restore_backup = failing_restore
+        backend.storage._swap_imported_project_dirs = exploding_swap
+        backend.storage._restore_backup = failing_restore
         try:
             response = self._post_import(self._build_package())
             self.assertEqual(response.status_code, 500, response.text)
@@ -237,8 +240,8 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
             self.assertNotIn("已回滚到导入前的状态", detail)
             self.assertIn("自动回滚未成功", detail)
         finally:
-            backend._swap_imported_project_dirs = original_swap
-            backend._restore_backup = original_restore
+            backend.storage._swap_imported_project_dirs = original_swap
+            backend.storage._restore_backup = original_restore
             shutil.rmtree(project_dir, ignore_errors=True)
             if original_index is None:
                 index_file.unlink(missing_ok=True)
@@ -252,8 +255,8 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
         直接丢掉 —— 用户只看到「数据包无效」，不知道线上数据可能已被部分替换。
         """
         original_index, index_file, project_dir = self._seed_existing_project()
-        original_swap = backend._swap_imported_project_dirs
-        original_restore = backend._restore_backup
+        original_swap = backend.storage._swap_imported_project_dirs
+        original_restore = backend.storage._restore_backup
 
         def rejecting_swap(staging):
             raise HTTPException(status_code=400, detail="模拟落盘后被拒绝")
@@ -261,8 +264,8 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
         def failing_restore(*args):
             raise OSError("模拟回滚失败")
 
-        backend._swap_imported_project_dirs = rejecting_swap
-        backend._restore_backup = failing_restore
+        backend.storage._swap_imported_project_dirs = rejecting_swap
+        backend.storage._restore_backup = failing_restore
         try:
             response = self._post_import(self._build_package())
             self.assertEqual(response.status_code, 400, response.text)
@@ -270,8 +273,8 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
             self.assertIn("模拟落盘后被拒绝", detail)
             self.assertIn("自动回滚未成功", detail)
         finally:
-            backend._swap_imported_project_dirs = original_swap
-            backend._restore_backup = original_restore
+            backend.storage._swap_imported_project_dirs = original_swap
+            backend.storage._restore_backup = original_restore
             shutil.rmtree(project_dir, ignore_errors=True)
             if original_index is None:
                 index_file.unlink(missing_ok=True)
@@ -284,7 +287,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
         同时证明 _restore_backup 新增的备份成员校验不会误拒一份合法备份。
         """
         original_index, index_file, project_dir = self._seed_existing_project()
-        original_swap = backend._swap_imported_project_dirs
+        original_swap = backend.storage._swap_imported_project_dirs
         calls = {"count": 0}
 
         def rejecting_swap(staging):
@@ -295,7 +298,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
                 raise HTTPException(status_code=400, detail="模拟落盘后被拒绝")
             original_swap(staging)
 
-        backend._swap_imported_project_dirs = rejecting_swap
+        backend.storage._swap_imported_project_dirs = rejecting_swap
         try:
             response = self._post_import(self._build_package())
             self.assertEqual(response.status_code, 400, response.text)
@@ -306,7 +309,7 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
             self.assertTrue(restored.is_file(), "回滚必须真的把原项目还原回来")
             self.assertEqual(json.loads(restored.read_text(encoding="utf-8")).get("revision"), 7)
         finally:
-            backend._swap_imported_project_dirs = original_swap
+            backend.storage._swap_imported_project_dirs = original_swap
             shutil.rmtree(project_dir, ignore_errors=True)
             if original_index is None:
                 index_file.unlink(missing_ok=True)
@@ -315,20 +318,20 @@ class ImportRollbackIntegrationTest(unittest.TestCase):
 
     def test_early_rejection_does_not_replay_restore(self):
         """在动到线上数据之前就失败的请求，不应触发整段恢复（intent 标记全为 False）。"""
-        original_restore = backend._restore_backup
+        original_restore = backend.storage._restore_backup
         calls = []
-        backend._restore_backup = lambda *args: calls.append(args)
+        backend.storage._restore_backup = lambda *args: calls.append(args)
         try:
             response = self._post_import(b"not a zip at all")
             self.assertEqual(response.status_code, 400, response.text)
             self.assertEqual(calls, [], "未改动任何数据时不应重放恢复")
         finally:
-            backend._restore_backup = original_restore
+            backend.storage._restore_backup = original_restore
 
     def test_successful_import_still_works(self):
         """正向对照：不加异常时导入必须照常成功（确认回滚改造没有误伤正常路径）。"""
         original_index, index_file, project_dir = self._seed_existing_project()
-        imported_dir = backend.PROJECTS_DIR / self.IMPORTED_ID
+        imported_dir = backend.config.projects_dir / self.IMPORTED_ID
         try:
             response = self._post_import(self._build_package())
             self.assertEqual(response.status_code, 200, response.text)

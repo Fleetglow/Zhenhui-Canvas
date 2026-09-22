@@ -42,8 +42,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_job_routes_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+
+
+backend = main.application
 
 
 # MAX_PROMPT_LENGTH 定义在 models/schemas.py（main.py 只是使用者）
@@ -77,8 +80,8 @@ _JOB_STATE_NAMES = (
     "agent_chat_job_cancels",
     "generation_job_projects",
     "agent_chat_job_projects",
-    "GENERATION_JOB_INDEX",
-    "AGENT_CHAT_JOB_INDEX",
+    "generation_job_index",
+    "agent_chat_job_index",
 )
 
 
@@ -89,16 +92,16 @@ def _clear_job_state() -> None:
     （`load_persisted_job` 会写 `cache[job_id]`），索引残留同样会让下一个用例读到旧 job。
     磁盘那一半由 fixture 的**每用例独立数据目录**隔离。
     """
-    for task in list(backend.generation_tasks.values()) + list(backend.agent_chat_tasks.values()):
+    for task in list(backend.runtime.generation_tasks.values()) + list(backend.runtime.agent_chat_tasks.values()):
         try:
             task.cancel()
         except RuntimeError:
             # 事件循环已随上一个 TestClient 关闭时 cancel 会抛，属于正常收尾
             pass
     for name in _JOB_STATE_NAMES:
-        state = getattr(backend, name, None)
-        if isinstance(state, dict):
-            state.clear()
+        state = getattr(backend.runtime, name)
+        assert isinstance(state, dict)
+        state.clear()
 
 
 @pytest.fixture
@@ -108,8 +111,8 @@ def client(monkeypatch, tmp_path):
     `app.state` 的依赖在 lifespan 中注册，所以必须以 `with` 进入 TestClient。
     """
     # 路由层不关心任务怎么跑，换掉执行器即可避免网络与真实生成逻辑
-    monkeypatch.setattr(backend, "run_generation_job", _idle_generation_runner, raising=False)
-    monkeypatch.setattr(backend, "run_agent_chat_job", _idle_agent_runner, raising=False)
+    monkeypatch.setattr(backend.jobs, "run_generation_job", _idle_generation_runner)
+    monkeypatch.setattr(backend.jobs, "run_agent_chat_job", _idle_agent_runner)
 
     # 任务会**落盘**（agent 任务按 projectId 持久化到 <project>/agent-chat-tasks.json）。
     # conftest 只把数据目录隔离到「整个会话共享」的一个临时目录，用例之间仍会互相看见：
@@ -117,8 +120,8 @@ def client(monkeypatch, tmp_path):
     # 标成 interrupted，使取消类断言读到脏状态（实测 TestAgentChatJobRoutes::test_cancel_then_get
     # 整文件跑失败、单独跑通过）。这里再给每个用例一份**独立数据目录**，从根上切断磁盘污染；
     # 内存侧（含各种索引）由 _clear_job_state 在前后各清一次。
-    original_data_dir = backend.DATA_DIR
-    backend.set_data_dir(tmp_path, persist=False)
+    original_data_dir = backend.config.data_dir
+    backend.storage.set_data_dir(tmp_path, persist=False)
     _clear_job_state()
     try:
         with TestClient(backend.app, base_url="http://127.0.0.1") as test_client:
@@ -128,7 +131,7 @@ def client(monkeypatch, tmp_path):
             yield test_client
     finally:
         _clear_job_state()
-        backend.set_data_dir(original_data_dir, persist=False)
+        backend.storage.set_data_dir(original_data_dir, persist=False)
 
 
 def _assert_public_job(body: dict, job_id: str, *, extra_hidden=()):
@@ -165,14 +168,14 @@ class TestGenerationJobRoutes:
     def test_create_is_idempotent(self, client):
         first = client.post(f"{self.BASE}/{VALID_JOB_ID}", json=GENERATION_PAYLOAD)
         assert first.status_code == 200
-        started_at = backend.generation_jobs[VALID_JOB_ID]["startedAt"]
-        keys_before = set(backend.generation_jobs)
+        started_at = backend.runtime.generation_jobs[VALID_JOB_ID]["startedAt"]
+        keys_before = set(backend.runtime.generation_jobs)
 
         second = client.post(f"{self.BASE}/{VALID_JOB_ID}", json=GENERATION_PAYLOAD)
         assert second.status_code == 200
         # 已有任务时不重建：startedAt 保持不变，且第二次创建没有新增任何条目
-        assert backend.generation_jobs[VALID_JOB_ID]["startedAt"] == started_at
-        assert set(backend.generation_jobs) == keys_before
+        assert backend.runtime.generation_jobs[VALID_JOB_ID]["startedAt"] == started_at
+        assert set(backend.runtime.generation_jobs) == keys_before
 
     def test_cancel_then_get(self, client):
         client.post(f"{self.BASE}/{VALID_JOB_ID}", json=GENERATION_PAYLOAD)
@@ -199,8 +202,8 @@ class TestGenerationJobRoutes:
         body = created.json()
         assert body["status"] == "cancelled", "有取消预约时，建任务应立刻取消，不应进入 generating"
         # 预约被消费后不应残留，且不应启动后台任务
-        assert "no-such-job" not in backend.generation_job_cancels
-        assert "no-such-job" not in backend.generation_tasks
+        assert "no-such-job" not in backend.runtime.generation_job_cancels
+        assert "no-such-job" not in backend.runtime.generation_tasks
 
 
 class TestAgentChatJobRoutes:
@@ -226,13 +229,13 @@ class TestAgentChatJobRoutes:
 
     def test_create_is_idempotent(self, client):
         client.post(f"{self.BASE}/{VALID_JOB_ID}", json=AGENT_PAYLOAD)
-        started_at = backend.agent_chat_jobs[VALID_JOB_ID]["startedAt"]
-        keys_before = set(backend.agent_chat_jobs)
+        started_at = backend.runtime.agent_chat_jobs[VALID_JOB_ID]["startedAt"]
+        keys_before = set(backend.runtime.agent_chat_jobs)
 
         second = client.post(f"{self.BASE}/{VALID_JOB_ID}", json=AGENT_PAYLOAD)
         assert second.status_code == 200
-        assert backend.agent_chat_jobs[VALID_JOB_ID]["startedAt"] == started_at
-        assert set(backend.agent_chat_jobs) == keys_before
+        assert backend.runtime.agent_chat_jobs[VALID_JOB_ID]["startedAt"] == started_at
+        assert set(backend.runtime.agent_chat_jobs) == keys_before
 
     def test_cancel_then_get(self, client):
         client.post(f"{self.BASE}/{VALID_JOB_ID}", json=AGENT_PAYLOAD)
@@ -253,8 +256,8 @@ class TestAgentChatJobRoutes:
         assert created.status_code == 200
         body = created.json()
         assert body["status"] == "cancelled", "有取消预约时，建任务应立刻取消，不应进入 generating"
-        assert "no-such-job" not in backend.agent_chat_job_cancels
-        assert "no-such-job" not in backend.agent_chat_tasks
+        assert "no-such-job" not in backend.runtime.agent_chat_job_cancels
+        assert "no-such-job" not in backend.runtime.agent_chat_tasks
 
 
 class TestJobPayloadValidation:
@@ -293,7 +296,7 @@ class TestCancelTerminalStateProtection:
 
     def test_generation_success_job_is_not_rewritten(self, client):
         client.post(f"/api/generate/image/jobs/{VALID_JOB_ID}", json=GENERATION_PAYLOAD)
-        backend.generation_jobs[VALID_JOB_ID].update({"status": "success", "completedAt": 1.0})
+        backend.runtime.generation_jobs[VALID_JOB_ID].update({"status": "success", "completedAt": 1.0})
 
         body = client.delete(f"/api/generate/image/jobs/{VALID_JOB_ID}").json()
         assert body["status"] == "success", "已成功的任务不应被 DELETE 改写成 cancelled"
@@ -301,7 +304,7 @@ class TestCancelTerminalStateProtection:
 
     def test_agent_error_job_is_not_rewritten(self, client):
         client.post(f"/api/agent/chat/jobs/{VALID_JOB_ID}", json=AGENT_PAYLOAD)
-        backend.agent_chat_jobs[VALID_JOB_ID].update({"status": "error", "completedAt": 2.0})
+        backend.runtime.agent_chat_jobs[VALID_JOB_ID].update({"status": "error", "completedAt": 2.0})
 
         body = client.delete(f"/api/agent/chat/jobs/{VALID_JOB_ID}").json()
         assert body["status"] == "error", "已失败的任务不应被 DELETE 改写成 cancelled"

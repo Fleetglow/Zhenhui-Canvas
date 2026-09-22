@@ -1,5 +1,5 @@
 // [R26] Agent 工具清单三处一致性门禁：
-// 后端 AGENT_TOOLS（main.py）与前端 OPERATION_LABELS、hasCanvasOperations 工具集
+// 后端 AGENT_TOOLS（constants.py）与前端 OPERATION_LABELS、hasCanvasOperations 工具集
 // 必须保持一致，否则 Agent 返回的工具将无法展示/执行。
 // 语义约定：generate_images 是后台生成工具（不操作画布），刻意不在
 // hasCanvasOperations 的画布工具集内——因此第三份清单断言为"全集减去 generate_images"。
@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const backend = readFileSync(join(here, "..", "..", "backend", "main.py"), "utf8");
+const backend = readFileSync(join(here, "..", "..", "backend", "constants.py"), "utf8");
 const panel = readFileSync(join(here, "..", "src", "AgentPanel.js"), "utf8");
 
 // 从 `NAME = { ... }` 块中提取**顶层**键名，不依赖缩进宽度与引号风格。
@@ -38,9 +38,9 @@ const extractBlockKeys = (source, blockPattern, label) => {
   return keys;
 };
 
-// ---- 清单 1：后端 AGENT_TOOLS 键集（main.py） ----
+// ---- 清单 1：后端 AGENT_TOOLS 键集（constants.py） ----
 const backendBlock = backend.match(/AGENT_TOOLS\s*=\s*\{([\s\S]*?)\n\}/);
-assert.ok(backendBlock, "main.py 应包含 AGENT_TOOLS 定义");
+assert.ok(backendBlock, "constants.py 应包含 AGENT_TOOLS 定义");
 const backendTools = extractBlockKeys(backend, /AGENT_TOOLS\s*=\s*\{([\s\S]*?)\n\}/, "AGENT_TOOLS");
 
 // ---- 清单 2：前端 OPERATION_LABELS 键集（AgentPanel.js） ----

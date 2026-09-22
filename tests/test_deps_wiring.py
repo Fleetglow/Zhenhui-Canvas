@@ -39,8 +39,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
 BACKEND = BACKEND_DIR / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_deps_wiring_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+
+
+backend = main.application
 
 from api.job_routes import JobRouteSpec  # noqa: E402  (sys.path 已由 conftest 注入 backend/)
 
@@ -111,8 +114,8 @@ _SPEC_KEY_FIELDS = tuple(field.name for field in fields(JobRouteSpec) if field.n
 # job_routes.py 里**不走 spec**、直接 `req.app.state.xxx` 取用的依赖。
 _DIRECT_JOB_ROUTE_DEPS = ("ensure_job_slot",)
 
-# 形状既不是「与模块全局同类型」也不是 callable 的少数派（`http_client` 是对象实例）。
-_NON_CALLABLE_EXCEPTIONS = frozenset({"http_client"})
+# 不是 runtime 同名容器、也不是 callable 的常量/客户端。
+_NON_CALLABLE_EXCEPTIONS = frozenset({"http_client", "ASSET_TYPES", "IMAGE_MIME_EXTENSIONS"})
 
 # ---------------------------------------------------------------------------
 # [R-33 待办] 已确认「注册到 app.state 但没有任何 app.state 消费者」的死依赖。
@@ -127,11 +130,17 @@ _KNOWN_DEAD_WIRING = frozenset({"running_job_count", "_write_index"})
 def _state_consumer_names():
     """扫描源码里所有 `xxx.app.state.NAME` 的**读取**（排除 `_app.state.NAME = ...` 赋值）。
 
-    只读 `backend/main.py` 与 `backend/api/*.py`：这两个地方覆盖了全部 app.state 消费面。
+    扫 `backend/main.py`、`backend/api/*.py`、`backend/routes/*.py`、`backend/services/*.py`：
+    拆分后 app.state 消费面在路由与服务里，不再只在 main。
     动态取值（`getattr(req.app.state, spec.xxx_key)`）由 spec 的 `*_key` 字段补齐。
     """
     names = set()
-    sources = [BACKEND_DIR / "main.py", *sorted((BACKEND_DIR / "api").glob("*.py"))]
+    sources = [
+        BACKEND_DIR / "main.py",
+        *sorted((BACKEND_DIR / "api").glob("*.py")),
+        *sorted((BACKEND_DIR / "routes").glob("*.py")),
+        *sorted((BACKEND_DIR / "services").glob("*.py")),
+    ]
     for path in sources:
         text = path.read_text(encoding="utf-8")
         # [T-01] 末尾的 `\b` 是必需的：`(\w+)(?!\s*=)` 遇到 `_app.state.ASSET_TYPES = ...`
@@ -155,25 +164,25 @@ def app_state(tmp_path_factory):
     若在那里留下过 `status=generating` 的任务，恢复循环会把它灌进内存表甚至续接成真实
     任务，污染别的用例。
     """
-    original = backend.DATA_DIR
-    backend.set_data_dir(tmp_path_factory.mktemp("deps-wiring"), persist=False)
+    original = backend.config.data_dir
+    backend.storage.set_data_dir(tmp_path_factory.mktemp("deps-wiring"), persist=False)
     try:
         with TestClient(backend.app, base_url="http://127.0.0.1") as client:
             yield client.app.state
     finally:
-        backend.set_data_dir(original, persist=False)
+        backend.storage.set_data_dir(original, persist=False)
 
 
 @contextlib.contextmanager
 def _isolated_client(directory):
     """在**指定的空数据目录**下运行一次真实 lifespan。"""
-    original = backend.DATA_DIR
-    backend.set_data_dir(directory, persist=False)
+    original = backend.config.data_dir
+    backend.storage.set_data_dir(directory, persist=False)
     try:
         with TestClient(backend.app, base_url="http://127.0.0.1") as client:
             yield client.app.state
     finally:
-        backend.set_data_dir(original, persist=False)
+        backend.storage.set_data_dir(original, persist=False)
 
 
 @pytest.fixture(scope="module")
@@ -239,7 +248,7 @@ class TestDependencyShapes:
         problems = []
         for name in sorted(_registered_names(app_state)):
             value = getattr(app_state, name)
-            module_attr = getattr(backend, name, None)
+            module_attr = getattr(backend.runtime, name, None)
             if module_attr is not None:
                 if type(value) is not type(module_attr):
                     problems.append(f"{name}: app.state 上是 {type(value).__name__}，模块全局是 {type(module_attr).__name__}")
@@ -271,25 +280,25 @@ class TestObjectIdentity:
 
     def test_memory_containers_are_the_same_object(self, app_state):
         for name in ("generation_jobs", "generation_tasks", "agent_chat_jobs", "agent_chat_tasks"):
-            assert getattr(app_state, name) is getattr(backend, name), (
-                f"app.state.{name} 必须是 backend.{name} 同一个对象，不能是拷贝"
+            assert getattr(app_state, name) is getattr(backend.runtime, name), (
+                f"app.state.{name} 必须是 backend.runtime.{name} 同一个对象，不能是拷贝"
             )
 
     def test_store_facades_track_the_live_stores(self, app_state):
         """锁：load / public 出口绑的是当前生效的 JobStore 实例（R-31 后是 bound method）。"""
-        assert app_state.load_generation_job == backend.generation_store.load
-        assert app_state.public_generation_job == backend.generation_store.public
-        assert app_state.load_agent_chat_job == backend.agent_chat_store.load
-        assert app_state.public_agent_chat_job == backend.agent_chat_store.public
+        assert app_state.load_generation_job == backend.jobs.generation_store.load
+        assert app_state.public_generation_job == backend.jobs.generation_store.public
+        assert app_state.load_agent_chat_job == backend.jobs.agent_chat_store.load
+        assert app_state.public_agent_chat_job == backend.jobs.agent_chat_store.public
 
     def test_writing_through_state_is_visible_to_the_module(self, app_state):
         """端到端地钉住同一性：经 app.state 写入的 job，模块侧必须立刻能看见。"""
         job_id = "deps-wiring-probe"
         try:
             app_state.generation_jobs[job_id] = {"status": "generating"}
-            assert backend.generation_jobs.get(job_id) == {"status": "generating"}
+            assert backend.runtime.generation_jobs.get(job_id) == {"status": "generating"}
         finally:
-            backend.generation_jobs.pop(job_id, None)
+            backend.runtime.generation_jobs.pop(job_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -312,11 +321,11 @@ class TestDataDirSwitch:
         switched = tmp_path / "after"
         with _isolated_client(base) as state:
             before = state.asset_path("output", "probe.png")
-            backend.set_data_dir(switched, persist=False)
+            backend.storage.set_data_dir(switched, persist=False)
             try:
                 after = state.asset_path("output", "probe.png")
             finally:
-                backend.set_data_dir(base, persist=False)
+                backend.storage.set_data_dir(base, persist=False)
 
         assert after != before, "切目录后 asset_path 仍返回旧路径 —— 依赖被固化成了构造期快照"
         assert after.is_relative_to(Path(tmp_path).resolve()), (

@@ -126,6 +126,12 @@ const backend = readFileSync(
   join(here, "..", "..", "backend", "main.py"),
   "utf8",
 );
+// [7.2] 工具文案和任务文件名在 constants.py；恢复/回退在 services/jobs.py；
+// parse_agent_payload 在 services/upstream.py；lifespan 在 lifecycle.py。main.py 只留装配。
+const backendConstants = readFileSync(join(here, "..", "..", "backend", "constants.py"), "utf8");
+const backendJobs = readFileSync(join(here, "..", "..", "backend", "services", "jobs.py"), "utf8");
+const backendUpstream = readFileSync(join(here, "..", "..", "backend", "services", "upstream.py"), "utf8");
+const backendLifecycle = readFileSync(join(here, "..", "..", "backend", "lifecycle.py"), "utf8");
 // [R8-stale] agentSessions 类型注解已从 main.py 迁至 models/schemas.py
 // （Pydantic 模型抽离，schemas.py:97），断言目标随之迁移。
 const backendSchemas = readFileSync(
@@ -214,7 +220,7 @@ assert.match(frontend, /executionStartedAt[\s\S]*?正在执行/);
 assert.match(frontend, /hasCanvasOperations\(message\)/);
 assert.match(frontend, /agent-chip-preview/);
 assert.match(frontend, /button.style.aspectRatio/);
-assert.match(backend, /generate_images[\s\S]*?不要创建画布节点/);
+assert.match(backendConstants, /generate_images[\s\S]*?不要创建画布节点/);
 // [R8-stale] 原断言锚定 main.js 内 draggingImage + createPreviewDerivedNode(agentImage, ...)。
 // 拖放处理已统一迁入 EventRouter（与 ResizeObserver 同因，EventRouter.js:216-227）：
 // agentImage 取自 this.state.agentPanel?.draggingImage。意图不变：Agent 图拖入画布时
@@ -255,39 +261,38 @@ assert.match(backendJobRoutes, /@router\.get\(f"\{spec\.jobs_path\}\/\{\{job_id\
 assert.match(backendJobRoutes, /@router\.delete\(f"\{spec\.jobs_path\}\/\{\{job_id\}\}"\)/);
 // 差异配置：Agent 的 job 子路径必须是 /chat/jobs（改错就等于把路由挪走了）
 assert.match(backendAgentRoutes, /jobs_path="\/chat\/jobs"/);
-assert.match(backend, /agent-chat-tasks\.json/);
-assert.match(backend, /request_agent_with_fallback[\s\S]*?fallbackTextModels/);
+assert.match(backendConstants, /agent-chat-tasks\.json/);
+assert.match(backendJobs, /request_agent_with_fallback[\s\S]*?fallbackTextModels/);
 // [R8-stale] /api/agent/chat 路由已迁至 api/agent.py（main.py 只剩注释且旧签名已在 R-38 删除）
 assert.match(backendAgentRoutes, /@router\.post\("\/chat"\)/);
-assert.match(backend, /AGENT_TOOLS[\s\S]*?parse_agent_payload/);
+assert.match(backendUpstream, /AGENT_TOOLS[\s\S]*?parse_agent_payload/);
 // [R8-stale] 原断言锚定 main.py 内 agentSessions 类型注解已过期：模型注解迁至
 // models/schemas.py:97（agentSessions: List[Dict[str, Any]]，Pydantic 字段抽离）。
 assert.match(backendSchemas, /agentSessions: (?:List\[Dict|list\[dict)\[str, Any\]\]/);
 // [R-37] 图片生成任务文件已改名 image-tasks.json，旧名仅作为兼容常量保留
-assert.match(backend, /GENERATION_STORE_NAME = "image-tasks\.json"/);
-assert.match(backend, /LEGACY_GENERATION_STORE_NAME = "agent-tasks\.json"/);
+assert.match(backendConstants, /GENERATION_STORE_NAME = "image-tasks\.json"/);
+assert.match(backendConstants, /LEGACY_GENERATION_STORE_NAME = "agent-tasks\.json"/);
 assert.match(
-  backend,
+  backendJobs,
   /restore_agent_chat_jobs[\s\S]*?status": "interrupted"[\s\S]*?不会自动重新执行/,
 );
 // 先确认起点存在：找不到时 indexOf 返回 -1，后续切片会得到空串，
 // doesNotMatch("") 恒成立 —— 守卫在目标消失时反而变绿，比断言失败更难发现。
-const chatRestoreStart = backend.indexOf("async def restore_agent_chat_jobs");
+const chatRestoreStart = backendJobs.indexOf("async def restore_agent_chat_jobs");
 assert.notEqual(chatRestoreStart, -1, "未找到 restore_agent_chat_jobs");
-// 终点取**下一个任意顶层 def**（含同步函数）：只找 `async def` 会把中间的同步函数
-// 一起纳入断言范围，那些函数将来正常使用 create_task 就会误报。
+// 方法在类里。终点取下一个同缩进 def，避免把后面的 create_task 扫进来。
 const chatRestoreEnd = (() => {
-  const rest = backend.slice(chatRestoreStart + 1);
-  const match = rest.match(/\n(?:async )?def /);
+  const rest = backendJobs.slice(chatRestoreStart + 1);
+  const match = rest.match(/\n {4}(?:async )?def /);
   return match ? chatRestoreStart + 1 + match.index : -1;
 })();
 const chatRestore =
   chatRestoreEnd === -1
-    ? backend.slice(chatRestoreStart)
-    : backend.slice(chatRestoreStart, chatRestoreEnd);
+    ? backendJobs.slice(chatRestoreStart)
+    : backendJobs.slice(chatRestoreStart, chatRestoreEnd);
 assert.doesNotMatch(chatRestore, /asyncio\.create_task/);
 assert.match(
-  backend,
+  backendLifecycle,
   /@asynccontextmanager[\s\S]*?lifespan[\s\S]*?restore_generation_jobs/,
 );
 assert.match(

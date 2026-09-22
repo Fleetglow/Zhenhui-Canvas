@@ -24,12 +24,16 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 _spec = importlib.util.spec_from_file_location("zhc_mask_backend", _BACKEND / "main.py")
-backend = importlib.util.module_from_spec(_spec)
-sys.modules["zhc_mask_backend"] = backend
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+sys.modules["zhc_mask_backend"] = main
+_spec.loader.exec_module(main)
+from utils import mask_secrets
+from utils import upstream_error_message
+import logging_config
 
-mask_secrets = backend.mask_secrets
-upstream_error_message = backend.upstream_error_message
+backend = main.application
+
+upstream_error_message = upstream_error_message
 
 SECRETS = "abcdefghijklmnop"
 
@@ -113,7 +117,7 @@ def test_third_party_log_filter_is_attached():
 
     for name in ("httpx", "httpcore"):
         filters = logging.getLogger(name).filters
-        assert any(isinstance(item, backend._MaskingFilter) for item in filters), name
+        assert any(isinstance(item, logging_config._MaskingFilter) for item in filters), name
 
 
 def test_masking_filter_is_attached_to_every_root_handler():
@@ -125,7 +129,7 @@ def test_masking_filter_is_attached_to_every_root_handler():
     """
     assert backend.log_handlers, "至少应有一个日志 handler"
     for handler in backend.log_handlers:
-        assert any(isinstance(item, backend._MaskingFilter) for item in handler.filters), handler
+        assert any(isinstance(item, logging_config._MaskingFilter) for item in handler.filters), handler
 
 
 def test_filter_masks_records_emitted_from_another_logger():
@@ -136,7 +140,7 @@ def test_filter_masks_records_emitted_from_another_logger():
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter("%(message)s"))
-    handler.addFilter(backend._MaskingFilter())
+    handler.addFilter(logging_config._MaskingFilter())
     child = logging.getLogger("zhc_masking_test_child")
     child.propagate = False
     child.addHandler(handler)
@@ -163,7 +167,7 @@ def test_third_party_log_filter_masks_credentials_in_url_object():
         ("GET", httpx.URL("http://alice:s3cr3tP@api.example.com/v1/models"), "HTTP/1.0 200 OK"),
         None,
     )
-    assert backend._MaskingFilter().filter(record) is True
+    assert logging_config._MaskingFilter().filter(record) is True
 
     rendered = record.getMessage()
     assert "s3cr3tP" not in rendered
@@ -175,7 +179,7 @@ def test_third_party_log_filter_keeps_plain_text_untouched():
     import logging
 
     record = logging.LogRecord("httpcore", logging.INFO, __file__, 1, "connect_tcp.started host='api.example.com'", None, None)
-    assert backend._MaskingFilter().filter(record) is True
+    assert logging_config._MaskingFilter().filter(record) is True
     assert record.getMessage() == "connect_tcp.started host='api.example.com'"
 
 
@@ -213,7 +217,7 @@ def test_masking_formatter_masks_traceback_in_exc_info():
 
     buffer = io.StringIO()
     handler = logging.StreamHandler(buffer)
-    handler.setFormatter(backend._MaskingFormatter("%(levelname)s - %(message)s"))
+    handler.setFormatter(logging_config._MaskingFormatter("%(levelname)s - %(message)s"))
     log = logging.getLogger("zhc_test_mask_formatter")
     log.handlers = [handler]
     log.setLevel(logging.INFO)
@@ -239,7 +243,7 @@ def test_masking_formatter_masks_message_itself():
         "zhc_test", logging.INFO, __file__, 1,
         "upstream rejected key %s", ("sk-live-ABCDEFGH12345678",), None,
     )
-    rendered = backend._MaskingFormatter("%(message)s").format(record)
+    rendered = logging_config._MaskingFormatter("%(message)s").format(record)
     assert "ABCDEFGH12345678" not in rendered
     assert "sk-live" not in rendered or "***" in rendered
 
@@ -255,7 +259,7 @@ def test_masking_formatter_masks_exception_context_chain():
 
     buffer = io.StringIO()
     handler = logging.StreamHandler(buffer)
-    handler.setFormatter(backend._MaskingFormatter("%(levelname)s - %(message)s"))
+    handler.setFormatter(logging_config._MaskingFormatter("%(levelname)s - %(message)s"))
     log = logging.getLogger("zhc_test_mask_context")
     log.handlers = [handler]
     log.setLevel(logging.INFO)
@@ -288,7 +292,7 @@ def test_all_log_handlers_use_masking_formatter():
     target_handlers = list(backend.log_handlers)
     assert target_handlers, "main.py 应当至少创建一个 handler"
     for handler in target_handlers:
-        assert isinstance(handler.formatter, backend._MaskingFormatter), (
+        assert isinstance(handler.formatter, logging_config._MaskingFormatter), (
             f"handler {handler!r} 未使用 _MaskingFormatter，traceback 可能泄漏凭据"
         )
 
@@ -304,13 +308,13 @@ def test_uvicorn_log_config_uses_masking_formatters():
     """结构性断言：uvicorn 的 default / access formatter 必须是脱敏子类。"""
     import uvicorn
 
-    log_config = backend.UVICORN_LOG_CONFIG
+    log_config = logging_config.UVICORN_LOG_CONFIG
 
     default_factory = log_config["formatters"]["default"]["()"]
     access_factory = log_config["formatters"]["access"]["()"]
 
-    assert default_factory is backend._MaskingUvicornDefaultFormatter
-    assert access_factory is backend._MaskingUvicornAccessFormatter
+    assert default_factory is logging_config._MaskingUvicornDefaultFormatter
+    assert access_factory is logging_config._MaskingUvicornAccessFormatter
     # 必须是 uvicorn 原生 formatter 的子类，否则会丢掉 uvicorn 的着色/格式语义
     assert issubclass(default_factory, uvicorn.logging.DefaultFormatter)
     assert issubclass(access_factory, uvicorn.logging.AccessFormatter)
@@ -324,7 +328,7 @@ def test_uvicorn_log_config_does_not_mutate_uvicorn_default():
     import uvicorn
 
     assert uvicorn.config.LOGGING_CONFIG["formatters"]["default"]["()"] != (
-        backend._MaskingUvicornDefaultFormatter
+        logging_config._MaskingUvicornDefaultFormatter
     ), "uvicorn 的默认 config 被就地修改了"
     # 原始配置仍应是点分路径字符串形态
     assert isinstance(uvicorn.config.LOGGING_CONFIG["formatters"]["default"]["()"], str)
@@ -343,7 +347,7 @@ def test_uvicorn_error_traceback_is_masked():
     secret = "sk-live-UVICORNTEST9876543210"
     buffer = io.StringIO()
 
-    logging.config.dictConfig(backend.UVICORN_LOG_CONFIG)
+    logging.config.dictConfig(logging_config.UVICORN_LOG_CONFIG)
     uvicorn_logger = logging.getLogger("uvicorn")
     for handler in uvicorn_logger.handlers:
         handler.stream = buffer
@@ -364,7 +368,7 @@ def test_uvicorn_access_log_is_not_over_masked():
     import logging
     import logging.config
 
-    logging.config.dictConfig(backend.UVICORN_LOG_CONFIG)
+    logging.config.dictConfig(logging_config.UVICORN_LOG_CONFIG)
     handler = logging.getLogger("uvicorn.access").handlers[0]
     formatter = handler.formatter
 
@@ -389,7 +393,7 @@ def test_uvicorn_run_receives_the_masking_log_config():
     import ast
     from pathlib import Path
 
-    source = Path(backend.__file__).read_text(encoding="utf-8")
+    source = Path(main.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source)
 
     run_calls = [

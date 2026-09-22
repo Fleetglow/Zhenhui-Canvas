@@ -13,8 +13,16 @@ from fastapi.testclient import TestClient
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 spec = importlib.util.spec_from_file_location("zhenhui_canvas_persistence_backend", BACKEND)
-backend = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(main)
+from fastapi import HTTPException
+from models import ProjectModel
+from utils import AppConfig
+import services.common as common
+import services.jobs as services_jobs
+import services.storage as services_storage
+
+backend = main.application
 
 
 class FakeZipInfo:
@@ -41,49 +49,49 @@ def isolated_job_store(project_root: Path):
     并发/线程类断言的前提是「没有别的测试留下脏全局」，所以还原必须完整；
     ``_write_jobs_file`` 也会被这些测试替换成桩，一并还原。
     """
-    saved_projects = backend.PROJECTS_DIR
-    saved_jobs = dict(backend.generation_jobs)
-    saved_reverse = {key: set(value) for key, value in backend.generation_job_projects.items()}
-    saved_index = dict(backend.GENERATION_JOB_INDEX)
-    saved_chat_jobs = dict(backend.agent_chat_jobs)
-    saved_chat_reverse = {key: set(value) for key, value in backend.agent_chat_job_projects.items()}
-    saved_chat_index = dict(backend.AGENT_CHAT_JOB_INDEX)
-    saved_write = backend._write_jobs_file
-    backend.PROJECTS_DIR = project_root
+    saved_projects = backend.config.projects_dir
+    saved_jobs = dict(backend.runtime.generation_jobs)
+    saved_reverse = {key: set(value) for key, value in backend.runtime.generation_job_projects.items()}
+    saved_index = dict(backend.runtime.generation_job_index)
+    saved_chat_jobs = dict(backend.runtime.agent_chat_jobs)
+    saved_chat_reverse = {key: set(value) for key, value in backend.runtime.agent_chat_job_projects.items()}
+    saved_chat_index = dict(backend.runtime.agent_chat_job_index)
+    saved_write = backend.persistence._write_jobs_file
+    backend.config.projects_dir = project_root
     for store in (
-        backend.generation_jobs, backend.generation_job_projects, backend.GENERATION_JOB_INDEX,
-        backend.agent_chat_jobs, backend.agent_chat_job_projects, backend.AGENT_CHAT_JOB_INDEX,
+        backend.runtime.generation_jobs, backend.runtime.generation_job_projects, backend.runtime.generation_job_index,
+        backend.runtime.agent_chat_jobs, backend.runtime.agent_chat_job_projects, backend.runtime.agent_chat_job_index,
     ):
         store.clear()
     try:
         yield
     finally:
-        backend.PROJECTS_DIR = saved_projects
+        backend.config.projects_dir = saved_projects
         for store, snapshot in (
-            (backend.generation_jobs, saved_jobs),
-            (backend.generation_job_projects, saved_reverse),
-            (backend.GENERATION_JOB_INDEX, saved_index),
-            (backend.agent_chat_jobs, saved_chat_jobs),
-            (backend.agent_chat_job_projects, saved_chat_reverse),
-            (backend.AGENT_CHAT_JOB_INDEX, saved_chat_index),
+            (backend.runtime.generation_jobs, saved_jobs),
+            (backend.runtime.generation_job_projects, saved_reverse),
+            (backend.runtime.generation_job_index, saved_index),
+            (backend.runtime.agent_chat_jobs, saved_chat_jobs),
+            (backend.runtime.agent_chat_job_projects, saved_chat_reverse),
+            (backend.runtime.agent_chat_job_index, saved_chat_index),
         ):
             store.clear()
             store.update(snapshot)
-        backend._write_jobs_file = saved_write
-        backend._JOB_STORE_LOCKS.clear()
+        backend.persistence._write_jobs_file = saved_write
+        backend.runtime.job_store_locks.clear()
 
 
 class PersistenceSafetyTest(unittest.TestCase):
     def test_zip_budget_rejects_oversized_member(self):
-        archive = FakeZip([FakeZipInfo(backend.MAX_IMPORT_BYTES + 1, 10)])
-        with self.assertRaises(backend.HTTPException) as ctx:
-            backend._check_import_zip_budget(archive)
+        archive = FakeZip([FakeZipInfo(services_storage.MAX_IMPORT_BYTES + 1, 10)])
+        with self.assertRaises(HTTPException) as ctx:
+            backend.storage._check_import_zip_budget(archive)
         self.assertEqual(ctx.exception.status_code, 400)
 
     def test_zip_budget_rejects_high_ratio(self):
         archive = FakeZip([FakeZipInfo(10_000, 1)])
-        with self.assertRaises(backend.HTTPException) as ctx:
-            backend._check_import_zip_budget(archive)
+        with self.assertRaises(HTTPException) as ctx:
+            backend.storage._check_import_zip_budget(archive)
         self.assertEqual(ctx.exception.status_code, 400)
 
     def test_replace_directory_swaps_content(self):
@@ -95,7 +103,7 @@ class PersistenceSafetyTest(unittest.TestCase):
             staged.mkdir()
             (live / "a.txt").write_text("old", encoding="utf-8")
             (staged / "a.txt").write_text("new", encoding="utf-8")
-            backend._replace_directory(live, staged)
+            backend.storage._replace_directory(live, staged)
             self.assertEqual((live / "a.txt").read_text(encoding="utf-8"), "new")
             self.assertFalse(staged.exists())
 
@@ -103,20 +111,20 @@ class PersistenceSafetyTest(unittest.TestCase):
         # [R-16] 写盘与持久化已改为 async（序列化/写盘移出事件循环），测试需驱动协程
         async def scenario():
             project_id = "a" * 32
-            await backend.generation_store.write(project_id, {
+            await backend.jobs.generation_store.write(project_id, {
                 "old": {"status": "success", "completedAt": 1},
                 "keep": {"status": "generating"},
                 # 磁盘-only：不在内存 generation_jobs 里。写盘前必须先读盘合并，
                 # 否则「本项目内存并集」会把它整份覆盖掉（首次 persist 写出空 store 同源）。
                 "diskOnly": {"status": "success", "completedAt": time.time()},
             })
-            backend.generation_jobs["new"] = {
+            backend.runtime.generation_jobs["new"] = {
                 "projectId": project_id,
                 "status": "success",
                 "completedAt": time.time(),
             }
-            await backend.persist_generation_job("new")
-            return backend.generation_store.read(project_id)
+            await backend.jobs.persist_generation_job("new")
+            return backend.jobs.generation_store.read(project_id)
 
         with tempfile.TemporaryDirectory() as directory:
             with isolated_job_store(Path(directory) / "projects"):
@@ -138,7 +146,7 @@ class PersistenceSafetyTest(unittest.TestCase):
         并发也写不出更小的集合，故其锁属纵深防御（由 read-merge 契约测试覆盖）。
         """
         project_id = "b" * 32
-        real_write = backend._write_jobs_file
+        real_write = backend.persistence._write_jobs_file
 
         def slow_write(path, jobs):
             time.sleep(0.05)
@@ -146,29 +154,29 @@ class PersistenceSafetyTest(unittest.TestCase):
 
         async def scenario():
             for job_id in ("jobA", "jobB"):
-                backend.agent_chat_jobs[job_id] = {"projectId": project_id, "status": "generating"}
-            backend._write_jobs_file = slow_write
+                backend.runtime.agent_chat_jobs[job_id] = {"projectId": project_id, "status": "generating"}
+            backend.persistence._write_jobs_file = slow_write
             await asyncio.gather(
-                backend.persist_agent_chat_job("jobA"),
-                backend.persist_agent_chat_job("jobB"),
+                backend.jobs.persist_agent_chat_job("jobA"),
+                backend.jobs.persist_agent_chat_job("jobB"),
             )
 
         with tempfile.TemporaryDirectory() as directory:
             with isolated_job_store(Path(directory) / "projects"):
                 asyncio.run(scenario())
-                store = backend.agent_chat_store.read(project_id)
+                store = backend.jobs.agent_chat_store.read(project_id)
                 self.assertIn("jobA", store)
                 self.assertIn("jobB", store)
                 # 索引必须与磁盘一致：不能漏掉被覆盖的那个 job
                 # （agent_chat_job_projects 是 job->project，AGENT_CHAT_JOB_INDEX 是其反向）
-                self.assertEqual(backend.AGENT_CHAT_JOB_INDEX[project_id], {"jobA", "jobB"})
-                self.assertEqual(backend.agent_chat_job_projects["jobA"], project_id)
-                self.assertEqual(backend.agent_chat_job_projects["jobB"], project_id)
+                self.assertEqual(backend.runtime.agent_chat_job_index[project_id], {"jobA", "jobB"})
+                self.assertEqual(backend.runtime.agent_chat_job_projects["jobA"], project_id)
+                self.assertEqual(backend.runtime.agent_chat_job_projects["jobB"], project_id)
 
     def test_persist_serializes_off_the_event_loop_thread(self):
         """[R-16 回归] json.dumps + 写盘必须在线程池里执行，不得占用事件循环线程。"""
         project_id = "c" * 32
-        real_write = backend._write_jobs_file
+        real_write = backend.persistence._write_jobs_file
         worker_threads = []
 
         def recording_write(path, jobs):
@@ -176,9 +184,9 @@ class PersistenceSafetyTest(unittest.TestCase):
             real_write(path, jobs)
 
         async def scenario():
-            backend.generation_jobs["job"] = {"projectId": project_id, "status": "generating"}
-            backend._write_jobs_file = recording_write
-            await backend.persist_generation_job("job")
+            backend.runtime.generation_jobs["job"] = {"projectId": project_id, "status": "generating"}
+            backend.persistence._write_jobs_file = recording_write
+            await backend.jobs.persist_generation_job("job")
 
         with tempfile.TemporaryDirectory() as directory:
             with isolated_job_store(Path(directory) / "projects"):
@@ -192,9 +200,9 @@ class PersistenceSafetyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "agent-tasks.json"
             payload = {"job": {"status": "generating", "images": [{"url": "a"}, {"url": "b"}]}}
-            backend._write_jobs_file(path, payload)
+            backend.persistence._write_jobs_file(path, payload)
             first = path.read_text(encoding="utf-8")
-            backend._write_jobs_file(path, payload)
+            backend.persistence._write_jobs_file(path, payload)
             self.assertEqual(path.read_text(encoding="utf-8"), first)
             self.assertNotIn("\n", first, "运行态文件不应写缩进")
             self.assertEqual(json.loads(first), payload)
@@ -207,26 +215,36 @@ class PersistenceSafetyTest(unittest.TestCase):
             other = root / "other"
             child.mkdir()
             other.mkdir()
-            self.assertTrue(backend._paths_overlap(root, child))
-            self.assertTrue(backend._paths_overlap(child, root))
-            self.assertFalse(backend._paths_overlap(child, other))
+            self.assertTrue(common._paths_overlap(root, child))
+            self.assertTrue(common._paths_overlap(child, root))
+            self.assertFalse(common._paths_overlap(child, other))
     def test_fetch_models_has_no_get_route(self):
         methods = set()
-        for route in backend.app.routes:
-            if getattr(route, "path", "") == "/api/settings/platforms/{platform_id}/fetch-models":
-                methods.update(route.methods or [])
+        def walk(routes):
+            for route in routes:
+                if getattr(route, "path", "") == "/api/settings/platforms/{platform_id}/fetch-models":
+                    methods.update(route.methods or [])
+                for attr in ("original_router", "router"):
+                    inner = getattr(route, attr, None)
+                    if inner is not None and inner is not route:
+                        walk(getattr(inner, "routes", []) or [])
+                nested = getattr(route, "routes", None)
+                if isinstance(nested, list):
+                    walk(nested)
+
+        walk(backend.app.routes)
         self.assertIn("POST", methods)
         self.assertNotIn("GET", methods)
 
     def test_ensure_job_slot_returns_429_when_full(self):
-        old = backend.MAX_RUNNING_JOBS
-        backend.MAX_RUNNING_JOBS = 0
+        old = services_jobs.MAX_RUNNING_JOBS
+        services_jobs.MAX_RUNNING_JOBS = 0
         try:
-            with self.assertRaises(backend.HTTPException) as ctx:
-                backend.ensure_job_slot()
+            with self.assertRaises(HTTPException) as ctx:
+                backend.jobs.ensure_job_slot()
             self.assertEqual(ctx.exception.status_code, 429)
         finally:
-            backend.MAX_RUNNING_JOBS = old
+            services_jobs.MAX_RUNNING_JOBS = old
 
     def test_configured_data_dir_missing_falls_back_to_default(self):
         """[P0-7] 配置的数据目录不可达时回退默认目录并给出降级原因。
@@ -239,7 +257,7 @@ class PersistenceSafetyTest(unittest.TestCase):
             missing = Path(directory) / "missing-data"
             default = Path(directory) / "default"
             location.write_text(json.dumps({"dataDir": str(missing)}), encoding="utf-8")
-            data_dir, reason = backend.AppConfig._load_configured_data_dir(location, default)
+            data_dir, reason = AppConfig._load_configured_data_dir(location, default)
             self.assertEqual(data_dir, default)
             self.assertTrue(reason)
 
@@ -249,7 +267,7 @@ class PersistenceSafetyTest(unittest.TestCase):
             location = Path(directory) / "data-location.json"
             default = Path(directory) / "default"
             location.write_text("{not-json", encoding="utf-8")
-            data_dir, reason = backend.AppConfig._load_configured_data_dir(location, default)
+            data_dir, reason = AppConfig._load_configured_data_dir(location, default)
             self.assertEqual(data_dir, default)
             self.assertTrue(reason)
 
@@ -268,7 +286,7 @@ class PersistenceSafetyTest(unittest.TestCase):
             blocked_data = root / "blocked-data"
             blocked_data.write_text("占位文件，不是目录", encoding="utf-8")
 
-            config = backend.AppConfig.load()  # conftest 已隔离到临时目录
+            config = AppConfig.load()  # conftest 已隔离到临时目录
             config.app_config_dir = blocked_appdata
             config._apply_data_dir(blocked_data)
 
@@ -291,7 +309,7 @@ class ProjectSchemaToleranceTest(unittest.TestCase):
     """
 
     def test_node_with_null_data_passes_inner_validation(self):
-        project = backend.ProjectModel(
+        project = ProjectModel(
             version=1,
             nodes=[{"id": 1, "type": "prompt", "data": None}],
             connections=[],
@@ -303,18 +321,18 @@ class ProjectSchemaToleranceTest(unittest.TestCase):
         """非 dict 的 data（[] / "x"）结构本身就是坏的，仍然拒绝。"""
         for bad in ([], "x", 3):
             with self.assertRaises(ValueError):
-                backend.ProjectModel(nodes=[{"id": 1, "type": "prompt", "data": bad}])
+                ProjectModel(nodes=[{"id": 1, "type": "prompt", "data": bad}])
 
     def test_prompt_height_injection_is_still_rejected(self):
         """[P0-3] 放宽 data 不能给注入开口子：非数字字符串的 promptHeight 必须继续被拦。"""
         with self.assertRaises(ValueError):
-            backend.ProjectModel(
+            ProjectModel(
                 nodes=[{"id": 1, "type": "prompt", "data": {"promptHeight": '116px" onmouseover="x'}}]
             )
 
     def test_numeric_string_prompt_height_is_tolerated(self):
         """前端历史形态 `"120"`（数字字符串）走 pydantic 宽松转换，不应 422。"""
-        project = backend.ProjectModel(
+        project = ProjectModel(
             nodes=[{"id": 1, "type": "prompt", "data": {"promptHeight": "120"}}]
         )
         # 同样不回写：磁盘上的原始字符串保持原样
@@ -323,9 +341,9 @@ class ProjectSchemaToleranceTest(unittest.TestCase):
     def test_get_project_with_null_data_is_not_quarantined(self):
         """端到端：`data: null` 的项目 GET 要返回原节点，且**不能**生成 .corrupt-* 隔离文件。"""
         project_id = "d" * 32
-        index_file = backend.PROJECT_INDEX_FILE
+        index_file = backend.config.project_index_file
         original_index = index_file.read_text(encoding="utf-8") if index_file.exists() else None
-        project_dir = backend.PROJECTS_DIR / project_id
+        project_dir = backend.config.projects_dir / project_id
         project_dir.mkdir(parents=True, exist_ok=True)
         (project_dir / "project.json").write_text(json.dumps({
             "version": 1,
@@ -333,7 +351,7 @@ class ProjectSchemaToleranceTest(unittest.TestCase):
             "nodes": [{"id": 1, "type": "prompt", "data": None}],
             "connections": [],
         }, ensure_ascii=False), encoding="utf-8")
-        index = backend._read_index()
+        index = backend.index._read_index()
         index.setdefault("projects", []).append({
             "id": project_id,
             "workspaceId": index.get("defaultWorkspaceId", ""),
@@ -342,7 +360,7 @@ class ProjectSchemaToleranceTest(unittest.TestCase):
             "updatedAt": "2026-01-01T00:00:00",
             "lastOpenedAt": "2026-01-01T00:00:00",
         })
-        backend._write_index(index)
+        backend.index._write_index(index)
         try:
             with TestClient(backend.app, base_url="http://127.0.0.1") as client:
                 response = client.get(f"/api/projects/{project_id}")

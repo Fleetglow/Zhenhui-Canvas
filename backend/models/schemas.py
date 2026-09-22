@@ -273,7 +273,7 @@ class WorkspaceUpdateRequest(BaseModel):
 
 
 class GeneralSettingsModel(BaseModel):
-    """PUT /api/settings/general 请求体。键集合与 main.py GENERAL_SETTINGS 一一对应，
+    """PUT /api/settings/general 请求体。键集合与 state.RuntimeState.general_settings 一一对应，
     前端开关（SettingsPanel.renderGeneral 的 9 个 data-setting name）已逐键核对。"""
 
     model_config = ConfigDict(extra="forbid")

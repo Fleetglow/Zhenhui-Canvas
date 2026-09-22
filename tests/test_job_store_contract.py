@@ -35,8 +35,12 @@ import pytest
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_job_store_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+import constants
+import services.jobs as jobs_module
+
+backend = main.application
 
 
 PROJECT_ID = "a" * 32
@@ -48,7 +52,7 @@ LEGACY_GENERATION_FILE = "agent-tasks.json"
 AGENT_CHAT_FILE = "agent-chat-tasks.json"
 
 _MEMORY_STATE = ("generation_jobs", "generation_tasks", "agent_chat_jobs", "agent_chat_tasks")
-_INDEX_STATE = ("generation_job_projects", "agent_chat_job_projects", "GENERATION_JOB_INDEX", "AGENT_CHAT_JOB_INDEX")
+_INDEX_STATE = ("generation_job_projects", "agent_chat_job_projects", "generation_job_index", "agent_chat_job_index")
 
 
 def _run(coro):
@@ -62,30 +66,30 @@ def projects(tmp_path):
     还原必须完整：这些字典是模块级单例，漏一个就会让后续用例读到上一个用例的
     job（索引残留尤其隐蔽 —— `load_*` 会顺着索引把别人的任务灌回内存）。
     """
-    saved_projects = backend.PROJECTS_DIR
-    saved = {name: dict(getattr(backend, name)) for name in (*_MEMORY_STATE, *_INDEX_STATE)}
+    saved_projects = backend.config.projects_dir
+    saved = {name: dict(getattr(backend.runtime, name)) for name in (*_MEMORY_STATE, *_INDEX_STATE)}
     # 正向索引的值是 set，浅拷贝会让 clear() 污染快照
-    for name in ("GENERATION_JOB_INDEX", "AGENT_CHAT_JOB_INDEX"):
+    for name in ("generation_job_index", "agent_chat_job_index"):
         saved[name] = {key: set(value) for key, value in saved[name].items()}
     target = tmp_path / "projects"
-    backend.PROJECTS_DIR = target
+    backend.config.projects_dir = target
     for name in (*_MEMORY_STATE, *_INDEX_STATE):
-        getattr(backend, name).clear()
-    backend._JOB_STORE_LOCKS.clear()
+        getattr(backend.runtime, name).clear()
+    backend.runtime.job_store_locks.clear()
     try:
         yield target
     finally:
-        backend.PROJECTS_DIR = saved_projects
+        backend.config.projects_dir = saved_projects
         for name, snapshot in saved.items():
-            state = getattr(backend, name)
+            state = getattr(backend.runtime, name)
             state.clear()
             state.update(snapshot)
-        backend._JOB_STORE_LOCKS.clear()
+        backend.runtime.job_store_locks.clear()
 
 
 def _seed(project_id, filename, jobs):
     """直接在磁盘上造 store 文件（模拟上次运行遗留 / 重启后的读盘）。"""
-    directory = backend.PROJECTS_DIR / project_id
+    directory = backend.config.projects_dir / project_id
     directory.mkdir(parents=True, exist_ok=True)
     (directory / filename).write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
     return directory
@@ -94,22 +98,22 @@ def _seed(project_id, filename, jobs):
 def _memory_generation_job(job_id, project_id=PROJECT_ID, **extra):
     job = {"jobId": job_id, "projectId": project_id, "status": "generating", "images": [], "upstreamTasks": {}}
     job.update(extra)
-    backend.generation_jobs[job_id] = job
+    backend.runtime.generation_jobs[job_id] = job
     return job
 
 
 def _memory_agent_chat_job(job_id, project_id=PROJECT_ID, **extra):
     job = {"jobId": job_id, "projectId": project_id, "status": "generating"}
     job.update(extra)
-    backend.agent_chat_jobs[job_id] = job
+    backend.runtime.agent_chat_jobs[job_id] = job
     return job
 
 
 def _restart():
     """模拟后端重启：清空内存与索引，只按磁盘重建 —— 复用真实的启动路径。"""
     for name in _MEMORY_STATE:
-        getattr(backend, name).clear()
-    backend.reindex_job_stores()
+        getattr(backend.runtime, name).clear()
+    backend.jobs.reindex_job_stores()
 
 
 # ---------------------------------------------------------------------------
@@ -122,11 +126,11 @@ class TestRoundTripAcrossRestart:
         _memory_generation_job("g1", status="success", completedAt=time.time())
 
         async def scenario():
-            await backend.persist_generation_job("g1")
+            await backend.jobs.persist_generation_job("g1")
         _run(scenario())
 
         _restart()
-        job = backend.generation_store.load("g1")
+        job = backend.jobs.generation_store.load("g1")
         assert isinstance(job, dict), "重启后必须能按 job_id 读回任务"
         assert job["status"] == "success"
         assert job["projectId"] == PROJECT_ID
@@ -137,11 +141,11 @@ class TestRoundTripAcrossRestart:
         _memory_agent_chat_job("c1", status="success", completedAt=time.time())
 
         async def scenario():
-            await backend.persist_agent_chat_job("c1")
+            await backend.jobs.persist_agent_chat_job("c1")
         _run(scenario())
 
         _restart()
-        job = backend.agent_chat_store.load("c1")
+        job = backend.jobs.agent_chat_store.load("c1")
         assert isinstance(job, dict), "重启后必须能按 job_id 读回任务"
         assert job["status"] == "success"
 
@@ -152,13 +156,13 @@ class TestRoundTripAcrossRestart:
         _memory_agent_chat_job("same-id", status="error", completedAt=time.time())
 
         async def scenario():
-            await backend.persist_generation_job("same-id")
-            await backend.persist_agent_chat_job("same-id")
+            await backend.jobs.persist_generation_job("same-id")
+            await backend.jobs.persist_agent_chat_job("same-id")
         _run(scenario())
 
         _restart()
-        assert backend.generation_store.load("same-id")["status"] == "success"
-        assert backend.agent_chat_store.load("same-id")["status"] == "error"
+        assert backend.jobs.generation_store.load("same-id")["status"] == "success"
+        assert backend.jobs.agent_chat_store.load("same-id")["status"] == "error"
 
 
     def test_legacy_generation_file_jobs_survive_a_write(self, projects):
@@ -176,14 +180,14 @@ class TestRoundTripAcrossRestart:
         _memory_generation_job("brand_new")
 
         async def scenario():
-            await backend.persist_generation_job("brand_new")
+            await backend.jobs.persist_generation_job("brand_new")
         _run(scenario())
 
-        assert not (backend.PROJECTS_DIR / PROJECT_ID / LEGACY_GENERATION_FILE).exists(), "迁移后旧名文件应被清理"
+        assert not (backend.config.projects_dir / PROJECT_ID / LEGACY_GENERATION_FILE).exists(), "迁移后旧名文件应被清理"
         _restart()
-        assert backend.generation_store.load("legacy_only") is not None, "旧名独有的 job 必须被并入新名文件"
-        assert backend.generation_store.load("shared") is not None
-        assert backend.generation_store.load("brand_new") is not None
+        assert backend.jobs.generation_store.load("legacy_only") is not None, "旧名独有的 job 必须被并入新名文件"
+        assert backend.jobs.generation_store.load("shared") is not None
+        assert backend.jobs.generation_store.load("brand_new") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -199,32 +203,32 @@ class TestExpiryPruning:
         """
         now = time.time()
         _seed(PROJECT_ID, GENERATION_FILE, {
-            "expired": {"status": "success", "completedAt": now - backend.GENERATION_JOB_TTL - 60},
+            "expired": {"status": "success", "completedAt": now - constants.GENERATION_JOB_TTL - 60},
             "fresh": {"status": "success", "completedAt": now - 60},
             "running": {"status": "generating"},
         })
 
-        _run(backend.cleanup_generation_jobs())
+        _run(backend.jobs.cleanup_generation_jobs())
         _restart()
 
-        assert backend.generation_store.load("expired") is None, "超过 GENERATION_JOB_TTL 的任务应被清理"
-        assert backend.generation_store.load("fresh") is not None, "未过期的任务不得被清理"
-        assert backend.generation_store.load("running") is not None, "在途（generating）任务永不过期"
+        assert backend.jobs.generation_store.load("expired") is None, "超过 GENERATION_JOB_TTL 的任务应被清理"
+        assert backend.jobs.generation_store.load("fresh") is not None, "未过期的任务不得被清理"
+        assert backend.jobs.generation_store.load("running") is not None, "在途（generating）任务永不过期"
 
 
     def test_generation_expired_job_is_dropped_on_persist(self, projects):
         """锁：过期清理在「写入路径」上同样生效（不只有 GC 周期任务这一条）。"""
         now = time.time()
-        _seed(PROJECT_ID, GENERATION_FILE, {"expired": {"status": "success", "completedAt": now - backend.GENERATION_JOB_TTL - 60}})
+        _seed(PROJECT_ID, GENERATION_FILE, {"expired": {"status": "success", "completedAt": now - constants.GENERATION_JOB_TTL - 60}})
         _memory_generation_job("live")
 
         async def scenario():
-            await backend.persist_generation_job("live")
+            await backend.jobs.persist_generation_job("live")
         _run(scenario())
 
         _restart()
-        assert backend.generation_store.load("expired") is None
-        assert backend.generation_store.load("live") is not None
+        assert backend.jobs.generation_store.load("expired") is None
+        assert backend.jobs.generation_store.load("live") is not None
 
 
     def test_agent_chat_expired_job_is_dropped_on_persist(self, projects):
@@ -236,29 +240,29 @@ class TestExpiryPruning:
         """
         now = time.time()
         _seed(PROJECT_ID, AGENT_CHAT_FILE, {
-            "expired": {"status": "success", "completedAt": now - backend.AGENT_CHAT_JOB_TTL - 60},
+            "expired": {"status": "success", "completedAt": now - constants.AGENT_CHAT_JOB_TTL - 60},
             "fresh": {"status": "success", "completedAt": now - 60},
         })
         _memory_agent_chat_job("live")
 
         async def scenario():
-            await backend.persist_agent_chat_job("live")
+            await backend.jobs.persist_agent_chat_job("live")
         _run(scenario())
 
         _restart()
-        assert backend.agent_chat_store.load("expired") is None
-        assert backend.agent_chat_store.load("fresh") is not None
-        assert backend.agent_chat_store.load("live") is not None
+        assert backend.jobs.agent_chat_store.load("expired") is None
+        assert backend.jobs.agent_chat_store.load("fresh") is not None
+        assert backend.jobs.agent_chat_store.load("live") is not None
 
 
     def test_generating_job_never_expires_even_with_old_completed_at(self, projects):
         """锁：status 优先于时间戳 —— 在途任务即便留着旧的 completedAt 也不得被清。"""
         _seed(PROJECT_ID, GENERATION_FILE, {
-            "revived": {"status": "generating", "completedAt": time.time() - backend.GENERATION_JOB_TTL * 10},
+            "revived": {"status": "generating", "completedAt": time.time() - constants.GENERATION_JOB_TTL * 10},
         })
-        _run(backend.cleanup_generation_jobs())
+        _run(backend.jobs.cleanup_generation_jobs())
         _restart()
-        assert backend.generation_store.load("revived") is not None
+        assert backend.jobs.generation_store.load("revived") is not None
 
 
     def test_unparseable_completed_at_is_kept_not_deleted(self, projects):
@@ -269,9 +273,9 @@ class TestExpiryPruning:
         时间的串（parse_timestamp 返回 0），那种才必须保留。
         """
         _seed(PROJECT_ID, GENERATION_FILE, {"dirty": {"status": "success", "completedAt": "不是时间戳也不是日期"}})
-        _run(backend.cleanup_generation_jobs())
+        _run(backend.jobs.cleanup_generation_jobs())
         _restart()
-        assert backend.generation_store.load("dirty") is not None, "脏数据宁可留着，也不能悄悄丢掉用户历史"
+        assert backend.jobs.generation_store.load("dirty") is not None, "脏数据宁可留着，也不能悄悄丢掉用户历史"
 
 
     def test_iso_completed_at_is_parsed_and_pruned(self, projects):
@@ -281,9 +285,9 @@ class TestExpiryPruning:
         （此后任务文件再也不清理、无限增长）。这里锁的是「解析成功且按时间判定」。
         """
         _seed(PROJECT_ID, GENERATION_FILE, {"iso": {"status": "success", "completedAt": "2020-01-01T00:00:00Z"}})
-        _run(backend.cleanup_generation_jobs())
+        _run(backend.jobs.cleanup_generation_jobs())
         _restart()
-        assert backend.generation_store.load("iso") is None, "可解析的 ISO 时间应参与过期判定"
+        assert backend.jobs.generation_store.load("iso") is None, "可解析的 ISO 时间应参与过期判定"
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +298,7 @@ class TestPublicProjection:
     def test_generation_public_hides_request_upstream_tasks_and_project(self, projects):
         """锁：生成任务对外隐藏 request / upstreamTasks / projectId 三项。"""
         job = _memory_generation_job("g1", request={"prompt": "秘密"}, upstreamTasks={"0": "upstream-id"})
-        body = backend.generation_store.public(job)
+        body = backend.jobs.generation_store.public(job)
         for hidden in ("request", "upstreamTasks", "projectId"):
             assert hidden not in body, f"生成任务的公开视图不应包含 {hidden}"
         assert body["jobId"] == "g1"
@@ -307,7 +311,7 @@ class TestPublicProjection:
         排除 upstreamTasks 是看不出来的（Agent job 本来就没这个字段）。
         """
         job = _memory_agent_chat_job("c1", request={"message": "秘密"}, upstreamTasks={"0": "upstream-id"})
-        body = backend.agent_chat_store.public(job)
+        body = backend.jobs.agent_chat_store.public(job)
         for hidden in ("request", "projectId"):
             assert hidden not in body, f"Agent 任务的公开视图不应包含 {hidden}"
         assert body["upstreamTasks"] == {"0": "upstream-id"}, "Agent 侧不排除 upstreamTasks（与生成侧的差别所在）"
@@ -316,7 +320,7 @@ class TestPublicProjection:
     def test_generation_public_differs_from_agent_chat_public(self, projects):
         """锁：两个 public 出口不是同一个函数 —— 合并时最容易顺手统一成一份。"""
         job = {"jobId": "x", "projectId": PROJECT_ID, "request": {}, "upstreamTasks": {"0": "t"}}
-        assert set(backend.generation_store.public(job)) != set(backend.agent_chat_store.public(job))
+        assert set(backend.jobs.generation_store.public(job)) != set(backend.jobs.agent_chat_store.public(job))
 
 
 # ---------------------------------------------------------------------------
@@ -331,14 +335,14 @@ class TestConcurrentPersist:
     """
 
     def _slow_write(self):
-        real_write = backend._write_jobs_file
-        original = backend._write_jobs_file
+        real_write = backend.persistence._write_jobs_file
+        original = backend.persistence._write_jobs_file
 
         def slow_write(path, jobs):
             time.sleep(0.05)
             real_write(path, jobs)
 
-        backend._write_jobs_file = slow_write
+        backend.persistence._write_jobs_file = slow_write
         return original
 
 
@@ -350,16 +354,16 @@ class TestConcurrentPersist:
 
             async def scenario():
                 await asyncio.gather(
-                    backend.persist_generation_job("gA"),
-                    backend.persist_generation_job("gB"),
+                    backend.jobs.persist_generation_job("gA"),
+                    backend.jobs.persist_generation_job("gB"),
                 )
             _run(scenario())
         finally:
-            backend._write_jobs_file = original
+            backend.persistence._write_jobs_file = original
 
         _restart()
-        assert backend.generation_store.load("gA") is not None, "并发写盘不得互相覆盖"
-        assert backend.generation_store.load("gB") is not None, "并发写盘不得互相覆盖"
+        assert backend.jobs.generation_store.load("gA") is not None, "并发写盘不得互相覆盖"
+        assert backend.jobs.generation_store.load("gB") is not None, "并发写盘不得互相覆盖"
 
 
     def test_agent_chat_concurrent_persist_keeps_both_jobs(self, projects):
@@ -371,16 +375,16 @@ class TestConcurrentPersist:
 
             async def scenario():
                 await asyncio.gather(
-                    backend.persist_agent_chat_job("cA"),
-                    backend.persist_agent_chat_job("cB"),
+                    backend.jobs.persist_agent_chat_job("cA"),
+                    backend.jobs.persist_agent_chat_job("cB"),
                 )
             _run(scenario())
         finally:
-            backend._write_jobs_file = original
+            backend.persistence._write_jobs_file = original
 
         _restart()
-        assert backend.agent_chat_store.load("cA") is not None, "并发写盘不得互相覆盖"
-        assert backend.agent_chat_store.load("cB") is not None, "并发写盘不得互相覆盖"
+        assert backend.jobs.agent_chat_store.load("cA") is not None, "并发写盘不得互相覆盖"
+        assert backend.jobs.agent_chat_store.load("cB") is not None, "并发写盘不得互相覆盖"
 
 
     def test_disk_only_job_survives_a_concurrent_persist(self, projects):
@@ -389,12 +393,12 @@ class TestConcurrentPersist:
         _memory_generation_job("from_memory")
 
         async def scenario():
-            await backend.persist_generation_job("from_memory")
+            await backend.jobs.persist_generation_job("from_memory")
         _run(scenario())
 
         _restart()
-        assert backend.generation_store.load("disk_only") is not None, "磁盘独有的 job 不得被内存并集覆盖"
-        assert backend.generation_store.load("from_memory") is not None
+        assert backend.jobs.generation_store.load("disk_only") is not None, "磁盘独有的 job 不得被内存并集覆盖"
+        assert backend.jobs.generation_store.load("from_memory") is not None
 
 
     def test_corrupt_store_file_is_quarantined_not_silently_overwritten(self, projects):
@@ -403,12 +407,12 @@ class TestConcurrentPersist:
         损坏数据不可恢复且日志里没有任何痕迹。修复后与 project.json 一致：
         改名保留现场（.corrupt-<时间戳>），应用照常启动，数据仍可捞回。
         """
-        directory = backend.PROJECTS_DIR / PROJECT_ID
+        directory = backend.config.projects_dir / PROJECT_ID
         directory.mkdir(parents=True, exist_ok=True)
         corrupt = directory / GENERATION_FILE
         corrupt.write_text("{ this is not valid json", encoding="utf-8")
         # 读取不得抛异常 —— 应用要能带着空 store 启动
-        assert backend.generation_store.read(PROJECT_ID) == {}
+        assert backend.jobs.generation_store.read(PROJECT_ID) == {}
         # 关键：原文件必须被隔离保留，而不是原样留在那里等着被下一次写盘覆盖
         assert not corrupt.exists(), "损坏文件应已被改名隔离，不应留在原路径等被覆盖"
         quarantined = list(directory.glob(f"{GENERATION_FILE}.corrupt-*"))
@@ -418,17 +422,17 @@ class TestConcurrentPersist:
 
     def test_non_object_store_file_is_quarantined(self, projects):
         """[M-01] 合法 JSON 但不是对象（比如写成数组）同样属于损坏，需隔离。"""
-        directory = backend.PROJECTS_DIR / PROJECT_ID
+        directory = backend.config.projects_dir / PROJECT_ID
         directory.mkdir(parents=True, exist_ok=True)
         (directory / AGENT_CHAT_FILE).write_text("[1, 2, 3]", encoding="utf-8")
-        assert backend.agent_chat_store.read(PROJECT_ID) == {}
+        assert backend.jobs.agent_chat_store.read(PROJECT_ID) == {}
         assert list(directory.glob(f"{AGENT_CHAT_FILE}.corrupt-*")), "非对象内容也应隔离保留"
 
     def test_missing_store_file_is_not_treated_as_corrupt(self, projects):
         """不存在 ≠ 损坏：新项目没有任务文件是正常的，不该产生隔离文件。"""
-        directory = backend.PROJECTS_DIR / PROJECT_ID
+        directory = backend.config.projects_dir / PROJECT_ID
         directory.mkdir(parents=True, exist_ok=True)
-        assert backend.generation_store.read(PROJECT_ID) == {}
+        assert backend.jobs.generation_store.read(PROJECT_ID) == {}
         assert list(directory.glob("*.corrupt-*")) == [], "文件不存在时不应误判为损坏"
 
     def test_write_skips_legacy_cleanup_when_not_fully_merged(self, projects):
@@ -441,7 +445,7 @@ class TestConcurrentPersist:
 
         async def scenario():
             # 故意不读盘合并：只写内存里这个 job
-            await backend.generation_store.write(PROJECT_ID, {"newJob": {"jobId": "newJob"}})
+            await backend.jobs.generation_store.write(PROJECT_ID, {"newJob": {"jobId": "newJob"}})
         _run(scenario())
 
         assert (directory / LEGACY_GENERATION_FILE).exists(), (
@@ -453,7 +457,7 @@ class TestConcurrentPersist:
         directory = _seed(PROJECT_ID, LEGACY_GENERATION_FILE, {"legacyOnly": {"jobId": "legacyOnly"}})
 
         async def scenario():
-            await backend.generation_store.write(
+            await backend.jobs.generation_store.write(
                 PROJECT_ID, {"legacyOnly": {"jobId": "legacyOnly"}, "newJob": {"jobId": "newJob"}}
             )
         _run(scenario())
@@ -468,7 +472,7 @@ class TestConcurrentPersist:
         """
         job = {"jobId": "j1", "status": "generating", "secretToken": "should-not-be-here"}
         with caplog.at_level(logging.WARNING):
-            result = backend.generation_store.public(job)
+            result = backend.jobs.generation_store.public(job)
 
         assert "secretToken" in result, "fail-open 语义未变：未知字段确实还在响应里"
         assert any(
@@ -499,9 +503,9 @@ def _run_gc_loop_body_once(monkeypatch):
             if calls["sleep"] > 1:
                 raise _StopLoop
 
-    monkeypatch.setattr(backend, "asyncio", _FakeAsyncio())
+    monkeypatch.setattr(jobs_module, "asyncio", _FakeAsyncio())
     with pytest.raises(_StopLoop):
-        _run(backend._job_gc_loop())
+        _run(backend.jobs._job_gc_loop())
     assert calls["sleep"] == 2, "循环体应恰好执行一轮"
 
 
@@ -517,15 +521,15 @@ class TestAgentChatGcSymmetry:
     def test_cleanup_agent_chat_jobs_drops_expired_from_memory(self, projects):
         """锁：过期 job 会被从 `agent_chat_jobs` **内存表**移除（此前从不发生）。"""
         now = time.time()
-        backend.agent_chat_jobs["expired"] = {
-            "jobId": "expired", "status": "success", "completedAt": now - backend.AGENT_CHAT_JOB_TTL - 60,
+        backend.runtime.agent_chat_jobs["expired"] = {
+            "jobId": "expired", "status": "success", "completedAt": now - constants.AGENT_CHAT_JOB_TTL - 60,
         }
-        backend.agent_chat_jobs["fresh"] = {"jobId": "fresh", "status": "success", "completedAt": now - 60}
+        backend.runtime.agent_chat_jobs["fresh"] = {"jobId": "fresh", "status": "success", "completedAt": now - 60}
 
-        _run(backend.cleanup_agent_chat_jobs())
+        _run(backend.jobs.cleanup_agent_chat_jobs())
 
-        assert "expired" not in backend.agent_chat_jobs, "过期 job 必须从内存表移除"
-        assert "fresh" in backend.agent_chat_jobs, "未过期 job 不得被移除"
+        assert "expired" not in backend.runtime.agent_chat_jobs, "过期 job 必须从内存表移除"
+        assert "fresh" in backend.runtime.agent_chat_jobs, "未过期 job 不得被移除"
 
     def test_cleanup_agent_chat_jobs_keeps_inflight_and_dirty_jobs(self, projects):
         """锁：在途（无 completedAt）与 completedAt 解析不出的脏记录一律保留。
@@ -533,27 +537,27 @@ class TestAgentChatGcSymmetry:
         `job_expired` 的语义是「completedAt 缺失或解析不出 → 返回 False（保留）」——
         在途任务被 GC 误删会让用户再也查不到自己的任务，这是本项最不能错的一条。
         """
-        backend.agent_chat_jobs["running"] = {"jobId": "running", "status": "generating"}
-        backend.agent_chat_jobs["dirty"] = {"jobId": "dirty", "status": "success", "completedAt": "不是时间戳"}
+        backend.runtime.agent_chat_jobs["running"] = {"jobId": "running", "status": "generating"}
+        backend.runtime.agent_chat_jobs["dirty"] = {"jobId": "dirty", "status": "success", "completedAt": "不是时间戳"}
 
-        _run(backend.cleanup_agent_chat_jobs())
+        _run(backend.jobs.cleanup_agent_chat_jobs())
 
-        assert "running" in backend.agent_chat_jobs, "在途任务不得被 GC 清掉"
-        assert "dirty" in backend.agent_chat_jobs, "completedAt 解析不出的脏记录宁可保留"
+        assert "running" in backend.runtime.agent_chat_jobs, "在途任务不得被 GC 清掉"
+        assert "dirty" in backend.runtime.agent_chat_jobs, "completedAt 解析不出的脏记录宁可保留"
 
     def test_cleanup_agent_chat_jobs_prunes_disk_snapshot(self, projects):
         """锁：清理同时落到**磁盘快照**（重启后过期 job 不再被读回内存）。"""
         now = time.time()
         _seed(PROJECT_ID, AGENT_CHAT_FILE, {
-            "expired": {"status": "success", "completedAt": now - backend.AGENT_CHAT_JOB_TTL - 60},
+            "expired": {"status": "success", "completedAt": now - constants.AGENT_CHAT_JOB_TTL - 60},
             "fresh": {"status": "success", "completedAt": now - 60},
         })
 
-        _run(backend.cleanup_agent_chat_jobs())
+        _run(backend.jobs.cleanup_agent_chat_jobs())
         _restart()
 
-        assert backend.agent_chat_store.load("expired") is None, "过期 job 必须从磁盘快照移除"
-        assert backend.agent_chat_store.load("fresh") is not None
+        assert backend.jobs.agent_chat_store.load("expired") is None, "过期 job 必须从磁盘快照移除"
+        assert backend.jobs.agent_chat_store.load("fresh") is not None
 
     def test_job_gc_loop_cleans_both_stores(self, projects, monkeypatch):
         """锁：一轮 GC 必须**同时**清生成侧与 Agent 侧（对称性）。"""
@@ -565,8 +569,8 @@ class TestAgentChatGcSymmetry:
         async def agent_chat():
             ran.append("agent_chat")
 
-        monkeypatch.setattr(backend, "cleanup_generation_jobs", generation)
-        monkeypatch.setattr(backend, "cleanup_agent_chat_jobs", agent_chat)
+        monkeypatch.setattr(backend.jobs, "cleanup_generation_jobs", generation)
+        monkeypatch.setattr(backend.jobs, "cleanup_agent_chat_jobs", agent_chat)
 
         _run_gc_loop_body_once(monkeypatch)
 
@@ -587,8 +591,8 @@ class TestAgentChatGcSymmetry:
         async def agent_chat():
             ran.append("agent_chat")
 
-        monkeypatch.setattr(backend, "cleanup_generation_jobs", generation)
-        monkeypatch.setattr(backend, "cleanup_agent_chat_jobs", agent_chat)
+        monkeypatch.setattr(backend.jobs, "cleanup_generation_jobs", generation)
+        monkeypatch.setattr(backend.jobs, "cleanup_agent_chat_jobs", agent_chat)
 
         _run_gc_loop_body_once(monkeypatch)
 
@@ -597,16 +601,16 @@ class TestAgentChatGcSymmetry:
     def test_cleanup_generation_jobs_still_cleans_generation_side(self, projects):
         """对照：生成侧原有行为不得被本次对称化改动弄丢。"""
         now = time.time()
-        backend.generation_jobs["expired"] = {
+        backend.runtime.generation_jobs["expired"] = {
             "jobId": "expired", "projectId": PROJECT_ID, "status": "success",
-            "completedAt": now - backend.GENERATION_JOB_TTL - 60,
+            "completedAt": now - constants.GENERATION_JOB_TTL - 60,
         }
-        backend.generation_jobs["running"] = {"jobId": "running", "projectId": PROJECT_ID, "status": "generating"}
+        backend.runtime.generation_jobs["running"] = {"jobId": "running", "projectId": PROJECT_ID, "status": "generating"}
 
-        _run(backend.cleanup_generation_jobs())
+        _run(backend.jobs.cleanup_generation_jobs())
 
-        assert "expired" not in backend.generation_jobs
-        assert "running" in backend.generation_jobs
+        assert "expired" not in backend.runtime.generation_jobs
+        assert "running" in backend.runtime.generation_jobs
 
 
 

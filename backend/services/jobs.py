@@ -1,0 +1,423 @@
+import asyncio
+import logging
+import time
+from pathlib import Path
+from typing import Optional
+from urllib.parse import unquote
+
+from constants import (
+    AGENT_CHAT_JOB_TTL,
+    AGENT_CHAT_STORE_NAME,
+    GENERATION_JOB_TTL,
+    GENERATION_STORE_NAME,
+    LEGACY_GENERATION_STORE_NAME,
+    MAX_RUNNING_JOBS,
+)
+from fastapi import HTTPException
+from models import AgentChatRequest, ImageGenerateRequest, TextGenerateRequest
+from upstream.adapt import convert_size_to_apimart
+
+from services.common import _job_error_text, _snapshot_job, job_expired, number_or_none
+from services.persistence import JobStore
+
+logger = logging.getLogger(__name__)
+
+
+class JobService:
+    def __init__(self, assets, config, persistence, runtime, settings, upstream):
+        self.assets = assets
+        self.config = config
+        self.persistence = persistence
+        self.runtime = runtime
+        self.settings = settings
+        self.upstream = upstream
+        self.generation_store = JobStore(
+            persistence=self.persistence,
+            filename=GENERATION_STORE_NAME,
+            ttl=GENERATION_JOB_TTL,
+            # 比 Agent 侧多排 `upstreamTasks`：那是上游任务号，不该出现在对外的任务视图里
+            public_exclude=frozenset({"request", "upstreamTasks", "projectId"}),
+            cache=self.runtime.generation_jobs,
+            job_to_project=self.runtime.generation_job_projects,
+            project_to_jobs=self.runtime.generation_job_index,
+            legacy_filenames=(LEGACY_GENERATION_STORE_NAME,),
+        )
+        self.agent_chat_store = JobStore(
+            persistence=self.persistence,
+            filename=AGENT_CHAT_STORE_NAME,
+            ttl=AGENT_CHAT_JOB_TTL,
+            public_exclude=frozenset({"request", "projectId"}),
+            cache=self.runtime.agent_chat_jobs,
+            job_to_project=self.runtime.agent_chat_job_projects,
+            project_to_jobs=self.runtime.agent_chat_job_index,
+        )
+
+    async def persist_agent_chat_job(self, job_id: str):
+        """[R-31] 与生成侧 persist 的唯一差别：只把**这一个** job 并入 store。
+
+        生成侧写的是「本项目全部在内存里的 job」（见 `persist_generation_job`）。差别通过
+        `merge_and_write` 的 overlay 回调表达，其余步骤共用 `JobStore` 的同一份实现。
+        """
+        job = self.runtime.agent_chat_jobs.get(job_id)
+        project_id = str(job.get("projectId") or "") if job else ""
+        if not job or not project_id:
+            return
+
+        def overlay(store):
+            store[job_id] = _snapshot_job(job)
+
+        await self.agent_chat_store.merge_and_write(project_id, overlay)
+
+
+    async def request_agent_with_fallback(self, request: AgentChatRequest):
+        candidates = [{"platformId": request.platformId, "model": request.model}]
+        if request.autoModel:
+            candidates.extend(request.fallbackTextModels)
+        seen = set()
+        last_error = None
+        for candidate in candidates:
+            platform_id = str(candidate.get("platformId") or "")
+            model = str(candidate.get("model") or "")
+            if not platform_id or not model or (platform_id, model) in seen:
+                continue
+            seen.add((platform_id, model))
+            try:
+                text_request = TextGenerateRequest(projectId=request.projectId, platformId=platform_id, model=model, prompt=request.message)
+                platform = self.upstream.resolve_text_platform(text_request, self.settings.load_settings(self.config.settings_file))
+                attempt = request.model_copy(update={"platformId": platform_id, "model": model}) if hasattr(request, "model_copy") else request.copy(update={"platformId": platform_id, "model": model})
+                result = await self.upstream.request_openai_agent(platform, attempt)
+                return {**result, "model": {"platformId": platform_id, "model": model}}
+            except HTTPException as error:
+                last_error = error
+        if last_error:
+            raise last_error
+        raise HTTPException(status_code=400, detail="没有可用的 Agent 文本模型")
+
+
+    async def run_agent_chat_job(self, job_id: str, request: AgentChatRequest):
+        try:
+            self.runtime.agent_chat_jobs[job_id]["result"] = await self.request_agent_with_fallback(request)
+            self.runtime.agent_chat_jobs[job_id]["status"] = "success"
+        except asyncio.CancelledError:
+            if self.runtime.agent_chat_jobs[job_id].get("status") == "cancelled":
+                self.runtime.agent_chat_jobs[job_id].update({"error": "任务已取消", "completedAt": time.time()})
+            else:
+                self.runtime.agent_chat_jobs[job_id]["interruptedAt"] = time.time()
+            raise
+        except Exception as error:
+            self.runtime.agent_chat_jobs[job_id].update({
+                "status": "error",
+                "error": _job_error_text(error),
+            })
+        finally:
+            if self.runtime.agent_chat_jobs[job_id].get("status") != "generating":
+                self.runtime.agent_chat_jobs[job_id]["completedAt"] = time.time()
+            # [R-16] 与 generation 侧对齐：写盘失败只记日志。否则 persist 抛出的异常会替换掉
+            # 在途异常（CancelledError / 正常结果），并让下面的 pop 永不执行 —— 任务句柄常驻，
+            # active_job_count() 虚高，取消路径还会对着已结束的任务对象操作。
+            try:
+                await self.persist_agent_chat_job(job_id)
+            except Exception as write_error:
+                logger.error(f"finally块写盘失败 job={job_id}: {write_error}")
+            self.runtime.agent_chat_tasks.pop(job_id, None)
+
+
+    async def restore_agent_chat_jobs(self):
+        for project_id in self.persistence._iter_project_ids():
+            for job_id, job in self.agent_chat_store.read(project_id).items():
+                if not isinstance(job, dict) or job.get("status") != "generating":
+                    continue
+                self.runtime.agent_chat_jobs[job_id] = job
+                job.update({
+                    "status": "interrupted",
+                    "error": "后端已重启，未完成的 Agent 任务不会自动重新执行，请手动重试",
+                    "completedAt": time.time(),
+                })
+                # [R-16] 单条隔离：写盘失败（磁盘满/只读）不应中断整个恢复循环，
+                # 否则其余项目/任务的 interrupted 标记全部落不了盘，重启后又显示「进行中」。
+                try:
+                    await self.persist_agent_chat_job(job_id)
+                except Exception as write_error:
+                    logger.error(f"恢复 Agent 任务写盘失败 job={job_id}: {write_error}")
+
+
+    def _read_image_size(self, path: Path):
+        """同步读取图片像素尺寸——**必须**经 `asyncio.to_thread` 调用（理由同 `_encode_reference_image`）。"""
+        from PIL import Image
+        with Image.open(path) as image:
+            return image.size
+
+
+    async def generated_image_dimensions(self, url: str, project_id: Optional[str], width: int, height: int):
+        """[C-01] 从产物文件读回真实像素尺寸。
+
+        `Image.open` 虽是惰性打开（只读文件头、不解码），但仍是一次**同步文件 I/O**，
+        在 async 路径上直接调用会短暂阻塞事件循环；`count` 张图并发生成时会重复发生。
+        与参考图处理一并收口到 `to_thread`。
+        """
+        try:
+            output_dir = self.assets.project_assets(project_id) if project_id else self.config.asset_dir
+            path = output_dir / "output" / Path(unquote(url.rsplit("/", 1)[-1])).name
+            return await asyncio.to_thread(self._read_image_size, path)
+        except (OSError, ValueError):
+            return width, height
+
+
+    async def generate_image_result(self, request: ImageGenerateRequest, on_image=None, on_task=None, resume_tasks=None, completed_images=None):
+        platform = self.upstream.resolve_image_platform(request, self.settings.load_settings(self.config.settings_file))
+        protocol = platform.get("protocol", "openai")
+
+        reference_images = []
+        for ref_url in request.referenceImages:
+            # [R-08] 安全拒绝（远程地址 / 非法内联图 / 地址无效）会抛 400，不再静默丢弃；
+            # 只有「本地文件已不存在」仍返回空串并跳过（历史数据漂移，不该让任务直接失败）。
+            data_url = await self.upstream.convert_reference_to_data_url(ref_url, project_id=request.projectId)
+            if data_url:
+                reference_images.append(data_url)
+
+        async def generate_one(index):
+            existing = (completed_images or {}).get(index)
+            if existing:
+                return existing
+            started_at = time.monotonic()
+            if protocol == "openai":
+                openai_image = await self.upstream.request_openai_image(
+                    platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images, request.size
+                )
+                local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId)
+            else:
+                apimart_size, apimart_resolution = convert_size_to_apimart(request.width, request.height)
+                task_id = (resume_tasks or {}).get(str(index)) or (resume_tasks or {}).get(index)
+                if not task_id:
+                    task_id = await self.upstream.submit_apimart_task(
+                        platform,
+                        request.model,
+                        request.prompt,
+                        request.width,
+                        request.height,
+                        apimart_resolution,
+                        reference_images,
+                        request.size or apimart_size,
+                    )
+                    if on_task: await on_task(index, task_id)
+                remote_url = await self.upstream.poll_apimart_task(platform, task_id)
+                local_url = await self.upstream.download_image_to_output(remote_url, request.width, request.height, request.projectId)
+
+            output_width, output_height = await self.generated_image_dimensions(local_url, request.projectId, request.width, request.height)
+            result = {
+                "index": index,
+                "url": local_url,
+                "width": output_width,
+                "height": output_height,
+                "elapsed": time.monotonic() - started_at,
+            }
+            if on_image: await on_image(result)
+            return result
+
+        completed = await asyncio.gather(*(generate_one(index) for index in range(request.count)), return_exceptions=True)
+        # [R27] 部分失败契约：全失败才抛异常；部分成功时返回 images + failed 明细
+        results: list = []
+        failed: list = []
+        for index, outcome in enumerate(completed):
+            if isinstance(outcome, Exception):
+                # [R-15b] 与 job["error"] 同源：这里也会被回给前端并随任务落盘
+                reason = _job_error_text(outcome)
+                failed.append({"index": index, "reason": reason or "图片生成失败"})
+            else:
+                results.append(outcome)
+        if failed and not results:
+            first_error = next((item for item in completed if isinstance(item, Exception)), None)
+            raise first_error if first_error is not None else HTTPException(status_code=502, detail="图片生成失败")
+        return {"success": True, "images": sorted(results, key=lambda image: image["index"]), "failed": failed}
+
+
+    async def persist_generation_job(self, job_id: str):
+        """[R-31] 与 Agent 侧 persist 的差别：写的是「本项目**全部**在内存里的 job」。
+
+        沿用重构前 `write_project_generation_jobs` 的行为，让同项目的兄弟任务一起落盘；
+        读盘/过期清理/持锁/写盘/索引同步则与 Agent 侧共用 `JobStore` 的同一份实现。
+        """
+        job = self.runtime.generation_jobs.get(job_id)
+        project_id = str(job.get("projectId") or "") if job else ""
+        if not job or not project_id:
+            return
+
+        def overlay(store):
+            # 这里必须扫内存 `generation_jobs`，不能改走 GENERATION_JOB_INDEX：
+            # 正向索引只在**写盘成功后**由 _sync_job_index 登记，而任务刚创建时的第一次
+            # persist 还没进索引 —— 只按索引取 job 会让新建任务永远写不进去
+            #（索引为空 -> 写出空 store）。
+            for other_id, other in self.runtime.generation_jobs.items():
+                if isinstance(other, dict) and str(other.get("projectId") or "") == project_id:
+                    store[other_id] = _snapshot_job(other)
+
+        try:
+            await self.generation_store.merge_and_write(project_id, overlay)
+        except Exception as error:
+            logger.error(f"写盘失败 job={job_id} project={project_id}: {error}")
+            raise
+
+
+    def reindex_job_stores(self):
+        """重建两类任务的正反向索引（启动、切换数据目录、导入/还原项目数据后调用）。
+
+        [R-31] 两类 store 的重建逻辑完全一致，这里一次性遍历项目目录、对两个 store 各做
+        一遍；此前是两套各写一段（Agent 侧按文件名 glob、生成侧按目录遍历）。
+        """
+        for store in (self.generation_store, self.agent_chat_store):
+            store.job_to_project.clear()
+            # [R-17] 正向索引必须同步重建，否则会残留已不存在的 job_id，
+            # 让后续差集越算越大，反而退化成原来的 O(N) 行为。
+            store.project_to_jobs.clear()
+        # 数据目录已切换，此前按 project_id 建的写锁不再对应同一份存储；清掉避免复用到旧锁。
+        # 本函数只在启动/切换目录/导入等无在途写入的时机调用。
+        self.runtime.job_store_locks.clear()
+        for project_id in self.persistence._iter_project_ids():
+            for store in (self.generation_store, self.agent_chat_store):
+                # [R-09] 与 prune 一致：单个项目的脏数据不能中断整个索引重建
+                try:
+                    jobs = store.read(project_id)
+                except (OSError, ValueError, TypeError):
+                    logger.exception("[R-09] 重建索引读取任务存储失败，跳过该项目: %s", project_id)
+                    continue
+                # 与 _sync_job_index 的「空即删键」保持一致：空 store 不留空集合条目，
+                # 否则正向索引会长期积累只增不减的空项目键。
+                if not jobs:
+                    continue
+                store.job_to_project.update(dict.fromkeys(jobs, project_id))
+                store.project_to_jobs[project_id] = set(jobs)
+
+
+    async def cleanup_generation_jobs(self):
+        cutoff = time.time() - self.generation_store.ttl
+        expired = [
+            job_id for job_id, job in self.runtime.generation_jobs.items()
+            if isinstance(job, dict) and job_expired(job, cutoff)
+        ]
+        for job_id in expired:
+            self.runtime.generation_jobs.pop(job_id, None)
+        await self.generation_store.prune_all()
+
+
+    async def cleanup_agent_chat_jobs(self):
+        """[H-05] Agent 对话侧的内存表 + 磁盘快照周期清理。
+
+        此前**只有生成侧**挂在 GC 周期任务上：Agent 侧的过期清理仅发生在「该 job 被再次
+        写入」时顺带剔除（`persist_agent_chat_job` → `merge_and_write` → `drop_expired`）。
+        问题是**已完成且不再被写入**的 job 永远不会触发那次剔除 —— 它同时留在
+        `agent_chat_jobs`（内存）与 `agent-chat-tasks.json`（磁盘）里无限增长，
+        而且每次重启 `restore_agent_chat_jobs` 会把它们重新读回内存。
+
+        与生成侧完全对称：`job_expired` 对「无 completedAt / 时间戳解析不了」的记录一律
+        返回 False（[R-09] 宁可留一条脏记录也不悄悄丢用户历史），所以在途任务不受影响。
+        """
+        cutoff = time.time() - self.agent_chat_store.ttl
+        expired = [
+            job_id for job_id, job in self.runtime.agent_chat_jobs.items()
+            if isinstance(job, dict) and job_expired(job, cutoff)
+        ]
+        for job_id in expired:
+            self.runtime.agent_chat_jobs.pop(job_id, None)
+        await self.agent_chat_store.prune_all()
+
+
+    async def _job_gc_loop(self):
+        while True:
+            await asyncio.sleep(3600)
+            # [H-05] 两侧 store 必须对称清理：只清生成侧会让 Agent 侧的内存表与任务文件
+            # 无限增长。两类清理各自 try，一侧失败不影响另一侧（否则生成侧一个脏项目
+            # 会让 Agent 侧也永远得不到清理）。
+            for label, cleanup in (("生成", self.cleanup_generation_jobs), ("Agent 对话", self.cleanup_agent_chat_jobs)):
+                try:
+                    await cleanup()
+                except Exception:
+                    # [R-09] 循环必须活下来：此前一次异常即永久终止，且异常只在 asyncio 任务
+                    # 结束时打印，等于「静默死亡」—— 之后任务文件无限增长、再无清理。
+                    logger.exception("[R-09] %s任务 GC 执行失败，将在下个周期重试", label)
+
+
+    def running_job_count(self):
+        return sum(1 for task in (*self.runtime.generation_tasks.values(), *self.runtime.agent_chat_tasks.values()) if task and not task.done())
+
+
+    def ensure_job_slot(self):
+        if self.running_job_count() >= MAX_RUNNING_JOBS:
+            raise HTTPException(status_code=429, detail="同时运行的任务过多，请稍后再试")
+
+
+    async def run_generation_job(self, job_id: str, request: ImageGenerateRequest, resume_tasks=None):
+        try:
+            async def add_task(index, task_id):
+                self.runtime.generation_jobs[job_id].setdefault("upstreamTasks", {})[str(index)] = task_id
+                try:
+                    await self.persist_generation_job(job_id)
+                except Exception as write_error:
+                    logger.error(f"写盘失败阻止任务启动 job={job_id} index={index}: {write_error}")
+                    raise
+
+            async def add_image(image):
+                images = self.runtime.generation_jobs[job_id].setdefault("images", [])
+                images[:] = [item for item in images if number_or_none(item.get("index")) != number_or_none(image.get("index"))]
+                images.append(image)
+                try:
+                    await self.persist_generation_job(job_id)
+                except Exception as write_error:
+                    logger.error(f"图片写盘失败 job={job_id} image_index={image.get('index')}: {write_error}")
+
+            existing = {int(image["index"]): image for image in self.runtime.generation_jobs[job_id].get("images", []) if isinstance(image, dict) and str(image.get("index", "")).isdigit()}
+            result = await self.generate_image_result(request, add_image, add_task, resume_tasks, existing)
+            self.runtime.generation_jobs[job_id].update(result)
+            self.runtime.generation_jobs[job_id]["status"] = "success"
+        except asyncio.CancelledError:
+            if self.runtime.generation_jobs[job_id].get("status") == "cancelled":
+                self.runtime.generation_jobs[job_id].update({"success": False, "error": "任务已取消", "completedAt": time.time()})
+            else:
+                self.runtime.generation_jobs[job_id]["interruptedAt"] = time.time()
+            try:
+                await self.persist_generation_job(job_id)
+            except Exception as write_error:
+                logger.error(f"CancelledError写盘失败 job={job_id}: {write_error}")
+            raise
+        except Exception as error:
+            self.runtime.generation_jobs[job_id].update({
+                "success": False,
+                "status": "error",
+                "error": _job_error_text(error),
+            })
+        finally:
+            if self.runtime.generation_jobs[job_id].get("status") != "generating":
+                self.runtime.generation_jobs[job_id]["completedAt"] = time.time()
+            try:
+                await self.persist_generation_job(job_id)
+            except Exception as write_error:
+                logger.error(f"finally块写盘失败 job={job_id}: {write_error}")
+            self.runtime.generation_tasks.pop(job_id, None)
+
+
+    async def restore_generation_jobs(self):
+        # [R-37] 遍历项目目录（新旧文件名由 generation_store 的 legacy_filenames 回退处理）
+        for project_id in self.persistence._iter_project_ids():
+            # [R-09] 与 prune 一致：单个项目读不出来不能中断整轮恢复（其余项目仍需续接）
+            try:
+                store = self.generation_store.read(project_id)
+            except (OSError, ValueError, TypeError):
+                logger.exception("[R-09] 恢复生成任务读取存储失败，跳过该项目: %s", project_id)
+                continue
+            for job_id, job in store.items():
+                if not isinstance(job, dict) or job.get("status") != "generating" or not isinstance(job.get("request"), dict):
+                    continue
+                self.runtime.generation_jobs[job_id] = job
+                try:
+                    request = ImageGenerateRequest(**job["request"])
+                    platform = self.upstream.resolve_image_platform(request, self.settings.load_settings(self.config.settings_file))
+                    if platform.get("protocol", "openai") != "apimart":
+                        raise ValueError("当前同步生图协议无法在后端重启后续接")
+                    self.runtime.generation_tasks[job_id] = asyncio.create_task(self.run_generation_job(job_id, request, job.get("upstreamTasks", {})))
+                except Exception as error:
+                    # [R-1] 任务错误会回显给前端，同样先过脱敏（异常里可能带请求 URL 凭据）
+                    job.update({"success": False, "status": "error", "error": _job_error_text(error), "completedAt": time.time()})
+                    # [R-16] 单条隔离：写盘失败不应中断整轮恢复，否则其余项目/任务不再被处理。
+                    try:
+                        await self.persist_generation_job(job_id)
+                    except Exception as write_error:
+                        logger.error(f"恢复生成任务写盘失败 job={job_id}: {write_error}")

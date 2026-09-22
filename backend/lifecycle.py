@@ -1,0 +1,78 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+import httpx
+from utils import (
+    IMAGE_MIME_EXTENSIONS,
+    asset_file_response,
+    atomic_write_bytes,
+    sniff_image_mime,
+)
+
+logger = logging.getLogger(__name__)
+
+def build_lifespan(assets, config, index, jobs, runtime, upstream):
+    @asynccontextmanager
+    async def lifespan(_app):
+        logger.info("甄绘画布后端启动")
+        logger.info(f"数据目录: {config.data_dir}")
+        gc_task = None
+        _app.state.http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+            # [P0-9] 不跟随重定向（默认即 False，这里显式声明，防止未来被误改）；
+            # 并对每个出站请求复检目标地址。
+            follow_redirects=False,
+            event_hooks={"request": [upstream._outbound_request_hook]},
+        )
+        _app.state.generation_jobs = runtime.generation_jobs
+        _app.state.generation_tasks = runtime.generation_tasks
+        _app.state.generation_job_cancels = runtime.generation_job_cancels
+        _app.state.load_generation_job = jobs.generation_store.load
+        _app.state.ensure_job_slot = jobs.ensure_job_slot
+        _app.state.running_job_count = jobs.running_job_count
+        _app.state.persist_generation_job = jobs.persist_generation_job
+        _app.state.run_generation_job = jobs.run_generation_job
+        _app.state.public_generation_job = jobs.generation_store.public
+        _app.state.generate_image_result = jobs.generate_image_result
+        _app.state.agent_chat_jobs = runtime.agent_chat_jobs
+        _app.state.agent_chat_job_cancels = runtime.agent_chat_job_cancels
+        _app.state.agent_chat_tasks = runtime.agent_chat_tasks
+        _app.state.load_agent_chat_job = jobs.agent_chat_store.load
+        _app.state.persist_agent_chat_job = jobs.persist_agent_chat_job
+        _app.state.run_agent_chat_job = jobs.run_agent_chat_job
+        _app.state.public_agent_chat_job = jobs.agent_chat_store.public
+        _app.state.asset_path = assets.asset_path
+        _app.state.atomic_write_bytes = atomic_write_bytes  # [P0-4] 供 api/asset.py 复用统一原子写
+        _app.state.read_upload_limited = upstream.read_upload_limited
+        _app.state.sniff_image_mime = sniff_image_mime
+        # 注：image_media_type 不再经 app.state 暴露 —— api/asset.py 已统一改走 asset_file_response，
+        # 留着它只会是一个没人用的死接口。
+        _app.state.asset_file_response = asset_file_response
+        _app.state.ASSET_TYPES = config.asset_types
+        _app.state.IMAGE_MIME_EXTENSIONS = IMAGE_MIME_EXTENSIONS
+        _app.state._read_index = index._read_index
+        _app.state._write_index = index._write_index
+        _app.state._require_indexed_project = index._require_indexed_project
+        _app.state.request_agent_with_fallback = jobs.request_agent_with_fallback
+        try:
+            await jobs.restore_generation_jobs()
+            await jobs.restore_agent_chat_jobs()
+            jobs.reindex_job_stores()
+            gc_task = asyncio.create_task(jobs._job_gc_loop())
+            yield
+        finally:
+            if gc_task:
+                gc_task.cancel()
+            running = [task for task in runtime.generation_tasks.values() if task and not task.done()]
+            running += [task for task in runtime.agent_chat_tasks.values() if task and not task.done()]
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*(item for item in (gc_task, *running) if item), return_exceptions=True)
+            client = getattr(_app.state, "http_client", None)
+            if client:
+                await client.aclose()
+            logger.info("甄绘画布后端关闭")
+
+    return lifespan

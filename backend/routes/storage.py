@@ -1,0 +1,241 @@
+import asyncio
+import logging
+import re
+import shutil
+import uuid
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+from constants import ROLLBACK_FAILED_SUFFIX
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from models import PromptTemplatesPayloadModel
+from services.common import _paths_overlap
+from utils import (
+    IMAGE_MIME_EXTENSIONS,
+    asset_file_response,
+    atomic_write_bytes,
+    sniff_image_mime,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def build_router(config, runtime, storage_service, templates_service, upstream_service):
+    router = APIRouter()
+
+    @router.get("/api/storage")
+    async def get_storage():
+        return storage_service.storage_layout()
+
+
+    @router.get("/api/prompt-templates")
+    async def get_prompt_templates():
+        return templates_service._read_prompt_templates() or {}
+
+
+    @router.put("/api/prompt-templates")
+    async def put_prompt_templates(payload: PromptTemplatesPayloadModel):
+        templates_service._write_prompt_templates(payload.model_dump())
+        return {"success": True}
+
+
+    @router.post("/api/templates/assets")
+    async def save_template_asset(file: UploadFile = File(...), name: str = Form(...)):
+        content = await upstream_service.read_upload_limited(file)
+        mime = sniff_image_mime(content, file.content_type)
+        if not mime:
+            raise HTTPException(status_code=400, detail="不支持的图片格式")
+        extension = IMAGE_MIME_EXTENSIONS[mime]
+        stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(name).stem).strip("-")[:40] or "template"
+        filename = f"{stem}-{uuid.uuid4().hex[:12]}.{extension}"
+        config.template_asset_dir.mkdir(parents=True, exist_ok=True)
+        target = config.template_asset_dir / filename
+        atomic_write_bytes(target, content)  # [P0-4] 统一原子写，tmp 名唯一
+        return {"url": f"/api/templates/assets/{filename}", "filename": filename}
+
+
+    @router.get("/api/templates/assets/{filename}")
+    async def get_template_asset(filename: str):
+        if filename != Path(filename).name:
+            raise HTTPException(status_code=404, detail="图片资源不存在")
+        target = config.template_asset_dir / filename
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="图片资源不存在")
+        return asset_file_response(target, filename)
+
+
+    @router.post("/api/storage/choose-directory")
+    async def choose_storage_directory():
+        def choose():
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = filedialog.askdirectory(title="选择 ZhenHui Canvas 数据目录", mustexist=False)
+            root.destroy()
+            return selected
+        # [§6.2] tkinter 并发守卫：在锁内调用，避免并发打开多个对话框导致 Tcl 解释器冲突
+        async with runtime.tkinter_lock:
+            try:
+                selected = await asyncio.to_thread(choose)
+            except Exception as error:
+                # [P0-9] 不把异常原文回带（tkinter 报错里含本机绝对路径），只写日志
+                logger.exception("[P0-9] 打开目录选择窗口失败: %s", error)
+                raise HTTPException(status_code=500, detail="无法打开目录选择窗口，请重试") from error
+        if not selected:
+            return {"cancelled": True, **storage_service.storage_layout()}
+        target = Path(selected).expanduser().resolve()
+        source = config.data_dir.resolve()
+        if target == source:
+            raise HTTPException(status_code=400, detail="选择的目录已经是当前数据目录")
+        if _paths_overlap(source, target):
+            raise HTTPException(status_code=400, detail="目标目录不能是当前数据目录的子目录或父目录")
+        if target.exists() and any(target.iterdir()):
+            raise HTTPException(status_code=400, detail="目标目录必须为空")
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            for item in [entry for entry in source.iterdir() if entry.resolve() != target]:
+                shutil.copytree(item, target / item.name) if item.is_dir() else shutil.copy2(item, target / item.name)
+            storage_service.set_data_dir(target)
+            return storage_service.storage_layout()
+        except Exception as error:
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            # [P0-9] 异常原文含本机绝对路径，只写日志
+            logger.exception("[P0-9] 数据目录迁移失败: %s", error)
+            raise HTTPException(status_code=500, detail="数据迁移失败，请检查目标目录是否可写后重试") from error
+
+
+    @router.post("/api/storage/export")
+    async def export_storage(includeConfig: bool = True, includeProject: bool = True):
+        if not includeConfig and not includeProject:
+            raise HTTPException(status_code=400, detail="至少选择一项导出数据")
+
+        def choose():
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            target = filedialog.asksaveasfilename(
+                title="导出 ZhenHui Canvas 数据",
+                defaultextension=".zip",
+                initialfile=f"zhenhui-canvas-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip",
+                filetypes=[("ZIP 数据包", "*.zip")],
+            )
+            root.destroy()
+            return target
+
+        # [§6.2] tkinter 并发守卫：在锁内调用，避免并发打开多个对话框导致 Tcl 解释器冲突
+        async with runtime.tkinter_lock:
+            try:
+                selected = await asyncio.to_thread(choose)
+            except Exception as error:
+                # [P0-9] 不把异常原文回带（含本机绝对路径），只写日志
+                logger.exception("[P0-9] 打开保存窗口失败: %s", error)
+                raise HTTPException(status_code=500, detail="无法打开保存窗口，请重试") from error
+        if not selected:
+            return {"cancelled": True}
+        target = Path(selected).expanduser().resolve()
+        try:
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+                storage_service.archive_paths(includeConfig, includeProject, archive)
+        except OSError as error:
+            # [P0-9] OSError 原文含目标绝对路径，只写日志
+            logger.exception("[P0-9] 导出数据包失败: %s", error)
+            raise HTTPException(status_code=500, detail="导出失败，请检查目标位置是否可写") from error
+        result = {"success": True, "path": str(target)}
+        if includeConfig:
+            result["notice"] = "API Key 随包加密（enc:v2），仅本机可还原；跨机恢复需重新填写 API Key"
+            logger.info("导出数据包：API Key 以 enc:v2 密文写入，跨机需重填")
+        return result
+
+
+    @router.post("/api/storage/import")
+    async def import_storage(request: Request, includeConfig: bool = True, includeProject: bool = True):
+        if not includeConfig and not includeProject:
+            raise HTTPException(status_code=400, detail="至少选择一项导入数据")
+        source = config.data_dir / f".import-{uuid.uuid4().hex}.zip"
+        staging = None
+        backup = None
+        # intent 标记：在**真正改动线上数据之前**置位。旧实现把标记置在写操作之后，
+        # 写操作自己抛异常（如 TypeError）时标记仍为 False → 跳过回滚留下半损坏状态。
+        # 同时它也让「还没动过任何数据就失败」的路径跳过整段回滚，避免无谓的 IO 放大。
+        applied_config = False
+        applied_project = False
+        undecryptable = []
+        config_notices = []
+        try:
+            # [R-34] 各阶段已拆成具名函数（见上方），本函数只保留**编排与失败语义**：
+            # 哪个阶段会写盘、哪个阶段失败会留下半成品，这些都被封装进各自的实现了。
+            # 返回值是包的实际字节数：接口承诺了它，调用方就用起来 —— 导入体积是排查
+            # 「导入很慢 / 包是不是超大」这类反馈时唯一现成的线索，丢掉太可惜。
+            written = await storage_service._stream_import_to_temp(request, source)
+            logger.info("导入包已接收 %d 字节", written)
+            with zipfile.ZipFile(source) as archive:
+                root, names, budget = storage_service._validate_import_archive(archive)
+                has_config_in_zip = f"{root}settings.json" in names
+                has_project_in_zip = f"{root}projects.json" in names and f"{root}templates/prompt-templates.json" in names
+                will_import_config = includeConfig and has_config_in_zip
+                will_import_project = includeProject and has_project_in_zip
+                if not will_import_config and not will_import_project:
+                    missing = []
+                    if includeConfig and not has_config_in_zip:
+                        missing.append("配置")
+                    if includeProject and not has_project_in_zip:
+                        missing.append("项目数据")
+                    raise HTTPException(status_code=400, detail=f"ZIP 不包含所选的{missing[0] if len(missing) == 1 else '、'.join(missing)}")
+
+                includeConfig = will_import_config
+                includeProject = will_import_project
+                index_bytes = b""
+                if includeProject:
+                    index_bytes = storage_service._read_import_project_index(archive, root, budget)
+                backup = storage_service.create_backup(includeConfig, includeProject)
+                if includeConfig:
+                    # 写盘发生在 _import_config_from_archive 内部，标记必须在调用前就置位
+                    applied_config = True
+                    undecryptable, config_notices = storage_service._import_config_from_archive(archive, root, budget)
+                if includeProject:
+                    # staging 阶段不碰线上数据；真正替换是下面这句 swap
+                    staging = storage_service._stage_import_projects(archive, names, root, budget, index_bytes)
+                    applied_project = True
+                    storage_service._swap_imported_project_dirs(staging)
+        except HTTPException as error:
+            # 最常见的失败出口（校验不通过、包结构不对、路径逃逸…）。回滚失败必须体现在
+            # 响应里，否则用户只看到「数据包无效」，不知道线上数据可能已被部分替换。
+            if not storage_service._rollback_import(backup, applied_config, applied_project):
+                error.detail = f"{error.detail}{ROLLBACK_FAILED_SUFFIX}"
+            raise
+        except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:
+            rollback_ok = storage_service._rollback_import(backup, applied_config, applied_project)
+            # [P0-9] 异常原文可能含本机路径/内部结构，只写日志；响应仅回错误类型
+            logger.warning("[P0-9] 导入数据包无效: %s", error)
+            detail = f"数据包无效或已损坏（{type(error).__name__}）"
+            if not rollback_ok:
+                detail += ROLLBACK_FAILED_SUFFIX
+            raise HTTPException(status_code=400, detail=detail) from error
+        except asyncio.CancelledError:
+            # 请求被取消（客户端断开 / 服务关闭）属于协作式信号，回滚后原样向上传递，不能当作失败吞掉。
+            # 这条没有响应可写，所以失败只能进日志（运维据此排查）。
+            if not storage_service._rollback_import(backup, applied_config, applied_project):
+                logger.error("导入请求被取消且自动回滚未成功，数据可能处于不完整状态（导入前的备份仍在备份目录）")
+            raise
+        except Exception as error:
+            # 兜底回滚：此前 KeyError / TypeError / AttributeError / RuntimeError 一类异常
+            # 完全不走回滚，直接冒泡成 500，而此时目录/索引可能已被部分替换 —— 数据半损坏。
+            rollback_ok = storage_service._rollback_import(backup, applied_config, applied_project)
+            logger.exception("导入过程发生未预期错误")
+            # 只有确认回滚成功才敢说「已回滚」：回滚失败时数据确实可能不完整，
+            # 此时必须如实告知并指向可用的恢复途径（备份包仍在 BACKUP_DIR）。
+            detail = "导入失败，已回滚到导入前的状态" if rollback_ok else f"导入失败{ROLLBACK_FAILED_SUFFIX}"
+            raise HTTPException(status_code=500, detail=detail) from error
+        finally:
+            source.unlink(missing_ok=True)
+            if staging:
+                shutil.rmtree(staging, ignore_errors=True)
+        return await storage_service._build_import_result(includeConfig, includeProject, undecryptable, config_notices)
+
+    return router

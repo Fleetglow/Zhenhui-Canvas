@@ -40,8 +40,12 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "main.py"
 _spec = importlib.util.spec_from_file_location("zhenhui_canvas_asset_routes_backend", BACKEND)
-backend = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backend)
+main = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(main)
+from utils import sniff_image_mime
+import constants
+
+backend = main.application
 
 
 PNG_BYTES = base64.b64decode(
@@ -68,22 +72,22 @@ def client(tmp_path):
     不走 lifespan 则 ``req.app.state.ASSET_TYPES`` 根本不存在，断言会假红。
     base_url 用回环地址，否则被 TrustedHostMiddleware 400。
     """
-    original_data_dir = backend.DATA_DIR
-    backend.set_data_dir(tmp_path, persist=False)
+    original_data_dir = backend.config.data_dir
+    backend.storage.set_data_dir(tmp_path, persist=False)
     try:
         with TestClient(backend.app, base_url="http://127.0.0.1") as test_client:
             yield test_client
     finally:
-        backend.set_data_dir(original_data_dir, persist=False)
+        backend.storage.set_data_dir(original_data_dir, persist=False)
 
 
 def _active_project_id() -> str:
     """取当前数据目录里的 activeProjectId（索引不存在时 _read_index 会自建）。"""
-    return backend._read_index()["activeProjectId"]
+    return backend.index._read_index()["activeProjectId"]
 
 
 def _stored_assets(kind: str = "input") -> list[Path]:
-    return sorted(path for path in (backend.ASSET_DIR / kind).rglob("*") if path.is_file())
+    return sorted(path for path in (backend.config.asset_dir / kind).rglob("*") if path.is_file())
 
 
 class TestSaveAsset:
@@ -100,7 +104,7 @@ class TestSaveAsset:
         assert body["url"] == f"/api/assets/input/{filename}"
 
         # 真正落盘，且字节级一致（锁 atomic_write_bytes 确实被调用）
-        stored = backend.ASSET_DIR / "input" / filename
+        stored = backend.config.asset_dir / "input" / filename
         assert stored.is_file(), "上传成功但磁盘上没有文件"
         assert stored.read_bytes() == PNG_BYTES
 
@@ -128,10 +132,10 @@ class TestSaveAsset:
 
     def test_sniff_returns_none_without_declared_type(self):
         """无声明、魔数又不认 → None（HTTP 层构造不出这一档，见上条注释）。"""
-        assert backend.sniff_image_mime(HTML_BYTES) is None
-        assert backend.sniff_image_mime(b"") is None
+        assert sniff_image_mime(HTML_BYTES) is None
+        assert sniff_image_mime(b"") is None
         # 魔数命中时声明被忽略（"魔数优先"的另一半语义）
-        assert backend.sniff_image_mime(PNG_BYTES, "text/html") == "image/png"
+        assert sniff_image_mime(PNG_BYTES, "text/html") == "image/png"
 
     # 刻意**不**为下面这个分支写断言（沿用 TestCancelTerminalStateProtection 的取舍：
     # 未拍板的语义不锁死在测试里）：
@@ -147,7 +151,8 @@ class TestSaveAsset:
     def test_empty_file_rejected(self, client):
         response = _upload(client, name="empty.png", content=b"")
         assert response.status_code == 400
-        assert response.json()["detail"] == f"图片为空或超过 {backend.MAX_ASSET_MB}MB"
+        assert response.json()["detail"] == f"图片为空或超过 {constants.MAX_ASSET_MB}MB"
+        assert _stored_assets() == [], "空文件不得落盘"
 
     def test_client_name_is_sanitized(self, client):
         """文件名取自客户端可控的 name 字段，必须清掉路径分隔符与上级目录片段。"""
@@ -186,7 +191,7 @@ class TestAssetPathGuard:
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException) as excinfo:
-            backend.asset_path("input", "../../settings.json")
+            backend.assets.asset_path("input", "../../settings.json")
         assert excinfo.value.status_code == 400
         assert excinfo.value.detail == "无效的图片资源路径"
 
@@ -194,7 +199,7 @@ class TestAssetPathGuard:
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException) as excinfo:
-            backend.asset_path("anything", "a.png")
+            backend.assets.asset_path("anything", "a.png")
         assert excinfo.value.status_code == 400
 
 
@@ -219,14 +224,14 @@ class TestProjectScopedAssets:
         body = response.json()
         assert body["url"] == f"/api/projects/{project_id}/assets/input/{body['filename']}"
         # 落盘位置仍是共享 assets 目录（不是 <project>/assets）
-        assert (backend.ASSET_DIR / "input" / body["filename"]).is_file()
+        assert (backend.config.asset_dir / "input" / body["filename"]).is_file()
 
     def test_project_url_and_global_url_resolve_to_same_file(self, client):
         project_id = _active_project_id()
         filename = _upload(client, project_id=project_id).json()["filename"]
 
         # `asset_path` 带不带 projectId 必须给出同一个路径 —— 这是上面那条契约的根源
-        assert backend.asset_path("input", filename, project_id) == backend.asset_path("input", filename)
+        assert backend.assets.asset_path("input", filename, project_id) == backend.assets.asset_path("input", filename)
 
         by_project = client.get(f"/api/projects/{project_id}/assets/input/{filename}")
         by_global = client.get(f"/api/assets/input/{filename}")
@@ -258,7 +263,7 @@ class TestGetAsset:
         utils/media.py:59-71：未知扩展名走 `FileResponse(filename=...)`，
         Starlette 据此生成 `Content-Disposition: attachment`。
         """
-        target = backend.ASSET_DIR / "input" / "notes.txt"
+        target = backend.config.asset_dir / "input" / "notes.txt"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(HTML_BYTES)
 
@@ -278,7 +283,7 @@ class TestDeleteAsset:
         first = client.delete(f"/api/assets/input/{filename}")
         assert first.status_code == 200
         assert first.json() == {"success": True}
-        assert not (backend.ASSET_DIR / "input" / filename).exists(), "DELETE 后文件应已删除"
+        assert not (backend.config.asset_dir / "input" / filename).exists(), "DELETE 后文件应已删除"
 
         # 重复 DELETE 必须幂等：文件已不存在时**不报错**（api/asset.py:65 只在存在时 unlink）
         second = client.delete(f"/api/assets/input/{filename}")
