@@ -160,7 +160,7 @@ const PROJECT_SAVE_TIMEOUT = 20000;
 // 必须覆盖在途请求自己的超时窗口：等待方若比被等待者先放弃，就会在请求其实即将成功时
 // 返回 false（force 路径尤其明显：调用方会据此认为保存失败）。所以按超时推导，再留一点余量。
 const PROJECT_SAVE_SPIN_LIMIT = Math.ceil(PROJECT_SAVE_TIMEOUT / 50) + 20;
-const CANVAS_HISTORY_LIMIT = 30;
+const CANVAS_HISTORY_LIMIT = 200;
 let projectReady = false;
 let projectSaveBusy = false;
 // 在途保存期间又产生了新改动：结束后必须补存一次，否则这些改动要等下一次编辑才落盘
@@ -199,71 +199,27 @@ const canvasRedoStack = [];
 
 // [R-21] 撤销/重做快照的常驻体积预算（单位是**字符数**，即 UTF-16 码元）。
 //
-// 原来只按条数（CANVAS_HISTORY_LIMIT=30）限制：大画布上单份快照可达数 MB，30 份就是
-// 上百 MB 常驻。加体积上限后，快照越大可撤销步数越少，把内存封顶。
+// 只按条数（CANVAS_HISTORY_LIMIT=200）限制时，大画布上单份快照可达数 MB，
+// 历史会占用大量内存。体积上限使大快照的可撤销步数少于 200，避免内存无限增长。
 //
 // 注意这不是精确的「字节」：JSON 是纯 ASCII 时 1 字符 ≈ 1 字节，但含中文/emoji 时 V8 内部
 // 按 2 字节/码元（UTF-8 下更多），实际内存可能高于该数值。作为封顶阈值够用，但不要按字节理解。
 //
 // 为什么不改成「结构化快照」：结构化只省掉 restore 时的一次 JSON.parse（CPU），
-// 但栈里常驻 30 份 JS 对象，其占用反而**大于** 30 份紧凑的 JSON 字符串 ——
+// 但栈里常驻 JS 对象，其占用反而**大于**紧凑的 JSON 字符串 ——
 // 与「常驻内存显著下降」的预期相反。真正的内存改善需要增量 patch（只存差异），
 // 那要重构 NodeManager 的变更通知，风险远高于本轮收益，故暂不落地。
 const CANVAS_HISTORY_BUDGET_CHARS = 24 * 1024 * 1024;
 const canvasHistoryChars = { undo: 0, redo: 0 };
-// [D-25] 提示按栈分别记录「已提示过」：撤销栈与重做栈的容量上限彼此独立，
-// 共用一个标志会让先触顶的那个把另一个的提示吞掉。
-const canvasHistoryWarned = {
-  count: { undo: false, redo: false },
-  budget: { undo: false, redo: false },
-};
-
 function canvasHistoryPush(kind, snapshot) {
   const stack = kind === 'undo' ? canvasUndoStack : canvasRedoStack;
   stack.push(snapshot);
   canvasHistoryChars[kind] += snapshot.length;
-  // 超条数或超预算都从最老的一份开始丢：撤销步数自适应减少，而不是让内存无限涨。
-  // 条件必须是 `stack.length > 1`：否则单份快照本身就超预算时，会把刚 push 进去的
-  // 这份也 shift 掉，栈变空 —— 用户点撤销毫无反应，且此前没有任何提示。
-  let droppedForCount = false;
-  let droppedForBudget = false;
+  // 超条数或超预算都丢弃最老的快照；单份快照超预算时仍保留它。
   while (stack.length > 1 && (stack.length > CANVAS_HISTORY_LIMIT || canvasHistoryChars[kind] > CANVAS_HISTORY_BUDGET_CHARS)) {
-    const overCount = stack.length > CANVAS_HISTORY_LIMIT;
     const dropped = stack.shift();
     canvasHistoryChars[kind] -= dropped.length;
-    if (overCount) droppedForCount = true;
-    else droppedForBudget = true;
   }
-  // [D-25] 步数被压缩这件事此前只进控制台，用户毫不知情：撤销到一半突然没反应，
-  // 第一反应是「撤销坏了」。这里各提示一次（不重复打扰），并保留控制台留痕供排障。
-  //
-  // 文案必须按 kind 区分：本函数同时服务两个栈 —— captureCanvasHistory / undoCanvas 推
-  // 'undo'，而 undoCanvas 在恢复前会把「当前状态」推进 'redo'。丢弃的永远是**该栈最老
-  // 的一份**：推 'redo' 时丢的是最早被撤销的那批状态，若沿用「更早的操作无法再撤销」
-  // 就成了错误的数据丢弃告知（用户以为撤销栈满了，实际是重做栈满了）。
-  const historyLabel = kind === 'undo' ? '撤销' : '重做';
-  if (droppedForCount && !canvasHistoryWarned.count[kind]) {
-    canvasHistoryWarned.count[kind] = true;
-    console.warn(`[D-25] ${historyLabel}历史已达 ${CANVAS_HISTORY_LIMIT} 步上限，更早的操作已丢弃`);
-    notifyHistoryCapped(
-      kind === 'undo'
-        ? `撤销历史已达上限（${CANVAS_HISTORY_LIMIT} 步），更早的操作无法再撤销`
-        : `重做历史已达上限（${CANVAS_HISTORY_LIMIT} 步），更早撤销的操作无法再重做`,
-    );
-  }
-  if (droppedForBudget && !canvasHistoryWarned.budget[kind]) {
-    canvasHistoryWarned.budget[kind] = true;
-    console.warn(`[R-21] 画布快照超出历史预算，${historyLabel}步数已被压缩（画布越大可${historyLabel}步数越少）`);
-    notifyHistoryCapped(`画布内容较大，可${historyLabel}的步数已被压缩（少于平常）`);
-  }
-}
-
-// 此 typeof 守卫**只服务于 check-*.mjs 的 vm 切片求值**：那些脚本把 main.js 按字符串
-// 切片后在 vm 里执行，未必提供 errorHandler 桩。生产 ESM 路径下 import 绑定在模块求值
-// 前就已初始化，守卫恒为 false —— 请勿当死代码清理掉，删了契约脚本会崩。
-function notifyHistoryCapped(message) {
-  if (typeof errorHandler === 'undefined' || typeof errorHandler.show !== 'function') return;
-  errorHandler.show(message, 6000);
 }
 
 function canvasHistoryPop(kind) {
@@ -2271,7 +2227,7 @@ function handleCanvasWheel(e) {
   }
   e.preventDefault();
   state.nodeManager?.hideInputTextPreview();
-  if (!readSetting('wheelZoom')) {
+  if (!readSetting('wheelZoom') && !e.ctrlKey && !e.altKey) {
     state.position.x -= e.deltaX;
     state.position.y -= e.deltaY;
     updateTransform();

@@ -1124,6 +1124,8 @@ export class AgentPanel {
           ]),
         ).values(),
       ];
+      const currentIds = new Set(attachments.map((attachment) => attachment.nodeId));
+      contextAttachments.sort((a, b) => Number(currentIds.has(b.nodeId)) - Number(currentIds.has(a.nodeId)));
       const agentRequest = {
         projectId: this.state.projectId,
         platformId: this.settings.textPlatformId,
@@ -2463,7 +2465,7 @@ export class AgentPanel {
               preview.alt = "";
               chip.appendChild(preview);
             }
-            chip.append(document.createTextNode(attachment.label));
+            chip.append(document.createTextNode(`${attachment.label}${attachment.imageUrls?.length > 1 ? ` · ${attachment.imageUrls.length}张` : ''}`));
             if (Number.isFinite(Number(attachment.nodeId))) {
               chip.dataset.agentAction = "locate-node";
               chip.dataset.nodeId = attachment.nodeId;
@@ -2745,7 +2747,7 @@ export class AgentPanel {
           preview.alt = "";
           chip.appendChild(preview);
         }
-        chip.append(document.createTextNode(attachment.label));
+        chip.append(document.createTextNode(`${attachment.label}${attachment.imageUrls?.length > 1 ? ` · ${attachment.imageUrls.length}张` : ''}`));
         const remove = document.createElement("button");
         remove.type = "button";
         remove.dataset.agentAction = "remove-attachment";

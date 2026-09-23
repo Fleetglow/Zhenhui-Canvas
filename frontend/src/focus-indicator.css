@@ -1,0 +1,7 @@
+/* 仅隐藏焦点描边，不改变焦点状态或 Tab 顺序。 */
+:focus-visible,
+.prompt-radio-input:focus-visible + .prompt-radio-control,
+.iae-color:focus-within {
+  outline: none !important;
+  box-shadow: none !important;
+}

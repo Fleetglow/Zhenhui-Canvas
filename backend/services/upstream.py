@@ -345,6 +345,8 @@ class UpstreamService:
         if summaries:
             user_text += "\n\n用户主动附加的节点（这是你唯一可引用的画布上下文）：\n" + json.dumps(summaries, ensure_ascii=False)
         if image_urls:
+            if len(image_urls) > 1:
+                user_text += f"\n\n本轮附加了 {len(image_urls)} 张图片，请按顺序读取并考虑全部图片，不要只读取第一张。"
             content = [{"type": "text", "text": user_text}]
             content.extend({"type": "image_url", "image_url": {"url": image_url}} for image_url in image_urls)
         else:

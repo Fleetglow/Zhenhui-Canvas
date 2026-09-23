@@ -1549,6 +1549,7 @@ export class NodeManager {
         const target = this.nodes.get(selectedId);
         if (target) {
           this.applyImageGenerationSettings(target, meta);
+          target.data.count = 1;
           this.calculateGenerationSize(target);
           this.refreshGenerationNode(target);
         }

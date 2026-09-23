@@ -241,8 +241,8 @@ assert.match(
 
 assert.match(
   mainSource,
-  /const CANVAS_HISTORY_LIMIT = 30/,
-  'canvas history should keep the same bounded 30-step policy as the reference implementation'
+  /const CANVAS_HISTORY_LIMIT = 200/,
+  'canvas history should be capped at 200 steps'
 );
 
 assert.match(

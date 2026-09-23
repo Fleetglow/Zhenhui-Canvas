@@ -1,5 +1,5 @@
 const ICON_ROOT = '/annotation-icons';
-const HISTORY_LIMIT = 60;
+const HISTORY_LIMIT = 201; // 初始状态 + 200 次撤销
 
 const clone = (value) => globalThis.structuredClone?.(value) || JSON.parse(JSON.stringify(value));
 const iconImage = (name) => `<img src="${ICON_ROOT}/${name}.svg" alt="" draggable="false">`;

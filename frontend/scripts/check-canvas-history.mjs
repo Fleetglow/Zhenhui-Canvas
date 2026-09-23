@@ -4,12 +4,11 @@ import { readFileSync } from 'node:fs';
 import { createSaveRetryScheduler, SAVE_RETRY_SLOW_DELAY } from '../src/projectSaveRetry.js';
 
 const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-const start = source.indexOf('const CANVAS_HISTORY_LIMIT = 30;');
+const start = source.indexOf('const CANVAS_HISTORY_LIMIT = 200;');
 const end = source.indexOf('\nfunction projectSnapshot()', start);
 assert.ok(start >= 0 && end > start, 'canvas history implementation was not found');
 
 const model = { nodes: [], connections: [], restoredSelection: [], minimapRenders: 0, savesScheduled: 0 };
-// [D-25] errorHandler.show 探针：记录历史被压缩时给用户的提示（见 context.errorHandler）。
 const notices = [];
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const state = {
@@ -55,15 +54,13 @@ const context = vm.createContext({
   }),
   // onSlowMode 闭包引用：不进沙箱的话，一旦真被触发就是 ReferenceError。
   SAVE_RETRY_SLOW_DELAY,
-  // [D-25] 用探针替换空桩：历史被压缩时必须**调用一次** errorHandler.show 告知用户，
-  // 且不重复打扰。早先用空桩等于把「有没有提示」这条行为整个测掉了。
-  errorHandler: { show: (message, duration) => { notices.push({ message, duration }); } },
   scheduleMinimapRender: () => { model.minimapRenders += 1; },
   // [M2] restoreCanvasHistory 恢复快照后必须**排程一次项目保存**：撤销/重做改变了画布
   // 内容却不落盘时，右下角状态点仍显示「已保存」—— 与 C1 同源的「谎报」问题。
   // 用探针替换空桩，让「撤销后必须排程保存」成为可断言的行为（见下方 savesScheduled 断言），
   // 而不是「某个函数被调到就算过」。
   scheduleProjectSave: () => { model.savesScheduled += 1; },
+  errorHandler: { show: (message) => { notices.push(message); } },
   console,
 });
 const implementation = source.slice(start, end);
@@ -74,6 +71,7 @@ const reset = () => {
   model.connections = [];
   model.restoredSelection = [];
   model.savesScheduled = 0;
+  notices.length = 0;
   state.nodeManager.selectedIds = new Set();
   history.resetCanvasHistory();
 };
@@ -123,23 +121,15 @@ history.undoCanvas();
 assert.deepEqual([...model.restoredSelection], [1], 'only selected nodes that still exist should remain selected');
 
 reset();
-notices.length = 0;
-for (let id = 1; id <= 35; id += 1) {
+for (let id = 1; id <= 208; id += 1) {
   model.nodes.push({ id });
   history.captureCanvasHistory();
 }
-// [D-25] 撤销栈被压缩必须告知用户（此前只进控制台），且只打扰一次。
-assert.equal(notices.length, 1, 'capping the undo history must notify the user exactly once');
-assert.match(notices[0].message, /撤销/, 'the undo cap notice must describe the undo stack');
-for (let id = 36; id <= 38; id += 1) {
-  model.nodes.push({ id });
-  history.captureCanvasHistory();
-}
-assert.equal(notices.length, 1, 'the undo cap notice must not repeat while the cap keeps trimming');
 let undoCount = 0;
 while (history.undoCanvas()) undoCount += 1;
-assert.equal(undoCount, 30, 'canvas history must be capped at 30 steps');
+assert.equal(undoCount, 200, 'canvas history must be capped at 200 steps');
 assert.equal(model.nodes.length, 8);
+assert.equal(notices.length, 0, 'reaching the history limit must not show a notice');
 
 reset();
 model.nodes = [{ id: 1 }];
@@ -162,24 +152,18 @@ model.nodes = [{ id: 2 }];
 history.captureCanvasHistory();
 assert.equal(history.undoCanvas(), true, 'a single over-budget snapshot must stay on the undo stack');
 assert.equal(model.nodes[0].payload.length, hugePayload.length, 'the surviving entry must be the over-budget snapshot');
+assert.equal(notices.length, 0, 'the history budget must not show a notice');
 
-// [D-25] 重做栈受限时文案必须说「重做」而不是「撤销」：canvasHistoryPush 同时服务两个栈，
-// 推 'redo' 时丢的是最早被撤销的那批状态 —— 沿用撤销文案就是错误的数据丢弃告知。
-// 构造：撤销栈只留小快照（不会触发撤销侧提示），把超大快照放在「当前状态」，
-// 连续撤销两次后重做栈累积 [超大, 小] 超预算 → 裁剪丢弃最早那份。
+// 重做栈使用相同的容量裁剪规则。
 reset();
-notices.length = 0;
 model.nodes = [{ id: 1 }];
 history.captureCanvasHistory();
 model.nodes = [{ id: 2 }];
 history.captureCanvasHistory();
 model.nodes = [{ id: 3, payload: hugePayload }];
 history.captureCanvasHistory();
-assert.equal(notices.length, 0, 'filling the small undo stack must not notify');
 assert.equal(history.undoCanvas(), true);
 assert.equal(history.undoCanvas(), true);
-assert.equal(notices.length, 1, 'capping the redo stack must notify the user');
-assert.match(notices[0].message, /重做/, 'the redo cap notice must describe the redo stack');
-assert.doesNotMatch(notices[0].message, /撤销/, 'the redo cap notice must not talk about the undo stack');
+assert.equal(notices.length, 0, 'trimming redo history must not show a notice');
 
 console.log('canvas undo and redo runtime checks passed');
