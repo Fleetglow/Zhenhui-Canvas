@@ -10,9 +10,15 @@
 //
 // 覆盖范围（本次补强，此前有两处缺口会让本检查「盖章确认一个不成立的事实」）：
 //   1. 递归扫描 src/ 下所有 .js —— 原来只 readdirSync 顶层，将来出现子目录会静默失效；
-//   2. 两个 HTML 的首屏主题内联脚本 —— 它必须内联（模块 import 在解析后才执行，
-//      来不及阻止首屏闪浅色），是**唯一合法的表外硬编码**。这里断言其字面量等于
-//      STORAGE_KEYS.theme：漏改这一处的表现是「刷新时先闪一下浅色再变暗」，极难发现。
+//   2. 首屏主题引导脚本 —— 它必须是**经典脚本**（模块 import 在解析后才执行，来不及阻止
+//      首屏闪浅色），因此无法 import STORAGE_KEYS，是**唯一合法的表外硬编码**。这里断言
+//      其字面量等于 STORAGE_KEYS.theme：漏改这一处的表现是「刷新时先闪一下浅色再变暗」。
+//
+// 首屏脚本的位置后来变过，理由要一起记住，否则又会有人改回去：
+//   内联 → public/theme-bootstrap.js。内联脚本在不含 'unsafe-inline' 的 CSP 下每次加载
+//   都产生一条违例上报，是永久噪音；而 Vite 只打包 type="module" 的 script src，经典
+//   脚本放 src/ 会原样输出 `<script src="/src/...">` —— dev 能跑、dist 直接 404。
+//   放 public/ 才会被原样拷进产物根目录，dev 与 build 走同一条路径。
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -58,21 +64,34 @@ assert.equal(
   `以下位置硬编码了 zhenhui-* 存储键，请改用 src/storageKeys.js 的 STORAGE_KEYS：\n${offenders.join('\n')}`,
 );
 
-// HTML 首屏脚本是唯一的表外硬编码，必须与真相源一致（见 storageKeys.js 顶部清单）。
+// 首屏主题脚本是唯一的表外硬编码，必须与真相源一致（见 storageKeys.js 顶部清单）。
 assert.equal(typeof STORAGE_KEYS.theme, 'string', 'storageKeys.js should export STORAGE_KEYS.theme');
+
+const themeScriptRel = 'public/theme-bootstrap.js';
+const themeScript = readFileSync(join(root, themeScriptRel), 'utf8');
+const themeKey = themeScript.match(/localStorage\.getItem\('(zhenhui-[a-z0-9_.-]+)'\)/);
+assert.ok(
+  themeKey,
+  `${themeScriptRel} 里找不到 zhenhui- 键名（防闪烁脚本被删或被改写成读别的键？）`,
+);
+assert.equal(
+  themeKey[1],
+  STORAGE_KEYS.theme,
+  `${themeScriptRel} 的首屏主题键 '${themeKey[1]}' 与 STORAGE_KEYS.theme ('${STORAGE_KEYS.theme}') 不一致；` +
+    '漏改会让刷新时先闪一下浅色再变暗',
+);
+
 for (const html of ['index.html', 'canvas.html']) {
   const text = readFileSync(join(root, html), 'utf8');
-  const found = text.match(/localStorage\.getItem\('(zhenhui-[a-z0-9_.-]+)'\)/);
+  // 以经典脚本（无 type="module"）外置引入：加 module 会被 defer、防不住闪烁；改回内联会撞 CSP。
   assert.ok(
-    found,
-    `${html} 的首屏主题内联脚本里找不到 zhenhui- 键名（防闪烁脚本被删或被改写成读别的键？）`,
+    /<script src="\/theme-bootstrap\.js"><\/script>/.test(text),
+    `${html} 必须以经典脚本形式引入 /theme-bootstrap.js（不能加 type="module"，也不能内联）`,
   );
-  assert.equal(
-    found[1],
-    STORAGE_KEYS.theme,
-    `${html} 首屏主题键 '${found[1]}' 与 STORAGE_KEYS.theme ('${STORAGE_KEYS.theme}') 不一致；` +
-      '漏改会让刷新时先闪一下浅色再变暗',
+  assert.ok(
+    !/<script(?![^>]*\ssrc=)[^>]*>/.test(text),
+    `${html} 存在内联脚本 —— CSP script-src 不含 'unsafe-inline'，每次加载都会报违例`,
   );
 }
 
-console.log('storage keys are centralized in src/storageKeys.js (src/ recursive + both HTML shells)');
+console.log('storage keys are centralized in src/storageKeys.js (src/ recursive + theme bootstrap in public/)');

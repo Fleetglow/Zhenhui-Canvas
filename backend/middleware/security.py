@@ -88,10 +88,16 @@ class SecurityHeadersMiddleware:
         # report-only：先观察，不阻断渲染
         #
         # script-src **故意不带** 'unsafe-inline'：report-only 不会阻断，去掉它才能让
-        # 「内联脚本」这一类违例真正上报出来（index.html 的换肤引导脚本就是内联的）。
-        # 保留 'unsafe-inline' 的话，最需要观察的违例永远收不到，灰度就失去意义。
+        # 「内联脚本」这一类违例真正上报出来。保留 'unsafe-inline' 的话，最需要观察的
+        # 违例永远收不到，灰度就失去意义。
         # 'report-sample' 让上报体带上违规代码片段，便于据此决定「加 hash 后切 enforce」。
-        # dev 模式下 Vite HMR 注入内联脚本会产生噪音上报 —— 这是预期行为，不是故障。
+        #
+        # 已消除的两类永久违例（前端同改，见 frontend/vite.config.js 顶部注释）：
+        # 换肤引导脚本外置为 public/theme-bootstrap.js；PixiJS 的 new Function 由
+        # src/main.js 的 `import 'pixi.js/unsafe-eval'` 换成 polyfill。
+        #
+        # ⚠️ 这份头挂在 /api/* 的 JSON 响应上，浏览器不执行也不上报 —— 它收不到任何违例，
+        # 真正产出上报的是 Vite 那份（dev / preview）。留着只为与前端逐字一致（有测试断言）。
         #
         # 只给 report-uri、不给 report-to：report-to 需要配套的 Report-To 响应头才生效，
         # 只写指令等于死配置；report-uri 虽被标记为弃用，但仍是当前浏览器唯一可直接工作的通道。
@@ -100,6 +106,11 @@ class SecurityHeadersMiddleware:
             b"img-src 'self' data: blob:; "
             b"style-src 'self' 'unsafe-inline'; "
             b"script-src 'self' 'report-sample'; "
+            # Vite HMR 客户端在 WebSocket ping 不通时退化为 `new SharedWorker(blobURL)`，
+            # worker-src 未指定会一路回退到 default-src 'self'，blob: 不在其中即报违例。
+            # 'self' 不能省：显式声明后只有列出的来源允许，只写 blob: 会挡掉 pixi 的
+            # 同 origin URL Worker（产物里的 webworkerAll chunk）。
+            b"worker-src 'self' blob:; "
             b"connect-src 'self'; "
             b"frame-ancestors 'none'; "
             b"base-uri 'self'; "

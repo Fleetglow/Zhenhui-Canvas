@@ -51,7 +51,9 @@ describe('[H-01] 文档级安全响应头（vite.config.js 实际导出对象）
     // 后端那份 CSP 写在 Python 里，没有可 import 的 JS 对象，只能做包含性断言。
     // 这里逐条比对指令，任一端单独改动都会被这条抓住。
     const csp = config.server.headers[CSP_HEADER];
-    const backendSource = readFileSync(resolve(HERE, '../../backend/main.py'), 'utf8');
+    // CSP 定义在 middleware/security.py，不在 main.py —— 指错文件会让这条断言一直在报错，
+    // 看起来像「后端漏了指令」，实际是比对对象本身就不对。
+    const backendSource = readFileSync(resolve(HERE, '../../backend/middleware/security.py'), 'utf8');
     for (const directive of csp.split('; ')) {
       expect(backendSource, `后端 CSP 缺少指令：${directive}`).toContain(directive);
     }

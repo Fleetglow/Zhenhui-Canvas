@@ -2,6 +2,10 @@
 // 只负责画布渲染：网格、节点图形、连线
 // UI 层（工具栏、菜单等）由 HTML/CSS 实现
 
+// PixiJS v8 默认用 new Function 生成着色器/uniform 同步代码（跑一次报一条 CSP eval 违例，
+// 且转 enforce 后 AbstractRenderer 会直接抛错、画布不渲染）。官方 polyfill 用普通循环
+// 替换掉全部 new Function，连 unsafeEvalSupported 探测都不会再触发。必须先于渲染器创建导入。
+import 'pixi.js/unsafe-eval';
 import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
 import { ConnectionManager } from './ConnectionManager.js';
