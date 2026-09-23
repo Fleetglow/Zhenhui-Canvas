@@ -25,6 +25,7 @@ import { NodeManager } from "../src/NodeManager.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const nodes = readFileSync(join(here, "..", "src", "NodeManager.js"), "utf8");
+const clipboard = readFileSync(join(here, "..", "src", "ClipboardController.js"), "utf8");
 
 const makeManager = () => {
   const manager = Object.create(NodeManager.prototype);
@@ -111,10 +112,13 @@ assert.equal(
 // ---------------------------------------------------------------------------
 // 3) 结构面：不可退回手工镜像 —— 调用点不少于当前选中入口数（9 处）
 // ---------------------------------------------------------------------------
-const calls = nodes.match(/this\.setSelection\(/g) || [];
+const calls = [
+  ...(nodes.match(/this\.setSelection\(/g) || []),
+  ...(clipboard.match(/this\.nm\.setSelection\(/g) || []),
+];
 assert.ok(
   calls.length >= 9,
-  `this.setSelection() 调用应 ≥ 9 处（当前选中入口数），实际 ${calls.length} 处 —— 若有入口退回手工镜像赋值，请改回 setSelection`,
+  `setSelection() 调用应 ≥ 9 处（当前选中入口数），实际 ${calls.length} 处 —— 若有入口退回手工镜像赋值，请改回 setSelection`,
 );
 
 console.log(

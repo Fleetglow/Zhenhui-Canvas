@@ -55,6 +55,7 @@ assert.equal(inputs.some((input) => input.value === '/bad'), false, 'a failed re
 // ---------------------------------------------------------------------------
 
 const nodeManagerSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
+const rendererSource = readFileSync(join(here, '..', 'src', 'NodeRenderer.js'), 'utf8');
 const mainSource = readFileSync(join(here, '..', 'src', 'main.js'), 'utf8');
 const htmlSource = readFileSync(join(here, '..', 'canvas.html'), 'utf8');
 
@@ -76,11 +77,11 @@ assert.match(
   'NodeManager should attach nodes to the DOM node layer'
 );
 
-assert.match(
-  nodeManagerSource,
-  /createNodeElement\(node\)[\s\S]*?document\.createElement\('div'\)[\s\S]*?className = `canvas-node/,
-  'NodeManager should create each node as a DOM element'
-);
+const createNodeElement = rendererSource.match(/createNodeElement\(node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+const paintNodeElement = rendererSource.match(/paintNodeElement\(el, node\) \{[\s\S]*?\n  \}/)?.[0] ?? '';
+assert.match(createNodeElement, /document\.createElement\('div'\)/, 'createNodeElement should allocate the node element');
+assert.match(createNodeElement, /this\.paintNodeElement\(el, node\)/, 'createNodeElement should paint the element it creates');
+assert.match(paintNodeElement, /className = `canvas-node/, 'paintNodeElement should mark the element as a canvas node');
 
 assert.match(
   nodeManagerSource,

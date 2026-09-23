@@ -11,6 +11,10 @@ import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 
 import { NodeManager } from '../src/NodeManager.js';
+import { PlatformResolver } from '../src/PlatformResolver.js';
+import { ClipboardController } from '../src/ClipboardController.js';
+import { NodePreview } from '../src/NodePreview.js';
+import { GenerationResultManager } from '../src/GenerationResultManager.js';
 import { IMAGE_GENERATION_TYPE, NODE_W, NODE_H, GENERATION_DEFAULTS } from '../src/constants.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +42,10 @@ manager.apiSettings = {
     { id: 'p2', name: '平台二', imageModels: [], textModels: ['text-b'] },
   ],
 };
+manager.platforms = new PlatformResolver(manager);
+manager.clipboardController = new ClipboardController(manager);
+manager.preview = new NodePreview(manager);
+manager.results = new GenerationResultManager(manager);
 
 const makeNode = (id, data = {}) => {
   const node = { id, type: IMAGE_GENERATION_TYPE, data, x: 0, y: 0, w: NODE_W, h: NODE_H };
@@ -255,6 +263,10 @@ const makeNode = (id, data = {}) => {
 // ---------------------------------------------------------------------------
 
 const source = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
+const platformSource = readFileSync(join(here, '..', 'src', 'PlatformResolver.js'), 'utf8');
+const clipboardSource = readFileSync(join(here, '..', 'src', 'ClipboardController.js'), 'utf8');
+const previewSource = readFileSync(join(here, '..', 'src', 'NodePreview.js'), 'utf8');
+const resultSource = readFileSync(join(here, '..', 'src', 'GenerationResultManager.js'), 'utf8');
 const constantsSource = readFileSync(join(here, '..', 'src', 'constants.js'), 'utf8');
 const controllerSource = readFileSync(join(here, '..', 'src', 'GenerationController.js'), 'utf8');
 const eventSource = readFileSync(join(here, '..', 'src', 'NodeEventHandler.js'), 'utf8');
@@ -273,8 +285,8 @@ assert.match(source, /const savedResult = split \|\| mode === 'send' \|\| mode =
 assert.match(source, /if \(savedResult\) \{[\s\S]*?data\.status = 'success';[\s\S]*?meta,/);
 assert.match(source, /if \(mode === 'img2img'\) \{[\s\S]*?this\.applyImageGenerationSettings\(target, meta\)/);
 assert.match(source, /this\.selectNode\(selectedId\);[\s\S]*?if \(focus\) this\.state\.focusSelection\?\.\(\)/);
-assert.match(source, /normalizeCopiedGeneration\(snapshot\)[\s\S]*?status: 'idle'[\s\S]*?generationJobId: ''/);
-assert.match(source, /copySelectedNodes\(\)[\s\S]*?normalizeCopiedGeneration/);
+assert.match(clipboardSource, /normalizeCopiedGeneration\(snapshot\)[\s\S]*?status: 'idle'[\s\S]*?generationJobId: ''/);
+assert.match(clipboardSource, /copySelectedNodes\(\)[\s\S]*?normalizeCopiedGeneration/);
 assert.match(source, /localReferences[\s\S]*?getGenerationInputs\(node\)/);
 
 assert.match(source, /ensureGenerationData\(node\)/);
@@ -330,8 +342,8 @@ assert.match(source, /renderTextParamGroup\(node, 'platform'/);
 assert.match(source, /renderTextParamGroup\(node, 'model'/);
 assert.match(source, /setTextOption\(id, key, value\)[\s\S]*?this\.lastTextSettings = this\.recentPlatformSettings\(node\.data, 'text'\)/);
 assert.match(source, /setGenerationOption\(id, key, value\)[\s\S]*?this\.lastGenerationSettings = this\.getGenerationSettings\(data\)/);
-assert.match(source, /fallbackPlatform\(kind\)[\s\S]*?platformsForKind\(kind\)[\s\S]*?platformById\(this\.apiSettings\.activePlatformId\)/);
-assert.match(source, /reconcilePlatformData\(data, kind\)[\s\S]*?fallbackPlatform\(kind\)[\s\S]*?if \(!models\.includes\(data\.model\)\) data\.model = models\[0\] \|\| ''/);
+assert.match(platformSource, /fallbackPlatform\(kind\)[\s\S]*?platformsForKind\(kind\)[\s\S]*?platformById\(this\.nm\.apiSettings\.activePlatformId\)/);
+assert.match(platformSource, /reconcilePlatformData\(data, kind\)[\s\S]*?fallbackPlatform\(kind\)[\s\S]*?if \(!models\.includes\(data\.model\)\) data\.model = models\[0\] \|\| ''/);
 assert.doesNotMatch(source, /配置失效/);
 assert.match(source, /openTextMenu/);
 assert.match(source, /text-node-param-menu/);
@@ -440,7 +452,7 @@ assert.match(source, /generation-time-badge/);
 assert.match(source, /generation-multi-grid/);
 assert.match(source, /else if \(data\.results\.length > 1\)[\s\S]*?const aspectRatio = this\.getGenerationDisplayRatio\(node\)[\s\S]*?generation-multi-grid[\s\S]*?renderGenerationTile\(result, data\.status, data\.elapsed, index, index === selectedIndex\)/);
 assert.match(source, /generation-tile-generating[\s\S]*?generation-tile-success[\s\S]*?generation-tile-error/);
-assert.match(source, /openGenerationResult\(nodeId, resultIndex, trigger\)[\s\S]*?compare:\s*false/);
+assert.match(resultSource, /openGenerationResult\(nodeId, resultIndex, trigger\)[\s\S]*?compare:\s*false/);
 assert.match(eventSource, /generation-result-tile\.generation-tile-success\[data-result-index\][\s\S]*?lastGenerationResultPointerDown[\s\S]*?isDoubleClick[\s\S]*?openGenerationResult/);
 const generationBodyMarkup = source.match(/ {2}renderGenerationBody\(node\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 assert.doesNotMatch(generationBodyMarkup.slice(0, generationBodyMarkup.indexOf('generation-node-params-panel')), /generation-input-list|canvas-generate-button/);
@@ -471,12 +483,12 @@ assert.match(htmlSource, /\.generation-time-badge\.is-complete[\s\S]*?var\(--Col
 assert.match(constantsSource, /const PREVIEW_TILE_SIZE = 180;/);
 assert.match(constantsSource, /const PREVIEW_MIN_COLUMNS = 2;/);
 assert.match(constantsSource, /preview:.*w: 512/);
-assert.match(source, /preview-node-title[\s\S]*?自定义列数[\s\S]*?preview-columns-stepper/);
+assert.match(previewSource, /preview-node-title[\s\S]*?自定义列数[\s\S]*?preview-columns-stepper/);
 assert.match(htmlSource, /\.preview-node-header\s*\{[\s\S]*?justify-content:\s*flex-start[\s\S]*?gap:\s*12px/);
-assert.match(eventSource, /preview-columns-button'[\s\S]*?addEventListener\('pointerdown'[\s\S]*?selectedIds\.has\(id\)[\s\S]*?selectNode\(id, event\.shiftKey\)[\s\S]*?addEventListener\('click'/);
-assert.match(source, /PREVIEW_TILE_SIZE \* ratio[\s\S]*?PREVIEW_TILE_SIZE \/ ratio[\s\S]*?preview-image-media/);
-assert.match(source, /width: Math\.max\(1, Number\(result\.width\) \|\| resultWidth\)[\s\S]*?height: Math\.max\(1, Number\(result\.height\) \|\| resultHeight\)/);
-assert.match(source, /preview-image-elapsed/);
+assert.match(eventSource, /preview-columns-button'[\s\S]*?addEventListener\('pointerdown'[\s\S]*?isSelected\(id\)[\s\S]*?selectNode\(id, event\.shiftKey\)[\s\S]*?addEventListener\('click'/);
+assert.match(previewSource, /PREVIEW_TILE_SIZE \* ratio[\s\S]*?PREVIEW_TILE_SIZE \/ ratio[\s\S]*?preview-image-media/);
+assert.match(resultSource, /width: Math\.max\(1, Number\(result\.width\) \|\| resultWidth\)[\s\S]*?height: Math\.max\(1, Number\(result\.height\) \|\| resultHeight\)/);
+assert.match(previewSource, /preview-image-elapsed/);
 assert.match(source, /Math\.max\(PREVIEW_MIN_COLUMNS/);
 assert.match(htmlSource, /\.preview-image-tile\s*\{[\s\S]*?width:\s*180px[\s\S]*?height:\s*180px[\s\S]*?border-radius:\s*12px/);
 assert.match(htmlSource, /\.preview-image-media img\s*\{[\s\S]*?object-fit:\s*cover/);
@@ -486,7 +498,7 @@ assert.match(htmlSource, /\.preview-columns-button,[\s\S]*?width:\s*28px[\s\S]*?
 assert.match(htmlSource, /\.preview-image-elapsed\s*\{[\s\S]*?background:\s*var\(--Colors-Neutral-Neutral-12\)[\s\S]*?color:\s*var\(--Text-White\)/);
 assert.match(htmlSource, /\.preview-image-delete\s*\{[\s\S]*?align-items:\s*center[\s\S]*?justify-content:\s*center/);
 
-assert.match(source, /draggable="true" data-image-id/);
+assert.match(previewSource, /draggable="true" data-image-id/);
 assert.match(source, /commitPreviewImageOrder\(id, grid\)/);
 assert.match(eventSource, /tile\.addEventListener\('dragstart'/);
 assert.match(eventSource, /previewGrid\?\.addEventListener\('dragover'/);

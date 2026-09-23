@@ -1,0 +1,220 @@
+import { PREVIEW_COLUMNS, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode } from './constants.js';
+import { readSetting } from './settingsStore.js';
+
+export class GenerationResultManager {
+  constructor(nodeManager) {
+    this.nm = nodeManager;
+    this.generationResultMenu = null;
+  }
+
+  openGenerationResult(nodeId, resultIndex, trigger) {
+    const node = this.nm.nodes.get(nodeId);
+    if (!isGenerationNode(node)) return false;
+    const data = this.nm.ensureGenerationData(node);
+    const selected = data.results[resultIndex];
+    if (selected?.status !== 'success' || !selected.url) return false;
+    const createdAt = selected.receivedAt || Date.now();
+    const fallbackMeta = this.getGenerationSnapshot(node, data, createdAt);
+    const images = data.results
+      .filter((result) => result?.status === 'success' && result.url)
+      .map((result) => ({
+        id: result.id,
+        url: result.url,
+        width: Number(result.width) || Number(data.customWidth) || 1,
+        height: Number(result.height) || Number(data.customHeight) || 1,
+        elapsed: Number(result.elapsed) || Number(data.elapsed) || 0,
+        receivedAt: result.receivedAt || createdAt,
+        sourceNodeId: node.id,
+        sourceResultId: result.id,
+        logId: result.logId,
+        logOutputId: result.logId ? result.id : undefined,
+        meta: result.meta || fallbackMeta,
+      }));
+    if (!images.some((image) => String(image.id) === String(selected.id))) return false;
+    this.nm.state.imageLightbox?.open({
+      nodeId,
+      imageId: selected.id,
+      images,
+      compare: false,
+      trigger,
+    });
+    return true;
+  }
+
+  getGenerationSnapshot(node, data, createdAt) {
+    const inputs = this.nm.getGenerationInputs(node);
+    const refs = [];
+    const addRef = (url, name) => {
+      // 上限与后端 MAX_REFERENCE_IMAGES 一致：此前这里无上限，节点挂满参考图时请求
+      // 会超出后端校验而整批 422（而不是忽略多余项）。
+      if (refs.length >= MAX_REFERENCE_IMAGES) return;
+      if (url && !refs.some((ref) => ref.url === url)) refs.push({ url, name });
+    };
+    addRef(data.image, '参考图1');
+    (data.localReferences || []).forEach((url, index) => addRef(url, `参考图${index + 1}`));
+    inputs.filter((input) => input.kind === 'image').forEach((input) => addRef(input.value, input.label));
+    const request = this.nm.getGenerationSettings(data);
+    const prompt = this.nm.getGenerationPrompt(node);
+    const platformName = this.nm.platformById(data.platformId)?.name || data.platform || '';
+    return {
+      createdAt,
+      status: 'success',
+      platform: platformName,
+      nodeType: node.type,
+      model: data.model || '',
+      request,
+      prompt,
+      refs,
+      runMs: Math.round((Number(data.elapsed) || 0) * 1000),
+      run: {
+        nodeType: node.type,
+        node: { ...request, type: node.type },
+        prompt,
+        refs,
+        taskLabel: data.model || '',
+      },
+    };
+  }
+
+  prepareGenerationPreviewTargets(node) {
+    if (!isGenerationNode(node)) return [];
+    const connected = (this.nm.state.connectionManager?.connections || [])
+      .filter((connection) => connection.fromNodeId === node.id)
+      .map((connection) => this.nm.nodes.get(connection.toNodeId))
+      .filter(isPreviewNode);
+    if (connected.length) return connected.map((preview) => preview.id);
+    if (!readSetting('outputToPreview')) return [];
+    const preview = this.nm.createNodeFromSnapshot({
+      type: 'preview',
+      w: 512,
+      h: 264,
+      minW: 300,
+      minH: 264,
+      data: { columns: PREVIEW_COLUMNS, images: [], receivedBatches: [] },
+    }, node.x + node.w + 80, node.y);
+    this.nm.state.connectionManager?.createConnection(node.id, preview.id);
+    this.nm.state.connectionManager?.redraw();
+    this.nm.requestMinimapRender();
+    return [preview.id];
+  }
+
+  syncGenerationResultsToPreviews(node, batchId, previewIds = []) {
+    if (!isGenerationNode(node)) return;
+    const generationData = this.nm.ensureGenerationData(node);
+    const createdAt = Date.now();
+    const snapshot = this.getGenerationSnapshot(node, generationData, createdAt);
+    const resultWidth = Math.max(1, Number(generationData.customWidth) || 1);
+    const resultHeight = Math.max(1, Number(generationData.customHeight) || 1);
+    previewIds
+      .map((id) => this.nm.nodes.get(id))
+      .filter(isPreviewNode)
+      .forEach((preview) => {
+        preview.data.images ||= [];
+        const batchIndex = preview.data.images.findIndex((image) => image.batchId === batchId);
+        const results = generationData.results
+          .filter((result) => result?.status === 'generating' || (result?.status === 'success' && result.url))
+          .map((result) => ({
+            id: `${batchId}-${result.index}`,
+            batchId,
+            status: result.status,
+            url: result.url || '',
+            width: Math.max(1, Number(result.width) || resultWidth),
+            height: Math.max(1, Number(result.height) || resultHeight),
+            elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
+            sourceNodeId: node.id,
+            sourceResultId: result.id,
+            logId: result.logId,
+            logOutputId: result.logId ? result.id : undefined,
+            receivedAt: createdAt,
+            compareUrl: snapshot.refs[0]?.url || '',
+            meta: {
+              ...snapshot,
+              request: { ...snapshot.request },
+              refs: snapshot.refs.map((ref) => ({ ...ref })),
+              run: {
+                ...snapshot.run,
+                node: { ...snapshot.run.node },
+                refs: snapshot.run.refs.map((ref) => ({ ...ref })),
+              },
+            },
+          }));
+        if (batchIndex < 0 && !results.length) return;
+        preview.data.images = preview.data.images.filter((image) => image.batchId !== batchId);
+        if (results.length) preview.data.images.splice(batchIndex < 0 ? preview.data.images.length : batchIndex, 0, ...results);
+        preview.data.receivedBatches ||= [];
+        if (generationData.status === 'success' && !preview.data.receivedBatches.includes(batchId)) preview.data.receivedBatches.push(batchId);
+        preview.w = preview.data.images.length ? this.nm.getPreviewWidth(preview.data.columns) : 512;
+        this.nm.updatePreviewSize(preview);
+        this.nm.refreshNode(preview);
+      });
+  }
+
+  async splitGenerationResult(nodeId, index, position = null) {
+    const node = this.nm.nodes.get(nodeId);
+    const result = isGenerationNode(node) ? this.nm.ensureGenerationData(node).results[index] : null;
+    if (!result?.url) return false;
+    return this.nm.createPreviewDerivedNode({
+      id: result.id,
+      url: result.url,
+      width: result.width,
+      height: result.height,
+      elapsed: result.elapsed,
+      meta: result.meta,
+    }, 'split', { position });
+  }
+
+  async splitAllGenerationResults(nodeId) {
+    const node = this.nm.nodes.get(nodeId);
+    const results = isGenerationNode(node)
+      ? this.nm.ensureGenerationData(node).results.filter((result) => result?.url)
+      : [];
+    if (!results.length) return false;
+    const sizes = results.map((result) => this.nm.getIdleGenerationSize(result.width, result.height));
+    const cellWidth = Math.max(...sizes.map((size) => size.width));
+    const cellHeight = Math.max(...sizes.map((size) => size.height));
+    const gap = 32;
+    const start = this.nm.findFreeNodePosition(cellWidth * 2 + gap, cellHeight * 2 + gap);
+    this.nm.state.beginHistoryBatch?.();
+    try {
+      for (const [index, result] of results.entries()) {
+        await this.splitGenerationResult(nodeId, result.index, {
+          x: start.x + (index % 2) * (cellWidth + gap),
+          y: start.y + Math.floor(index / 2) * (cellHeight + gap),
+        });
+      }
+      await this.nm.state.saveProject?.(true);
+      return true;
+    } finally {
+      this.nm.state.endHistoryBatch?.();
+    }
+  }
+
+  showGenerationResultMenu(x, y, nodeId, index) {
+    this.closeGenerationResultMenu();
+    const menu = document.createElement('div');
+    menu.className = 'generation-result-context-menu';
+    menu.innerHTML = `<button type="button" data-action="split-one"><span class="menu-icon"><span class="ui-icon">${this.nm.inlineIcon('split')}</span></span><span>拆分</span></button><button type="button" data-action="split-all"><span class="menu-icon"><span class="ui-icon">${this.nm.inlineIcon('split')}</span></span><span>全部拆分</span></button>`;
+    menu.style.left = `${Math.min(x, window.innerWidth - 176)}px`;
+    menu.style.top = `${Math.min(y, window.innerHeight - 88)}px`;
+    menu.addEventListener('click', async (event) => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      this.closeGenerationResultMenu();
+      if (button.dataset.action === 'split-all') await this.splitAllGenerationResults(nodeId);
+      else await this.splitGenerationResult(nodeId, index);
+    });
+    document.body.appendChild(menu);
+    this.generationResultMenu = menu;
+    requestAnimationFrame(() => document.addEventListener('pointerdown', this.closeGenerationResultMenuOnOutside, true));
+  }
+
+  closeGenerationResultMenuOnOutside = (event) => {
+    if (!this.generationResultMenu?.contains(event.target)) this.closeGenerationResultMenu();
+  };
+
+  closeGenerationResultMenu() {
+    document.removeEventListener('pointerdown', this.closeGenerationResultMenuOnOutside, true);
+    this.generationResultMenu?.remove();
+    this.generationResultMenu = null;
+  }
+}

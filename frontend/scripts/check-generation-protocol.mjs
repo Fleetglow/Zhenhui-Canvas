@@ -9,6 +9,8 @@ const errorSource = readFileSync(join(here, '..', '..', 'backend', 'utils', 'err
 const schemaSource = readFileSync(join(here, '..', '..', 'backend', 'models', 'schemas.py'), 'utf8');
 const controllerSource = readFileSync(join(here, '..', 'src', 'GenerationController.js'), 'utf8');
 const frontendSource = readFileSync(join(here, '..', 'src', 'NodeManager.js'), 'utf8');
+const rendererSource = readFileSync(join(here, '..', 'src', 'NodeRenderer.js'), 'utf8');
+const serializerSource = readFileSync(join(here, '..', 'src', 'NodeSerializer.js'), 'utf8');
 const eventSource = readFileSync(join(here, '..', 'src', 'NodeEventHandler.js'), 'utf8');
 const errorHandlerSource = readFileSync(join(here, '..', 'src', 'ErrorHandler.js'), 'utf8');
 const agentSource = readFileSync(join(here, '..', 'src', 'AgentPanel.js'), 'utf8');
@@ -22,7 +24,7 @@ assert.match(source, /submit_apimart_task[\s\S]*?raise_for_upstream\(response, "
 const runGeneration = controllerSource.match(/ {2}async runGeneration\(id\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 const runTextGeneration = frontendSource.match(/ {2}async runTextGeneration\(id\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 const resolveAutomaticRatio = frontendSource.match(/ {2}async resolveAutomaticGenerationRatio\(node\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
-const restoreNodes = frontendSource.match(/ {2}restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
+const restoreNodes = serializerSource.match(/ {2}restoreNodes\(savedNodes = \[\]\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 const getGenerationInputs = frontendSource.match(/ {2}getGenerationInputs\(node\) \{[\s\S]*?\n {2}\}/)?.[0] ?? '';
 
 // [R8-stale] 原断言"apiErrorMessage 内联硬编码 ['detail','error','message','msg']"已过期：
@@ -62,7 +64,7 @@ assert.match(runTextGeneration, /if \(useImageToText && imageInputs\.length > 32
 assert.match(runTextGeneration, /prompt/);
 assert.match(runTextGeneration, /this\.textGenerationTimers\.set\(id, setTimeout\([\s\S]*?15000\)/);
 assert.match(runTextGeneration, /currentButton\.classList\.add\('is-stop'\)/);
-assert.match(frontendSource, /const textRunState = oldTextRunButton &&[\s\S]*?if \(textRunButton && textRunState\?\.loading && this\.textGenerationControllers\.has\(node\.id\)\)/);
+assert.match(rendererSource, /const textRunState = oldTextRunButton &&[\s\S]*?if \(textRunButton && textRunState\?\.loading && this\.nm\.hasTextGeneration\(node\.id\)\)/);
 assert.match(frontendSource, /stop:\s*`<svg/);
 assert.match(runTextGeneration, /const controller = new AbortController\(\)/);
 assert.match(runTextGeneration, /signal: controller\.signal/);
@@ -91,7 +93,7 @@ assert.match(agentSource, /operation\.tool === "generate_images"[\s\S]*?referenc
 assert.match(agentSource, /const operationErrors = \(message\.results \|\| \[\]\)/);
 assert.match(agentSource, /size: params\.autoSize \? "auto" : undefined/);
 assert.doesNotMatch(resolveAutomaticRatio, /automaticRatioWidth|automaticRatioHeight|calculateGenerationSize/);
-assert.match(restoreNodes, /Array\.from\(this\.generationController\.timers\.keys\(\)\)\.forEach\(\(id\) => this\.generationController\.clearGenerationTimer\(id\)\)/);
+assert.match(restoreNodes, /Array\.from\(this\.nm\.generationController\.timers\.keys\(\)\)\.forEach\(\(id\) => this\.nm\.generationController\.clearGenerationTimer\(id\)\)/);
 
 assert.match(frontendSource, /const hasConnectedText = this\.hasConnectedTextInput\(node\)[\s\S]*?当前提示词已由上游节点提供[\s\S]*?generation-param-utilities \[data-translation-action\], \.generation-param-utilities \[data-action="open-prompt-library"\]/);
 // [R8-stale] 原断言"建立连线时 target.data.prompt = ''"已过期：加载路径（updateParamPanels）

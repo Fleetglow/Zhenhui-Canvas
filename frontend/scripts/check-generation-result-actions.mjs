@@ -153,7 +153,7 @@ assert.match(derivedSource, /getIdleGenerationSize\(imageWidth, imageHeight\)[\s
 assert.match(derivedSource, /mode === 'img2img'[\s\S]*?createNode\(IMAGE_GENERATION_TYPE, position\.x \+ node\.w \+ 80, position\.y\)[\s\S]*?createConnection\(nodeId, selectedId\)/);
 assert.match(source, /action === 'rerun'[\s\S]*?createPreviewDerivedNode\(image, 'rerun'\)[\s\S]*?action === 'img2img'[\s\S]*?createPreviewDerivedNode\(image, 'img2img'[\s\S]*?action === 'send'[\s\S]*?createPreviewDerivedNode\(image, 'send'/);
 assert.match(source, /if \(this\.state\.onDeleteImage\) return this\.state\.onDeleteImage\(image\)/);
-assert.match(source, /logId: result\.logId[\s\S]*?logOutputId: result\.logId \? result\.id/);
+assert.match(readFileSync(join(here, '..', 'src', 'GenerationResultManager.js'), 'utf8'), /logId: result\.logId[\s\S]*?logOutputId: result\.logId \? result\.id/);
 
 // 多结果时保持可读最小宽度：按节点类型分派，而不是一个写死的 512。
 assert.match(source, /const minW = isPreviewNode\(node\)[\s\S]*?this\.getGenerationLayoutCount\(node\) > 1[\s\S]*?node\.minW \|\| NODE_W/);

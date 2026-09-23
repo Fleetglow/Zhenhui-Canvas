@@ -19,20 +19,30 @@ function textEditorValue(editor) {
 }
 
 export class NodeEventHandler {
-  constructor(nodeManager) {
+  constructor(nodeManager, state) {
     this.nm = nodeManager;
+    this.state = state;
+    this.bindings = new WeakMap();
   }
 
   bindEvents(container, id) {
+    this.bindings.get(container)?.abort();
+    const controller = new AbortController();
+    this.bindings.set(container, controller);
+    // document 上的拖拽/排序监听不加 signal，刷新不能拆掉进行中的手势。
+    this.attachNodeEvents(container, id, controller.signal);
+  }
+
+  attachNodeEvents(container, id, signal) {
     container.addEventListener('contextmenu', (event) => {
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       const data = node && isGenerationNode(node) ? this.nm.ensureGenerationData(node) : null;
       const tile = event.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
       if (!data || !tile || !container.contains(tile) || data.results?.filter((result) => result?.status === 'success' && result.url).length < 2) return;
       event.preventDefault();
       event.stopPropagation();
       this.nm.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
-    }, true);
+    }, { capture: true, signal });
     const resizeHandle = container.querySelector('.canvas-node-resize-handle');
     const textEditor = container.querySelector('.canvas-text-editor');
     const paramsPanel = container.querySelector('.text-node-params-panel');
@@ -50,35 +60,35 @@ export class NodeEventHandler {
 
     inputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (!node || (!isGenerationNode(node) && node.type !== 'text')) return;
       e.preventDefault();
       e.stopPropagation();
-      this.nm.state.connectionManager?.startDrawConnection(id, 'input');
-    });
+      this.state.connectionManager?.startDrawConnection(id, 'input');
+    }, { signal });
 
     outputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      this.nm.state.connectionManager?.startDrawConnection(id);
-    });
+      this.state.connectionManager?.startDrawConnection(id);
+    }, { signal });
 
     inputPort?.addEventListener('pointerup', (e) => {
-      const connectionManager = this.nm.state.connectionManager;
+      const connectionManager = this.state.connectionManager;
       if (connectionManager?.drawingConnection?.fromNodeId == null) return;
       e.preventDefault();
       e.stopPropagation();
       connectionManager.finishDrawConnection(id);
-    });
+    }, { signal });
 
     outputPort?.addEventListener('pointerup', (e) => {
-      const connectionManager = this.nm.state.connectionManager;
+      const connectionManager = this.state.connectionManager;
       if (connectionManager?.drawingConnection?.toNodeId == null) return;
       e.preventDefault();
       e.stopPropagation();
       connectionManager.finishDrawConnection(id);
-    });
+    }, { signal });
 
     textEditor?.addEventListener('copy', (event) => {
       const selection = window.getSelection();
@@ -89,13 +99,13 @@ export class NodeEventHandler {
       copy.append(range.cloneContents());
       event.preventDefault();
       event.clipboardData?.setData('text/plain', textEditorValue(copy));
-    });
+    }, { signal });
 
     textEditor?.addEventListener('dblclick', (e) => {
       e.preventDefault();
       e.stopPropagation();
       this.nm.startTextEditing(id, e);
-    });
+    }, { signal });
     textEditor?.addEventListener('paste', (event) => {
       if (textEditor.contentEditable !== 'true') return;
       event.preventDefault();
@@ -103,23 +113,23 @@ export class NodeEventHandler {
       const text = event.clipboardData?.getData('text/plain') || '';
       if (!text) return;
       document.execCommand('insertHTML', false, renderTextTokens(text));
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node) node.data.text = textEditorValue(textEditor);
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.nm.scheduleHistory(400);
-    });
+    }, { signal });
 
-    idleFileInput?.addEventListener('click', (e) => e.stopPropagation());
+    idleFileInput?.addEventListener('click', (e) => e.stopPropagation(), { signal });
     idleFileInput?.addEventListener('change', async (e) => {
       const [file] = e.target.files || [];
       e.target.value = '';
       if (file) await this.nm.setGenerationNodeImageFromFile(id, file);
-    });
+    }, { signal });
 
     container.querySelector('.generation-idle-image-remove')?.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (!node) return;
       const data = this.nm.ensureGenerationData(node);
       data.image = null;
@@ -130,14 +140,14 @@ export class NodeEventHandler {
       node.h = NODE_H;
       this.nm.refreshGenerationNode(node);
       this.nm.scheduleHistory();
-    });
+    }, { signal });
 
     container.querySelectorAll('.generation-result-delete').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         this.nm.removeGenerationResult(id, Number(button.dataset.resultIndex));
-      });
+      }, { signal });
     });
 
 
@@ -145,17 +155,17 @@ export class NodeEventHandler {
       button.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         event.stopPropagation();
-        if (!this.nm.selectedIds.has(id)) this.nm.selectNode(id, event.shiftKey);
-      });
+        if (!this.nm.isSelected(id)) this.nm.selectNode(id, event.shiftKey);
+      }, { signal });
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        const node = this.nm.nodes.get(id);
+        const node = this.nm.getNode(id);
         if (!isPreviewNode(node)) return;
         const current = Math.max(1, Number(node.data.columns) || PREVIEW_COLUMNS);
         const next = button.dataset.previewColumns === 'increment' ? current + 1 : current - 1;
         this.nm.setPreviewColumns(id, next);
-      });
+      }, { signal });
     });
 
     container.querySelectorAll('.preview-image-delete').forEach((button) => {
@@ -163,7 +173,7 @@ export class NodeEventHandler {
         event.preventDefault();
         event.stopPropagation();
         this.nm.removePreviewImage(id, Number(button.dataset.imageIndex));
-      });
+      }, { signal });
     });
 
     const previewGrid = container.querySelector('.preview-image-grid');
@@ -172,48 +182,46 @@ export class NodeEventHandler {
         if (event.button !== 0 || event.target.closest('.preview-image-delete')) return;
         event.stopPropagation();
         this.nm.selectNode(id, event.shiftKey);
-      });
+      }, { signal });
       tile.addEventListener('click', (event) => {
         if (event.detail > 1 || event.target.closest('.preview-image-delete')) return;
         event.stopPropagation();
-        clearTimeout(this.nm.previewClickTimer);
+        this.nm.clearPreviewClickTimer();
         const imageId = tile.dataset.imageId;
-        this.nm.previewClickTimer = setTimeout(() => this.nm.openPreviewImage(id, imageId, false, tile), 250);
-      });
+        this.nm.setPreviewClickTimer(setTimeout(() => this.nm.openPreviewImage(id, imageId, false, tile), 250));
+      }, { signal });
       tile.addEventListener('dblclick', (event) => {
         if (event.target.closest('.preview-image-delete')) return;
         event.preventDefault();
         event.stopPropagation();
-        clearTimeout(this.nm.previewClickTimer);
-        this.nm.previewClickTimer = null;
+        this.nm.clearPreviewClickTimer();
         this.nm.openPreviewImage(id, tile.dataset.imageId, true, tile);
-      });
+      }, { signal });
       tile.addEventListener('contextmenu', (event) => {
-        const node = this.nm.nodes.get(id);
+        const node = this.nm.getNode(id);
         const results = node ? this.nm.ensureGenerationData(node).results : [];
         if (!tile.classList.contains('generation-tile-success') || results.filter((result) => result?.status === 'success' && result.url).length < 2) return;
         event.preventDefault();
         event.stopPropagation();
         this.nm.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
-      });
+      }, { signal });
       tile.addEventListener('dragstart', (event) => {
         event.stopPropagation();
-        clearTimeout(this.nm.previewClickTimer);
-        this.nm.previewClickTimer = null;
+        this.nm.clearPreviewClickTimer();
         tile.classList.add('is-dragging');
         if (event.dataTransfer) {
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('text/plain', tile.dataset.imageId || '');
         }
-      });
+      }, { signal });
       tile.addEventListener('dragend', (event) => {
         event.stopPropagation();
         if (tile.dataset.dropAccepted === 'true') this.nm.commitPreviewImageOrder(id, previewGrid);
         delete tile.dataset.dropAccepted;
         previewGrid?.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
-        const node = this.nm.nodes.get(id);
+        const node = this.nm.getNode(id);
         if (node) this.nm.refreshNode(node);
-      });
+      }, { signal });
     });
     previewGrid?.addEventListener('dragover', (event) => {
       const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
@@ -233,25 +241,25 @@ export class NodeEventHandler {
       const beforeTarget = event.clientX < targetRect.left + targetRect.width / 2;
       targetTile.classList.add(beforeTarget ? 'is-drop-before' : 'is-drop-after');
       previewGrid.insertBefore(draggingTile, beforeTarget ? targetTile : targetTile.nextSibling);
-    });
+    }, { signal });
     previewGrid?.addEventListener('drop', (event) => {
       const draggingTile = previewGrid.querySelector('.preview-image-tile.is-dragging');
       if (!draggingTile) return;
       event.preventDefault();
       event.stopPropagation();
       draggingTile.dataset.dropAccepted = 'true';
-    });
+    }, { signal });
 
     container.querySelectorAll('.preview-image-media img').forEach((image) => {
       const tile = image.closest('.preview-image-tile');
       const updateLoadState = (failed) => {
-        const node = this.nm.nodes.get(id);
+        const node = this.nm.getNode(id);
         const previewImage = node?.data.images?.find((item) => String(item.id) === image.dataset.imageId);
         if (previewImage) previewImage.loadError = failed;
         tile?.classList.toggle('is-error', failed);
       };
-      image.addEventListener('load', () => updateLoadState(false), { once: true });
-      image.addEventListener('error', () => updateLoadState(true), { once: true });
+      image.addEventListener('load', () => updateLoadState(false), { once: true, signal });
+      image.addEventListener('error', () => updateLoadState(true), { once: true, signal });
       if (image.complete) updateLoadState(!image.naturalWidth);
     });
 
@@ -259,7 +267,7 @@ export class NodeEventHandler {
       const updateResolution = () => {
         if (!image.naturalWidth || !image.naturalHeight) return;
         const index = Number(image.dataset.resultIndex);
-        const node = this.nm.nodes.get(id);
+        const node = this.nm.getNode(id);
         const result = node && this.nm.ensureGenerationData(node).results[index];
         if (result) {
           result.width = image.naturalWidth;
@@ -269,7 +277,7 @@ export class NodeEventHandler {
         if (label) label.textContent = `${image.naturalWidth} × ${image.naturalHeight}`;
       };
       if (image.complete) updateResolution();
-      else image.addEventListener('load', updateResolution, { once: true });
+      else image.addEventListener('load', updateResolution, { once: true, signal });
     });
 
     textEditor?.addEventListener('keydown', (event) => {
@@ -298,26 +306,26 @@ export class NodeEventHandler {
       }
       selection.removeAllRanges();
       selection.addRange(range);
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node) node.data.text = textEditorValue(textEditor);
       this.nm.scheduleHistory(400);
-    });
+    }, { signal });
 
     textEditor?.addEventListener('input', () => {
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node) {
         node.data.text = textEditorValue(textEditor);
       }
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.nm.scheduleHistory(400);
-    });
+    }, { signal });
 
     promptEditor?.addEventListener('input', () => {
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
-    });
+    }, { signal });
 
     promptEditor?.addEventListener('paste', (event) => {
       if (promptEditor.contentEditable !== 'true') return;
@@ -337,11 +345,11 @@ export class NodeEventHandler {
         selection.removeAllRanges();
         selection.addRange(range);
       }
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
-    });
+    }, { signal });
 
     generationPromptEditor?.addEventListener('paste', (event) => {
       if (generationPromptEditor.contentEditable !== 'true') return;
@@ -361,18 +369,18 @@ export class NodeEventHandler {
         selection.removeAllRanges();
         selection.addRange(range);
       }
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node) node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
-    });
+    }, { signal });
     generationPromptEditor?.addEventListener('drop', (event) => {
       event.preventDefault();
       event.stopPropagation();
-    });
+    }, { signal });
 
     generationPromptEditor?.addEventListener('input', () => {
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node && this.nm.hasConnectedTextInput(node)) {
         node.data.prompt = '';
         generationPromptEditor.textContent = '';
@@ -381,26 +389,26 @@ export class NodeEventHandler {
       }
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
-    });
+    }, { signal });
 
-    paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation(), { signal });
     paramsPanel?.addEventListener('click', (event) => {
       const button = event.target.closest('.generation-input-remove');
       if (!button) return;
       event.preventDefault();
       event.stopPropagation();
       this.nm.removeGenerationInput(id, button.dataset.inputKey);
-      if (!String(button.dataset.inputKey).startsWith('local:')) this.nm.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
-    });
-    generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+    }, { signal });
+    generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation(), { signal });
     generationPanel?.addEventListener('click', (event) => {
       const button = event.target.closest('.generation-input-remove');
       if (!button) return;
       event.preventDefault();
       event.stopPropagation();
       this.nm.removeGenerationInput(id, button.dataset.inputKey);
-      if (!String(button.dataset.inputKey).startsWith('local:')) this.nm.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
-    });
+      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+    }, { signal });
 
     const bindInputSorting = (panel) => {
       const list = panel?.querySelector('.generation-input-list');
@@ -409,11 +417,11 @@ export class NodeEventHandler {
       list.addEventListener('pointerover', (event) => {
         const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
         if (item && !item.contains(event.relatedTarget)) this.nm.showInputTextPreview(item);
-      });
+      }, { signal });
       list.addEventListener('pointerout', (event) => {
         const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
         if (item && !item.contains(event.relatedTarget)) this.nm.hideInputTextPreview();
-      });
+      }, { signal });
       list.addEventListener('pointerdown', (event) => {
           const item = event.target.closest('.generation-input-item');
           this.nm.hideInputTextPreview();
@@ -479,7 +487,7 @@ export class NodeEventHandler {
               list.insertBefore(item, dropBefore);
               // [§5.2] 若拖拽过程中触发了 refreshNode（如用户在拖拽时点击其他按钮导致节点重建），
               // 闭包捕获的 `list` 已脱离文档。必须重新查询当前节点容器内的 list（含 item）。
-              const node = this.nm.nodes.get(id);
+              const node = this.nm.getNode(id);
               const currentList = node?.container?.querySelector('.generation-input-list');
               if (currentList) {
                 this.nm.commitGenerationInputOrder(id, currentList);
@@ -487,13 +495,13 @@ export class NodeEventHandler {
             }
             clearDropIndicator();
             list.classList.remove('is-sorting');
-            const node = this.nm.nodes.get(id);
+            const node = this.nm.getNode(id);
             if (node) this.nm.refreshNode(node);
           };
           document.addEventListener('pointermove', move, true);
           document.addEventListener('pointerup', finish, true);
           document.addEventListener('pointercancel', finish, true);
-      });
+      }, { signal });
     };
     bindInputSorting(paramsPanel);
     bindInputSorting(generationPanel);
@@ -502,7 +510,7 @@ export class NodeEventHandler {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (!node || !promptBox) return;
       this.nm.startPromptResize(id, promptBox, e.clientY);
       promptResize.setPointerCapture?.(e.pointerId);
@@ -519,13 +527,13 @@ export class NodeEventHandler {
       promptResize.addEventListener('pointermove', move);
       promptResize.addEventListener('pointerup', done);
       promptResize.addEventListener('pointercancel', done);
-    });
+    }, { signal });
 
     generationPromptResize?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (!node || !generationPromptBox) return;
       this.nm.startPromptResize(id, generationPromptBox, e.clientY);
       generationPromptResize.setPointerCapture?.(e.pointerId);
@@ -540,20 +548,20 @@ export class NodeEventHandler {
       generationPromptResize.addEventListener('pointermove', move);
       generationPromptResize.addEventListener('pointerup', done);
       generationPromptResize.addEventListener('pointercancel', done);
-    });
+    }, { signal });
 
     container.querySelector('.canvas-text-llm-toggle')?.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       this.nm.toggleTextParams(id);
-    });
+    }, { signal });
 
     container.querySelectorAll('.generation-error-copy').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         this.nm.copyGenerationError(button.dataset.errorText, button);
-      });
+      }, { signal });
     });
 
     container.querySelectorAll('.text-node-param-btn').forEach((button) => {
@@ -561,7 +569,7 @@ export class NodeEventHandler {
         event.preventDefault();
         event.stopPropagation();
         this.nm.toggleTextMenu(id, button.dataset.textMenu);
-      });
+      }, { signal });
     });
 
     container.querySelectorAll('.text-node-param-option').forEach((button) => {
@@ -569,16 +577,16 @@ export class NodeEventHandler {
         event.preventDefault();
         event.stopPropagation();
         this.nm.setTextOption(id, button.dataset.textKey, button.dataset.textValue);
-      });
+      }, { signal });
     });
 
     container.querySelector('.text-node-run-btn')?.addEventListener('mouseenter', (event) => {
       const button = event.currentTarget;
-      if (!button.classList.contains('is-loading') || !button.hasAttribute('data-stop-ready') || !this.nm.textGenerationControllers.has(id)) return;
+      if (!button.classList.contains('is-loading') || !button.hasAttribute('data-stop-ready') || !this.nm.hasTextGeneration(id)) return;
       button.classList.add('is-stop');
       button.innerHTML = `<span>${this.nm.inlineIcon('stop')}</span>`;
       button.setAttribute('aria-label', '停止');
-    });
+    }, { signal });
 
     container.querySelector('.text-node-run-btn')?.addEventListener('mouseleave', (event) => {
       const button = event.currentTarget;
@@ -586,84 +594,84 @@ export class NodeEventHandler {
       button.classList.remove('is-stop');
       button.innerHTML = '<span class="text-node-loading-icon" aria-hidden="true"></span>';
       button.setAttribute('aria-label', '取消');
-    });
+    }, { signal });
 
     container.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (this.nm.textGenerationControllers.has(id)) this.nm.clearTextGeneration(id);
+      if (this.nm.hasTextGeneration(id)) this.nm.clearTextGeneration(id);
       else this.nm.runTextGeneration(id);
-    });
+    }, { signal });
 
     container.querySelectorAll('.generation-run-btn').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         this.nm.runGeneration(id);
-      });
+      }, { signal });
     });
 
     container.querySelectorAll('.generation-param-trigger').forEach((button) => {
-      button.addEventListener('pointerdown', (event) => event.stopPropagation());
+      button.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         this.nm.toggleGenerationMenu(id, button.dataset.menu);
-      });
+      }, { signal });
     });
 
     container.querySelectorAll('.generation-param-option, .generation-param-toggle').forEach((button) => {
-      button.addEventListener('pointerdown', (event) => event.stopPropagation());
+      button.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         this.nm.setGenerationOption(id, button.dataset.key, button.dataset.value);
-      });
+      }, { signal });
     });
 
     container.querySelectorAll('.generation-param-input').forEach((input) => {
       input.addEventListener('change', (event) => {
         event.stopPropagation();
         this.nm.setGenerationOption(id, input.dataset.key, input.value);
-      });
+      }, { signal });
     });
 
     container.querySelector('.generation-fit-image')?.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       this.nm.fitGenerationRatioToFirstImage(id);
-    });
+    }, { signal });
 
     resizeHandle?.addEventListener('dblclick', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       if (node) this.nm.fitPreviewSize(node);
-    });
+    }, { signal });
 
     resizeHandle?.addEventListener('pointerdown', (e) => {
-      if (this.nm.state.isSpacePanning) return;
+      if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
 
-      if (!this.nm.selectedIds.has(id) || this.nm.selectedIds.size !== 1) {
+      if (!this.nm.isSelected(id) || this.nm.getSelectedIds().size !== 1) {
         this.nm.selectNode(id);
       }
 
-      const node = this.nm.nodes.get(id);
+      const node = this.nm.getNode(id);
       const point = this.nm.clientToWorld(e.clientX, e.clientY);
       this.nm.startResize(id, node.w, node.h, point.x, point.y);
       container.classList.add('resizing');
       resizeHandle.setPointerCapture?.(e.pointerId);
       this.nm.hideFloatingToolbar();
-    });
+    }, { signal });
 
     resizeHandle?.addEventListener('pointermove', (e) => {
       if (!this.nm.resizing || this.nm.resizing.id !== id) return;
       const point = this.nm.clientToWorld(e.clientX, e.clientY);
       this.nm.updateResize(point.x, point.y);
-    });
+    }, { signal });
 
     const finishResize = (e) => {
       if (!this.nm.resizing || this.nm.resizing.id !== id) return;
@@ -673,11 +681,11 @@ export class NodeEventHandler {
       this.nm.updateFloatingToolbar();
     };
 
-    resizeHandle?.addEventListener('pointerup', finishResize);
-    resizeHandle?.addEventListener('pointercancel', finishResize);
+    resizeHandle?.addEventListener('pointerup', finishResize, { signal });
+    resizeHandle?.addEventListener('pointercancel', finishResize, { signal });
 
     container.addEventListener('pointerdown', (e) => {
-      if (this.nm.state.isSpacePanning) return;
+      if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
       if (e.target.closest('.generation-error-copy, .generation-error-text, .canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
         e.stopPropagation();
@@ -686,7 +694,7 @@ export class NodeEventHandler {
       const generationResultTile = e.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
       if (generationResultTile) {
         const resultIndex = Number(generationResultTile.dataset.resultIndex);
-        const node = this.nm.nodes.get(id);
+        const node = this.nm.getNode(id);
         if (node?.data?.results?.length > 1) {
           const selected = node.data.selectedResultIndex === resultIndex;
           node.data.selectedResultIndex = selected ? -1 : resultIndex;
@@ -726,10 +734,10 @@ export class NodeEventHandler {
         if (isDoubleClick) {
           e.preventDefault();
           e.stopPropagation();
-          const idleNode = this.nm.nodes.get(id);
+          const idleNode = this.nm.getNode(id);
           const idleData = idleNode ? this.nm.ensureGenerationData(idleNode) : null;
           if (idleData?.image) {
-            this.nm.state.imageLightbox?.open({
+            this.state.imageLightbox?.open({
               nodeId: id,
               imageId: 'idle',
               images: [{
@@ -756,17 +764,17 @@ export class NodeEventHandler {
       e.target.closest('.generation-tile-success, .generation-idle-preview')?.classList.add('is-drag-source');
       e.preventDefault();
       e.stopPropagation();
-      this.nm.state.connectionManager?.clearSelection();
+      this.state.connectionManager?.clearSelection();
 
       if (e.shiftKey) {
         this.nm.toggleNodeSelection(id);
-      } else if (!this.nm.selectedIds.has(id)) {
+      } else if (!this.nm.isSelected(id)) {
         this.nm.selectNode(id);
       }
 
       let dragId = id;
       if (e.altKey) dragId = this.nm.duplicateSelectedNodes().get(id) || id;
-      const node = this.nm.nodes.get(dragId);
+      const node = this.nm.getNode(dragId);
       const point = this.nm.clientToWorld(e.clientX, e.clientY);
       this.nm.startDrag(dragId, node.x, node.y, point.x, point.y);
       node.container.classList.add('dragging');
@@ -774,15 +782,12 @@ export class NodeEventHandler {
       document.addEventListener('pointermove', onDragMove, true);
       document.addEventListener('pointerup', onDragEnd, true);
       document.addEventListener('pointercancel', onDragEnd, true);
-    });
+    }, { signal });
 
-    // 拖拽期间节点可能被 refreshNode 整体换掉容器元素（SSE 广播、生成结果回填、
-    // 图片加载完成等都会触发），而 move/up 原先挂在 container 上 —— 旧元素一被
-    // replaceWith，这两个监听就随之失效，finish 永不执行：dragging 状态卡死，
-    // 节点既不再跟随光标、也拖不动了。因此改挂 document，在拖拽开始时绑定、
-    // 结束时解绑；结束时的目标容器按 id 现查，避免只清掉已脱离文档的旧元素。
+    // 拖拽期间 refreshNode 会就地重绘同一元素。move/up 仍挂 document，
+    // 结束时按 id 现查容器，避免内容被换掉后监听落在旧子节点上。
     const onDragMove = (event) => {
-      if (!this.nm.dragging) return;
+      if (!this.nm.isDragging()) return;
       const point = this.nm.clientToWorld(event.clientX, event.clientY);
       this.nm.updateDrag(point.x, point.y);
     };
@@ -791,18 +796,19 @@ export class NodeEventHandler {
       document.removeEventListener('pointermove', onDragMove, true);
       document.removeEventListener('pointerup', onDragEnd, true);
       document.removeEventListener('pointercancel', onDragEnd, true);
-      if (!this.nm.dragging) return;
-      const dragId = this.nm.dragging.id;
-      const dragContainer = this.nm.dragging.container;
+      if (!this.nm.isDragging()) return;
+      const drag = this.nm.getDragging();
+      const dragId = drag.id;
+      const dragContainer = drag.container;
       this.nm.endDrag();
       dragContainer?.classList.remove('dragging');
-      this.nm.nodes.get(dragId)?.container?.classList.remove('dragging');
+      this.nm.getNode(dragId)?.container?.classList.remove('dragging');
       document.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));
       if (container.hasPointerCapture?.(event.pointerId)) container.releasePointerCapture(event.pointerId);
     };
 
-    container.addEventListener('pointerenter', () => container.classList.add('hover'));
-    container.addEventListener('pointerleave', () => container.classList.remove('hover'));
+    container.addEventListener('pointerenter', () => container.classList.add('hover'), { signal });
+    container.addEventListener('pointerleave', () => container.classList.remove('hover'), { signal });
   }
 
 }

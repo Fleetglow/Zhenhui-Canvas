@@ -4,12 +4,18 @@
 import { icons as svgIcons } from './icons.js';
 import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
 import { NodeEventHandler } from './NodeEventHandler.js';
+import { NodeRenderer, themeInlineSvg } from './NodeRenderer.js';
+import { NodeSerializer, cloneSerializable, numericAttr, clampPromptHeight, PROMPT_HEIGHT_MIN } from './NodeSerializer.js';
+import { PlatformResolver } from './PlatformResolver.js';
+import { ClipboardController } from './ClipboardController.js';
+import { NodePreview } from './NodePreview.js';
+import { GenerationResultManager } from './GenerationResultManager.js';
 import { escapeHtml } from './utils.js';
 import { readSetting } from './settingsStore.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { zip } from 'fflate';
-import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, PREVIEW_SECTION_GAP, PREVIEW_HEADER_HEIGHT, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS } from './constants.js';
+import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, isGenerationNode, isPreviewNode, isTextNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS } from './constants.js';
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -38,24 +44,6 @@ function colorToken(value) {
 
 function numberToken(value) {
   return parseFloat(value) || 0;
-}
-
-// 节点数据来自项目 JSON（可被篡改），任何要插入 HTML 属性/CSS 长度的数值字段都必须先数值化，
-// 否则形如 `116px" onmouseover="...` 的字符串会闭合属性并注入事件处理器（属性型 XSS）。
-function numericAttr(value, fallback) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : fallback;
-}
-
-// 后端契约：backend/models/schemas.py:101 —— data.promptHeight 是 float 且 ge=0 / le=100000。
-// 非数字或越界都会让 PUT /api/project 直接 422；而保存失败在 UI 上只表现为保存点「未保存」
-// 加每 5s 空转重试（saveProject 的 catch 不区分状态码），等同于静默丢数据。
-// 因此「加载」与「拖拽」两条写入路径都必须把值夹进这个闭区间。下界沿用拖拽手柄原有的 80。
-const PROMPT_HEIGHT_MIN = 80;
-const PROMPT_HEIGHT_MAX = 100000;
-
-function clampPromptHeight(value, fallback) {
-  return Math.min(Math.max(numericAttr(value, fallback), PROMPT_HEIGHT_MIN), PROMPT_HEIGHT_MAX);
 }
 
 // `data-source-id="${input.id}"` 是属性插值位置，允许集收敛为「有限数字」或 `local:<数字>`。
@@ -91,65 +79,9 @@ function textEditorValue(editor) {
   return (copy.textContent || '').replace(/^\n|\n$/g, '');
 }
 
-function cloneSerializable(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
 function cssVar(name, fallback) {
   if (typeof document === 'undefined') return fallback;
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
-}
-
-const neutralSvgColors = new Set([
-  '#1C2024',
-  '#1F2533',
-  '#000830',
-  '#000714',
-  '#000509',
-  '#00002D',
-]);
-
-function normalizeSvgColor(value) {
-  return value.trim().toUpperCase();
-}
-
-// [P1-4.4b] inlineIcon 结果缓存：图标 SVG 静态，按 svgText::tone::theme 复用，避免高频
-// createNodeElement / refreshNode 每次都新建 DOMParser 并 parseFromString。
-// [审查修正] 缓存 key 加主题指纹：tone='neutral' 时用 currentColor（依赖 CSS 变量），
-// 切换主题后必须失效缓存。用 --Text-Main 作为主题指纹（亮暗主题下该变量值不同）。
-const inlineIconCache = new Map();
-
-function themeInlineSvg(svgText, tone = 'neutral') {
-  const themeFingerprint = tone === 'neutral' 
-    ? cssVar('--Text-Main', 'light')
-    : 'static';
-  const cacheKey = svgText + '::' + tone + '::' + themeFingerprint;
-  const cached = inlineIconCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(svgText, 'image/svg+xml');
-  const svg = doc.documentElement;
-  if (svg.nodeName.toLowerCase() !== 'svg') return '';
-  svg.removeAttribute('width');
-  svg.removeAttribute('height');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-
-  if (tone === 'neutral') {
-    svg.querySelectorAll('[fill], [stroke]').forEach((el) => {
-      for (const attr of ['fill', 'stroke']) {
-        const value = el.getAttribute(attr);
-        if (value && neutralSvgColors.has(normalizeSvgColor(value))) {
-          el.setAttribute(attr, 'currentColor');
-        }
-      }
-    });
-  }
-
-  const result = svg.outerHTML;
-  inlineIconCache.set(cacheKey, result);
-  return result;
 }
 
 function readThemeColors() {
@@ -236,6 +168,12 @@ const PARAM_ICONS = {
 export class NodeManager {
   constructor(state) {
     this.state = state;
+    this.renderer = new NodeRenderer(this);
+    this.serializer = new NodeSerializer(this);
+    this.platforms = new PlatformResolver(this);
+    this.clipboardController = new ClipboardController(this);
+    this.preview = new NodePreview(this);
+    this.results = new GenerationResultManager(this);
     this.generationController = null;
     this.theme = readThemeColors();
     this.textNodeStyle = readTextNodeStyle(this.theme);
@@ -260,7 +198,6 @@ export class NodeManager {
     this.selectedIds = new Set();
     this.lastSelectedId = null;
     this.dragging = null;
-    this.previewClickTimer = null;
     this.resizing = null;
     this.multiSelectionResizing = null;
     this.promptResizing = null;
@@ -282,7 +219,7 @@ export class NodeManager {
     this.lastTextPointerDown = { id: null, time: 0 };
     this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
     this.clipboard = { nodes: [], connections: [] };
-    this.eventHandler = new NodeEventHandler(this);
+    this.eventHandler = new NodeEventHandler(this, this.state);
     document.addEventListener('pointerdown', (event) => {
       if (!event.target.closest('.floating-toolbar')) this.closeFloatingEditMenu();
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
@@ -429,95 +366,51 @@ export class NodeManager {
   }
 
   platformById(id) {
-    return this.apiSettings.platforms.find((platform) => platform.id === id) || null;
+    return this.platforms.platformById(id);
   }
 
   platformModels(platformId, kind) {
-    const platform = this.platformById(platformId);
-    return platform ? platform[kind === 'text' ? 'textModels' : 'imageModels'] : [];
+    return this.platforms.platformModels(platformId, kind);
   }
 
   platformsForKind(kind) {
-    return this.apiSettings.platforms.filter((platform) => this.platformModels(platform.id, kind).length);
+    return this.platforms.platformsForKind(kind);
   }
 
   fallbackPlatform(kind) {
-    const platforms = this.platformsForKind(kind);
-    return platforms.find((platform) => platform.id === this.apiSettings.activePlatformId)
-      || platforms[0]
-      || this.platformById(this.apiSettings.activePlatformId)
-      || this.apiSettings.platforms[0]
-      || null;
+    return this.platforms.fallbackPlatform(kind);
   }
 
   defaultPlatformSettings(kind) {
-    const platform = this.fallbackPlatform(kind);
-    return platform ? {
-      platformId: platform.id,
-      platform: platform.name,
-      model: this.platformModels(platform.id, kind)[0] || '',
-    } : { platformId: '', platform: '', model: '' };
+    return this.platforms.defaultPlatformSettings(kind);
   }
 
   reconcilePlatformData(data, kind) {
-    if (!data) return null;
-    let platform = this.platformById(data.platformId);
-    if (!platform && !data.platformId && data.platform) {
-      platform = this.apiSettings.platforms.find((item) => item.name === data.platform) || null;
-      if (platform) data.platformId = platform.id;
-    }
-    if (!platform || !this.platformModels(platform.id, kind).length) platform = this.fallbackPlatform(kind);
-    if (!platform) {
-      Object.assign(data, { platformId: '', platform: '', model: '' });
-      return null;
-    }
-    data.platformId = platform.id;
-    data.platform = platform.name;
-    const models = this.platformModels(platform.id, kind);
-    if (!models.includes(data.model)) data.model = models[0] || '';
-    return platform;
+    return this.platforms.reconcilePlatformData(data, kind);
   }
 
   reconcileNodePlatform(node) {
-    if (node?.type === 'text') this.reconcilePlatformData(node.data, 'text');
-    if (isGenerationNode(node)) this.reconcilePlatformData(node.data, 'image');
+    return this.platforms.reconcileNodePlatform(node);
   }
 
   recentPlatformSettings(settings, kind) {
-    const data = { ...settings };
-    const platform = this.reconcilePlatformData(data, kind);
-    if (!platform) return this.defaultPlatformSettings(kind);
-    const models = this.platformModels(platform.id, kind);
-    if (!models.includes(data.model)) data.model = models[0] || '';
-    return { platformId: data.platformId, platform: data.platform, model: data.model };
+    return this.platforms.recentPlatformSettings(settings, kind);
   }
 
   platformLabel(data) {
-    const platform = this.platformById(data?.platformId);
-    return platform?.name || '暂无 API 平台';
+    return this.platforms.platformLabel(data);
   }
 
   modelLabel(data, kind) {
-    const models = this.platformModels(data?.platformId, kind);
-    return models.includes(data?.model) ? data.model : '暂无可用模型';
+    return this.platforms.modelLabel(data, kind);
   }
 
   generationConfigError(data) {
-    const platform = this.platformById(data.platformId);
-    if (!platform) return '平台配置已失效，请重新选择';
-    const models = this.platformModels(platform.id, 'image');
-    if (!models.length) return '当前平台没有可用的生图模型';
-    if (!models.includes(data.model)) return '模型配置已失效，请重新选择';
-    return '';
+    return this.platforms.generationConfigError(data);
   }
 
   textConfigError(data) {
-    const platform = this.platformById(data.platformId);
-    if (!platform) return '文本生成平台不可用';
-    const models = this.platformModels(platform.id, 'text');
-    if (!models.length) return '当前平台没有可用的文本模型';
-    if (!models.includes(data.model)) return '文本生成模型不可用';
-    return '';
+    return this.platforms.textConfigError(data);
   }
 
   toolbarImage(node) {
@@ -1314,80 +1207,11 @@ export class NodeManager {
   }
 
   serializeNodes() {
-    return Array.from(this.nodes.values()).map((node) => {
-      const data = cloneSerializable(node.data);
-      return {
-        id: node.id,
-        type: node.type,
-        x: node.x,
-        y: node.y,
-        w: node.w,
-        h: node.h,
-        minW: node.minW,
-        minH: node.minH,
-        data,
-      };
-    });
+    return this.serializer.serializeNodes();
   }
 
   restoreNodes(savedNodes = []) {
-    Array.from(this.textGenerationTimers.values()).forEach((timer) => clearTimeout(timer));
-    this.textGenerationTimers.clear();
-    Array.from(this.textGenerationControllers.values()).forEach((controller) => controller.abort());
-    this.textGenerationControllers.clear();
-    if (this.generationController) {
-      Array.from(this.generationController.timers.keys()).forEach((id) => this.generationController.clearGenerationTimer(id));
-    }
-    this.deselectAll(false);
-    this.layer?.replaceChildren();
-    this.nodes.clear();
-    this.nextId = 1;
-
-    savedNodes.forEach((saved) => {
-      const id = Number(saved?.id);
-      if (!Number.isFinite(id)) return;
-      const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
-      const cfg = NODE_CONFIG[type];
-      const isGeneration = isGenerationNode({ type });
-      const data = {
-        text: '',
-        prompt: '',
-        promptHeight: isGeneration ? 120 : 116,
-        image: null,
-        status: 'idle',
-        ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
-        ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
-        ...cloneSerializable(saved.data || {}),
-      };
-      // 归一化必须放在展开 saved.data 之后：展开在最后，会用 project.json 里的字符串覆盖
-      // 上面的数字默认值（否则 updatePromptResize 的 `startHeight + dy/scale` 会退化成字符串拼接）。
-      data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
-      const node = {
-        id,
-        type,
-        x: Number(saved.x) || 0,
-        y: Number(saved.y) || 0,
-        w: Number(saved.w) || cfg.w,
-        h: Number(saved.h) || cfg.h,
-        minW: isGeneration ? NODE_W : Number(saved.minW) || (type === 'preview' ? 300 : cfg.w),
-        minH: isGeneration ? NODE_H : Number(saved.minH) || cfg.h,
-        data,
-        container: null,
-      };
-      if (isGeneration) this.ensureGenerationData(node);
-      this.reconcileNodePlatform(node);
-      node.container = this.createNodeElement(node);
-      this.nodes.set(id, node);
-      this.layer?.appendChild(node.container);
-      this.nextId = Math.max(this.nextId, id + 1);
-      if (type === 'text') this.lastTextSettings = this.recentPlatformSettings(data, 'text');
-      if (isGeneration) this.lastGenerationSettings = {
-        ...this.getGenerationSettings(data),
-        ...this.recentPlatformSettings(data, 'image'),
-      };
-    });
-
-    this.requestMinimapRender();
+    this.serializer.restoreNodes(savedNodes);
   }
 
   createNode(type, x, y) {
@@ -1459,112 +1283,39 @@ export class NodeManager {
   }
 
   preserveCopiedConnections() {
-    // 统一走 settingsStore：直读 localStorage 会绕过后端 SSE 同步下来的值，
-    // 导致「设置改了不生效」，且默认语义（!== '0'）与 readSetting 的（=== '1' + fallback）不一致。
-    return readSetting('preserveConnections');
+    return this.clipboardController.preserveCopiedConnections();
   }
 
   selectedSnapshots() {
-    return this.serializeNodes().filter((node) => this.selectedIds.has(node.id));
+    return this.clipboardController.selectedSnapshots();
   }
 
   normalizeCopiedGeneration(snapshot) {
-    if (!isGenerationNode(snapshot) || snapshot.data?.status !== 'generating') return snapshot;
-    Object.assign(snapshot.data, {
-      status: 'idle', results: [], elapsed: 0, error: '', generationJobId: '', generationStartedAt: 0,
-      generationBatchId: '', generationPreviewIds: [], generationRequest: null, generationSnapshot: null,
-    });
-    return snapshot;
+    return this.clipboardController.normalizeCopiedGeneration(snapshot);
   }
 
   copySelectedNodes() {
-    const nodes = this.selectedSnapshots();
-    if (!nodes.length) return false;
-    const selected = new Set(nodes.map((node) => node.id));
-    this.clipboard = {
-      nodes: cloneSerializable(nodes).map((node) => this.normalizeCopiedGeneration(node)),
-      connections: this.preserveCopiedConnections()
-        ? this.state.connectionManager.serializeConnections()
-          .filter((connection) => selected.has(connection.fromNodeId) || selected.has(connection.toNodeId))
-        : [],
-    };
-    return true;
+    return this.clipboardController.copySelectedNodes();
   }
 
   duplicateSnapshots(snapshots, connections, dx, dy, captureHistory = true) {
-    if (!snapshots.length) return new Map();
-    const idMap = new Map();
-    const copies = snapshots.map((snapshot) => {
-      const copy = this.createNodeFromSnapshot(snapshot, snapshot.x + dx, snapshot.y + dy);
-      idMap.set(snapshot.id, copy.id);
-      return copy;
-    });
-    connections.forEach((connection) => {
-      this.state.connectionManager?.createConnection(
-        idMap.get(connection.fromNodeId) || connection.fromNodeId,
-        idMap.get(connection.toNodeId) || connection.toNodeId,
-        false,
-      );
-    });
-    this.deselectAll(false);
-    copies.forEach((copy) => {
-      this.selectedIds.add(copy.id);
-      this.setSelected(copy.id, true);
-      this.selectedId = copy.id;
-    });
-    this.setSelection(this.selectedIds, { active: this.selectedId });
-    this.updateParamPanels();
-    this.state.connectionManager?.redraw();
-    this.requestMinimapRender();
-    if (captureHistory) this.scheduleHistory();
-    return idMap;
+    return this.clipboardController.duplicateSnapshots(snapshots, connections, dx, dy, captureHistory);
   }
 
   pasteCopiedNodes(x, y) {
-    const snapshots = cloneSerializable(this.clipboard.nodes || []);
-    if (!snapshots.length) return false;
-    const xs = snapshots.map((node) => node.x);
-    const ys = snapshots.map((node) => node.y);
-    const centerX = (Math.min(...xs) + Math.max(...xs)) / 2;
-    const centerY = (Math.min(...ys) + Math.max(...ys)) / 2;
-    this.duplicateSnapshots(snapshots, cloneSerializable(this.clipboard.connections || []), x - centerX, y - centerY);
-    return true;
+    return this.clipboardController.pasteCopiedNodes(x, y);
   }
 
   duplicateSelectedNodes() {
-    const snapshots = this.selectedSnapshots();
-    if (!snapshots.length) return new Map();
-    const selected = new Set(snapshots.map((node) => node.id));
-    const connections = this.preserveCopiedConnections()
-      ? this.state.connectionManager.serializeConnections()
-        .filter((connection) => selected.has(connection.fromNodeId) || selected.has(connection.toNodeId))
-      : [];
-    return this.duplicateSnapshots(snapshots, connections, 0, 0, false);
+    return this.clipboardController.duplicateSelectedNodes();
   }
 
   createNodeElement(node) {
-    const cfg = NODE_CONFIG[node.type] || NODE_CONFIG.text;
-    const el = document.createElement('div');
-    el.className = `canvas-node canvas-node-${node.type}`;
-    el.classList.toggle('has-image-data', isGenerationNode(node) && Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
-    el.classList.toggle('has-multiple-images', isGenerationNode(node) && node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
-    el.dataset.nodeId = String(node.id);
-    el.style.left = `${node.x}px`;
-    el.style.top = `${node.y}px`;
-    el.style.width = `${node.w}px`;
-    el.style.height = `${node.h}px`;
+    return this.renderer.createNodeElement(node);
+  }
 
-    el.innerHTML = `
-      <div class="canvas-node-card">
-        <button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>
-        <button class="canvas-node-port canvas-node-port-out" type="button" aria-label="输出端口"></button>
-        ${this.renderNodeBody(node)}
-        <button class="canvas-node-resize-handle" type="button" aria-label="调整节点尺寸"></button>
-      </div>
-    `;
-
-    this.bindEvents(el, node.id);
-    return el;
+  paintNodeElement(el, node) {
+    return this.renderer.paintNodeElement(el, node);
   }
 
   renderNodeBody(node) {
@@ -1625,272 +1376,55 @@ export class NodeManager {
   }
 
   renderPreviewBody(node) {
-    const images = Array.isArray(node.data.images) ? node.data.images : [];
-    const columns = Math.max(PREVIEW_MIN_COLUMNS, Number(node.data.columns) || PREVIEW_COLUMNS);
-    const tiles = images.map((image, index) => {
-      if (image.status === 'generating') {
-        return `<div class="preview-image-tile is-generating" draggable="false" data-image-id="${escapeHtml(image.id)}" data-batch-id="${escapeHtml(image.batchId || '')}">${this.renderGenerationTile(image, 'generating', image.elapsed, index)}</div>`;
-      }
-      const imageWidth = numericAttr(image.width, 0);
-      const imageHeight = numericAttr(image.height, 0);
-      const ratio = imageWidth > 0 && imageHeight > 0 ? imageWidth / imageHeight : 1;
-      const mediaWidth = numericAttr(Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio), PREVIEW_TILE_SIZE);
-      const mediaHeight = numericAttr(Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio), PREVIEW_TILE_SIZE);
-      return `
-        <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" draggable="true" data-image-id="${escapeHtml(image.id)}">
-          <div class="preview-image-media" style="width:${mediaWidth}px;height:${mediaHeight}px">
-            <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}" draggable="false" data-image-id="${escapeHtml(image.id)}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">
-          </div>
-          <div class="preview-image-error"><span>${this.inlineIcon('preview')}</span><span>图片加载失败</span></div>
-          <span class="preview-image-elapsed">${this.formatGenerationElapsed(image.elapsed)}</span>
-          <button class="preview-image-delete" type="button" data-image-index="${index}" aria-label="删除图片">${this.inlineIcon('template-delete')}</button>
-        </div>
-      `;
-    }).join('');
-    return `
-      <div class="canvas-node-content canvas-preview-node-content">
-        <div class="preview-node-header">
-          <div class="preview-node-title-group">
-            <span class="preview-node-title">预览</span>
-            <span class="preview-node-count">${images.length}</span>
-          </div>
-          <div class="preview-columns-control">
-            <span>自定义列数</span>
-            <div class="preview-columns-stepper">
-              <button class="preview-columns-button" type="button" data-preview-columns="decrement" aria-label="减少列数">${this.inlineIcon('previewArrowLeft')}</button>
-              <span class="preview-columns-value">${columns}</span>
-              <button class="preview-columns-button" type="button" data-preview-columns="increment" aria-label="增加列数">${this.inlineIcon('previewArrowRight')}</button>
-            </div>
-          </div>
-        </div>
-        ${images.length ? `<div class="preview-image-grid" style="grid-template-columns:repeat(${columns}, ${PREVIEW_TILE_SIZE}px); gap:${PREVIEW_GAP}px">${tiles}</div>` : '<div class="preview-empty">连接图片节点后，生成结果会自动添加到这里</div>'}
-      </div>
-    `;
+    return this.preview.renderPreviewBody(node);
   }
 
   getPreviewWidth(columns) {
-    const count = Math.max(PREVIEW_MIN_COLUMNS, Number(columns) || PREVIEW_COLUMNS);
-    return PREVIEW_PADDING * 2 + count * PREVIEW_TILE_SIZE + (count - 1) * PREVIEW_GAP;
+    return this.preview.getPreviewWidth(columns);
   }
 
   getPreviewHeight(node) {
-    const columns = Math.max(PREVIEW_MIN_COLUMNS, Number(node.data.columns) || PREVIEW_COLUMNS);
-    const images = Array.isArray(node.data.images) ? node.data.images : [];
-    const rows = Math.max(1, Math.ceil(images.length / columns));
-    return PREVIEW_PADDING * 2
-      + PREVIEW_HEADER_HEIGHT
-      + PREVIEW_SECTION_GAP
-      + rows * PREVIEW_TILE_SIZE
-      + (rows - 1) * PREVIEW_GAP;
+    return this.preview.getPreviewHeight(node);
   }
 
   updatePreviewSize(node) {
-    if (!isPreviewNode(node)) return;
-    node.h = this.getPreviewHeight(node);
+    return this.preview.updatePreviewSize(node);
   }
 
   fitPreviewSize(node) {
-    if (!isPreviewNode(node)) return;
-    node.w = node.data.images?.length ? this.getPreviewWidth(node.data.columns) : 512;
-    node.h = this.getPreviewHeight(node);
-    node.container.style.width = `${node.w}px`;
-    node.container.style.height = `${node.h}px`;
-    this.state.connectionManager?.redraw();
-    this.requestMinimapRender();
-    this.scheduleHistory();
+    return this.preview.fitPreviewSize(node);
   }
 
   setPreviewColumns(id, value) {
-    const node = this.nodes.get(id);
-    if (!isPreviewNode(node)) return;
-    node.data.columns = Math.max(PREVIEW_MIN_COLUMNS, Number(value) || PREVIEW_COLUMNS);
-    node.w = this.getPreviewWidth(node.data.columns);
-    this.updatePreviewSize(node);
-    this.refreshNode(node);
-    this.scheduleHistory();
+    return this.preview.setPreviewColumns(id, value);
   }
 
   commitPreviewImageOrder(id, grid) {
-    const node = this.nodes.get(id);
-    if (!isPreviewNode(node) || !grid) return false;
-    const images = Array.isArray(node.data.images) ? node.data.images : [];
-    const imageById = new Map(images.map((image) => [String(image.id), image]));
-    const orderedIds = Array.from(grid.querySelectorAll('.preview-image-tile')).map((tile) => tile.dataset.imageId);
-    if (orderedIds.length !== images.length || orderedIds.some((imageId) => !imageById.has(imageId))) return false;
-    const nextImages = orderedIds.map((imageId) => imageById.get(imageId));
-    const changed = nextImages.some((image, index) => image !== images[index]);
-    if (changed) {
-      node.data.images = nextImages;
-      this.scheduleHistory();
-    }
-    return changed;
+    return this.preview.commitPreviewImageOrder(id, grid);
   }
 
   removePreviewImage(id, index) {
-    const node = this.nodes.get(id);
-    if (!isPreviewNode(node)) return;
-    node.data.images.splice(index, 1);
-    if (!node.data.images.length) node.w = 512;
-    this.updatePreviewSize(node);
-    this.refreshNode(node);
-    this.scheduleHistory();
+    return this.preview.removePreviewImage(id, index);
   }
 
   openPreviewImage(nodeId, imageId, compare, trigger) {
-    const node = this.nodes.get(nodeId);
-    if (!isPreviewNode(node)) return false;
-    const image = node.data.images?.find((item) => String(item.id) === String(imageId));
-    if (!image?.url || image.loadError) return false;
-    this.state.imageLightbox?.open({
-      nodeId,
-      imageId,
-      images: node.data.images,
-      compare: Boolean(compare && (image.compareUrl || image.meta?.refs?.[0]?.url)),
-      trigger,
-    });
-    return true;
+    return this.preview.openPreviewImage(nodeId, imageId, compare, trigger);
   }
 
   openGenerationResult(nodeId, resultIndex, trigger) {
-    const node = this.nodes.get(nodeId);
-    if (!isGenerationNode(node)) return false;
-    const data = this.ensureGenerationData(node);
-    const selected = data.results[resultIndex];
-    if (selected?.status !== 'success' || !selected.url) return false;
-    const createdAt = selected.receivedAt || Date.now();
-    const fallbackMeta = this.getGenerationSnapshot(node, data, createdAt);
-    const images = data.results
-      .filter((result) => result?.status === 'success' && result.url)
-      .map((result) => ({
-        id: result.id,
-        url: result.url,
-        width: Number(result.width) || Number(data.customWidth) || 1,
-        height: Number(result.height) || Number(data.customHeight) || 1,
-        elapsed: Number(result.elapsed) || Number(data.elapsed) || 0,
-        receivedAt: result.receivedAt || createdAt,
-        sourceNodeId: node.id,
-        sourceResultId: result.id,
-        logId: result.logId,
-        logOutputId: result.logId ? result.id : undefined,
-        meta: result.meta || fallbackMeta,
-      }));
-    if (!images.some((image) => String(image.id) === String(selected.id))) return false;
-    this.state.imageLightbox?.open({
-      nodeId,
-      imageId: selected.id,
-      images,
-      compare: false,
-      trigger,
-    });
-    return true;
+    return this.results.openGenerationResult(nodeId, resultIndex, trigger);
   }
 
   getGenerationSnapshot(node, data, createdAt) {
-    const inputs = this.getGenerationInputs(node);
-    const refs = [];
-    const addRef = (url, name) => {
-      // 上限与后端 MAX_REFERENCE_IMAGES 一致：此前这里无上限，节点挂满参考图时请求
-      // 会超出后端校验而整批 422（而不是忽略多余项）。
-      if (refs.length >= MAX_REFERENCE_IMAGES) return;
-      if (url && !refs.some((ref) => ref.url === url)) refs.push({ url, name });
-    };
-    addRef(data.image, '参考图1');
-    (data.localReferences || []).forEach((url, index) => addRef(url, `参考图${index + 1}`));
-    inputs.filter((input) => input.kind === 'image').forEach((input) => addRef(input.value, input.label));
-    const request = this.getGenerationSettings(data);
-    const prompt = this.getGenerationPrompt(node);
-    const platformName = this.platformById(data.platformId)?.name || data.platform || '';
-    return {
-      createdAt,
-      status: 'success',
-      platform: platformName,
-      nodeType: node.type,
-      model: data.model || '',
-      request,
-      prompt,
-      refs,
-      runMs: Math.round((Number(data.elapsed) || 0) * 1000),
-      run: {
-        nodeType: node.type,
-        node: { ...request, type: node.type },
-        prompt,
-        refs,
-        taskLabel: data.model || '',
-      },
-    };
+    return this.results.getGenerationSnapshot(node, data, createdAt);
   }
 
   prepareGenerationPreviewTargets(node) {
-    if (!isGenerationNode(node)) return [];
-    const connected = (this.state.connectionManager?.connections || [])
-      .filter((connection) => connection.fromNodeId === node.id)
-      .map((connection) => this.nodes.get(connection.toNodeId))
-      .filter(isPreviewNode);
-    if (connected.length) return connected.map((preview) => preview.id);
-    if (!readSetting('outputToPreview')) return [];
-    const preview = this.createNodeFromSnapshot({
-      type: 'preview',
-      w: 512,
-      h: 264,
-      minW: 300,
-      minH: 264,
-      data: { columns: PREVIEW_COLUMNS, images: [], receivedBatches: [] },
-    }, node.x + node.w + 80, node.y);
-    this.state.connectionManager?.createConnection(node.id, preview.id);
-    this.state.connectionManager?.redraw();
-    this.requestMinimapRender();
-    return [preview.id];
+    return this.results.prepareGenerationPreviewTargets(node);
   }
 
   syncGenerationResultsToPreviews(node, batchId, previewIds = []) {
-    if (!isGenerationNode(node)) return;
-    const generationData = this.ensureGenerationData(node);
-    const createdAt = Date.now();
-    const snapshot = this.getGenerationSnapshot(node, generationData, createdAt);
-    const resultWidth = Math.max(1, Number(generationData.customWidth) || 1);
-    const resultHeight = Math.max(1, Number(generationData.customHeight) || 1);
-    previewIds
-      .map((id) => this.nodes.get(id))
-      .filter(isPreviewNode)
-      .forEach((preview) => {
-        preview.data.images ||= [];
-        const batchIndex = preview.data.images.findIndex((image) => image.batchId === batchId);
-        const results = generationData.results
-          .filter((result) => result?.status === 'generating' || (result?.status === 'success' && result.url))
-          .map((result) => ({
-            id: `${batchId}-${result.index}`,
-            batchId,
-            status: result.status,
-            url: result.url || '',
-            width: Math.max(1, Number(result.width) || resultWidth),
-            height: Math.max(1, Number(result.height) || resultHeight),
-            elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
-            sourceNodeId: node.id,
-            sourceResultId: result.id,
-            logId: result.logId,
-            logOutputId: result.logId ? result.id : undefined,
-            receivedAt: createdAt,
-            compareUrl: snapshot.refs[0]?.url || '',
-            meta: {
-              ...snapshot,
-              request: { ...snapshot.request },
-              refs: snapshot.refs.map((ref) => ({ ...ref })),
-              run: {
-                ...snapshot.run,
-                node: { ...snapshot.run.node },
-                refs: snapshot.run.refs.map((ref) => ({ ...ref })),
-              },
-            },
-          }));
-        if (batchIndex < 0 && !results.length) return;
-        preview.data.images = preview.data.images.filter((image) => image.batchId !== batchId);
-        if (results.length) preview.data.images.splice(batchIndex < 0 ? preview.data.images.length : batchIndex, 0, ...results);
-        preview.data.receivedBatches ||= [];
-        if (generationData.status === 'success' && !preview.data.receivedBatches.includes(batchId)) preview.data.receivedBatches.push(batchId);
-        preview.w = preview.data.images.length ? this.getPreviewWidth(preview.data.columns) : 512;
-        this.updatePreviewSize(preview);
-        this.refreshNode(preview);
-      });
+    return this.results.syncGenerationResultsToPreviews(node, batchId, previewIds);
   }
 
   findFreeNodePosition(width, height, gap = 40) {
@@ -1919,72 +1453,20 @@ export class NodeManager {
   }
 
   async splitGenerationResult(nodeId, index, position = null) {
-    const node = this.nodes.get(nodeId);
-    const result = isGenerationNode(node) ? this.ensureGenerationData(node).results[index] : null;
-    if (!result?.url) return false;
-    return this.createPreviewDerivedNode({
-      id: result.id,
-      url: result.url,
-      width: result.width,
-      height: result.height,
-      elapsed: result.elapsed,
-      meta: result.meta,
-    }, 'split', { position });
+    return this.results.splitGenerationResult(nodeId, index, position);
   }
 
   async splitAllGenerationResults(nodeId) {
-    const node = this.nodes.get(nodeId);
-    const results = isGenerationNode(node)
-      ? this.ensureGenerationData(node).results.filter((result) => result?.url)
-      : [];
-    if (!results.length) return false;
-    const sizes = results.map((result) => this.getIdleGenerationSize(result.width, result.height));
-    const cellWidth = Math.max(...sizes.map((size) => size.width));
-    const cellHeight = Math.max(...sizes.map((size) => size.height));
-    const gap = 32;
-    const start = this.findFreeNodePosition(cellWidth * 2 + gap, cellHeight * 2 + gap);
-    this.state.beginHistoryBatch?.();
-    try {
-      for (const [index, result] of results.entries()) {
-        await this.splitGenerationResult(nodeId, result.index, {
-          x: start.x + (index % 2) * (cellWidth + gap),
-          y: start.y + Math.floor(index / 2) * (cellHeight + gap),
-        });
-      }
-      await this.state.saveProject?.(true);
-      return true;
-    } finally {
-      this.state.endHistoryBatch?.();
-    }
+    return this.results.splitAllGenerationResults(nodeId);
   }
 
   showGenerationResultMenu(x, y, nodeId, index) {
-    this.closeGenerationResultMenu();
-    const menu = document.createElement('div');
-    menu.className = 'generation-result-context-menu';
-    menu.innerHTML = `<button type="button" data-action="split-one"><span class="menu-icon"><span class="ui-icon">${this.inlineIcon('split')}</span></span><span>拆分</span></button><button type="button" data-action="split-all"><span class="menu-icon"><span class="ui-icon">${this.inlineIcon('split')}</span></span><span>全部拆分</span></button>`;
-    menu.style.left = `${Math.min(x, window.innerWidth - 176)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - 88)}px`;
-    menu.addEventListener('click', async (event) => {
-      const button = event.target.closest('button');
-      if (!button) return;
-      this.closeGenerationResultMenu();
-      if (button.dataset.action === 'split-all') await this.splitAllGenerationResults(nodeId);
-      else await this.splitGenerationResult(nodeId, index);
-    });
-    document.body.appendChild(menu);
-    this.generationResultMenu = menu;
-    requestAnimationFrame(() => document.addEventListener('pointerdown', this.closeGenerationResultMenuOnOutside, true));
+    return this.results.showGenerationResultMenu(x, y, nodeId, index);
   }
 
-  closeGenerationResultMenuOnOutside = (event) => {
-    if (!this.generationResultMenu?.contains(event.target)) this.closeGenerationResultMenu();
-  };
 
   closeGenerationResultMenu() {
-    document.removeEventListener('pointerdown', this.closeGenerationResultMenuOnOutside, true);
-    this.generationResultMenu?.remove();
-    this.generationResultMenu = null;
+    return this.results.closeGenerationResultMenu();
   }
 
   measureImageSize(url, fallbackWidth = 0, fallbackHeight = 0) {
@@ -2740,48 +2222,7 @@ export class NodeManager {
   }
 
   refreshNode(node) {
-    if (!node?.container) return;
-    const selected = this.selectedIds.has(node.id);
-    const oldContainer = node.container;
-    const transientButtons = [...oldContainer.querySelectorAll('[data-translation-action]')].map((button) => ({
-      action: button.dataset.translationAction,
-      loading: button.classList.contains('is-loading'),
-      disabled: button.disabled,
-    }));
-    const oldTextRunButton = oldContainer.querySelector('.text-node-run-btn');
-    const textRunState = oldTextRunButton && {
-      loading: oldTextRunButton.classList.contains('is-loading'),
-      stopReady: oldTextRunButton.hasAttribute('data-stop-ready'),
-      busy: oldTextRunButton.getAttribute('aria-busy'),
-      label: oldTextRunButton.getAttribute('aria-label'),
-    };
-    const fresh = this.createNodeElement(node);
-    fresh.classList.toggle('selected', selected);
-    fresh.classList.toggle('params-open', selected && this.selectedIds.size === 1);
-    node.container.replaceWith(fresh);
-    node.container = fresh;
-    transientButtons.forEach(({ action, loading, disabled }) => {
-      const button = fresh.querySelector(`[data-translation-action="${action}"]`);
-      if (!button) return;
-      button.classList.toggle('is-loading', loading);
-      button.disabled = disabled;
-    });
-    const textRunButton = fresh.querySelector('.text-node-run-btn');
-    if (textRunButton && textRunState?.loading && this.textGenerationControllers.has(node.id)) {
-      const showStop = textRunState.stopReady && fresh.matches(':hover');
-      textRunButton.classList.toggle('is-loading', textRunState.loading);
-      textRunButton.classList.toggle('is-stop', showStop);
-      textRunButton.innerHTML = showStop
-        ? `<span>${this.inlineIcon('stop')}</span>`
-        : '<span class="text-node-loading-icon" aria-hidden="true"></span>';
-      textRunButton.disabled = false;
-      if (textRunState.stopReady) textRunButton.setAttribute('data-stop-ready', 'true');
-      if (textRunState.busy) textRunButton.setAttribute('aria-busy', textRunState.busy);
-      textRunButton.setAttribute('aria-label', showStop ? '停止' : textRunState.loading ? '取消' : '运行');
-    }
-    this.updateParamPanels();
-    this.state.connectionManager?.redraw();
-    this.requestMinimapRender();
+    this.renderer.refreshNode(node);
   }
 
   refreshGenerationNode(node) {
@@ -3681,6 +3122,42 @@ export class NodeManager {
     this.editingTextNodeId = null;
     this.updateParamPanels();
     this.scheduleHistory();
+  }
+
+  getNode(id) {
+    return this.nodes.get(id);
+  }
+
+  isSelected(id) {
+    return this.selectedIds.has(id);
+  }
+
+  getSelectedIds() {
+    return this.selectedIds;
+  }
+
+  isDragging() {
+    return this.dragging != null;
+  }
+
+  getDragging() {
+    return this.dragging;
+  }
+
+  clearPreviewClickTimer() {
+    return this.preview.clearPreviewClickTimer();
+  }
+
+  setPreviewClickTimer(timer) {
+    return this.preview.setPreviewClickTimer(timer);
+  }
+
+  hasTextGeneration(id) {
+    return this.textGenerationControllers.has(id);
+  }
+
+  getTextGenerationController(id) {
+    return this.textGenerationControllers.get(id);
   }
 
   getNodeText(id) {

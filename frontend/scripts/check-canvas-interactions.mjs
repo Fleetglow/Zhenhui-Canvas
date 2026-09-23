@@ -321,8 +321,8 @@ assert.match(
 );
 
 assert.match(
-  nodeManagerSource,
-  /duplicateSnapshots\(snapshots, connections, dx, dy, captureHistory = true\)[\s\S]*?if \(captureHistory\) this\.scheduleHistory\(\)[\s\S]*?duplicateSelectedNodes\(\)[\s\S]*?duplicateSnapshots\(snapshots, connections, 0, 0, false\)/,
+  readFileSync(join(here, '..', 'src', 'ClipboardController.js'), 'utf8'),
+  /duplicateSnapshots\(snapshots, connections, dx, dy, captureHistory = true\)[\s\S]*?if \(captureHistory\) this\.nm\.scheduleHistory\(\)[\s\S]*?duplicateSelectedNodes\(\)[\s\S]*?duplicateSnapshots\(snapshots, connections, 0, 0, false\)/,
   'Alt-drag duplication should be grouped with the final move'
 );
 

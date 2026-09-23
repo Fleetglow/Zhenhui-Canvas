@@ -10,6 +10,7 @@ const root = join(here, '..');
 const indexSource = readFileSync(join(root, 'canvas.html'), 'utf8');
 const mainSource = readFileSync(join(root, 'src', 'main.js'), 'utf8');
 const nodeManagerSource = readFileSync(join(root, 'src', 'NodeManager.js'), 'utf8');
+const rendererSource = readFileSync(join(root, 'src', 'NodeRenderer.js'), 'utf8');
 const iconsSource = readFileSync(join(root, 'src', 'icons.js'), 'utf8');
 const darkCss = readFileSync(join(root, 'src', 'design-tokens-dark.css'), 'utf8');
 // [R-40] dark 已是「仅差异」的覆盖层：与 light 同值的变量不再在 dark 里声明，
@@ -264,7 +265,7 @@ assert.doesNotMatch(
 );
 
 assert.match(
-  nodeManagerSource,
+  rendererSource,
   /neutralSvgColors[\s\S]*?'#1C2024'[\s\S]*?themeInlineSvg\(svgText, tone = 'neutral'\)[\s\S]*?neutralSvgColors\.has[\s\S]*?currentColor/,
   'DOM inline SVG icons should theme neutral paths without flattening multicolor icons'
 );
