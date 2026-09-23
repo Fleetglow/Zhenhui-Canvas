@@ -39,6 +39,7 @@ export class SettingsPanel {
     this.apiVerifyResult = '';
     this.apiVerifyType = '';
     this.apiVerifying = '';
+    this.apiVerifyController = null;
     this.apiSaveVersion = 0;
     this.apiSaveQueue = Promise.resolve();
     this.deleteConfirmation = null;
@@ -386,8 +387,9 @@ export class SettingsPanel {
       'export-storage': () => this.exportStorage(),
       'import-storage': () => this.root.querySelector('[data-storage-import]')?.click(),
       'page': () => { this.page = target.dataset.page; this.generalNotice = ''; this.render(); },
-      'api-tab': () => { this.apiTab = target.dataset.tab; this.apiVerifyResult = ""; this.apiVerifyType = ""; this.render(); },
+      'api-tab': () => { this.cancelApiVerification(); this.apiTab = target.dataset.tab; this.render(); },
       'select-platform': () => {
+        this.cancelApiVerification();
         this.apiSettings.activePlatformId = target.dataset.platformId;
         this.apiNotice = '';
         this.apiVerifyResult = '';
@@ -396,6 +398,7 @@ export class SettingsPanel {
         this.render({ preserveScroll: true });
       },
       'add-platform': () => {
+        this.cancelApiVerification();
         if (this.apiTab === 'translate') {
           this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
           this.notifyApiSettingsChange(true);
@@ -542,6 +545,7 @@ export class SettingsPanel {
   async confirmDeletePlatform() {
     const platformId = this.deleteConfirmation?.platformId;
     if (!platformId || this.apiSettings.platforms.length <= 1) return;
+    this.cancelApiVerification();
     this.apiSettings.platforms = this.apiSettings.platforms.filter((item) => item.id !== platformId);
     this.apiSettings.activePlatformId = this.apiSettings.platforms[0]?.id || '';
     this.deleteConfirmation = null;
@@ -623,10 +627,20 @@ export class SettingsPanel {
     }
   }
 
+  cancelApiVerification() {
+    this.apiVerifyController?.abort();
+    this.apiVerifyController = null;
+    this.apiVerifying = '';
+    this.apiVerifyResult = '';
+    this.apiVerifyType = '';
+  }
+
   async testConnection() {
     const platform = this.activePlatform();
     if (!platform) return;
-    
+    this.cancelApiVerification();
+    const controller = new AbortController();
+    this.apiVerifyController = controller;
     this.apiVerifying = 'address';
     this.apiVerifyResult = '';
     this.render({ preserveScroll: true });
@@ -636,24 +650,32 @@ export class SettingsPanel {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+        signal: controller.signal,
       });
       const data = await response.json();
+      if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(data.detail || '地址验证失败');
       this.apiVerifyResult = `${data.message || '地址验证通过'}，发现 ${data.modelCount || 0} 个模型`;
       this.apiVerifyType = 'success';
     } catch (error) {
+      if (controller.signal.aborted) return;
       this.apiVerifyResult = `地址验证失败：${error.message}`;
       this.apiVerifyType = 'error';
     } finally {
-      this.apiVerifying = '';
-      this.render({ preserveScroll: true });
+      if (this.apiVerifyController === controller) {
+        this.apiVerifyController = null;
+        this.apiVerifying = '';
+        this.render({ preserveScroll: true });
+      }
     }
   }
 
   async detectProtocol() {
     const platform = this.activePlatform();
     if (!platform) return;
-    
+    this.cancelApiVerification();
+    const controller = new AbortController();
+    this.apiVerifyController = controller;
     this.apiVerifying = 'protocol';
     this.apiVerifyResult = '';
     this.render({ preserveScroll: true });
@@ -663,8 +685,10 @@ export class SettingsPanel {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+        signal: controller.signal,
       });
       const data = await response.json();
+      if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(data.detail || '协议验证失败');
       const current = this.activePlatform();
       if (!current) {
@@ -677,11 +701,15 @@ export class SettingsPanel {
       this.apiVerifyResult = data.message || '协议验证通过';
       this.apiVerifyType = 'success';
     } catch (error) {
+      if (controller.signal.aborted) return;
       this.apiVerifyResult = `协议验证失败：${error.message}`;
       this.apiVerifyType = 'error';
     } finally {
-      this.apiVerifying = '';
-      this.render({ preserveScroll: true });
+      if (this.apiVerifyController === controller) {
+        this.apiVerifyController = null;
+        this.apiVerifying = '';
+        this.render({ preserveScroll: true });
+      }
     }
   }
 

@@ -2798,10 +2798,21 @@ export class NodeManager {
     this.requestMinimapRender();
   }
 
-  startDrag(id, nodeX, nodeY, pointerX, pointerY) {
+  startDrag(id, nodeX, nodeY, pointerX, pointerY, includeDownstream = false) {
     const node = this.nodes.get(id);
     if (!node) return;
-    const ids = this.selectedIds.has(id) ? [...this.selectedIds] : [id];
+    const ids = includeDownstream ? [id] : this.selectedIds.has(id) ? [...this.selectedIds] : [id];
+    if (includeDownstream) {
+      const seen = new Set(ids);
+      const connections = this.state.connectionManager?.connections || [];
+      for (let index = 0; index < ids.length; index += 1) {
+        for (const { fromNodeId, toNodeId } of connections) {
+          if (fromNodeId !== ids[index] || seen.has(toNodeId)) continue;
+          seen.add(toNodeId);
+          ids.push(toNodeId);
+        }
+      }
+    }
     const items = ids.map((nodeId) => {
       const item = this.nodes.get(nodeId);
       return item && { id: nodeId, x: item.x, y: item.y };

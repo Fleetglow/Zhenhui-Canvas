@@ -776,7 +776,7 @@ export class NodeEventHandler {
       if (e.altKey) dragId = this.nm.duplicateSelectedNodes().get(id) || id;
       const node = this.nm.getNode(dragId);
       const point = this.nm.clientToWorld(e.clientX, e.clientY);
-      this.nm.startDrag(dragId, node.x, node.y, point.x, point.y);
+      this.nm.startDrag(dragId, node.x, node.y, point.x, point.y, e.shiftKey);
       node.container.classList.add('dragging');
       container.setPointerCapture?.(e.pointerId);
       document.addEventListener('pointermove', onDragMove, true);
