@@ -5,11 +5,11 @@
 仅做进程内黑盒驱动 —— import ``backend/main.py``，用伪造的 ASGI
 scope/receive/send 直接调用中间件，不经过网络栈。
 
-构造大请求体的方式（**不分配 3GiB 内存**）
+构造大请求体的方式（**不分配 GiB 级内存**）
 ------------------------------------------
 1. **Content-Length 门（A 组）**：中间件在收到第一个 ``receive()`` 之前就读取
    ``content-length`` 头做短路判定。因此只需在 scope 头里写一个巨大的十进制数字，
-   并让 ``receive`` 永远返回空体（``more_body=False``），即可低成本覆盖 1.5GiB/3GiB/2GiB
+   并让 ``receive`` 永远返回空体（``more_body=False``），即可低成本覆盖导入容量边界
    等边界 —— 真实分配为零。只有 ``<= limit`` 的放行用例才会真正把 body 交给下游，
    而这些用例的 body 本身就是空/极小。
 2. **流式 receive 分支（B 组）**：真实大 body 会强制中间件走累加分支，成本高。
@@ -25,7 +25,7 @@ scope/receive/send 直接调用中间件，不经过网络栈。
   防止有人不知情下调整中间件顺序。
 - 400/413 响应体的双键契约（``error`` 与 ``detail`` 同值）已由 ``_error_body`` 统一实现，
   本文件对三类错误分支（Content-Length 413 / 非法头 400 / 流式 413）均断言双键同时存在。
-- A2（1.5GiB 非导入路径 → 413）与 A3（3GiB 导入路径 → 413，受 2GiB ``MAX_IMPORT_BYTES`` 限制）
+- A2（1.5GiB 非导入路径 → 413）与 A3（导入路径超过 ``MAX_IMPORT_BYTES`` → 413）
   是**两条独立的具名用例**，分别对应上一轮阻塞缺陷的落点，不可合并。
 """
 
@@ -138,8 +138,8 @@ class TestPathLimitsConstants:
     def test_path_limits_only_covers_import_endpoint(self):
         assert set(M.PATH_LIMITS) == {"/api/storage/import"}
 
-    def test_import_limit_equals_max_import_bytes_and_is_2gib(self):
-        assert M.PATH_LIMITS["/api/storage/import"] == middleware_security.MAX_IMPORT_BYTES == 2 * GiB
+    def test_import_limit_equals_max_import_bytes(self):
+        assert M.PATH_LIMITS["/api/storage/import"] == middleware_security.MAX_IMPORT_BYTES
 
     def test_default_body_limit_is_100mib(self):
         assert M.MAX_BODY == 100 * MiB
@@ -164,8 +164,9 @@ class TestPathLimitsConstants:
 # ---------------------------------------------------------------------------
 class TestContentLengthGate:
     def test_a1_import_path_1_5gib_allowed(self):
-        """A1：导入路径 1.5GiB —— > 100MiB 但 < 2GiB，必须放行（不再被 100MB 误拦）。"""
-        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=int(1.5 * GiB)))
+        """A1：导入路径超过默认 100MiB、但不超过导入上限，必须放行。"""
+        size = min(int(1.5 * GiB), middleware_security.MAX_IMPORT_BYTES)
+        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=size))
         assert cap["status"] == 200
         assert app.called is True
 
@@ -179,28 +180,27 @@ class TestContentLengthGate:
         assert app.called is False
         assert body_json(cap)["detail"] == "请求体过大，最大允许 100MB"
 
-    def test_a3_import_path_3gib_rejected_413(self):
-        """A3（红线）：导入路径 3GiB —— > 2GiB 的 MAX_IMPORT_BYTES，必须 413，文案为 2GB。
-
-        与 A2 是两条独立用例：验证按路径上限生效且文案随上限派生。
-        """
-        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=3 * GiB))
+    def test_a3_import_path_over_limit_rejected_413(self):
+        """A3：导入路径超过配置上限必须 413，文案随上限派生。"""
+        limit = middleware_security.MAX_IMPORT_BYTES
+        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=limit + GiB))
         assert cap["status"] == 413
         assert app.called is False
-        assert body_json(cap)["detail"] == "请求体过大，最大允许 2GB"
+        assert body_json(cap)["detail"] == f"请求体过大，最大允许 {M._size_label(limit)}"
 
-    def test_a4_import_path_exactly_2gib_allowed(self):
-        """A4：边界 —— 恰好 2GiB 放行（判定为 ``size > limit``，等于上限应放行）。"""
-        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=2 * GiB))
+    def test_a4_import_path_exactly_limit_allowed(self):
+        """A4：边界 —— 恰好上限放行。"""
+        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=middleware_security.MAX_IMPORT_BYTES))
         assert cap["status"] == 200
         assert app.called is True
 
-    def test_a5_import_path_2gib_plus_1_rejected(self):
-        """A5：边界 —— 2GiB+1 拦截。"""
-        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=2 * GiB + 1))
+    def test_a5_import_path_limit_plus_1_rejected(self):
+        """A5：边界 —— 上限+1 拦截。"""
+        limit = middleware_security.MAX_IMPORT_BYTES
+        cap, app = asyncio.run(run_case(M, "/api/storage/import", content_length=limit + 1))
         assert cap["status"] == 413
         assert app.called is False
-        assert body_json(cap)["detail"] == "请求体过大，最大允许 2GB"
+        assert body_json(cap)["detail"] == f"请求体过大，最大允许 {M._size_label(limit)}"
 
     def test_a6_default_path_exactly_100mib_allowed(self):
         """A6：边界 —— 默认路径恰好 100MiB 放行。"""

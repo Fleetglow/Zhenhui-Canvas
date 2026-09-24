@@ -1,5 +1,6 @@
 """Shared immutable policies and defaults; no application state."""
 import ipaddress
+import os
 
 from upstream.adapt import MAX_ASSET_BYTES
 
@@ -15,11 +16,17 @@ MAX_ASSET_MB = MAX_ASSET_BYTES // (1024 * 1024)
 
 PROBE_TIMEOUT = 15.0
 
-MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
+_DEFAULT_MAX_IMPORT_BYTES = 10 * 1024 ** 3
+try:
+    MAX_IMPORT_BYTES = int(os.environ.get("ZHC_MAX_IMPORT_GIB", "10")) * 1024 ** 3
+except ValueError:
+    MAX_IMPORT_BYTES = _DEFAULT_MAX_IMPORT_BYTES
+if MAX_IMPORT_BYTES <= 0:
+    MAX_IMPORT_BYTES = _DEFAULT_MAX_IMPORT_BYTES
 
 MAX_IMPORT_RATIO = 100
 
-MAX_IMPORT_MEMBERS = 2000
+MAX_IMPORT_MEMBERS = 10000
 
 MAX_IMPORT_META_BYTES = 16 * 1024 * 1024
 

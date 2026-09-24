@@ -113,6 +113,35 @@ class StorageService:
             shutil.rmtree(old, ignore_errors=True)
 
 
+    @staticmethod
+    def _tree_size(path: Path) -> int:
+        if not path.exists():
+            return 0
+        if path.is_file():
+            return path.stat().st_size
+        return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
+
+
+    def _check_import_disk_space(self, archive, include_config: bool, include_project: bool):
+        """导入前确认解压目录和回滚备份有足够空间。"""
+        declared_size = sum(info.file_size for info in archive.infolist() if not info.is_dir())
+        live_paths = []
+        if include_config:
+            live_paths.append(self.config.settings_file)
+        if include_project:
+            live_paths.extend((
+                self.config.project_index_file,
+                self.config.projects_dir,
+                self.config.asset_dir,
+                self.config.templates_dir,
+            ))
+        live_size = sum(self._tree_size(path) for path in live_paths)
+        # 上传临时包已存在；此处只预留解压目录与最坏情况下未压缩的回滚备份。
+        required = declared_size + live_size
+        if shutil.disk_usage(self.config.data_dir).free < required:
+            raise HTTPException(status_code=400, detail="磁盘空间不足，无法安全导入数据包")
+
+
     def _check_import_zip_budget(self, archive):
         """ZIP 预算的**前置粗筛**，只看中央目录里声明的 file_size / compress_size。
 
@@ -405,16 +434,18 @@ class StorageService:
 
 
     async def _stream_import_to_temp(self, request: Request, source: Path) -> int:
-        """[R-34] 上传流 → 临时文件，边写边计字节数，返回实际写入量。
-
-        必须**边写边拒**：先落盘再检查会让一个超大包先在磁盘上完整存在过。
-        """
+        """[R-34] 上传流 → 临时文件，边写边检查容量和磁盘余量。"""
+        content_length = request.headers.get("content-length")
+        if content_length and int(content_length) > shutil.disk_usage(self.config.data_dir).free:
+            raise HTTPException(status_code=400, detail="磁盘空间不足，无法接收数据包")
         written = 0
         with source.open("wb") as target:
             async for chunk in request.stream():
                 written += len(chunk)
                 if written > MAX_IMPORT_BYTES:
                     raise HTTPException(status_code=400, detail="导入数据包过大")
+                if len(chunk) > shutil.disk_usage(self.config.data_dir).free:
+                    raise HTTPException(status_code=400, detail="磁盘空间不足，无法接收数据包")
                 target.write(chunk)
         return written
 

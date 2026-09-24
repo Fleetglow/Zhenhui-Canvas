@@ -190,6 +190,7 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
 
                 includeConfig = will_import_config
                 includeProject = will_import_project
+                storage_service._check_import_disk_space(archive, includeConfig, includeProject)
                 index_bytes = b""
                 if includeProject:
                     index_bytes = storage_service._read_import_project_index(archive, root, budget)
