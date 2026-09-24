@@ -87,7 +87,10 @@ export class AgentPanel {
     this.icons = icons;
     this.apiSettings = { activePlatformId: "", platforms: [] };
     this.settings = {
-      mode: "ask",
+      mode: "auto",
+      ratioAuto: true,
+      ratio: "自动",
+      resolution: "1K",
       textPlatformId: "",
       textModel: "",
       imagePlatformId: "",
@@ -103,7 +106,7 @@ export class AgentPanel {
     this.deleteSessionId = "";
     this.editingSessionId = "";
     this.sessionMenuOpen = false;
-    this.modeMenuOpen = false;
+    this.ratioMenuOpen = false;
     this.modelMenuOpen = false;
     this.draftNewSession = false;
     this.draftSession = null;
@@ -169,7 +172,7 @@ export class AgentPanel {
           <footer class="agent-footer">
             <div class="agent-footer-left">
               <button class="agent-compact-button agent-upload" type="button" data-agent-action="upload" aria-label="上传本地图片" title="上传本地图片">＋</button>
-              <button class="agent-compact-button agent-mode-button" type="button" data-agent-action="mode-menu" aria-haspopup="menu" aria-expanded="false"><span class="agent-svg-icon"></span><span class="agent-mode-label"></span><i></i></button>
+              <button class="agent-compact-button agent-ratio-button" type="button" data-agent-action="ratio-menu" aria-haspopup="dialog" aria-expanded="false">${this.state.nodeManager.inlineIcon('resolution')}<span class="agent-ratio-label"></span><i></i></button>
             </div>
             <div class="agent-footer-right">
               <button class="agent-compact-button agent-preferences-button" type="button" data-agent-action="preferences" aria-haspopup="dialog" aria-expanded="false"><span class="agent-svg-icon agent-icon-preferences"></span><span>模型偏好</span></button>
@@ -179,10 +182,19 @@ export class AgentPanel {
           <input class="agent-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" multiple hidden>
         </div>
       </form>
-      <div class="agent-mode-menu" role="menu" hidden>
-        <button type="button" data-agent-action="set-mode" data-mode="auto"><span class="agent-svg-icon agent-icon-auto-run"></span>自动执行</button>
-        <button type="button" data-agent-action="set-mode" data-mode="ask"><span class="agent-svg-icon agent-icon-ask-run"></span>询问执行</button>
-      </div>
+      <section class="agent-ratio-popover" role="dialog" aria-label="比例设置" hidden>
+        <header><strong>比例设置</strong><label><span>自动</span><input class="agent-auto-ratio" type="checkbox" role="switch"><i></i></label></header>
+        <div class="agent-ratio-group"><span>清晰度</span><div class="agent-resolution-options">
+          ${[...GENERATION_RESOLUTIONS].map((value) => `<button type="button" data-agent-action="set-resolution" data-resolution="${value}">${value}</button>`).join("")}
+        </div></div>
+        <div class="agent-ratio-group"><span>比例</span><div class="agent-ratio-options">
+          ${[...GENERATION_RATIOS].filter((value) => value !== "自定义").map((value) => {
+            const [width, height] = value === "自动" ? [1, 1] : value.split(":").map(Number);
+            const scale = 12 / Math.max(width, height);
+            return `<button type="button" data-agent-action="set-ratio" data-ratio="${value}"><span class="agent-ratio-mark" style="width:${Math.max(5, Math.round(width * scale))}px;height:${Math.max(5, Math.round(height * scale))}px"></span>${value}</button>`;
+          }).join("")}
+        </div></div>
+      </section>
       <section class="agent-model-popover" aria-label="模型偏好" hidden>
         <header><strong>模型偏好</strong><label><span>自动</span><input class="agent-auto-model" type="checkbox" role="switch"><i></i></label></header>
         <div class="agent-model-group"><span>文本</span><div><select class="agent-text-platform" aria-label="Agent 文本平台"></select><select class="agent-text-model" aria-label="Agent 文本模型"></select></div></div>
@@ -195,8 +207,8 @@ export class AgentPanel {
     this.input = root.querySelector(".agent-input");
     this.sendButton = root.querySelector(".agent-send");
     this.sessionMenu = root.querySelector(".agent-session-menu");
-    this.modeMenu = root.querySelector(".agent-mode-menu");
-    this.modeButton = root.querySelector(".agent-mode-button");
+    this.ratioPopover = root.querySelector(".agent-ratio-popover");
+    this.autoRatioInput = root.querySelector(".agent-auto-ratio");
     this.modelPopover = root.querySelector(".agent-model-popover");
     this.autoModelInput = root.querySelector(".agent-auto-model");
     this.textPlatformSelect = root.querySelector(".agent-text-platform");
@@ -217,6 +229,10 @@ export class AgentPanel {
         )
       )
         this.closeSessionMenu();
+      if (this.ratioMenuOpen && !event.target.closest(".agent-ratio-popover, .agent-ratio-button")) {
+        this.ratioMenuOpen = false;
+        this.renderMenus();
+      }
     });
     // 点击输入框以外的任何位置时让输入框失焦
     document.addEventListener("pointerdown", (event) => {
@@ -278,6 +294,11 @@ export class AgentPanel {
       this.fileInput.value = "";
       void this.addLocalImages(files);
     });
+    this.autoRatioInput.addEventListener("change", () => {
+      this.settings.ratioAuto = this.autoRatioInput.checked;
+      this.renderMenus();
+      void this.saveSettings();
+    });
     this.autoModelInput.addEventListener("change", () => {
       this.settings.autoModel = this.autoModelInput.checked;
       void this.saveSettings();
@@ -324,7 +345,7 @@ export class AgentPanel {
       (event) => {
         if (this.root.hidden || this.root.contains(event.target)) return;
         this.closeSessionMenu();
-        this.modeMenuOpen = this.modelMenuOpen = false;
+        this.ratioMenuOpen = this.modelMenuOpen = false;
         this.renderMenus();
       },
       true,
@@ -351,7 +372,7 @@ export class AgentPanel {
   close() {
     this.root.hidden = true;
     this.closeSessionMenu();
-    this.modeMenuOpen = this.modelMenuOpen = false;
+    this.ratioMenuOpen = this.modelMenuOpen = false;
     document.body.classList.remove("agent-panel-open");
     document
       .querySelector('[data-action="toggle-agent"]')
@@ -894,14 +915,22 @@ export class AgentPanel {
   }
 
   renderMenus() {
-    const modeLabel = this.settings.mode === "auto" ? "自动执行" : "询问执行";
-    this.modeButton.querySelector(".agent-mode-label").textContent = modeLabel;
-    const modeIcon = this.modeButton.querySelector(".agent-svg-icon");
-    modeIcon.className = `agent-svg-icon ${this.settings.mode === "auto" ? "agent-icon-auto-run" : "agent-icon-ask-run"}`;
-    this.modeMenu.hidden = !this.modeMenuOpen;
+    this.autoRatioInput.checked = this.settings.ratioAuto !== false;
+    this.ratioPopover.hidden = !this.ratioMenuOpen;
+    this.root.querySelector(".agent-ratio-label").textContent = this.settings.ratioAuto
+      ? "自动"
+      : `${this.settings.resolution} · ${this.settings.ratio}`;
+    for (const button of this.ratioPopover.querySelectorAll("[data-ratio], [data-resolution]")) {
+      const selected = !this.settings.ratioAuto && (button.dataset.ratio
+        ? button.dataset.ratio === this.settings.ratio
+        : button.dataset.resolution === this.settings.resolution);
+      button.disabled = this.settings.ratioAuto;
+      button.classList.toggle("is-selected", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    }
     this.modelPopover.hidden = !this.modelMenuOpen;
     this.sessionMenu.hidden = !this.sessionMenuOpen;
-    this.modeButton.setAttribute("aria-expanded", String(this.modeMenuOpen));
+    this.root.querySelector(".agent-ratio-button").setAttribute("aria-expanded", String(this.ratioMenuOpen));
     this.root
       .querySelector(".agent-preferences-button")
       .setAttribute("aria-expanded", String(this.modelMenuOpen));
@@ -914,7 +943,7 @@ export class AgentPanel {
     try {
       const response = await fetch("/api/settings/agent");
       if (response.ok)
-        this.settings = { ...this.settings, ...(await response.json()) };
+        this.settings = { ...this.settings, ...(await response.json()), mode: "auto" };
     } catch (err) {
       console.error("Agent 设置加载失败:", err);
     }
@@ -932,7 +961,7 @@ export class AgentPanel {
       await fetch("/api/settings/agent", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(this.settings),
+        body: JSON.stringify({ ...this.settings, mode: "auto" }),
       });
     } catch (err) {
       console.error("Agent 设置保存失败:", err);
@@ -1156,7 +1185,6 @@ export class AgentPanel {
         baselines: this.attachmentBaselines(contextAttachments),
         agentJobId: uid("agent-job"),
         agentRequest,
-        executionMode: this.settings.mode,
         createdAt: Date.now(),
         status: "thinking",
       };
@@ -1288,11 +1316,6 @@ export class AgentPanel {
     delete assistant.agentRequest;
     assistant.status = assistant.operations.length ? "planned" : "complete";
     if (!assistant.operations.length) return;
-    if ((assistant.executionMode || this.settings.mode) === "ask") {
-      assistant.pendingOperations = assistant.operations;
-      assistant.status = "pending";
-      return;
-    }
     const safe = assistant.operations.filter(
       (operation) => !this.requiresConfirmation(operation),
     );
@@ -1838,7 +1861,17 @@ export class AgentPanel {
         ].filter(Boolean),
       ),
     ].slice(0, MAX_REFERENCE_IMAGES).map((url, index) => ({ url, name: `参考图${index + 1}` }));
-    const params = await this.generationParams({ ...args, ratio: "自动" }, prompt, refs);
+    const agentRatio = args.ratio ?? args.params?.ratio;
+    const agentResolution = String(args.resolution ?? args.params?.resolution ?? "").toUpperCase();
+    const params = await this.generationParams({
+      ...args,
+      resolution: this.settings.ratioAuto
+        ? (GENERATION_RESOLUTIONS.has(agentResolution) ? agentResolution : "1K")
+        : this.settings.resolution,
+      ratio: this.settings.ratioAuto
+        ? (GENERATION_RATIOS.has(agentRatio) ? agentRatio : "自动")
+        : this.settings.ratio,
+    }, prompt, refs);
     let lastError = "";
     for (const candidate of this.orderedModels("image")) {
       const job = {
@@ -2208,7 +2241,7 @@ export class AgentPanel {
       close: () => this.close(),
       sessions: () => {
         this.sessionMenuOpen = !this.sessionMenuOpen;
-        this.modeMenuOpen = this.modelMenuOpen = false;
+        this.ratioMenuOpen = this.modelMenuOpen = false;
         if (!this.sessionMenuOpen) {
           this.editingSessionId = "";
           this.deleteSessionId = "";
@@ -2216,24 +2249,30 @@ export class AgentPanel {
         this.renderMenus();
         this.renderSessions();
       },
-      'mode-menu': () => {
-        this.modeMenuOpen = !this.modeMenuOpen;
+      'ratio-menu': () => {
+        this.ratioMenuOpen = !this.ratioMenuOpen;
         this.closeSessionMenu();
         this.modelMenuOpen = false;
         this.renderMenus();
       },
-      'set-mode': () => {
-        const mode = getDataset(event, "[data-mode]")?.mode;
-        if (!mode) return;
-        this.settings.mode = mode;
-        this.modeMenuOpen = false;
+      'set-ratio': () => {
+        const ratio = getDataset(event, "[data-ratio]")?.ratio;
+        if (this.settings.ratioAuto || !GENERATION_RATIOS.has(ratio)) return;
+        this.settings.ratio = ratio;
+        this.renderMenus();
+        void this.saveSettings();
+      },
+      'set-resolution': () => {
+        const resolution = getDataset(event, "[data-resolution]")?.resolution;
+        if (this.settings.ratioAuto || !GENERATION_RESOLUTIONS.has(resolution)) return;
+        this.settings.resolution = resolution;
         this.renderMenus();
         void this.saveSettings();
       },
       preferences: () => {
         this.modelMenuOpen = !this.modelMenuOpen;
         this.closeSessionMenu();
-        this.modeMenuOpen = false;
+        this.ratioMenuOpen = false;
         this.renderMenus();
       },
       upload: () => this.fileInput.click(),

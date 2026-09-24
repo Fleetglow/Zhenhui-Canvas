@@ -92,7 +92,10 @@ class AgentChatRequest(BaseModel):
 class AgentSettingsModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    mode: str = Field(default="ask", pattern="^(ask|auto)$")
+    mode: str = Field(default="auto", pattern="^auto$")
+    ratioAuto: bool = True
+    ratio: str = Field(default="自动", pattern=r"^(自动|1:1|2:3|3:2|4:3|3:4|16:9|9:16|21:9|9:21|3:1|1:3)$")
+    resolution: str = Field(default="1K", pattern=r"^[124]K$")
     textPlatformId: str = ""
     textModel: str = ""
     imagePlatformId: str = ""

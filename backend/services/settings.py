@@ -31,7 +31,7 @@ class SettingsService:
             {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
             {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
         ]
-        return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(self.runtime.general_settings), "agentSettings": {"mode": "ask", "textPlatformId": "", "textModel": "", "imagePlatformId": "", "imageModel": "", "autoModel": True}}
+        return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(self.runtime.general_settings), "agentSettings": {"mode": "auto", "ratioAuto": True, "ratio": "自动", "resolution": "1K", "textPlatformId": "", "textModel": "", "imagePlatformId": "", "imageModel": "", "autoModel": True}}
 
 
     def normalize_settings(self, payload):
@@ -69,7 +69,10 @@ class SettingsService:
         general = {key: bool(general.get(key, default)) for key, default in self.runtime.general_settings.items()} if isinstance(general, dict) else dict(self.runtime.general_settings)
         agent = payload.get("agentSettings") if isinstance(payload.get("agentSettings"), dict) else {}
         agent = {
-            "mode": "auto" if agent.get("mode") == "auto" else "ask",
+            "mode": "auto",
+            "ratioAuto": bool(agent.get("ratioAuto", True)),
+            "ratio": agent.get("ratio") if isinstance(agent.get("ratio"), str) and agent["ratio"] in {"自动", "1:1", "2:3", "3:2", "4:3", "3:4", "16:9", "9:16", "21:9", "9:21", "3:1", "1:3"} else "自动",
+            "resolution": agent.get("resolution") if isinstance(agent.get("resolution"), str) and agent["resolution"] in {"1K", "2K", "4K"} else "1K",
             "textPlatformId": str(agent.get("textPlatformId") or ""),
             "textModel": str(agent.get("textModel") or ""),
             "imagePlatformId": str(agent.get("imagePlatformId") or ""),
