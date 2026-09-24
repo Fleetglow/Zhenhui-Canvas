@@ -132,30 +132,12 @@ html {
 .agent-svg-icon {
   width: 16px;
   height: 16px;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  background: currentColor;
-  mask: var(--agent-icon) center / contain no-repeat;
-  -webkit-mask: var(--agent-icon) center / contain no-repeat;
 }
-.agent-icon-agent {
-  --agent-icon: url("/agent-icons/agent.svg");
-}
-.agent-icon-sidebar {
-  --agent-icon: url("/agent-icons/sidebar.svg");
-}
-.agent-icon-preferences {
-  --agent-icon: url("/agent-icons/preferences.svg");
-}
-.agent-icon-send {
-  --agent-icon: url("/agent-icons/send.svg");
-}
-.agent-icon-locate {
-  --agent-icon: url("/agent-icons/locate.svg");
-}
-.agent-icon-new-chat {
-  --agent-icon: url("/agent-icons/new-chat.svg");
-}
+.agent-svg-icon svg { width: 100%; height: 100%; }
 .agent-session-menu,
 .agent-ratio-popover,
 .agent-model-popover {
@@ -751,6 +733,7 @@ html {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
 }
 .agent-model-popover header strong {
   font-size: 14px;

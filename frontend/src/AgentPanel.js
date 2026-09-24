@@ -158,8 +158,8 @@ export class AgentPanel {
       <header class="agent-header">
         <button class="agent-conversation-trigger" type="button" data-agent-action="sessions" aria-haspopup="menu" aria-expanded="false"><span class="agent-conversation-title">未命名对话</span><i></i></button>
         <div class="agent-header-actions">
-          <button class="agent-icon-button" type="button" data-agent-action="new-session" aria-label="新对话" title="新对话"><span class="agent-svg-icon agent-icon-new-chat"></span></button>
-          <button class="agent-icon-button" type="button" data-agent-action="close" aria-label="收起侧边栏" title="收起侧边栏"><span class="agent-svg-icon agent-icon-sidebar"></span></button>
+          <button class="agent-icon-button" type="button" data-agent-action="new-session" aria-label="新对话" title="新对话"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-new-chat')}</span></button>
+          <button class="agent-icon-button" type="button" data-agent-action="close" aria-label="收起侧边栏" title="收起侧边栏"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-sidebar')}</span></button>
         </div>
       </header>
       <div class="agent-session-menu" role="menu" hidden></div>
@@ -175,8 +175,8 @@ export class AgentPanel {
               <button class="agent-compact-button agent-ratio-button" type="button" data-agent-action="ratio-menu" aria-haspopup="dialog" aria-expanded="false">${this.state.nodeManager.inlineIcon('resolution')}<span class="agent-ratio-label"></span><i></i></button>
             </div>
             <div class="agent-footer-right">
-              <button class="agent-compact-button agent-preferences-button" type="button" data-agent-action="preferences" aria-haspopup="dialog" aria-expanded="false"><span class="agent-svg-icon agent-icon-preferences"></span><span>模型偏好</span></button>
-              <button class="agent-send" type="submit" aria-label="发送"><span class="agent-svg-icon agent-icon-send"></span></button>
+              <button class="agent-compact-button agent-preferences-button" type="button" data-agent-action="preferences" aria-haspopup="dialog" aria-expanded="false"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-preferences')}</span><span>模型偏好</span></button>
+              <button class="agent-send" type="submit" aria-label="发送"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-send')}</span></button>
             </div>
           </footer>
           <input class="agent-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" multiple hidden>
@@ -2441,7 +2441,7 @@ export class AgentPanel {
       const empty = document.createElement("div");
       empty.className = "agent-empty";
       empty.innerHTML =
-        '<span class="agent-svg-icon agent-icon-agent" aria-hidden="true"></span><strong>和Agent聊聊你的想法</strong>';
+        `<span class="agent-svg-icon" aria-hidden="true">${this.state.nodeManager.inlineIcon('agent')}</span><strong>和Agent聊聊你的想法</strong>`;
       this.messagesEl.replaceChildren(empty);
       return;
     }
@@ -2554,8 +2554,8 @@ export class AgentPanel {
               const locate = document.createElement("span");
               locate.dataset.agentAction = "locate-node";
               locate.dataset.nodeId = image.nodeId;
-              locate.className =
-                "agent-result-locate agent-svg-icon agent-icon-locate";
+              locate.className = "agent-result-locate agent-svg-icon";
+              locate.innerHTML = this.state.nodeManager.inlineIcon('agent-locate');
               locate.title = "定位到节点";
               button.append(locate);
             }
@@ -2812,9 +2812,8 @@ export class AgentPanel {
       busy ? "停止" : pending ? "等待确认" : "发送",
     );
     const icon = document.createElement("span");
-    icon.className = busy
-      ? "agent-stop-glyph"
-      : "agent-svg-icon agent-icon-send";
+    icon.className = busy ? "agent-stop-glyph" : "agent-svg-icon";
+    if (!busy) icon.innerHTML = this.state.nodeManager.inlineIcon('agent-send');
     icon.setAttribute("aria-hidden", "true");
     this.sendButton.replaceChildren(icon);
   }

@@ -740,7 +740,7 @@ export class NodeManager {
     
     // 创建所有可能的按钮（用 data-button-type 标记）
     const allButtons = [
-      { action: 'send-to-agent', iconClass: 'floating-toolbar-icon agent-svg-icon agent-icon-new-chat', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'] },
+      { action: 'send-to-agent', icon: 'agent-new-chat', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'] },
       null,
       { action: 'edit', icon: 'annotation', title: '编辑', types: ['uploaded', 'generated'] },
       { action: 'generate', icon: 'generate', title: '生成', types: ['uploaded'] },
