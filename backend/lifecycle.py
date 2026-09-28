@@ -42,6 +42,8 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
         _app.state.load_agent_chat_job = jobs.agent_chat_store.load
         _app.state.persist_agent_chat_job = jobs.persist_agent_chat_job
         _app.state.run_agent_chat_job = jobs.run_agent_chat_job
+        _app.state.next_agent_request = jobs.next_agent_request
+        _app.state.agent_run_lock = jobs.agent_run_lock
         _app.state.public_agent_chat_job = jobs.agent_chat_store.public
         _app.state.asset_path = assets.asset_path
         _app.state.atomic_write_bytes = atomic_write_bytes  # [P0-4] 供 api/asset.py 复用统一原子写

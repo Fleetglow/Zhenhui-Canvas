@@ -351,6 +351,13 @@ html {
 .agent-message-thinking-content summary:hover {
   color: var(--Text-Main);
 }
+.agent-message-thinking-content ol {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--Text-Second);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .agent-thinking-text {
   margin-top: 8px;
   padding-top: 8px;
@@ -497,6 +504,66 @@ html {
 .agent-plan li.is-error {
   color: var(--Colors-Semantic-Error-11);
 }
+.agent-run-plan li.is-completed { color: var(--Colors-Semantic-Success-11, var(--Text-Main)); }
+.agent-run-plan li.is-running { color: var(--Colors-Accent-Accent-11); }
+.agent-run-plan li.is-cancelled { color: var(--Colors-Semantic-Error-11); }
+.agent-question {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  padding: 16px;
+  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+  border-radius: var(--Radius-8, 8px);
+  color: var(--Text-Main);
+  background: var(--Panel-solid);
+}
+.agent-question strong {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: var(--Typography-Letter-spacing-2, 0);
+}
+.agent-question-options { display: grid; gap: 8px; }
+.agent-question-form { display: flex; gap: 9px; }
+.agent-question button,
+.agent-question-form input {
+  min-height: 32px;
+  border-radius: var(--Radius-8, 8px);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  letter-spacing: var(--Typography-Letter-spacing-1, 0.04px);
+}
+.agent-question button {
+  padding: 0 12px;
+  color: var(--Text-Main);
+  background: var(--Colors-Neutral-Neutral-Alpha-2);
+  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+  cursor: pointer;
+}
+.agent-question-options button {
+  width: 100%;
+  text-align: left;
+  background: var(--Colors-Neutral-Neutral-Alpha-1);
+  border-color: var(--Colors-Neutral-Neutral-Alpha-3);
+}
+.agent-question-options button:hover,
+.agent-question-cancel:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.agent-question-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+  color: var(--Text-Main);
+  background: var(--Panel-solid);
+  border-color: var(--Colors-Neutral-Neutral-Alpha-3);
+}
+.agent-question-form button {
+  flex: 0 0 auto;
+  border: 0;
+  color: var(--Text-White);
+  background: var(--Colors-Neutral-Neutral-12);
+}
+.agent-question .agent-question-cancel { width: 100%; }
 .agent-plan-actions {
   display: flex;
   gap: 8px;
@@ -515,12 +582,34 @@ html {
 }
 .agent-plan-actions button:first-child {
   color: var(--Colors-Neutral-Neutral-1);
-  background: var(--Colors-Accent-Accent-9);
+  background: var(--Colors-Neutral-Neutral-12);
 }
 .agent-results {
   display: flex;
   flex-wrap: wrap;
+  width: 100%;
   gap: 8px;
+}
+.agent-result-generating {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 min(173px, 100%);
+  aspect-ratio: 1;
+  gap: 10px;
+  border-radius: var(--Radius-8);
+  color: var(--Text-Second);
+  background: var(--Colors-Neutral-Neutral-Alpha-3);
+  font-size: 13px;
+}
+.agent-result-generating i {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--Colors-Neutral-Neutral-Alpha-5);
+  border-top-color: var(--Text-Second);
+  border-radius: 50%;
+  animation: agent-status-spin 800ms linear infinite;
 }
 .agent-results > button {
   position: relative;
@@ -856,6 +945,7 @@ html {
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-message-status i,
+  .agent-result-generating i,
   #agent-entry.has-agent-task::after {
     animation: none;
   }

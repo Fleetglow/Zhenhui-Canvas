@@ -1,3 +1,4 @@
+import copy
 import logging
 import math
 import re
@@ -142,6 +143,9 @@ def _snapshot_job(job: dict) -> dict:
         copy_of_job["images"] = [dict(item) if isinstance(item, dict) else item for item in copy_of_job["images"]]
     if isinstance(copy_of_job.get("upstreamTasks"), dict):
         copy_of_job["upstreamTasks"] = dict(copy_of_job["upstreamTasks"])
+    for key in ("events", "toolHistory", "lastToolResults", "pendingOperations", "result", "currentRequest", "request"):
+        if key in copy_of_job:
+            copy_of_job[key] = copy.deepcopy(copy_of_job[key])
     return copy_of_job
 
 

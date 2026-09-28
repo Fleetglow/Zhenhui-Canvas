@@ -39,6 +39,7 @@ from upstream.adapt import (
     extract_chat_content,
     normalize_image_url,
 )
+from services.agent_runtime import AgentToolDispatcher, READ_ONLY_TOOLS
 from utils import (
     IMAGE_MIME_EXTENSIONS,
     atomic_write_bytes,
@@ -292,13 +293,23 @@ class UpstreamService:
         if not isinstance(payload, dict):
             raise HTTPException(status_code=502, detail="Agent 响应格式无效")
         reply = str(payload.get("reply") or "").strip()
+        protocol_version = payload.get("protocolVersion", 2)
+        if not isinstance(protocol_version, int) or protocol_version not in {1, 2}:
+            protocol_version = 2
         operations = payload.get("operations") if isinstance(payload.get("operations"), list) else []
         clean = []
         for item in operations[:60]:
             if not isinstance(item, dict) or item.get("tool") not in AGENT_TOOLS or not isinstance(item.get("args", {}), dict):
                 continue
             clean.append({"tool": item["tool"], "args": item.get("args", {})})
-        return {"reply": reply or ("已准备好画布操作。" if clean else "请补充你的创作需求。"), "operations": clean}
+        if any(item["tool"] == "ask_user" for item in clean):
+            question = next(item for item in clean if item["tool"] == "ask_user")
+            clean = [item for item in clean if item["tool"] == "plan_update"] + [question]
+        return {
+            "protocolVersion": protocol_version,
+            "reply": reply or ("已准备好画布操作。" if clean else "请补充你的创作需求。"),
+            "operations": clean,
+        }
 
 
     async def request_openai_agent(self, platform, request: AgentChatRequest):
@@ -342,7 +353,13 @@ class UpstreamService:
 
         user_text = request.message.strip()
         if summaries:
-            user_text += "\n\n用户主动附加的节点（这是你唯一可引用的画布上下文）：\n" + json.dumps(summaries, ensure_ascii=False)
+            user_text += "\n\n用户主动附加的节点：\n" + json.dumps(summaries, ensure_ascii=False)
+        dispatcher = AgentToolDispatcher(request.canvasContext)
+        if request.canvasContext and request.canvasContext.get("readAllowed") is not False:
+            canvas_state = dispatcher.read("canvas_get_state", {"limit": 100})
+            user_text += "\n\n服务端画布上下文（只读，后续工具结果以此为准）：\n" + json.dumps(canvas_state, ensure_ascii=False)
+        elif request.canvasContext and request.canvasContext.get("readAllowed") is False:
+            user_text += "\n\n用户未选中节点，也未要求读取画布；本轮禁止调用 canvas_* 读取工具，不得猜测画布内容。"
         if image_urls:
             if len(image_urls) > 1:
                 user_text += f"\n\n本轮附加了 {len(image_urls)} 张图片，请按顺序读取并考虑全部图片，不要只读取第一张。"
@@ -363,6 +380,32 @@ class UpstreamService:
             raise_for_upstream(response, "Agent 请求失败")
             extracted = extract_chat_content(response.json())
             parsed = self.parse_agent_payload(extracted["content"] if isinstance(extracted, dict) else extracted)
+            if any(op["tool"] in {"generate_images", "create_node", "update_node"} for op in parsed["operations"]) and not re.search(r"\d{1,2}\s*[:：]\s*\d{1,2}", request.message.split("\n\n上一轮")[0]):
+                layout_phrase = r"[，,；;]?\s*(?:竖版|横版|画幅比例|宽高比|比例)\s*[:：]?\s*\d{1,2}\s*[:：]\s*\d{1,2}"
+                for operation in parsed["operations"]:
+                    if operation["tool"] not in {"generate_images", "create_node", "update_node"}:
+                        continue
+                    args = operation["args"]
+                    for source in (args, args.get("params"), args.get("patch")):
+                        if isinstance(source, dict) and isinstance(source.get("prompt"), str):
+                            source["prompt"] = re.sub(layout_phrase, "", source["prompt"]).strip(" ，,；;")
+                parsed["reply"] = re.sub(layout_phrase, "", parsed["reply"]).strip(" ，,；;")
+            tool_results = []
+            tool_checks = []
+            validated_operations = []
+            for operation in parsed["operations"]:
+                check = dispatcher.dispatch(operation["tool"], operation["args"])
+                check = {**check, "operation": operation}
+                tool_checks.append(check)
+                if operation["tool"] in READ_ONLY_TOOLS:
+                    tool_results.append({"tool": operation["tool"], **check})
+                if check.get("ok") or check.get("error", {}).get("code") == "approval_required":
+                    validated_operations.append(operation)
+            parsed["operations"] = validated_operations
+            if tool_results:
+                parsed["toolResults"] = tool_results
+            if tool_checks:
+                parsed["toolChecks"] = tool_checks
             if isinstance(extracted, dict) and extracted.get("thinking"):
                 parsed["thinking"] = extracted["thinking"]
             return parsed

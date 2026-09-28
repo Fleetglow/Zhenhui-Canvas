@@ -25,13 +25,13 @@ assert.equal(panel.requiresConfirmation({ tool: "disconnect_nodes" }), true, "di
 assert.equal(panel.requiresConfirmation({ tool: "create_node" }), false, "creating a node must not require confirmation");
 assert.equal(
   panel.requiresConfirmation({ tool: "update_node", args: { nodeId: 1, patch: { prompt: "x" } } }),
-  true,
-  "editing an existing node's prompt must require confirmation",
+  false,
+  "editing an existing node's prompt must not require confirmation",
 );
 assert.equal(
   panel.requiresConfirmation({ tool: "update_node", args: { nodeId: 1, patch: { text: "x" } } }),
-  true,
-  "editing an existing node's text must require confirmation",
+  false,
+  "editing an existing node's text must not require confirmation",
 );
 assert.equal(
   panel.requiresConfirmation({ tool: "update_node", args: { nodeId: "$1", patch: { prompt: "x" } } }),
@@ -49,7 +49,7 @@ assert.equal(panel.requiresConfirmation(null), false, "a missing operation must 
 // 行为面：状态文案
 // ---------------------------------------------------------------------------
 panel.executionElapsed = () => "";
-assert.equal(panel.messageStatus({ status: "thinking" }), "正在思考", "thinking must describe itself");
+assert.equal(panel.messageStatus({ status: "thinking" }), "正在准备模型请求", "thinking must describe itself");
 assert.equal(panel.messageStatus({ status: "responding" }), "正在组织回复", "responding must describe itself");
 assert.equal(panel.messageStatus({ status: "complete" }), "", "a finished message must not show a live status");
 assert.match(
@@ -71,6 +71,7 @@ panel.apiSettings = {
     { id: "p2", name: "平台二", imageModels: ["img-c"], textModels: [] },
   ],
 };
+panel.persistedPlatformIds = new Set(["p1", "p2"]);
 panel.settings = { imagePlatformId: "p2", imageModel: "img-c", autoModel: true };
 const ordered = panel.orderedModels("image");
 assert.deepEqual(ordered.map((item) => item.model), ["img-c", "img-a", "img-b"], "the preferred model must come first, then the fallbacks");
@@ -154,7 +155,7 @@ const backendJobRoutes = readFileSync(
   "utf8",
 );
 
-assert.match(html, /id="app-shell"[\s\S]*?id="canvas-workspace"[\s\S]*?data-action="toggle-agent"[\s\S]*?agent-icon-agent/);
+assert.match(html, /id="app-shell"[\s\S]*?id="canvas-workspace"[\s\S]*?data-action="toggle-agent"[\s\S]*?(?:agent-icon-agent|data-icon="agent")/);
 assert.match(frontend, /getElementById\(["']app-shell["']\)\?\.appendChild\(root\)/);
 assert.match(main, /agentSessions[\s\S]*?activeAgentSessionId/);
 assert.match(main, /new AgentPanel\(state, svgIcons\)/);
@@ -193,11 +194,11 @@ for (const tool of [
 assert.match(frontend, /agentJobId:\s*uid\(["']agent-job["']\)[\s\S]*?pollAgentJob/);
 assert.match(
   frontend,
-  /agent-conversation-trigger[\s\S]*?agent-icon-new-chat[\s\S]*?agent-icon-sidebar/,
+  /agent-conversation-trigger[\s\S]*?agent-new-chat[\s\S]*?agent-sidebar/,
 );
 assert.match(
   frontend,
-  /data-agent-action="upload"[\s\S]*?agent-icon-preferences[\s\S]*?agent-icon-send/,
+  /data-agent-action="upload"[\s\S]*?agent-preferences[\s\S]*?agent-send/,
 );
 assert.match(frontend, /addLocalImages\(files\)[\s\S]*?persistAsset/);
 // [R-39] 面板宽度键已收拢到 storageKeys.js，断言随之改为引用形式
@@ -214,7 +215,7 @@ assert.match(
   frontend,
   /openGenerationResult[\s\S]*?openPreviewImage/,
 );
-assert.match(frontend, /generateImages\(args, session\)/);
+assert.match(frontend, /generateImages\(args, session(?:, modelOverride)?\)/);
 assert.match(frontend, /rewriteImageOperations\(operations, session\)/);
 assert.match(frontend, /executionStartedAt[\s\S]*?正在执行/);
 assert.match(frontend, /hasCanvasOperations\(message\)/);
@@ -239,7 +240,7 @@ assert.match(frontend, /message\.completion[\s\S]*?已完成任务/);
 assert.match(frontend, /任务已停止/);
 assert.match(
   frontend,
-  /messageStatus\(message\)[\s\S]*?正在思考[\s\S]*?正在组织回复/,
+  /messageStatus\(message\)[\s\S]*?正在准备模型请求[\s\S]*?正在组织回复/,
 );
 assert.match(
   frontend,
@@ -274,7 +275,7 @@ assert.match(backendConstants, /GENERATION_STORE_NAME = "image-tasks\.json"/);
 assert.match(backendConstants, /LEGACY_GENERATION_STORE_NAME = "agent-tasks\.json"/);
 assert.match(
   backendJobs,
-  /restore_agent_chat_jobs[\s\S]*?status": "interrupted"[\s\S]*?不会自动重新执行/,
+  /restore_agent_chat_jobs[\s\S]*?status": "interrupted"[\s\S]*?(?:不会自动重新执行|请检查画布后重新发起任务)/,
 );
 // 先确认起点存在：找不到时 indexOf 返回 -1，后续切片会得到空串，
 // doesNotMatch("") 恒成立 —— 守卫在目标消失时反而变绿，比断言失败更难发现。

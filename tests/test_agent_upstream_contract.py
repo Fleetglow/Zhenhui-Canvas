@@ -64,6 +64,7 @@ BEHAVIOR_HTTP_400_SECRET = "http-400-secret"
 BEHAVIOR_BAD_JSON_BODY = "bad-json-body"
 BEHAVIOR_NO_CHOICES = "no-choices"
 BEHAVIOR_PLAIN_TEXT = "plain-text"
+BEHAVIOR_MIXED_QUESTION = "mixed-question"
 
 
 class FakeAgentUpstream(BaseHTTPRequestHandler):
@@ -106,6 +107,10 @@ class FakeAgentUpstream(BaseHTTPRequestHandler):
             return
         if behavior == BEHAVIOR_PLAIN_TEXT:
             reply(200, json.dumps({"choices": [{"message": {"content": "好的，我来帮你"}}]}).encode())
+            return
+        if behavior == BEHAVIOR_MIXED_QUESTION:
+            operations = [{"tool": "delete_nodes", "args": {"nodeIds": [1]}}, {"tool": "ask_user", "args": {"question": "要删除哪个节点？", "options": ["节点一", "节点二"]}}]
+            reply(200, json.dumps({"choices": [{"message": {"content": json.dumps({"reply": "请先选择", "operations": operations}, ensure_ascii=False)}}]}, ensure_ascii=False).encode())
             return
         reply(200, json.dumps({
             "choices": [{"message": {"content": json.dumps({"reply": "你好", "operations": []}, ensure_ascii=False)}}],
@@ -192,6 +197,13 @@ class TestAgentChatHappyPath:
         assert body["reply"] == "你好"
         assert body["operations"] == []
         assert body["model"] == {"platformId": PLATFORM_ID, "model": "agent-ok"}
+
+    def test_question_discards_operations_before_answer(self, client, upstream):
+        _save_platform(upstream, ["agent-question"])
+        FakeAgentUpstream.behaviors = {"agent-question": BEHAVIOR_MIXED_QUESTION}
+        response = client.post("/api/agent/chat", json=_payload("agent-question"))
+        assert response.status_code == 200, response.text
+        assert [item["tool"] for item in response.json()["operations"]] == ["ask_user"]
 
     def test_saved_credentials_are_actually_sent_upstream(self, client, upstream):
         """凭据必须真的从设置里取出并发往上游 —— 这条同时锁住 http_client 依赖装配。

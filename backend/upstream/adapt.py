@@ -41,13 +41,14 @@ def extract_chat_content(raw):
         content = "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
     if not isinstance(content, str) or not content.strip():
         raise HTTPException(status_code=502, detail="文本生成接口没有返回有效内容")
-    # 提取 thinking 内容（OpenAI reasoning 模型）
-    thinking = None
+    # 仅展示上游实际返回的思考内容；模型请求过程中无法提前获知内部推理。
+    reasoning = message.get("reasoning_content") if isinstance(message, dict) else None
+    thinking = reasoning[:20000] if isinstance(reasoning, str) and reasoning.strip() else None
     if "<thinking>" in content and "</thinking>" in content:
         # [U-02] 局部 `import re` 是冗余的（模块顶层已导入），且会遮蔽顶层名字，已移除
         match = re.search(r"<thinking>\s*(.*?)\s*</thinking>", content, re.DOTALL)
         if match:
-            thinking = match.group(1).strip()
+            thinking = thinking or match.group(1).strip()[:20000]
             content = re.sub(r"<thinking>.*?</thinking>\s*", "", content, flags=re.DOTALL).strip()
     return {"content": content.strip(), "thinking": thinking}
 

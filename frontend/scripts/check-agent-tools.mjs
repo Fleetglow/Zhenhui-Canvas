@@ -1,8 +1,8 @@
 // [R26] Agent 工具清单三处一致性门禁：
 // 后端 AGENT_TOOLS（constants.py）与前端 OPERATION_LABELS、hasCanvasOperations 工具集
 // 必须保持一致，否则 Agent 返回的工具将无法展示/执行。
-// 语义约定：generate_images 是后台生成工具（不操作画布），刻意不在
-// hasCanvasOperations 的画布工具集内——因此第三份清单断言为"全集减去 generate_images"。
+// 语义约定：generate_images 是后台生成工具，plan_update/ask_user 是交互控制工具，均不操作画布，刻意不在
+// hasCanvasOperations 的画布工具集内。
 //
 // [7.1 门禁升级] 原先的解析用 `^ {4}"([a-z_]+)":` / `^ {2}([a-z_]+):` —— 把**缩进与引号**
 // 变成了 CI 契约：给 AGENT_TOOLS 换个缩进、改成单引号、或把这段搬到别的模块，都会误报。
@@ -55,9 +55,13 @@ const canvasTools = [...canvasBlock[1].matchAll(/["']([a-z][a-z0-9_]*)["']/g)].m
 assert.equal(backendTools.length, labelTools.length, `AGENT_TOOLS 与 OPERATION_LABELS 数量不一致（后端 ${backendTools.length} vs 前端 ${labelTools.length}）`);
 assert.deepEqual([...backendTools].sort(), [...labelTools].sort(), "AGENT_TOOLS 与 OPERATION_LABELS 键集不一致");
 
-// ---- 断言 2：画布工具集是后端全集的子集，且仅差 generate_images ----
+// ---- 断言 2：画布工具集只包含画布操作，后台/交互工具不进入画布执行器 ----
 const nonCanvas = backendTools.filter((tool) => !canvasTools.includes(tool));
-assert.deepEqual(nonCanvas, ["generate_images"], "画布工具集与后端全集的差异应恰好只有后台生成 generate_images");
+assert.deepEqual(
+  [...nonCanvas].sort(),
+  ["ask_user", "generate_images", "plan_update"],
+  "画布工具集与后端全集的差异应为后台生成和交互控制工具",
+);
 const unknown = canvasTools.filter((tool) => !backendTools.includes(tool));
 assert.deepEqual(unknown, [], `画布工具集包含后端不存在的工具：${unknown.join(", ")}`);
 

@@ -77,7 +77,9 @@ class ImageToTextRequest(BaseModel):
 class AgentChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    protocolVersion: int = Field(default=2, ge=1, le=3)
     projectId: str
+    sessionId: str = ""
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     imagePlatformId: str = ""
@@ -87,6 +89,33 @@ class AgentChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
     attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
+    # Agent Runtime 的只读画布快照；缺省时保留旧版前端执行协议。
+    canvasContext: Optional[Dict[str, Any]] = None
+
+
+class AgentOperationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operationId: str = Field(min_length=1, max_length=80)
+    approved: bool = False
+    canvasContext: Dict[str, Any]
+
+
+class AgentOperationResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operationId: str = Field(min_length=1, max_length=80)
+    executionId: str = Field(min_length=1, max_length=80)
+    success: bool
+    result: Dict[str, Any] = Field(default_factory=dict)
+    canvasContext: Dict[str, Any]
+
+
+class AgentQuestionAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer: str = Field(max_length=2000)
+    canvasContext: Dict[str, Any]
 
 
 class AgentSettingsModel(BaseModel):

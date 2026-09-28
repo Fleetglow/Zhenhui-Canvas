@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import time
+import weakref
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote
@@ -18,6 +20,7 @@ from models import AgentChatRequest, ImageGenerateRequest, TextGenerateRequest
 from upstream.adapt import convert_size_to_apimart
 
 from services.common import _job_error_text, _snapshot_job, job_expired, number_or_none
+from services.agent_runtime import MAX_AGENT_ROUNDS, READ_ONLY_TOOLS, WRITE_TOOLS, prepare_canvas_commands
 from services.persistence import JobStore
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,7 @@ class JobService:
         self.runtime = runtime
         self.settings = settings
         self.upstream = upstream
+        self._agent_run_locks = weakref.WeakKeyDictionary()
         self.generation_store = JobStore(
             persistence=self.persistence,
             filename=GENERATION_STORE_NAME,
@@ -46,11 +50,15 @@ class JobService:
             persistence=self.persistence,
             filename=AGENT_CHAT_STORE_NAME,
             ttl=AGENT_CHAT_JOB_TTL,
-            public_exclude=frozenset({"request", "projectId"}),
+            public_exclude=frozenset({"request", "currentRequest", "projectId", "pendingOperations"}),
             cache=self.runtime.agent_chat_jobs,
             job_to_project=self.runtime.agent_chat_job_projects,
             project_to_jobs=self.runtime.agent_chat_job_index,
         )
+
+    def agent_run_lock(self, job_id: str):
+        per_loop = self._agent_run_locks.setdefault(asyncio.get_running_loop(), {})
+        return per_loop.setdefault(job_id, asyncio.Lock())
 
     async def persist_agent_chat_job(self, job_id: str):
         """[R-31] 与生成侧 persist 的唯一差别：只把**这一个** job 并入 store。
@@ -69,7 +77,47 @@ class JobService:
         await self.agent_chat_store.merge_and_write(project_id, overlay)
 
 
-    async def request_agent_with_fallback(self, request: AgentChatRequest):
+    async def _record_agent_step(self, job_id: str, result: dict):
+        job = self.runtime.agent_chat_jobs.get(job_id)
+        if not job:
+            return
+        step = int(job.get("step") or 0) + 1
+        if job.get("request", {}).get("protocolVersion") == 3:
+            source = {**job["request"], "canvasContext": job["currentRequest"].get("canvasContext")}
+            result["operations"] = prepare_canvas_commands(result.get("operations", []), AgentChatRequest.model_validate(source))
+            for index, operation in enumerate(result["operations"]):
+                operation["operationId"] = f"{step}-{index}"
+            result["protocolVersion"] = 3
+        checks = result.get("toolChecks") if isinstance(result.get("toolChecks"), list) else []
+        history = job.setdefault("toolHistory", [])
+        for index, check in enumerate(checks[:60]):
+            if not isinstance(check, dict):
+                continue
+            history.append({
+                "step": step,
+                "index": index,
+                "tool": check.get("tool"),
+                "args": check.get("operation", {}).get("args", {}) if isinstance(check.get("operation"), dict) else {},
+                "ok": check.get("ok") is True,
+                "result": check.get("result"),
+                "error": check.get("error"),
+                "at": time.time(),
+            })
+        history[:] = history[-240:]
+        job["step"] = step
+        job["lastStep"] = step
+        job["lastToolResults"] = checks[-60:]
+        job.setdefault("events", []).append({
+            "type": "agent_step",
+            "step": step,
+            "toolCount": len(checks),
+            "at": time.time(),
+        })
+        job["events"] = job["events"][-240:]
+        await self.persist_agent_chat_job(job_id)
+
+
+    async def request_agent_with_fallback(self, request: AgentChatRequest, job_id: Optional[str] = None):
         candidates = [{"platformId": request.platformId, "model": request.model}]
         if request.autoModel:
             candidates.extend(request.fallbackTextModels)
@@ -81,23 +129,78 @@ class JobService:
             if not platform_id or not model or (platform_id, model) in seen:
                 continue
             seen.add((platform_id, model))
+            started = time.monotonic()
+            if job_id:
+                job = self.runtime.agent_chat_jobs[job_id]
+                job.setdefault("events", []).append({"type": "model_switch" if len(seen) > 1 else "model_attempt", "platformId": platform_id, "model": model, "at": time.time()})
+                await self.persist_agent_chat_job(job_id)
             try:
                 text_request = TextGenerateRequest(projectId=request.projectId, platformId=platform_id, model=model, prompt=request.message)
                 platform = self.upstream.resolve_text_platform(text_request, self.settings.load_settings(self.config.settings_file))
                 attempt = request.model_copy(update={"platformId": platform_id, "model": model}) if hasattr(request, "model_copy") else request.copy(update={"platformId": platform_id, "model": model})
                 result = await self.upstream.request_openai_agent(platform, attempt)
-                return {**result, "model": {"platformId": platform_id, "model": model}}
+                result = {**result, "model": {"platformId": platform_id, "model": model}}
+                if job_id:
+                    self.runtime.agent_chat_jobs[job_id]["events"].append({"type": "model_selected", "platformId": platform_id, "model": model, "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
+                    await self._record_agent_step(job_id, result)
+                return result
             except HTTPException as error:
                 last_error = error
+                if job_id:
+                    self.runtime.agent_chat_jobs[job_id]["events"].append({"type": "model_failed", "platformId": platform_id, "model": model, "reason": _job_error_text(error), "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
+                    await self.persist_agent_chat_job(job_id)
         if last_error:
             raise last_error
         raise HTTPException(status_code=400, detail="没有可用的 Agent 文本模型")
 
 
+    def next_agent_request(self, job: dict, canvas_context: dict, answer: str | None = None) -> AgentChatRequest:
+        previous = job["result"]
+        checks = list(previous.get("toolResults", []))
+        reports = [item for item in job.get("pendingOperations", []) if item.get("status") == "reported"]
+        checks += [{"tool": item["tool"], "success": item["success"], "result": item.get("result", {})} for item in reports]
+        message = job["request"]["message"]
+        if answer is not None:
+            question = next((item.get("args", {}).get("question", "") for item in previous.get("operations", []) if item.get("tool") == "ask_user"), "")
+            message += f"\n\n上一轮 Agent 回复：{previous.get('reply', '')}\n上一轮追问：{question}\n用户回答 Agent 追问：{answer}"
+        else:
+            message += (f"\n\n上一轮 Agent 回复：{previous.get('reply', '')}"
+                        f"\n\n上一轮工具结果：{json.dumps(checks, ensure_ascii=False)[:10000]}"
+                        "\n\n请根据真实工具结果继续原任务；如果已完成，返回空 operations。"
+                        "视觉设计、海报、图片成品有明确方案时调用 generate_images，只有缺少关键选择才 ask_user。")
+        payload = {**job["request"], "message": message[:20000], "canvasContext": canvas_context}
+        return AgentChatRequest.model_validate(payload)
+
     async def run_agent_chat_job(self, job_id: str, request: AgentChatRequest):
+        job = self.runtime.agent_chat_jobs[job_id]
         try:
-            self.runtime.agent_chat_jobs[job_id]["result"] = await self.request_agent_with_fallback(request)
-            self.runtime.agent_chat_jobs[job_id]["status"] = "success"
+            if request.protocolVersion < 3:
+                job["result"] = await self.request_agent_with_fallback(request, job_id)
+                job["status"] = "success"
+                return
+            while job.get("status") == "generating":
+                job["currentRequest"] = request.model_dump()
+                result = await self.request_agent_with_fallback(request, job_id)
+                if job.get("status") == "cancelled":
+                    return
+                job["result"] = result
+                job["round"] = int(job.get("round") or 0) + 1
+                job["pendingOperations"] = [
+                    {"operationId": op["operationId"], "tool": op["tool"], "args": op["args"], "status": "pending"}
+                    for op in result["operations"] if op["tool"] in WRITE_TOOLS
+                ]
+                operations = result["operations"]
+                if any(op["tool"] == "ask_user" for op in operations):
+                    job["status"] = "waiting_user"
+                elif job["pendingOperations"]:
+                    job["status"] = "waiting_client"
+                elif operations and job["round"] < MAX_AGENT_ROUNDS and any(op["tool"] in READ_ONLY_TOOLS or op["tool"] == "plan_update" for op in operations):
+                    request = self.next_agent_request(job, request.canvasContext or {})
+                    await self.persist_agent_chat_job(job_id)
+                    continue
+                else:
+                    job["status"] = "success"
+                break
         except asyncio.CancelledError:
             if self.runtime.agent_chat_jobs[job_id].get("status") == "cancelled":
                 self.runtime.agent_chat_jobs[job_id].update({"error": "任务已取消", "completedAt": time.time()})
@@ -110,7 +213,7 @@ class JobService:
                 "error": _job_error_text(error),
             })
         finally:
-            if self.runtime.agent_chat_jobs[job_id].get("status") != "generating":
+            if self.runtime.agent_chat_jobs[job_id].get("status") in {"success", "error", "cancelled"}:
                 self.runtime.agent_chat_jobs[job_id]["completedAt"] = time.time()
             # [R-16] 与 generation 侧对齐：写盘失败只记日志。否则 persist 抛出的异常会替换掉
             # 在途异常（CancelledError / 正常结果），并让下面的 pop 永不执行 —— 任务句柄常驻，
@@ -119,18 +222,21 @@ class JobService:
                 await self.persist_agent_chat_job(job_id)
             except Exception as write_error:
                 logger.error(f"finally块写盘失败 job={job_id}: {write_error}")
-            self.runtime.agent_chat_tasks.pop(job_id, None)
+            if self.runtime.agent_chat_tasks.get(job_id) is asyncio.current_task():
+                self.runtime.agent_chat_tasks.pop(job_id, None)
 
 
     async def restore_agent_chat_jobs(self):
         for project_id in self.persistence._iter_project_ids():
             for job_id, job in self.agent_chat_store.read(project_id).items():
-                if not isinstance(job, dict) or job.get("status") != "generating":
+                if not isinstance(job, dict) or job.get("status") not in {"generating", "waiting_client", "waiting_user"}:
                     continue
                 self.runtime.agent_chat_jobs[job_id] = job
+                if job["status"] in {"waiting_client", "waiting_user"} and not any(item.get("status") == "executing" for item in job.get("pendingOperations", [])):
+                    continue
                 job.update({
                     "status": "interrupted",
-                    "error": "后端已重启，未完成的 Agent 任务不会自动重新执行，请手动重试",
+                    "error": "后端已重启，执行状态未确认，请检查画布后重新发起任务",
                     "completedAt": time.time(),
                 })
                 # [R-16] 单条隔离：写盘失败（磁盘满/只读）不应中断整个恢复循环，

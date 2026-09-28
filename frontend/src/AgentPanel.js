@@ -3,6 +3,7 @@ import { resolveAutomaticRatio } from "./generationRatioResolver.js";
 import { MAX_REFERENCE_IMAGES } from "./constants.js";
 
 const MAX_OPERATIONS = 60;
+const MAX_AGENT_TOOL_ROUNDS = 4;
 const MAX_CREATED_NODES = 24;
 const POLL_BACKOFF_INITIAL = 1000;
 const POLL_BACKOFF_MAX = 5000;
@@ -61,9 +62,33 @@ const clone = (value) => {
 const uid = (prefix) =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 const text = (value, limit = 20000) => String(value ?? "").slice(0, limit);
+const questionOptionText = (value) => {
+  if (!value || typeof value !== "object") return text(value, 200).trim();
+  return text(value.label ?? value.text ?? value.title ?? value.name ?? value.style ?? value.value ?? "", 200).trim();
+};
 const getDataset = (event, sel) => event.target.closest(sel)?.dataset;
+const requestsCanvasRead = (value) => !/(?:不要|别|禁止|无需|不必).{0,6}(?:读取|查看|看看|查询|检查|分析|扫描).{0,12}(?:画布|节点|连线)/.test(value)
+  && /(?:读取|查看|看看|列出|查询|检查|分析|总结|获取|扫描|搜索|找).{0,12}(?:画布|节点|连线)|(?:画布|节点|连线).{0,12}(?:有哪些|有什么|有没有|是什么|读取|查看|列出|查询|分析|总结)/.test(value);
+
+const READ_ONLY_AGENT_TOOLS = new Set([
+  "canvas_get_state",
+  "canvas_list_nodes",
+  "canvas_get_node",
+  "canvas_read_connections",
+  "canvas_read_selection",
+  "canvas_list_node_types",
+]);
+const AGENT_CONTROL_TOOLS = new Set(["plan_update", "ask_user"]);
 
 const OPERATION_LABELS = {
+  plan_update: "更新计划",
+  ask_user: "等待用户回答",
+  canvas_get_state: "读取画布摘要",
+  canvas_list_nodes: "查询画布节点",
+  canvas_get_node: "读取画布节点",
+  canvas_read_connections: "读取画布连线",
+  canvas_read_selection: "读取当前选区",
+  canvas_list_node_types: "读取节点类型",
   create_node: "创建节点",
   update_node: "修改节点",
   duplicate_nodes: "复制节点",
@@ -76,6 +101,7 @@ const OPERATION_LABELS = {
   focus_nodes: "定位节点",
   run_text_generation: "运行文本生成",
   generate_images: "生成图片",
+  send_images_to_canvas: "发送图片到画布",
   run_image_generation: "运行图片生成",
   stop_generation: "停止生成",
   retry_generation: "重试生成",
@@ -86,6 +112,7 @@ export class AgentPanel {
     this.state = state;
     this.icons = icons;
     this.apiSettings = { activePlatformId: "", platforms: [] };
+    this.persistedPlatformIds = new Set();
     this.settings = {
       mode: "auto",
       ratioAuto: true,
@@ -400,6 +427,8 @@ export class AgentPanel {
         Math.min(720, window.innerWidth - moveEvent.clientX - 8),
       );
       this.root.style.width = `${this.panelWidth}px`;
+      if (this.session()?.messages.some((message) => message.generatingImages?.length))
+        this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
       localStorage.setItem(
         STORAGE_KEYS.agentPanelWidth,
         String(this.panelWidth),
@@ -434,6 +463,19 @@ export class AgentPanel {
     let changed = false;
     for (const session of this.state.agentSessions || []) {
       for (const message of session.messages || []) {
+        if (message.generatingImages && (message.status !== "executing" || message.executingOperation)) {
+          delete message.generatingImages;
+          changed = true;
+        }
+        if (message.agentRequest?.protocolVersion === 3 && message.executingOperation) {
+          message.status = "error";
+          const reason = message.operationError
+            ? `\n\n${message.operationError}`
+            : "\n\n画布操作已获服务端授权，但执行结果未回传。可能是页面刷新或网络中断；请先检查画布，确认未执行后再重试。";
+          if (!message.content.includes(reason.trim())) message.content += reason;
+          changed = true;
+          continue;
+        }
         if (["thinking", "responding", "stopping"].includes(message.status)) {
           if (message.agentJobId && message.agentRequest) {
             if (!this.resumingMessages.has(message.id))
@@ -445,6 +487,15 @@ export class AgentPanel {
           }
           continue;
         }
+        if (message.status === "waiting_user") {
+          if (!message.question || !message.agentRequest) {
+            message.status = "error";
+            message.content += `${message.content ? "\n\n" : ""}上次追问无法恢复，请重新发送。`;
+            changed = true;
+          }
+          continue;
+        }
+        if (message.status === "cancelled") continue;
         if (
           message.status !== "executing" ||
           this.resumingMessages.has(message.id)
@@ -463,6 +514,7 @@ export class AgentPanel {
           .filter((id) => this.state.nodeManager?.nodes.has(id));
         const jobs = (message.backgroundJobs || []).filter((item) => item?.jobId);
         if (!ids.length && !jobs.length) {
+          delete message.generatingImages;
           message.status = "error";
           message.content += "\n\n上次任务已中断，请重试。";
           changed = true;
@@ -552,6 +604,7 @@ export class AgentPanel {
             message.content += `\n\n${error?.message || "上次任务已中断，请重试。"}`;
           })
           .finally(() => {
+            delete message.generatingImages;
             this.resumingMessages.delete(message.id);
             this.busySessions.delete(session.id);
             this.stopExecutionClock();
@@ -598,13 +651,12 @@ export class AgentPanel {
         );
         throw new DOMException("已停止", "AbortError");
       }
-      const payload = await this.pollAgentJob(message, controller, false);
-      await this.applyAgentPayload(
-        session,
-        message,
-        payload,
-        controller.signal,
-      );
+      if (message.agentRequest?.protocolVersion === 3) {
+        await this.runAgentLoop(session, message, message.agentRequest, controller, false);
+      } else {
+        const payload = await this.pollAgentJob(message, controller, false);
+        await this.applyAgentPayload(session, message, payload, controller.signal);
+      }
     } catch (error) {
       const stopped = error?.name === "AbortError";
       delete message.currentOperation;
@@ -787,6 +839,7 @@ export class AgentPanel {
 
   updateApiSettings(settings = {}) {
     this.apiSettings = clone(settings);
+    this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
     this.reconcileModels();
     this.renderModels();
     // 如果之前加载设置时平台列表还没有，现在有了，重新校验一次
@@ -797,13 +850,19 @@ export class AgentPanel {
 
   modelOptions(kind) {
     const key = kind === "text" ? "textModels" : "imageModels";
-    return (this.apiSettings.platforms || []).flatMap((platform) =>
-      (platform[key] || []).map((model) => ({
-        platformId: platform.id,
-        platform: platform.name,
-        model,
-      })),
-    );
+    return (this.apiSettings.platforms || [])
+      .filter((platform) => this.persistedPlatformIds.has(platform.id))
+      .flatMap((platform) =>
+        (platform[key] || []).map((model) => ({
+          platformId: platform.id,
+          platform: platform.name,
+          model,
+        })),
+      );
+  }
+
+  platformName(platformId) {
+    return this.apiSettings.platforms?.find((platform) => platform.id === platformId)?.name || platformId || "未知平台";
   }
 
   orderedModels(kind) {
@@ -851,16 +910,15 @@ export class AgentPanel {
   platformOptions(kind) {
     const key = kind === "text" ? "textModels" : "imageModels";
     return (this.apiSettings.platforms || []).filter(
-      (platform) => platform[key]?.length,
+      (platform) => this.persistedPlatformIds.has(platform.id) && platform[key]?.length,
     );
   }
 
   modelsForPlatform(platformId, kind) {
-    return (
-      this.apiSettings.platforms?.find(
-        (platform) => platform.id === platformId,
-      )?.[kind === "text" ? "textModels" : "imageModels"] || []
+    const platform = this.apiSettings.platforms?.find(
+      (platform) => platform.id === platformId && this.persistedPlatformIds.has(platform.id),
     );
+    return platform?.[kind === "text" ? "textModels" : "imageModels"] || [];
   }
 
   fillSelect(select, options, selected, empty) {
@@ -1140,9 +1198,10 @@ export class AgentPanel {
             content: messageContent,
             operations: priorOperations,
             results,
+            images,
           }) => ({
             role,
-            content: `${messageContent || ""}${priorOperations?.length ? `\n\n画布操作：${priorOperations.map((item) => item.tool).join("、")}` : ""}${results?.some((item) => !item.success) ? "\n部分操作失败。" : ""}`,
+            content: `${messageContent || ""}${priorOperations?.length ? `\n\n画布操作：${priorOperations.map((item) => item.tool).join("、")}` : ""}${results?.some((item) => !item.success) ? "\n部分操作失败。" : ""}${images?.length ? `\n\n本轮生成图片：${images.slice(0, 4).map((image) => `参考图标记 agent-image:${image.id}；原提示词：${text(image.meta?.prompt || image.meta?.run?.prompt || "").slice(0, 2000)}`).join("；")}` : ""}`,
           }),
         );
       const contextAttachments = [
@@ -1156,7 +1215,9 @@ export class AgentPanel {
       const currentIds = new Set(attachments.map((attachment) => attachment.nodeId));
       contextAttachments.sort((a, b) => Number(currentIds.has(b.nodeId)) - Number(currentIds.has(a.nodeId)));
       const agentRequest = {
+        protocolVersion: 3,
         projectId: this.state.projectId,
+        sessionId: session.id,
         platformId: this.settings.textPlatformId,
         model: this.settings.textModel,
         imagePlatformId: this.settings.imagePlatformId,
@@ -1167,6 +1228,7 @@ export class AgentPanel {
         ),
         message: content,
         history,
+        canvasContext: this.agentCanvasContext(requestsCanvasRead(content)),
         attachments: contextAttachments.map((attachment) =>
           Object.fromEntries(
             Object.entries(attachment).filter(([key]) => key !== "snapshot"),
@@ -1184,21 +1246,17 @@ export class AgentPanel {
         refs: {},
         baselines: this.attachmentBaselines(contextAttachments),
         agentJobId: uid("agent-job"),
+        toolRound: 0,
         agentRequest,
         createdAt: Date.now(),
         status: "thinking",
+        activity: [],
       };
       session.messages.push(assistant);
       session.updatedAt = Date.now();
       await this.state.saveProject?.(true);
       this.render();
-      const payload = await this.pollAgentJob(assistant, controller, true);
-      await this.applyAgentPayload(
-        session,
-        assistant,
-        payload,
-        controller.signal,
-      );
+      await this.runAgentLoop(session, assistant, agentRequest, controller);
     } catch (error) {
       const stopped = error?.name === "AbortError";
       if (assistant) {
@@ -1218,6 +1276,7 @@ export class AgentPanel {
         });
       }
     } finally {
+      if (assistant && !["waiting_user", "pending"].includes(assistant.status)) delete assistant.agentRequest;
       this.controllers.delete(session.id);
       this.setBusy(session.id, false);
       session.updatedAt = Date.now();
@@ -1242,6 +1301,118 @@ export class AgentPanel {
     });
   }
 
+  async runAgentLoop(session, assistant, agentRequest, controller, create = true) {
+    if (agentRequest.protocolVersion === 3) {
+      this.startExecutionClock();
+      try {
+        let createJob = create;
+        while (!controller.signal.aborted) {
+          const payload = await this.pollAgentJob(assistant, controller, createJob);
+          createJob = false;
+          if (payload.step === assistant.appliedStep) {
+            if (payload.jobStatus === "success") { assistant.status = "complete"; break; }
+            throw new Error("当前轮画布命令执行状态未确认，请检查画布，勿重复执行");
+          } else {
+            assistant.appliedStep = payload.step;
+            this.persist();
+            await this.applyAgentPayload(session, assistant, payload, controller.signal);
+          }
+          if (payload.jobStatus === "success" || ["pending", "waiting_user", "stopped", "error"].includes(assistant.status)) break;
+          this.setBusy(session.id, true);
+          assistant.status = "thinking";
+          this.render();
+        }
+      } finally {
+        this.stopExecutionClock();
+      }
+      return;
+    }
+    let payload = await this.pollAgentJob(assistant, controller, create);
+    for (let round = 0; round < MAX_AGENT_TOOL_ROUNDS; round++) {
+      const previousResultCount = assistant.results?.length || 0;
+      const shouldContinue = await this.applyAgentPayload(session, assistant, payload, controller.signal);
+      if (!shouldContinue || round + 1 >= MAX_AGENT_TOOL_ROUNDS) break;
+      if (controller.signal.aborted) throw new DOMException("已停止", "AbortError");
+      this.setBusy(session.id, true);
+      payload = await this.pollAgentContinuation(assistant, agentRequest, controller, round + 1, previousResultCount);
+    }
+  }
+
+  async answerAgentQuestion(message, answer) {
+    if (message?.status !== "waiting_user" || !message.agentRequest) return;
+    const session = this.session();
+    if (!session) return;
+    const controller = new AbortController();
+    const request = {
+      ...message.agentRequest,
+      message: `${message.agentRequest.message}\n\n用户回答 Agent 追问：${answer}`,
+    };
+    message.question = null;
+    message.userAnswer = answer;
+    request.canvasContext = this.agentCanvasContext(request.canvasContext?.readAll || requestsCanvasRead(answer));
+    message.agentRequest = request;
+    if (request.protocolVersion !== 3) message.agentJobId = uid("agent-job");
+    message.toolRound = (message.toolRound || 0) + 1;
+    message.status = "thinking";
+    this.controllers.set(session.id, controller);
+    this.setBusy(session.id, true);
+    this.persist();
+    this.render();
+    try {
+      if (request.protocolVersion === 3) {
+        const response = await fetch(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}/answer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ answer, canvasContext: this.agentCanvasContext(request.canvasContext?.readAll || requestsCanvasRead(answer)) }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || "回答未送达服务端");
+      }
+      if (controller.signal.aborted) throw new DOMException("已停止", "AbortError");
+      await this.runAgentLoop(session, message, request, controller, request.protocolVersion !== 3);
+    } catch (error) {
+      const stopped = error?.name === "AbortError";
+      message.status = stopped ? "stopped" : "error";
+      message.content += `${message.content ? "\n\n" : ""}${stopped ? "用户已停止当前任务。" : error?.message || "Agent 请求失败"}`;
+    } finally {
+      if (!["waiting_user", "cancelled"].includes(message.status)) delete message.agentRequest;
+      this.controllers.delete(session.id);
+      this.setBusy(session.id, false);
+      session.updatedAt = Date.now();
+      this.persist();
+      this.render();
+    }
+  }
+
+  async pollAgentContinuation(message, baseRequest, controller, round, previousResultCount) {
+    const results = (message.results || []).slice(previousResultCount)
+      .filter((result) => READ_ONLY_AGENT_TOOLS.has(result.tool))
+      .map((result) => ({
+        tool: result.tool,
+        success: result.success,
+        error: result.error,
+        result: Object.fromEntries(
+          Object.entries(result).filter(
+            ([key]) => !["tool", "success", "error", "elapsedMs"].includes(key),
+          ),
+        ),
+      }));
+    const request = {
+      ...baseRequest,
+      message: text(
+        `${baseRequest.message}\n\n上一轮 Agent 回复：${message.content || ""}\n\n上一轮只读工具结果：${JSON.stringify(results, null, 2)}\n\n这是第 ${round + 1} 轮，请根据真实工具结果继续完成原任务；上一轮只有 plan_update 时不能停下：视觉设计、海报、图片等成品需求，只有一个方案或用户已回答关键问题就直接返回 generate_images；只有多个方案或仍缺关键选择才 ask_user；不要只返回文案或方案说明；若已完成则返回空 operations。`,
+        60000,
+      ),
+      history: baseRequest.history || [],
+    };
+    message.agentJobId = uid("agent-job");
+    message.toolRound = round + 1;
+    message.agentRequest = request;
+    message.status = "thinking";
+    this.render();
+    return this.pollAgentJob(message, controller, true);
+  }
+
   async pollAgentJob(message, controller, create = false) {
     let createJob = create;
     let backoff = POLL_BACKOFF_INITIAL;
@@ -1259,7 +1430,7 @@ export class AgentPanel {
       );
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        if (!createJob && response.status === 404 && message.agentRequest) {
+        if (!createJob && response.status === 404 && message.agentRequest?.protocolVersion !== 3 && message.agentRequest) {
           createJob = true;
           backoff = POLL_BACKOFF_INITIAL;
           continue;
@@ -1268,7 +1439,17 @@ export class AgentPanel {
           payload.detail || `Agent 任务请求失败（HTTP ${response.status}）`,
         );
       }
-      if (payload.status === "success" && payload.result) return payload.result;
+      if (Array.isArray(payload.events)) {
+        const events = payload.events.map((event) => ({ ...event, jobId: message.agentJobId }));
+        const previous = (message.activity || []).filter((event) => event.jobId === message.agentJobId);
+        if (JSON.stringify(events) !== JSON.stringify(previous)) {
+          message.activity = [...(message.activity || []).filter((event) => event.jobId !== message.agentJobId), ...events];
+          this.persist();
+          this.render();
+        }
+      }
+      if (["success", "waiting_client", "waiting_user"].includes(payload.status) && payload.result)
+        return { ...payload.result, jobStatus: payload.status, step: payload.step };
       if (payload.status === "cancelled")
         throw new DOMException("已停止", "AbortError");
       if (payload.status === "error" || payload.status === "interrupted")
@@ -1312,23 +1493,40 @@ export class AgentPanel {
       session.id,
       signal,
     );
-    assistant.operations = this.rewriteImageOperations(operations, session);
-    delete assistant.agentRequest;
-    assistant.status = assistant.operations.length ? "planned" : "complete";
-    if (!assistant.operations.length) return;
-    const safe = assistant.operations.filter(
-      (operation) => !this.requiresConfirmation(operation),
-    );
-    const risky = assistant.operations.filter((operation) =>
-      this.requiresConfirmation(operation),
-    );
+    const rewritten = assistant.agentRequest?.protocolVersion === 3
+      ? operations : this.rewriteImageOperations(operations, session);
+    assistant.operations = [...(assistant.operations || []), ...rewritten];
+    assistant.status = rewritten.length ? "planned" : "complete";
+    if (!rewritten.length) {
+      const requestText = assistant.agentRequest?.message || "";
+      const visualRequest = /设计|制作|创作|画|生成|海报|图片|图像|插画|封面/.test(requestText)
+        && !/只写|仅写|写提示词|写文案/.test(requestText);
+      return visualRequest && (assistant.userAnswer || assistant.toolRound > 0);
+    }
+    const firstRisky = rewritten.findIndex((operation) => this.requiresConfirmation(operation));
+    const safe = assistant.agentRequest?.protocolVersion === 3 && firstRisky >= 0
+      ? rewritten.slice(0, firstRisky)
+      : rewritten.filter((operation) => !this.requiresConfirmation(operation));
+    const risky = assistant.agentRequest?.protocolVersion === 3 && firstRisky >= 0
+      ? rewritten.slice(firstRisky)
+      : rewritten.filter((operation) => this.requiresConfirmation(operation));
     if (safe.length) await this.execute(assistant, safe, session.id);
-    if (assistant.status === "stopped") return;
+    if (["stopped", "waiting_user", "error"].includes(assistant.status)) return;
     if (risky.length) {
       delete assistant.completion;
+      assistant.baselines ||= {};
+      const snapshots = this.state.nodeManager.serializeNodes();
+      const ids = new Set(risky.flatMap((operation) => this.operationNodeIds(operation, assistant.refs || {})));
+      snapshots.filter((node) => ids.has(node.id)).forEach((node) => {
+        assistant.baselines[node.id] ||= JSON.stringify(node);
+      });
       assistant.pendingOperations = risky;
       assistant.status = "pending";
+      return false;
     }
+    return assistant.agentRequest?.protocolVersion !== 3 && operations.some((operation) =>
+      READ_ONLY_AGENT_TOOLS.has(operation.tool) || operation.tool === "plan_update",
+    );
   }
 
   async revealMessage(message, content, sessionId, signal) {
@@ -1354,13 +1552,8 @@ export class AgentPanel {
   }
 
   requiresConfirmation(operation) {
-    if (["delete_nodes", "disconnect_nodes"].includes(operation?.tool))
-      return true;
-    if (operation?.tool !== "update_node") return false;
-    const nodeId = operation.args?.nodeId;
-    if (typeof nodeId === "string" && nodeId.startsWith("$")) return false;
-    const patch = operation.args?.patch || {};
-    return "text" in patch || "prompt" in patch;
+    if (AGENT_CONTROL_TOOLS.has(operation?.tool)) return false;
+    return ["delete_nodes", "disconnect_nodes"].includes(operation?.tool);
   }
 
   referenceImageUrls(values = []) {
@@ -1489,10 +1682,113 @@ export class AgentPanel {
     return rewritten;
   }
 
+  async authorizeAgentOperation(message, operation, approved = false) {
+    if (message.agentRequest?.protocolVersion !== 3 || !message.agentJobId || READ_ONLY_AGENT_TOOLS.has(operation.tool) || AGENT_CONTROL_TOOLS.has(operation.tool)) return null;
+    const response = await fetch(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}/operations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operationId: operation.operationId, approved, canvasContext: this.agentCanvasContext(message.agentRequest?.canvasContext?.readAll) }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || payload.ok !== true) {
+      const label = OPERATION_LABELS[operation.tool] || operation.tool;
+      throw new Error(`${label}授权失败：${payload.detail || "服务端未通过校验"}`);
+    }
+    return payload;
+  }
+
+  async reportAgentOperation(message, operation, executionId, success, result) {
+    const response = await fetch(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}/operations/result`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operationId: operation.operationId, executionId, success, result, canvasContext: this.agentCanvasContext(message.agentRequest?.canvasContext?.readAll) }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || "操作结果未送达服务端，请检查画布，勿重复执行");
+  }
+
+  async executeImageBatch(message, batch, session, allowed, start, total, approved, batchModel) {
+    const issued = [];
+    if (!batchModel) throw new Error("请先选择可用的图片模型");
+    let executionStarted = false;
+    const activities = batch.map((operation, index) => ({
+      type: "operation",
+      label: `正在执行 ${start + index + 1}/${total} · ${OPERATION_LABELS[operation.tool]}`,
+      at: Date.now(),
+    }));
+    (message.activity ||= []).push(...activities);
+    message.currentOperation = "generate_images";
+    message.currentOperationIndex = start + batch.length;
+    message.currentOperationTotal = total;
+    this.render();
+    try {
+      for (const operation of batch) {
+        if (!this.busySessions.has(session.id) || this.state.projectId !== message.agentRequest.projectId)
+          throw new DOMException("已停止", "AbortError");
+        const permit = await this.authorizeAgentOperation(message, operation, approved);
+        issued.push(permit);
+        message.executingOperation = issued.map((item, index) => ({ operationId: batch[index].operationId, executionId: item.executionId }));
+        this.persist();
+      }
+      const started = performance.now();
+      executionStarted = true;
+      const outcomes = await Promise.allSettled(batch.map((operation, index) =>
+        this.executeOperation(issued[index].operation, message.refs, allowed, session, batchModel),
+      ));
+      let batchError = "";
+      for (const [index, outcome] of outcomes.entries()) {
+        const operation = batch[index];
+        const result = outcome.status === "fulfilled"
+          ? outcome.value : { error: outcome.reason?.message || "图片生成失败" };
+        const errorMessage = result.failed?.length
+          ? result.failed.map((item) => item.reason).join("；") : result.error;
+        const success = outcome.status === "fulfilled" && !errorMessage;
+        await this.reportAgentOperation(message, operation, issued[index].executionId, success, result || {});
+        message.executingOperation = message.executingOperation.filter((item) => item.operationId !== operation.operationId);
+        if (!message.executingOperation.length) delete message.executingOperation;
+        this.persist();
+        message.results.push(success ? {
+          tool: operation.tool, ok: true, success: true, changed: false,
+          affectedNodeIds: [], elapsedMs: Math.round(performance.now() - started), ...result,
+        } : {
+          tool: operation.tool, ok: false, success: false, changed: false,
+          affectedNodeIds: [], elapsedMs: Math.round(performance.now() - started),
+          error: { code: "tool_execution_failed", message: errorMessage }, errorMessage,
+          failed: result.failed || [],
+        });
+        if (result?.images?.length) {
+          for (const image of result.images)
+            if (!message.images.some((item) => item.id === image.id)) message.images.push(image);
+        }
+        if (!success) batchError ||= errorMessage || "图片生成失败";
+        activities[index].label = `${success ? "已完成" : "执行失败"} · ${OPERATION_LABELS[operation.tool]}${success ? "" : `：${errorMessage}`}`;
+        this.render();
+      }
+      if (batchError) throw new Error(batchError);
+    } catch (error) {
+      const detail = error?.message || "图片生成失败";
+      message.operationError = `图片生成失败：${detail}`;
+      if (!executionStarted) {
+        for (const [index, permit] of issued.entries()) {
+          try {
+            await this.reportAgentOperation(message, batch[index], permit.executionId, false, { error: detail });
+            message.executingOperation = (message.executingOperation || []).filter((item) => item.operationId !== batch[index].operationId);
+          } catch {
+            // 服务端回执失败时保留执行标记，阻止刷新后重复执行。
+          }
+        }
+        if (!message.executingOperation?.length) delete message.executingOperation;
+      }
+      message.status = "error";
+      void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
+      throw new Error(message.operationError);
+    }
+  }
+
   async execute(
     message,
     operations,
     sessionId = this.state.activeAgentSessionId,
+    approved = false,
   ) {
     const session = this.state.agentSessions.find(
       (item) => item.id === sessionId,
@@ -1504,8 +1800,10 @@ export class AgentPanel {
     message.results ||= [];
     message.refs ||= {};
     this.setBusy(session.id, true);
-    operations = this.rewriteImageOperations(operations, session);
-    message.operations = operations;
+    operations = message.agentRequest?.protocolVersion === 3 ? operations : this.rewriteImageOperations(operations, session);
+    const imageOperations = operations.filter((item) => ["generate_images", "run_image_generation", "retry_generation"].includes(item.tool));
+    const batchImageModel = imageOperations.length > 1 ? this.orderedModels("image")[0] : null;
+    message.operations = [...(message.operations || []), ...operations];
     if (!operations.length) {
       message.status = "complete";
       this.stopExecutionClock();
@@ -1525,51 +1823,149 @@ export class AgentPanel {
         .filter(Number.isFinite),
     );
     Object.values(message.refs).forEach((id) => allowed.add(Number(id)));
+    if (approved) {
+      operations.flatMap((operation) => this.operationNodeIds(operation, message.refs))
+        .filter((id) => message.baselines?.[id])
+        .forEach((id) => allowed.add(id));
+    }
     let created = Object.keys(message.refs).length;
     this.state.beginHistoryBatch?.();
     try {
       let operationIndex = 0;
-      for (const operation of operations) {
+      for (let index = 0; index < operations.length; index++) {
         if (!this.busySessions.has(session.id)) break;
+        const operation = operations[index];
+        if (message.agentRequest?.protocolVersion === 3 && operation.tool === "generate_images") {
+          let end = index + 1;
+          while (operations[end]?.tool === "generate_images") end++;
+          if (end > index + 1) {
+            await this.executeImageBatch(message, operations.slice(index, end), session, allowed, index, operations.length, approved, batchImageModel);
+            index = end - 1;
+            operationIndex = end;
+            continue;
+          }
+        }
         operationIndex += 1;
         message.currentOperation = operation.tool;
         message.currentOperationIndex = operationIndex;
         message.currentOperationTotal = operations.length;
         const operationStartedAt = performance.now();
+        const activity = { type: "operation", label: `正在执行 ${operationIndex}/${operations.length} · ${OPERATION_LABELS[operation.tool] || operation.tool}`, at: Date.now() };
+        (message.activity ||= []).push(activity);
         this.render();
+        let issued = null;
+        let executed = false;
         try {
+          if (message.agentRequest?.protocolVersion === 3 && this.state.projectId !== message.agentRequest.projectId)
+            throw new Error("项目已切换，画布命令已停止");
           this.assertFresh(operation, message.baselines || {}, message.refs);
           if (operation.tool === "create_node" && ++created > MAX_CREATED_NODES)
             throw new Error(`单次最多创建 ${MAX_CREATED_NODES} 个节点`);
-          const result = await this.executeOperation(
-            operation,
-            message.refs,
-            allowed,
-            session,
-          );
+          issued = await this.authorizeAgentOperation(message, operation, approved);
+          if (issued) {
+            message.executingOperation = { operationId: operation.operationId, executionId: issued.executionId };
+            this.persist();
+          }
+          if (!this.busySessions.has(session.id)) throw new DOMException("已停止", "AbortError");
+          if (issued) {
+            if (this.state.projectId !== message.agentRequest.projectId) throw new Error("项目已切换，画布命令已停止");
+            this.assertFresh(operation, message.baselines || {}, message.refs);
+          }
+          const result = await this.executeOperation(issued?.operation || operation, message.refs, allowed, session, batchImageModel);
+          executed = true;
+          const imageError = ["generate_images", "run_image_generation", "retry_generation"].includes(operation.tool) && result?.failed?.length
+            ? result.failed.map((item) => item.reason).join("；") : "";
+          if (issued) {
+            await this.reportAgentOperation(message, operation, issued.executionId, !imageError, imageError ? { ...result, error: imageError } : result || {});
+            delete message.executingOperation;
+          }
           message.results.push({
             tool: operation.tool,
-            success: true,
+            ok: !imageError,
+            success: !imageError,
+            ...(imageError ? { errorMessage: imageError } : {}),
+            changed: result?.changed === true,
+            affectedNodeIds: [
+              ...(result?.nodeIds || (result?.nodeId ? [result.nodeId] : [])),
+              result?.node?.id,
+              ...(result?.nodes || []).map((node) => node?.id),
+            ].filter((id) => id != null),
             elapsedMs: Math.round(performance.now() - operationStartedAt),
             ...result,
           });
-          (result?.nodeIds || (result?.nodeId ? [result.nodeId] : [])).forEach(
-            (id) => {
-              allowed.add(Number(id));
-              const current = this.state.nodeManager
-                .serializeNodes()
-                .find((node) => node.id === Number(id));
-              if (current) message.baselines[id] = JSON.stringify(current);
-            },
-          );
-          if (result?.images?.length) message.images.push(...result.images);
+          const resultNodeIds = [
+            ...(result?.nodeIds || (result?.nodeId ? [result.nodeId] : [])),
+            result?.node?.id,
+            ...(result?.nodes || []).map((node) => node?.id),
+          ].filter((id) => id != null);
+          resultNodeIds.forEach((id) => {
+            const numericId = Number(id);
+            allowed.add(numericId);
+            const current = this.state.nodeManager
+              .serializeNodes()
+              .find((node) => node.id === numericId);
+            if (current) message.baselines[numericId] = JSON.stringify(current);
+          });
+          activity.label = `${imageError ? "执行失败" : "已完成"} · ${OPERATION_LABELS[operation.tool] || operation.tool}`;
+          if (result?.images?.length) {
+            for (const image of result.images)
+              if (!message.images.some((item) => item.id === image.id)) message.images.push(image);
+          }
+          if (imageError) {
+            message.operationError = `图片生成失败：${imageError}`;
+            message.content += `\n\n${message.operationError}`;
+            message.status = "error";
+            if (message.agentJobId)
+              void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
+            break;
+          }
+          if (operation.tool === "plan_update") message.plan = result.plan;
+          if (operation.tool === "ask_user") {
+            message.question = result;
+            message.status = "waiting_user";
+            message.pendingOperations = operations.slice(operationIndex);
+            break;
+          }
         } catch (error) {
+          if (issued && !executed) {
+            try {
+              await this.reportAgentOperation(message, operation, issued.executionId, false, { error: error?.message || "操作失败" });
+              delete message.executingOperation;
+            } catch {
+              message.operationError = `${OPERATION_LABELS[operation.tool] || operation.tool}失败：操作结果未送达服务端；请勿重复执行，先检查画布状态`;
+              message.status = "error";
+              void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
+              throw new Error(message.operationError);
+            }
+          } else if (issued && executed) {
+            message.operationError = `${OPERATION_LABELS[operation.tool] || operation.tool}失败：画布已执行，但结果回执未送达服务端；请检查画布，勿重复执行`;
+            message.status = "error";
+            void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
+            throw new Error(message.operationError);
+          } else if (message.agentRequest?.protocolVersion === 3 && !READ_ONLY_AGENT_TOOLS.has(operation.tool) && !AGENT_CONTROL_TOOLS.has(operation.tool)) {
+            message.status = "error";
+            void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
+            throw error;
+          }
+          activity.label = `执行失败 · ${OPERATION_LABELS[operation.tool] || operation.tool}：${error?.message || "操作失败"}`;
           message.results.push({
             tool: operation.tool,
+            ok: false,
             success: false,
+            changed: false,
+            affectedNodeIds: [],
             elapsedMs: Math.round(performance.now() - operationStartedAt),
-            error: error?.message || "操作失败",
+            error: { code: "tool_execution_failed", message: error?.message || "操作失败" },
+            errorMessage: error?.message || "操作失败",
           });
+          if (["generate_images", "run_image_generation", "retry_generation"].includes(operation.tool)) {
+            message.operationError = `图片生成失败：${error?.message || "操作失败"}`;
+            message.content += `\n\n${message.operationError}`;
+            message.status = "error";
+            if (message.agentJobId)
+              void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
+            break;
+          }
         }
         this.render();
       }
@@ -1582,18 +1978,21 @@ export class AgentPanel {
       const failed = (message.results || []).filter(
         (item) => !item.success,
       ).length;
-      const stopped = !this.busySessions.has(session.id);
-      message.completion = {
-        status: stopped ? "stopped" : "complete",
-        success,
-        failed,
-        images: message.images?.length || 0,
-      };
-      message.status = stopped ? "stopped" : "complete";
-      message.executionEndedAt = Date.now();
+      const waitingUser = message.status === "waiting_user";
+      const stopped = !waitingUser && !this.busySessions.has(session.id);
+      if (!waitingUser) {
+        message.completion = {
+          status: message.status === "error" ? "error" : stopped ? "stopped" : "complete",
+          success,
+          failed,
+          images: message.images?.length || 0,
+        };
+        message.status = message.completion.status;
+        message.executionEndedAt = Date.now();
+      }
       
       // 触发成功音效（仅当任务正常完成且有成功操作时）
-      if (!stopped && success > 0 && typeof window.playSuccessSound === 'function') {
+      if (!waitingUser && !stopped && message.status !== "error" && success > 0 && typeof window.playSuccessSound === 'function') {
         window.playSuccessSound();
       }
       
@@ -1803,7 +2202,7 @@ export class AgentPanel {
       );
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        if (!createJob && response.status === 404 && job.request) {
+        if (!createJob && response.status === 404 && job.request && !job.noRetry) {
           createJob = true;
           backoff = POLL_BACKOFF_INITIAL;
           continue;
@@ -1846,18 +2245,24 @@ export class AgentPanel {
     throw new DOMException("已停止", "AbortError");
   }
 
-  async generateImages(args, session) {
+  async generateImages(args, session, modelOverride = null) {
     if (!this.settings.imagePlatformId || !this.settings.imageModel)
       throw new Error("请先选择可用的图片模型");
     const prompt = text(args.prompt || args.text || "");
     if (!prompt) throw new Error("请提供图片提示词");
+    const previousImages = session.messages.slice(0, -1).flatMap((message) => message.images || []);
+    const requestedRefs = Array.isArray(args.referenceImages) ? args.referenceImages : [];
+    const lastUserText = [...session.messages].reverse().find((message) => message.role === "user")?.content || "";
+    const continuing = !requestedRefs.length && /继续(?:修改|改)|(?:这张|那张|上一张|上张|刚才|上次|在此基础上).{0,25}(?:改|修改|调整|重做|变|换|生成)/.test(lastUserText);
     const refs = [
       ...new Set(
         [
-          ...(Array.isArray(args.referenceImages) ? args.referenceImages : []),
-          ...(this.activeAttachments().flatMap(
-            (item) => item.imageUrls || [],
-          )),
+          ...requestedRefs.flatMap((value) => {
+            if (typeof value !== "string" || !value.startsWith("agent-image:")) return [value];
+            return [previousImages.find((image) => `agent-image:${image.id}` === value)?.url];
+          }),
+          ...(continuing ? [previousImages.at(-1)?.url] : []),
+          ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
         ].filter(Boolean),
       ),
     ].slice(0, MAX_REFERENCE_IMAGES).map((url, index) => ({ url, name: `参考图${index + 1}` }));
@@ -1872,54 +2277,111 @@ export class AgentPanel {
         ? (GENERATION_RATIOS.has(agentRatio) ? agentRatio : "自动")
         : this.settings.ratio,
     }, prompt, refs);
+    const count = Math.max(1, Number(params.count) || 1);
+    const batch = modelOverride !== null || count > 1;
+    const candidates = batch ? [modelOverride || this.orderedModels("image")[0]] : this.orderedModels("image");
+    if (!candidates[0]) throw new Error("请先选择可用的图片模型");
+    const message = this.state.agentSessions
+      ?.find((item) => item.id === session.id)
+      ?.messages?.at(-1);
+    const generatingImages = Array.from({ length: count }, (_, index) => ({
+      id: `${uid("pending").slice(0, 40)}-${index}`,
+      status: "generating",
+      width: Number(params.customWidth) || 1,
+      height: Number(params.customHeight) || 1,
+      model: candidates[0],
+    }));
+    if (message) {
+      message.generatingImages = [...(message.generatingImages || []), ...generatingImages];
+      this.persist();
+      this.render();
+    }
     let lastError = "";
-    for (const candidate of this.orderedModels("image")) {
-      const job = {
-        jobId: uid("img").slice(0, 80),
-        created: false,
-        request: {
-          projectId: this.state.projectId,
-          platformId: candidate.platformId,
-          model: candidate.model,
-          prompt,
-          count: Number(params.count) || 1,
-          width: Number(params.customWidth),
-          height: Number(params.customHeight),
-          quality: params.quality,
-          size: params.autoSize ? "auto" : undefined,
-          referenceImages: refs.map((item) => item.url),
-        },
-        snapshot: this.generationSnapshot(prompt, params, refs, candidate),
-      };
-      const jobs = this.backgroundJobs.get(session.id) || new Set();
-      jobs.add(job);
-      this.backgroundJobs.set(session.id, jobs);
-      const message = this.state.agentSessions
-        ?.find((item) => item.id === session.id)
-        ?.messages?.at(-1);
-      if (message) {
-        message.backgroundJobs ||= [];
-        message.backgroundJobs.push({
-          jobId: job.jobId,
-          request: job.request,
-          snapshot: job.snapshot,
-        });
-      }
-      try {
-        const images = await this.pollBackgroundGeneration(
-          job,
-          this.controllers.get(session.id) || new AbortController(),
+    try {
+      for (const candidate of candidates) {
+        const run = async (index) => {
+          const job = {
+            jobId: uid("img").slice(0, 80),
+            created: false,
+            request: {
+              projectId: this.state.projectId,
+              platformId: candidate.platformId,
+              model: candidate.model,
+              prompt,
+              count: 1,
+              width: Number(params.customWidth),
+              height: Number(params.customHeight),
+              quality: params.quality,
+              size: params.autoSize ? "auto" : undefined,
+              referenceImages: refs.map((item) => item.url),
+            },
+            snapshot: this.generationSnapshot(prompt, params, refs, candidate),
+            noRetry: true,
+          };
+          const jobs = this.backgroundJobs.get(session.id) || new Set();
+          jobs.add(job);
+          this.backgroundJobs.set(session.id, jobs);
+          if (message) {
+            message.backgroundJobs ||= [];
+            message.backgroundJobs.push({
+              jobId: job.jobId,
+              request: job.request,
+              snapshot: job.snapshot,
+              noRetry: true,
+            });
+            generatingImages[index].model = candidate;
+            this.render();
+          }
+          try {
+            const images = await this.pollBackgroundGeneration(
+              job,
+              this.controllers.get(session.id) || new AbortController(),
+            );
+            if (message && images[0]) {
+              message.images ||= [];
+              if (!message.images.some((image) => image.id === images[0].id))
+                message.images.push(images[0]);
+              message.generatingImages = (message.generatingImages || [])
+                .filter((image) => image.id !== generatingImages[index].id);
+              this.persist();
+              this.render();
+            }
+            return { images, failed: job.failed || [], model: candidate };
+          } finally {
+            jobs.delete(job);
+          }
+        };
+        const outcomes = await Promise.allSettled(
+          generatingImages.map((_, index) => run(index)),
         );
-        // [R27] 部分失败契约：failed 非空时随结果返回，由计划行渲染失败提示
-        return { images, failed: job.failed || [], model: candidate };
-      } catch (error) {
-        if (error?.name === "AbortError") throw error;
-        lastError = error?.message || "图片生成失败";
-      } finally {
-        jobs.delete(job);
+        const images = outcomes.flatMap((outcome) =>
+          outcome.status === "fulfilled" ? outcome.value.images : [],
+        );
+        const failed = outcomes.flatMap((outcome, index) => {
+          if (outcome.status === "fulfilled") return outcome.value.failed || [];
+          if (outcome.reason?.name === "AbortError") throw outcome.reason;
+          return [{ index, reason: outcome.reason?.message || "图片生成失败" }];
+        });
+        if (images.length || failed.length) {
+          if (!images.length) {
+            lastError = failed[0]?.reason || "图片生成失败";
+            if (batch) throw new Error(lastError);
+            continue;
+          }
+          return { images, failed, model: candidate };
+        }
+      }
+      throw new Error(lastError || "图片生成失败");
+    } finally {
+      if (message) {
+        const pendingIds = new Set(generatingImages.map((image) => image.id));
+        message.generatingImages = (message.generatingImages || [])
+          .filter((image) => !pendingIds.has(image.id));
+        if (!message.generatingImages.length) delete message.generatingImages;
+        this.persist();
+        this.render();
       }
     }
-    throw new Error(lastError || "图片生成失败");
   }
 
   placement(index = 0, session = this.session()) {
@@ -1948,11 +2410,158 @@ export class AgentPanel {
     };
   }
 
-  async executeOperation(operation, refs, allowed, session) {
+  agentNodeSummary(node) {
+    if (!node) return null;
+    const data = node.data || {};
+    return {
+      id: node.id,
+      type: node.type,
+      x: node.x,
+      y: node.y,
+      w: node.w,
+      h: node.h,
+      data: {
+        text: text(data.text, 4000),
+        prompt: text(data.prompt, 4000),
+        status: text(data.status, 100),
+        error: text(data.error || data.textError, 1000),
+      },
+    };
+  }
+
+  agentCanvasContext(readAll = false) {
+    const nodes = this.state.nodeManager;
+    const selected = nodes.selectedIds;
+    const readAllowed = readAll || selected.size > 0;
+    const all = readAllowed ? [...nodes.nodes.values()].filter((node) => readAll || selected.has(node.id)) : [];
+    return {
+      projectId: this.state.projectId,
+      readAllowed,
+      readAll,
+      nodeCount: all.length,
+      selectedNodeIds: readAllowed ? [...selected] : [],
+      viewport: readAllowed ? {
+        x: this.state.position?.x || 0,
+        y: this.state.position?.y || 0,
+        scale: this.state.scale || 1,
+      } : {},
+      nodes: all.slice(0, 100).map((node) => this.agentNodeSummary(node)),
+      connections: readAllowed ? this.state.connectionManager.serializeConnections()
+        .filter((link) => readAll || (selected.has(link.fromNodeId) && selected.has(link.toNodeId))).slice(0, 200) : [],
+      truncated: all.length > 100,
+    };
+  }
+
+  readCanvasNodeIds(value) {
+    const values = value == null ? [] : Array.isArray(value) ? value : [value];
+    return new Set(
+      values
+        .filter((id) => String(id ?? "").trim())
+        .map((id) => Number(String(id).replace(/^\$/, "")))
+        .filter(Number.isFinite),
+    );
+  }
+
+  async executeOperation(operation, refs, allowed, session, modelOverride = null) {
     const args = operation.args || {};
     const nodes = this.state.nodeManager;
     const connections = this.state.connectionManager;
     switch (operation.tool) {
+      case "plan_update": {
+        const items = (Array.isArray(args.items) ? args.items : [])
+          .slice(0, 20)
+          .filter((item) => item && typeof item === "object")
+          .map((item, index) => ({
+            id: text(item.id || index + 1, 64),
+            title: text(item.title || "未命名步骤", 200),
+            status: ["pending", "running", "completed", "cancelled"].includes(item.status)
+              ? item.status
+              : "pending",
+          }));
+        return { plan: items, changed: true };
+      }
+      case "ask_user": {
+        const question = text(args.question, 1000).trim();
+        if (!question) throw new Error("追问内容不能为空");
+        const options = (Array.isArray(args.options) ? args.options : [])
+          .map(questionOptionText)
+          .filter(Boolean)
+          .slice(0, 8);
+        return {
+          question,
+          options,
+          allowFreeform: args.allowFreeform === true || !options.length,
+        };
+      }
+      case "canvas_get_state": {
+        const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 100);
+        const all = [...nodes.nodes.values()];
+        return {
+          projectId: this.state.projectId,
+          nodeCount: all.length,
+          selectedNodeIds: [...nodes.selectedIds],
+          viewport: {
+            x: this.state.position?.x || 0,
+            y: this.state.position?.y || 0,
+            scale: this.state.scale || 1,
+          },
+          nodes: all.slice(0, limit).map((node) => this.agentNodeSummary(node)),
+          connections: connections.serializeConnections().slice(0, 200),
+          truncated: all.length > limit,
+        };
+      }
+      case "canvas_list_nodes": {
+        const ids = this.readCanvasNodeIds(args.nodeIds);
+        const keyword = text(args.keyword, 200).trim().toLowerCase();
+        const selectedOnly = args.selectedOnly === true;
+        const filtered = [...nodes.nodes.values()].filter((node) => {
+          const data = node.data || {};
+          const searchable = `${data.text || ""} ${data.prompt || ""}`.toLowerCase();
+          return (!ids.size || ids.has(node.id)) &&
+            (!args.type || node.type === args.type) &&
+            (!keyword || searchable.includes(keyword)) &&
+            (!selectedOnly || nodes.selectedIds.has(node.id));
+        });
+        const offset = Math.max(Number(args.offset) || 0, 0);
+        const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 100);
+        return {
+          nodes: filtered.slice(offset, offset + limit).map((node) => this.agentNodeSummary(node)),
+          offset,
+          limit,
+          total: filtered.length,
+          hasMore: offset + limit < filtered.length,
+        };
+      }
+      case "canvas_get_node": {
+        const id = Number(String(args.nodeId ?? "").replace(/^\$/, ""));
+        const node = nodes.nodes.get(id);
+        if (!node) throw new Error("目标节点不存在");
+        const related = connections.serializeConnections().filter(
+          (item) => item.fromNodeId === id || item.toNodeId === id,
+        );
+        return { node: this.agentNodeSummary(node), connections: related };
+      }
+      case "canvas_read_connections": {
+        const ids = this.readCanvasNodeIds(args.nodeIds);
+        const all = connections.serializeConnections();
+        return {
+          connections: ids.size
+            ? all.filter((item) => ids.has(item.fromNodeId) || ids.has(item.toNodeId))
+            : all,
+        };
+      }
+      case "canvas_read_selection":
+        return {
+          selectedNodeIds: [...nodes.selectedIds],
+          nodes: [...nodes.selectedIds]
+            .map((id) => this.agentNodeSummary(nodes.nodes.get(id)))
+            .filter(Boolean),
+        };
+      case "canvas_list_node_types": {
+        const counts = {};
+        for (const node of nodes.nodes.values()) counts[node.type] = (counts[node.type] || 0) + 1;
+        return { types: Object.entries(counts).map(([type, count]) => ({ type, count })) };
+      }
       case "create_node": {
         const type =
           args.type === "preview"
@@ -1965,16 +2574,12 @@ export class AgentPanel {
         const ref = text(args.ref || `n${id}`, 64).replace(/^\$/, "");
         refs[ref] = id;
         allowed.add(id);
-        this.applyPatch(
-          id,
-          { ...(args.params || {}), text: args.text, prompt: args.prompt },
-          false,
-        );
+        this.applyPatch(id, { ...(args.params || {}), text: args.text, prompt: args.prompt });
         return { nodeId: id, nodeIds: [id], ref };
       }
       case "update_node": {
         const id = this.resolveNodeId(args.nodeId, refs, allowed);
-        this.applyPatch(id, args.patch || {}, true);
+        this.applyPatch(id, args.patch || {});
         return { nodeId: id };
       }
       case "duplicate_nodes": {
@@ -2060,7 +2665,26 @@ export class AgentPanel {
         throw new Error(lastError || "文本生成失败");
       }
       case "generate_images":
-        return this.generateImages(args, session);
+        return this.generateImages(args, session, modelOverride);
+      case "send_images_to_canvas": {
+        const previous = session.messages.filter((item) => item.role === "assistant" && item.images?.length);
+        const allImages = previous.flatMap((item) => item.images);
+        const requested = Array.isArray(args.imageIds) && args.imageIds.length
+          ? args.imageIds.map((id) => allImages.find((image) => `agent-image:${image.id}` === id || image.id === id))
+          : previous.at(-1)?.images || [];
+        if (!requested.length || requested.some((image) => !image?.url))
+          throw new Error("未找到可发送的对话图片，请指定已生成的图片");
+        if (requested.length > MAX_CREATED_NODES) throw new Error(`单次最多创建 ${MAX_CREATED_NODES} 个节点`);
+        const nodeIds = [];
+        for (const image of requested) {
+          const id = await nodes.createPreviewDerivedNode(image, "send", { focus: false });
+          if (!id) throw new Error("发送图片到画布失败");
+          nodeIds.push(id);
+        }
+        nodes.restoreSelection(nodeIds);
+        this.state.focusSelection?.();
+        return { nodeIds };
+      }
       case "run_image_generation":
       case "retry_generation": {
         const id = this.resolveNodeId(args.nodeId, refs, allowed);
@@ -2070,7 +2694,12 @@ export class AgentPanel {
         if (!this.settings.imagePlatformId || !this.settings.imageModel)
           throw new Error("请先选择可用的图片模型");
         let lastError = "";
-        for (const candidate of this.orderedModels("image")) {
+        const candidates = modelOverride
+          ? [modelOverride]
+          : Number(node.data.count) > 1
+            ? this.orderedModels("image").slice(0, 1)
+            : this.orderedModels("image");
+        for (const candidate of candidates) {
           nodes.setNodeModel(id, "image", candidate.platformId, candidate.model);
           this.activeGenerationIds.get(session.id)?.add(id);
           await nodes.runGeneration(id);
@@ -2088,7 +2717,10 @@ export class AgentPanel {
                 receivedAt: item.receivedAt,
                 meta: item.meta,
               }));
-            return { nodeId: id, images, model: candidate };
+            const failed = (node.data.results || [])
+              .filter((item) => item?.status === "error")
+              .map((item) => ({ index: item.index, reason: item.error || "图片生成失败" }));
+            return { nodeId: id, images, failed, model: candidate };
           }
           lastError = node.data.error || "图片生成失败";
         }
@@ -2104,7 +2736,7 @@ export class AgentPanel {
     }
   }
 
-  applyPatch(id, patch, requireExisting) {
+  applyPatch(id, patch) {
     this.state.nodeManager.updateNode(id, patch, {
       textPlatformId: this.settings.textPlatformId,
       textModel: this.settings.textModel,
@@ -2119,10 +2751,11 @@ export class AgentPanel {
     const active = [...(session.messages || [])]
       .reverse()
       .find((message) =>
-        ["thinking", "responding", "executing"].includes(message.status),
+        ["thinking", "responding", "executing", "waiting_user"].includes(message.status),
       );
     if (active) {
-      active.status = "stopping";
+      const waitingUser = active.status === "waiting_user";
+      if (!waitingUser) active.status = "stopping";
       // [已闭合 · independent-review-High] 第三方审查（2026-09-21）报「thinking 阶段点停止
       // 不会取消后端任务」——结论成立，但机理描述有误，且本文件此前的注释也是错的（写过
       // 「需要后端在受理时返回 jobId」）。更正与现状：
@@ -2148,6 +2781,9 @@ export class AgentPanel {
     this.controllers.get(session.id)?.abort();
     this.busySessions.delete(session.id);
     if (active?.status === "stopping") this.startExecutionClock();
+    if (active?.status === "waiting_user") {
+      active.status = "cancelled";
+    }
     for (const id of this.activeGenerationIds.get(session.id) || [])
       void this.state.nodeManager.stopGeneration(id);
     this.activeGenerationIds.delete(session.id);
@@ -2158,6 +2794,7 @@ export class AgentPanel {
       );
     }
     this.backgroundJobs.delete(session.id);
+    this.persist();
     this.render();
   }
 
@@ -2310,7 +2947,17 @@ export class AgentPanel {
       'execute-plan': () => {
         const id = getDataset(event, "[data-message-id]")?.messageId;
         const message = id && this.session()?.messages.find((item) => item.id === id);
-        if (message) void this.execute(message, message.pendingOperations || []);
+        if (message?.status === "pending")
+          void (async () => {
+            await this.execute(message, message.pendingOperations || [], this.state.activeAgentSessionId, true);
+            if (message.agentRequest?.protocolVersion === 3 && message.status === "complete")
+              await this.resumeAgentChatTask(this.session(), message);
+          })().catch((error) => {
+            message.status = "error";
+            message.content += `\n\n${error?.message || "Agent 任务恢复失败"}`;
+            this.persist();
+            this.render();
+          });
       },
       'cancel-plan': () => {
         const id = getDataset(event, "[data-message-id]")?.messageId;
@@ -2318,9 +2965,33 @@ export class AgentPanel {
         if (message) {
           message.pendingOperations = [];
           message.status = "cancelled";
+          if (message.agentRequest?.protocolVersion === 3)
+            void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
           this.persist();
           this.render();
         }
+      },
+      'answer-question': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const answer = getDataset(event, "[data-answer]")?.answer;
+        const message = id && this.session()?.messages.find((item) => item.id === id);
+        if (message && answer) void this.answerAgentQuestion(message, answer);
+      },
+      'cancel-question': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const message = id && this.session()?.messages.find((item) => item.id === id);
+        if (!message || message.status !== "waiting_user") return;
+        message.status = "cancelled";
+        this.persist();
+        this.render();
+      },
+      'resume-question': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const message = id && this.session()?.messages.find((item) => item.id === id);
+        if (!message || message.status !== "cancelled" || !message.question || !message.agentRequest) return;
+        message.status = "waiting_user";
+        this.persist();
+        this.render();
       },
       'locate-node': () => {
         const id = Number(getDataset(event, "[data-node-id]")?.nodeId);
@@ -2465,8 +3136,32 @@ export class AgentPanel {
         ) {
           const thought = document.createElement("span");
           thought.className = "agent-thinking-complete";
-          thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${message.usedModel.model}` : ""}`;
+          thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${this.platformName(message.usedModel.platformId)} / ${message.usedModel.model}` : ""}`;
           item.appendChild(thought);
+        }
+        if (message.activity?.length) {
+          const progress = document.createElement("details");
+          progress.className = "agent-message-thinking-content";
+          progress.open = ["thinking", "executing"].includes(message.status);
+          const summary = document.createElement("summary");
+          summary.textContent = "Agent 执行过程";
+          const list = document.createElement("ol");
+          for (const event of message.activity) {
+            const row = document.createElement("li");
+            const name = `${this.platformName(event.platformId)} / ${event.model || ""}`;
+            row.textContent = event.type === "model_attempt" ? `正在调用模型：${name}`
+              : event.type === "model_switch" ? `正在切换备用模型：${name}`
+                : event.type === "model_failed" ? `模型调用失败：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""} · ${event.reason || "请求失败"}`
+                : event.type === "model_selected" ? `模型响应成功：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""}`
+                  : event.type === "agent_step" ? `服务端完成第 ${event.step} 步 · 校验 ${event.toolCount} 项`
+                    : event.type === "tool_authorized" ? `服务端授权：${OPERATION_LABELS[event.tool] || event.tool}`
+                      : event.type === "tool_completed" ? `服务端确认完成：${OPERATION_LABELS[event.tool] || event.tool}`
+                        : event.type === "tool_failed" ? `服务端记录失败：${OPERATION_LABELS[event.tool] || event.tool}`
+                          : event.type === "user_answer" ? "用户已回答，继续处理" : `${event.label || "正在执行操作"}`;
+            list.appendChild(row);
+          }
+          progress.append(summary, list);
+          item.appendChild(progress);
         }
         if (message.thinking) {
           const thinkingEl = document.createElement("details");
@@ -2513,12 +3208,34 @@ export class AgentPanel {
           });
           item.appendChild(attachments);
         }
+        if (message.plan?.length) item.appendChild(this.renderAgentPlan(message));
         if (this.hasCanvasOperations(message) || message.status === "pending")
           item.appendChild(this.renderPlan(message));
-        if (message.images?.length) {
+        if (["waiting_user", "cancelled"].includes(message.status) && message.question)
+          item.appendChild(this.renderQuestion(message));
+        const resultImages = [
+          ...(message.images || []),
+          ...(message.generatingImages || []),
+        ];
+        if (resultImages.length) {
           const gallery = document.createElement("div");
           gallery.className = "agent-results";
-          message.images.forEach((image) => {
+          resultImages.forEach((image) => {
+            if (image.status === "generating") {
+              const loading = document.createElement("div");
+              loading.className = "agent-result-generating";
+              loading.setAttribute("role", "status");
+              const width = Number(image.width);
+              const height = Number(image.height);
+              if (width > 0 && height > 0)
+                loading.style.aspectRatio = `${width} / ${height}`;
+              loading.innerHTML = '<i aria-hidden="true"></i><span>生成中</span>';
+              loading.title = image.model
+                ? `生成中 · ${image.model.platformId}/${image.model.model}`
+                : "生成中";
+              gallery.appendChild(loading);
+              return;
+            }
             const button = document.createElement("button");
             button.type = "button";
             button.dataset.agentAction = "open-result";
@@ -2581,11 +3298,11 @@ export class AgentPanel {
           const details = [];
           details.push(`${success} 项成功${failed ? `，${failed} 项失败` : ""}${images ? `，生成 ${images} 张图片` : ""}`);
           if (message.modelFallback) {
-            details.push(`已自动切换到备用模型：${message.modelFallback.actual.model}（偏好模型 ${message.modelFallback.preferred.model} 不可用）`);
+            details.push(`已自动切换到备用模型：${this.platformName(message.modelFallback.actual.platformId)} / ${message.modelFallback.actual.model}（偏好模型 ${this.platformName(message.modelFallback.preferred.platformId)} / ${message.modelFallback.preferred.model} 不可用）`);
           }
           const operationErrors = (message.results || [])
-            .filter((result) => !result.success && result.error)
-            .map((result) => `${OPERATION_LABELS[result.tool] || result.tool}：${result.error}`);
+            .filter((result) => !result.success && (result.errorMessage || result.error))
+            .map((result) => `${OPERATION_LABELS[result.tool] || result.tool}：${result.errorMessage || result.error?.message || result.error}`);
           if (operationErrors.length) details.push(`失败原因：${operationErrors.join("；")}`);
           if (failed && message.content && !operationErrors.length) {
             const errorMatch = message.content.match(/\n\n([^\n]+失败[^\n]*)/g);
@@ -2659,17 +3376,30 @@ export class AgentPanel {
   }
 
   messageStatus(message) {
-    if (message.status === "thinking") return "正在思考";
+    if (message.status === "thinking") {
+      const latest = [...(message.activity || [])].reverse().find((event) => event.jobId === message.agentJobId && ["model_attempt", "model_switch", "model_selected", "model_failed"].includes(event.type));
+      return latest && ["model_attempt", "model_switch"].includes(latest.type)
+        ? `正在调用 ${this.platformName(latest.platformId)} / ${latest.model} · 已等待 ${Math.max(0, Math.floor((Date.now() - latest.at * 1000) / 1000))}s`
+        : latest?.type === "model_failed" ? "正在准备备用模型" : latest ? "正在处理模型结果" : "正在准备模型请求";
+    }
     if (message.status === "responding") return "正在组织回复";
     if (message.status === "executing")
       return `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}${this.executionElapsed(message)}`;
     if (message.status === "stopping") return `正在停止${this.executionElapsed(message)}`;
+    if (message.status === "waiting_user") return "等待你的回答";
     return "";
   }
 
   hasCanvasOperations(message) {
     const tools = new Set([
+      "canvas_get_state",
+      "canvas_list_nodes",
+      "canvas_get_node",
+      "canvas_read_connections",
+      "canvas_read_selection",
+      "canvas_list_node_types",
       "create_node",
+      "send_images_to_canvas",
       "update_node",
       "duplicate_nodes",
       "delete_nodes",
@@ -2689,6 +3419,78 @@ export class AgentPanel {
         ? message.pendingOperations || []
         : message.operations || [];
     return list.some((item) => tools.has(item.tool));
+  }
+
+  renderAgentPlan(message) {
+    const plan = document.createElement("details");
+    plan.className = "agent-plan agent-run-plan";
+    plan.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = "执行计划";
+    plan.appendChild(summary);
+    const list = document.createElement("ol");
+    message.plan.forEach((step) => {
+      const row = document.createElement("li");
+      row.className = `is-${step.status || "pending"}`;
+      row.textContent = `${step.status === "completed" ? "✓" : step.status === "running" ? "…" : step.status === "cancelled" ? "×" : "○"} ${step.title}`;
+      list.appendChild(row);
+    });
+    plan.appendChild(list);
+    return plan;
+  }
+
+  renderQuestion(message) {
+    const question = document.createElement("div");
+    question.className = "agent-question";
+    const title = document.createElement("strong");
+    title.textContent = message.status === "cancelled" ? `已取消：${message.question.question}` : message.question.question;
+    question.appendChild(title);
+    if (message.status === "cancelled") {
+      const resume = document.createElement("button");
+      resume.type = "button";
+      resume.dataset.agentAction = "resume-question";
+      resume.dataset.messageId = message.id;
+      resume.textContent = "继续回答";
+      question.appendChild(resume);
+      return question;
+    }
+    const options = document.createElement("div");
+    options.className = "agent-question-options";
+    (message.question.options || []).map(questionOptionText).filter(Boolean).forEach((answer) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.agentAction = "answer-question";
+      button.dataset.messageId = message.id;
+      button.dataset.answer = answer;
+      button.textContent = `${options.childElementCount + 1}. ${answer}`;
+      options.appendChild(button);
+    });
+    question.appendChild(options);
+    if (message.question.allowFreeform) {
+      const form = document.createElement("form");
+      form.className = "agent-question-form";
+      const input = document.createElement("input");
+      input.placeholder = "输入你的回答";
+      input.setAttribute("aria-label", "输入你的回答");
+      input.maxLength = 1000;
+      const submit = document.createElement("button");
+      submit.type = "submit";
+      submit.textContent = "回答";
+      form.append(input, submit);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void this.answerAgentQuestion(message, input.value.trim());
+      });
+      question.appendChild(form);
+    }
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.dataset.agentAction = "cancel-question";
+    cancel.dataset.messageId = message.id;
+    cancel.textContent = "取消任务";
+    cancel.className = "agent-question-cancel";
+    question.appendChild(cancel);
+    return question;
   }
 
   renderPlan(message) {
@@ -2729,7 +3531,7 @@ export class AgentPanel {
       .forEach((result) => {
         const row = document.createElement("li");
         row.className = "is-error";
-        row.textContent = `${OPERATION_LABELS[result.tool] || result.tool}失败：${result.error}`;
+        row.textContent = `${OPERATION_LABELS[result.tool] || result.tool}失败：${result.errorMessage || result.error?.message || result.error}`;
         list.appendChild(row);
       });
     plan.appendChild(list);
@@ -2749,6 +3551,8 @@ export class AgentPanel {
       return `${args.type || "图片"}${args.text ? `：${text(args.text, 36)}` : args.prompt ? `：${text(args.prompt, 36)}` : ""}`;
     if (operation.tool === "generate_images")
       return text(args.prompt || args.text || "", 36);
+    if (operation.tool === "send_images_to_canvas")
+      return args.imageIds?.length ? `${args.imageIds.length} 张图片` : "最近生成的图片";
     if (operation.tool === "update_node") {
       const id = args.nodeId;
       const node = Number.isFinite(Number(id))
