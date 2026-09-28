@@ -4,9 +4,6 @@ import logging
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
-from urllib.parse import urlparse
-
-from fastapi import HTTPException
 from models import ApiSettingsModel
 from utils import (
     atomic_write_text,
@@ -15,8 +12,6 @@ from utils import (
     is_encrypted,
     quarantine_corrupt_file,
 )
-
-from services.common import _is_https_downgrade, _same_hostname
 
 logger = logging.getLogger(__name__)
 
@@ -165,51 +160,8 @@ class SettingsService:
 
 
     def _reusable_saved_api_key(self, saved_key: str, saved_base: str, draft_base: str, label: str) -> str:
-        """[H-02] 回填「已保存密钥」前，必须确认请求地址指向的仍是同一台主机。
-
-        前端保存设置时**不回传明文密钥**（`public_settings` 只给 `apiKeyMask`），所以
-        「apiKey 为空」既可能是「用户没改密钥」，也可能是「用户把 baseURL 改到了别家」。
-        旧实现一律回填 → 真实密钥被静默发给新主机。同一风险在
-        `resolve_platform_validation_draft`（[R-4]）与导入路径（[R-07]）都已显式防住，
-        唯独这条**主写入路径**没有护栏 —— 典型的「防护存在但某条路径绕过」。
-
-        判定刻意保守：只有**已保存侧能解析出 hostname 且与草稿不同**才拒绝。
-        已保存侧没有 hostname（历史数据里的 `https://` 空壳）时沿用旧行为回填 ——
-        那种平台本来就没有可用地址，回填不会把密钥交给「另一个曾经绑定的接收方」；
-        但这条路径确实**不产生新的接收方约束**，所以留一条 warning 让它在日志里可见
-        （见下方 [SEC-P0-4]）。若将来要把「地址未填 → 后补地址」也纳入强制重填，
-        改动点就是这一个 `if not saved_host:` 分支，且必须先想清楚它对
-        「用户先粘密钥、后补地址」这一正常配置流程的误伤。
-
-        不可复用时**抛 400 而不是静默清空**：清空会让用户以为保存成功、实际密钥丢了；
-        抛错能明确告诉他「地址变了，请重填该地址的密钥」。
-        """
-        if not saved_key:
-            return ""
-        saved_host = (urlparse(saved_base).hostname or "").lower()
-        if not saved_host:
-            # [SEC-P0-4] 已保存侧没有主机名（默认占位就是 `https://`）而密钥非空：这是
-            # 「填了密钥却没填地址」的半配置状态。此处回填意味着密钥会被交给**之后配置的
-            # 任意主机**——由于该密钥从未绑定过任何接收方，不构成「向非预期接收方外发」，
-            # 但它是本函数唯一不校验目标的出口，必须留痕，便于排障与将来收紧。
-            draft_host = (urlparse(draft_base).hostname or "").lower()
-            if draft_host:
-                logger.warning(
-                    "[SEC-P0-4] %s 已保存地址无主机名（%s）但存有密钥，本次将把该密钥回填到 %s —— "
-                    "若这不是预期目标，请清空该平台的密钥后重新填写",
-                    label, saved_base, draft_base,
-                )
-            return saved_key
-        if _same_hostname(draft_base, saved_base) and not _is_https_downgrade(draft_base, saved_base):
-            return saved_key
-        logger.warning(
-            "[H-02] %s 的请求地址已变更（%s -> %s）且未提供密钥，拒绝回填已保存的密钥",
-            label, saved_base, draft_base,
-        )
-        raise HTTPException(
-            status_code=400,
-            detail=f"{label}的请求地址已变更，请重新填写该地址对应的 API Key 后再保存",
-        )
+        """保存设置时保留未重新填写的 API Key，不限制请求地址修改。"""
+        return saved_key
 
 
     def save_settings(self, payload: Union[ApiSettingsModel, Dict], path: Optional[Path] = None) -> None:
@@ -226,7 +178,7 @@ class SettingsService:
         if "platforms" not in incoming:
             incoming["platforms"] = existing.get("platforms", [])
         normalized = self.normalize_settings(incoming)
-        # [H-02] 回填已保存密钥时必须确认目标主机没变（见 `_reusable_saved_api_key`）
+        # API Key 未重新填写时沿用已保存值，保存不限制请求地址修改。
         # [SEC-P0-8] 判空必须比 `.strip()` 更严（用 `_is_blank_secret`）：纯空白（`"   "`）是
         # truthy，会**跳过整条护栏**并把已保存的真实密钥覆盖成空白 —— 既是护栏绕过也是密钥
         # 丢失。零宽/格式类不可见字符（`\u200b` / `\ufeff` / `\x00` 等）`strip()` 去不掉，

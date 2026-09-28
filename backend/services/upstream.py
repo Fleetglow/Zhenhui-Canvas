@@ -49,7 +49,6 @@ from utils import (
     upstream_error_message,
 )
 
-from services.common import _is_https_downgrade, _same_hostname
 
 logger = logging.getLogger(__name__)
 
@@ -690,26 +689,11 @@ class UpstreamService:
         draft_base = draft.baseURL if draft and draft.baseURL is not None else None
         base_url = str(draft_base if draft_base is not None else saved_base).strip().rstrip("/")
         draft_key = (draft.apiKey or "").strip() if draft and draft.apiKey else ""
-        # [P0-9/F-03][R-4] 草稿指定了地址且没带密钥时，只有「同域名」才允许回退已保存的真实密钥：
-        #   ① 不同域名 → 拒绝（否则「只改 baseURL」就能把密钥发到任意主机）
-        #   ② 同域名但 https→http 降级 → 拒绝（密钥会以明文发出）
-        #   ③ 同域名同协议 / http→https 升级 → 放行（正常「验证地址」流程，前端只回传 baseURL 不带密钥）
-        # 三条文案各自指向真正的原因，用户照着改就能过。
-        if draft_base is not None and not draft_key:
-            if not str(draft_base).strip().startswith(("http://", "https://")):
-                # 草稿没写协议（用户直接输 api.x.com，前端不做补全）：真正的问题是地址无效，
-                # 别用「目标地址不同」把用户引去查没改过的域名。
-                raise HTTPException(status_code=400, detail="请输入有效的请求地址（需以 http:// 或 https:// 开头）和 API Key")
-            if not _same_hostname(draft_base, saved_base):
-                raise HTTPException(status_code=400, detail="目标地址与已保存平台不同，请填写该地址对应的 API Key 后再验证")
-            if _is_https_downgrade(draft_base, saved_base):
-                # 域名没变、只把 https 改成 http：文案必须点明协议，否则用户会去查拼写。
-                raise HTTPException(status_code=400, detail="协议从 https 降为 http，密钥会以明文发出，请改用 https 或重新填写该平台的 API Key 后再验证")
+        # 验证时允许自由修改请求地址；未重新填写 API Key 时沿用已保存密钥。
         api_key = str(draft_key or (platform or {}).get("apiKey") or "").strip()
-        if not base_url.startswith(("http://", "https://")) or not api_key:
-            raise HTTPException(status_code=400, detail="请输入有效的请求地址和 API Key")
-        # [R-13] 与 resolve_* 同一道收口：本机解不开的密文（换机恢复 / DPAPI 失效 / .key 不匹配）
-        # 不能当 Bearer 发出去，否则用户在「检测协议 / 验证连接」里看到的是上游 401 而不是
-        # 「请重新填写密钥」——这正是 R-13 想消除的体验。
-        _ensure_key_decryptable(api_key, str((platform or {}).get("name") or "该平台"))
+        if not base_url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="请输入有效的请求地址")
+        if api_key:
+            # [R-13] 本机解不开的密文不能当 Bearer 发出去。
+            _ensure_key_decryptable(api_key, str((platform or {}).get("name") or "该平台"))
         return base_url, api_key

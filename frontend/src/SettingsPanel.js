@@ -116,7 +116,9 @@ export class SettingsPanel {
 
   apiSettingsSnapshot() {
     const platforms = this.apiSettings.platforms
-      .filter((platform) => this.persistedPlatformIds.has(platform.id))
+      .filter((platform) => this.persistedPlatformIds.has(platform.id)
+        && String(platform.baseURL || '').trim()
+        && platform.hasApiKey)
       .map(({ id, name, imageModels, textModels }) => ({
         id,
         name,
@@ -280,11 +282,7 @@ export class SettingsPanel {
           body: JSON.stringify(payload),
         });
         if (!response.ok) {
-          // [§2.3] 此前是 `throw new Error(\`HTTP ${response.status}\`)`：把后端给的可读原因
-          // 整条丢掉，用户只看到「保存失败：HTTP 400」。而「改了请求地址却没重填密钥」这类
-          // 400 的**全部价值就在文案里**（「请求地址已变更，请重新填写该地址对应的 API Key
-          // 后再保存」）—— 丢掉文案等于护栏形同虚设。
-          // 与下面的 fetch-models 分支保持同一约定：优先取契约（ERROR_MESSAGE_KEYS）里的 detail。
+          // 保留后端 detail，向用户展示具体失败原因。
           const failure = await response.json().catch(() => ({}));
           const error = new Error(failure.detail || failure.error || `HTTP ${response.status}`);
           error.detail = failure.detail || '';
@@ -609,9 +607,7 @@ export class SettingsPanel {
       
     } catch (error) {
       console.error('拉取模型失败:', error);
-      // 后端 detail 往往带唯一可执行的指引（如「目标地址与已保存平台不同，请填写该地址对应的
-      // API Key 后再验证」，R-4 的 https→http 降级拦截也走这条），原先整段被吞掉，
-      // 用户只看到按钮上 2 秒的「拉取失败」。有 detail 时复用既有 apiNotice 渲染位展示出来。
+      // 后端 detail 带具体失败原因时，复用既有 apiNotice 渲染位展示出来。
       if (error?.detail) {
         this.apiNotice = `拉取失败：${error.detail}`;
         this.apiNoticeType = 'error';
@@ -1057,7 +1053,7 @@ export class SettingsPanel {
   renderTranslationApi() {
     const active = this.activePlatform();
     if (!active) return `<div class="settings-api-page">${this.renderApiTabs()}<section class="settings-translation-empty settings-api-card"><strong>尚未配置翻译优化 API</strong><small>添加一个专用平台，用于翻译和优化。</small><button class="settings-primary-button" data-action="add-platform">添加平台</button></section></div>`;
-    const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '请输入 API Key');
+    const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '可不填写');
     const defaultError = !active.textModels?.[0]?.trim();
     const model = (name, index) => `<div class="settings-model-item" data-model-type="text" data-model-index="${index}"><i class="settings-model-drag" draggable="true" data-model-type="text" data-model-index="${index}" title="拖拽排序" aria-hidden="true"></i><input data-model-input data-model-type="text" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button class="settings-model-default${index === 0 ? ' is-default' : ''}" data-action="set-default-model" data-model-index="${index}" ${index === 0 ? 'disabled' : ''}>${index === 0 ? '默认' : '设为默认'}</button><button data-action="delete-model" data-model-type="text" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
     return `<div class="settings-api-page">
@@ -1080,7 +1076,7 @@ export class SettingsPanel {
       const hasModels = models && models.length > 0;
       return `<section class="settings-api-card settings-model-card"><header><span>${title}</span><div class="settings-model-actions">${hasModels ? `<button class="settings-outline-button" data-action="clear-models" data-model-type="${type}">${this.icon('template-delete')}清空</button>` : ''}<button class="settings-outline-button" data-action="add-model" data-model-type="${type}"><b>＋</b>手动添加</button></div></header><div>${models.map((name, index) => model(name, type, index)).join('')}</div></section>`;
     };
-    const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '请输入 API Key');
+    const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '可不填写');
     return `<div class="settings-api-page">
       <div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">翻译优化</button></div>
       <div class="settings-api-body">

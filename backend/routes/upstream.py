@@ -29,12 +29,12 @@ def build_router(app, config, settings_service, upstream_service):
         models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
     
         try:
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
             response = await app.state.http_client.get(
                 models_url,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
+                headers=headers,
                 timeout=PROBE_TIMEOUT,
             )
             if response.status_code == 401:
@@ -95,7 +95,9 @@ def build_router(app, config, settings_service, upstream_service):
         base_url, api_key = upstream_service.resolve_platform_validation_draft(platform_id, draft)
 
         api_root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
-        headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+        headers = {"Accept": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         try:
             task_response = await app.state.http_client.get(
                 f"{api_root}/tasks/healthcheck_probe_do_not_submit",
@@ -135,9 +137,12 @@ def build_router(app, config, settings_service, upstream_service):
         base_url, api_key = upstream_service.resolve_platform_validation_draft(platform_id, draft)
         models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
         try:
+            headers = {"Accept": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
             response = await app.state.http_client.get(
                 models_url,
-                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+                headers=headers,
                 timeout=PROBE_TIMEOUT,
             )
             if response.status_code in {401, 403}:
@@ -148,7 +153,7 @@ def build_router(app, config, settings_service, upstream_service):
             items = data.get("data") if isinstance(data, dict) else []
             if not isinstance(items, list) and isinstance(data, dict):
                 items = data.get("models") or data.get("list") or []
-            return {"ok": True, "modelCount": len(items) if isinstance(items, list) else 0, "message": "地址和 API Key 验证通过"}
+            return {"ok": True, "modelCount": len(items) if isinstance(items, list) else 0, "message": "地址验证通过" if not api_key else "地址和 API Key 验证通过"}
         except HTTPException:
             raise
         except httpx.TimeoutException:
