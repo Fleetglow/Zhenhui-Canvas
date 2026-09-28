@@ -9,8 +9,6 @@
 // 未保存的数据还在内存里，断链就等于赌用户不会关页面。所以改成降频常驻重试
 // （每 slowDelay 一次），既不再每次编辑都打后端，也保留自愈的可能。
 //
-// 断言机制：tests/projectSaveRetry.test.js、scripts/check-project-save.mjs
-
 export const SAVE_RETRY_LIMIT = 6;
 export const SAVE_RETRY_BASE_DELAY = 5000;
 export const SAVE_RETRY_MAX_DELAY = 60000;

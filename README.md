@@ -155,7 +155,7 @@ backend/
 ZhenHui Canvas/
 ├── frontend/           # 前端源码
 │   ├── src/           # JavaScript 模块与样式（含生成的设计 token CSS）
-│   ├── scripts/       # check-*.mjs 契约校验脚本与 build-tokens.mjs
+│   ├── scripts/       # 设计 token 生成脚本
 │   ├── tokens/        # Figma 变量源（tokens/figma）与生成规则
 │   ├── public/        # 静态资源
 │   ├── index.html     # 项目首页
@@ -170,7 +170,6 @@ ZhenHui Canvas/
 │   ├── migrations.py
 │   ├── requirements.txt
 │   └── requirements.lock
-├── tests/             # 后端 pytest 用例（conftest.py 负责数据目录隔离）
 ├── run.py             # 启动脚本
 └── run.bat            # Windows 启动脚本
 ```
@@ -198,30 +197,13 @@ npm run build
 
 构建产物输出到 `frontend/dist/`
 
-### 测试
+### 设计 token
+
+仅在修改 `frontend/tokens/figma` 后需要重新生成：
 
 ```bash
-# 前端契约校验（聚合执行 scripts/ 下全部 check-*.mjs，逐条输出 PASS/FAIL）
 cd frontend
-npm test
-
-# 前端 lint
-npm run lint
-
-# 模板相关子集
-npm run test:templates
-
-# 设计 token 重新生成（仅在修改 frontend/tokens/figma 后需要）
 npm run tokens
-```
-
-```bash
-# 后端 pytest（tests/conftest.py 会把数据目录隔离到临时目录，不写真实用户目录）
-python -m pytest tests -q
-
-# 后端冒烟：真启动服务并验证 health → projects → settings → 保存后读回
-# （数据目录指向临时目录，不触碰真实用户数据）
-python scripts/smoke_backend.py
 ```
 
 ### 日志与健康检查

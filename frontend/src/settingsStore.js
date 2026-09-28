@@ -15,8 +15,6 @@
 //      绝不谎称已恢复；
 //   3) 断线重连告警走同一条通知通道，所以没有 toast 的宿主（首页）也能内联看到。
 //
-// 断言机制：check-settings-store.mjs、tests/settingsStore.test.js
-
 import { createSseReconnect } from './sseReconnect.js';
 import { describeSseFailure } from './sseDiagnostics.js';
 // [R-39] 键名集中到 storageKeys.js，这里只保留「默认值」这一半信息

@@ -175,8 +175,7 @@ let projectSaveNoticeShown = false;
 // 加载失败提示只弹一次：loadProject 会被 409 冲突重载等路径反复调用，
 // 重复弹同一个提示只会把真正的后续错误刷走。
 let projectLoadNoticeShown = false;
-// 失败重试的排程交给可测的排程器：退避、上限、撞上在途请求时的续链都在那里实现，
-// 并由 tests/projectSaveRetry.test.js 覆盖（第一版修复恰恰漏在这里且无测试）。
+// 失败重试的排程交给独立排程器：退避、上限、撞上在途请求时的续链都在那里实现。
 const projectSaveRetry = createSaveRetryScheduler({
   run: () => saveProject(),
   isBusy: () => projectSaveBusy,

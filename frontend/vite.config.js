@@ -31,8 +31,7 @@ import { defineConfig } from 'vite';
 //
 // 剩下的收尾顺序（**不能反**）：先观察一段 /api/csp-report 确认无新违例 →
 //   'report-sample' 收窄成实际白名单 → 去掉 `-Report-Only` 转 enforce。
-//   注意 tests/securityHeaders.test.js 有一条断言锁住「本轮不做 enforce」，
-//   转 enforce 时必须同步改那条。
+//   转 enforce 前仍需确认资源加载及画布渲染不受阻。
 const cspReportOnly = [
   "default-src 'self'",
   "img-src 'self' data: blob:",

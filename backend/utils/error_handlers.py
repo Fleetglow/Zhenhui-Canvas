@@ -141,7 +141,7 @@ def raise_for_upstream(response, label):
     [P0-9] 上游响应正文**只写日志**，不再原样拼进响应 detail；响应里带一个 errorId，
     便于用户报错时与日志中的完整原文对应。仍保留 upstream_error_message 提取出的
     「已脱敏、可操作」的上游原因（如「余额不足，请充值后重试」），这是产品既有的
-    配置排错体验（见 tests/test_image_generation_contract.py 的同名断言）。
+    配置排错体验。
     """
     if response.is_success:
         return

@@ -296,9 +296,7 @@ export class GenerationController {
       // 后端任务仍在跑、仍在消耗额度，稍后还会把结果推回这个已被置为 idle 的节点。
       // 与 AgentPanel.cancelJobRequest 同一取舍（warn 留痕、404 视为正常、刻意不弹 toast）：
       // stopGeneration 会被 AgentPanel 的「停止全部」循环逐节点调用，逐节点弹窗会刷屏。
-      // 注意：`method: 'DELETE'` 必须留在本方法体内 —— check-agent.mjs:60 的契约断言
-      // 依赖 `async stopGeneration(id) … method: 'DELETE'` 这个文本形态，
-      // 把它抽成模块级 helper 会让断言失效（且断言无法在不被削弱的前提下改写）。
+      // 停止任务必须调用后端 DELETE，避免仅清理本地计时器而遗漏远端取消。
       try {
         const response = await fetch(`/api/generate/image/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
         if (!response.ok && response.status !== 404) {

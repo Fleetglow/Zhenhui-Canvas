@@ -49,7 +49,7 @@ function numberToken(value) {
 // `data-source-id="${input.id}"` 是属性插值位置，允许集收敛为「有限数字」或 `local:<数字>`。
 // 目前 node id 由 restoreNodes 的 Number 守卫保证是数字，但那是**加载期不变式**——一旦该守卫
 // 被放宽（或新增别的节点注入路径），这一行会立刻变成属性注入链。所以在数据出口显式收敛允许集，
-// 模板字面量本身保持 `${input.id}` 不变（字面量契约见 scripts/check-generation-node.mjs:119）。
+// 模板字面量本身保持 `${input.id}` 不变。
 const GENERATION_INPUT_ID_PATTERN = /^local:\d+$/;
 function isSafeGenerationInputId(id) {
   if (typeof id === 'number') return Number.isFinite(id);
@@ -2647,7 +2647,6 @@ export class NodeManager {
   // `state.selectedNodeIds` 是镜像（main.js 消费）。此前镜像靠 9 处手工赋值保持同步，
   // 漏写一处即产生「高亮/参数面板与真实选中不一致」的隐性 bug（不报错、只在特定操作
   // 序列下出现）。现在所有镜像写入收敛到本方法，新增选中入口时只需调一次。
-  // 断言机制：frontend/scripts/check-selection-ownership.mjs
   setSelection(ids, { active } = {}) {
     this.selectedIds = new Set(ids);
     this.selectedId = active === undefined
@@ -2660,7 +2659,7 @@ export class NodeManager {
   // 生成浮层 UI 状态的显式契约。main.js 的 applyProject 需要在重建节点前后
   // 「保存 → 恢复」这组状态（restoreNodes 会重置它们），此前是直读 / 直写私有字段
   // （main.js:337-339 读、:356 Object.assign 写），双方无任何契约，NodeManager 改内部
-  // 结构时 main.js 会静默失效。断言机制：check-node-ui-contract.mjs
+  // 结构时 main.js 会静默失效。
   getUiState() {
     return {
       openGenerationMenu: this.openGenerationMenu,

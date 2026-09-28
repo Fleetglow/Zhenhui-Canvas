@@ -5,8 +5,6 @@ import { STORAGE_KEYS } from './storageKeys.js';
 // 此前内联在 main.js 顶层，无法导入测试。结果是第一版修复漏掉了真正失败的 catch 分支，
 // 而「最关键的修复恰恰没有回归保护」，也就无法被证伪。
 //
-// 断言机制：tests/projectDraftStore.test.js、scripts/check-project-save.mjs
-
 // 沿用旧实现（main.js 的 PENDING_PROJECT_SAVE_KEY）的键格式，避免已存在的草稿变成孤儿。
 export const DRAFT_KEY_PREFIX = STORAGE_KEYS.draftPrefix;
 // 「上次关闭时有改动没能缓存进本地」是**一次会话**的事实，与具体项目无关：如果按项目分键，

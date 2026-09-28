@@ -12,14 +12,8 @@
 # 生成命令：python -m pip freeze | grep -iE '^(fastapi|uvicorn|pydantic|httpx|pillow|python-multipart)=='
 # 更新方式：升级前先在干净虚拟环境执行同一命令，评审差异后再更新本文件。
 #
-# [§6.5] 2026-09-22 重新对齐：此前 lock 落后于本机实装（fastapi 0.139.0→0.141.1、
-#   uvicorn 0.49.0→0.53.0、pydantic 2.13.4→2.13.5），而 CI 装 lock、本地装宽松
-#   requirements.txt —— 两边跑的其实不是同一套依赖，"可复现"不成立。本次以本机
-#   实测并通过全部 399 条 pytest 的版本为准重新生成。
-#   一致性由 scripts/check_deps_lock.py 守护（CI 已接入），防止再次漂移。
-#   ⚠️ 已知局限：本文件只钉**直接依赖**。starlette / anyio / h11 / httpcore /
-#   pydantic-core 等传递依赖仍由解析器自由求解，CI 与本地在这些包上仍可能漂移
-#   （见文件上方"为什么只锁直接依赖"）。要完全闭合需引入完整 lock 工具（如 pip-tools）。
+# 已知局限：只锁直接依赖，传递依赖仍由解析器自由求解；
+# 要完全锁定需使用完整 lock 工具。
 fastapi==0.141.1
 uvicorn==0.53.0
 pydantic==2.13.5

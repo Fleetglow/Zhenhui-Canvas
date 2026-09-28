@@ -4,5 +4,5 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 # design-tokens*.css 是 build-tokens.mjs 的产物（脚本按 LF 写出），
-# 行尾由构建脚本决定，不应随检出平台漂移 —— 否则校验脚本会持续报假不同步
+# 行尾由构建脚本决定，不应随检出平台漂移
 frontend/src/design-tokens*.css text eol=lf

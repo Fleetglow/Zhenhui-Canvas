@@ -5,8 +5,6 @@
 // 前者永远到不了告警阈值，用户收不到任何提示，正是 R-05 的原始缺陷形态。
 // 收敛到一处后，「什么时候算恢复」只有一种实现，两个宿主不可能再各修一半。
 //
-// 断言机制：tests/sseReconnect.test.js
-
 export const SSE_RETRY_INITIAL = 1000;
 export const SSE_RETRY_MAX = 30000;
 export const SSE_NOTICE_AFTER = 3;
