@@ -1084,15 +1084,38 @@ export class PromptTemplateLibrary {
   }
 
   clearGroupDropIndicator() {
-    (this.root.querySelectorAll?.('.prompt-group-row.is-drop-before, .prompt-group-row.is-drop-after') || [])
-      .forEach((row) => row.classList.remove('is-drop-before', 'is-drop-after'));
+    this.root.querySelectorAll('.prompt-group-row').forEach((row) => {
+      row.classList.remove('is-drop-before', 'is-drop-after', 'is-drag-preview');
+      row.style.transform = '';
+    });
+  }
+
+  previewGroupDrop(event) {
+    const list = this.root.querySelector('.prompt-group-list');
+    const source = list?.querySelector('.prompt-group-row.is-dragging');
+    if (!source || !list.contains(event.target)) return null;
+    const rows = [...list.children];
+    const sourceIndex = rows.indexOf(source);
+    const baseTop = source.getBoundingClientRect().top - source.offsetTop;
+    const before = rows.findIndex((row) => event.clientY < baseTop + row.offsetTop + row.offsetHeight / 2);
+    const insertion = Math.max(1, before < 0 ? rows.length : before);
+    const destination = insertion - Number(sourceIndex < insertion);
+    const gap = rows[1].offsetTop - rows[0].offsetTop - rows[0].offsetHeight;
+    const shift = source.offsetHeight + gap;
+    rows.forEach((row, index) => {
+      row.classList.toggle('is-drag-preview', index !== sourceIndex);
+      row.classList.remove('is-drop-before', 'is-drop-after');
+      row.style.transform = index > sourceIndex && index <= destination ? `translateY(-${shift}px)`
+        : index >= destination && index < sourceIndex ? `translateY(${shift}px)` : '';
+    });
+    (rows[insertion] || rows.at(-1)).classList.add(insertion < rows.length ? 'is-drop-before' : 'is-drop-after');
+    return destination;
   }
 
   handleDragEnd() {
     this.draggedGroupId = null;
     this.clearGroupDropIndicator();
-    (this.root.querySelectorAll?.('.prompt-group-row.is-dragging') || [])
-      .forEach((row) => row.classList.remove('is-dragging'));
+    this.root.querySelectorAll('.prompt-group-row.is-dragging').forEach((row) => row.classList.remove('is-dragging'));
   }
 
   imageDropZone(event) {
@@ -1115,15 +1138,10 @@ export class PromptTemplateLibrary {
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
       return;
     }
-    const row = event.target.closest?.('[data-group-id]');
-    if (!row || !this.draggedGroupId || row.dataset.groupId === DEFAULT_GROUP_ID) return;
+    if (!this.draggedGroupId) return;
+    if (this.previewGroupDrop(event) === null) return this.clearGroupDropIndicator();
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    this.clearGroupDropIndicator();
-    if (row.dataset.groupId === this.draggedGroupId) return;
-    const ordered = [...this.state.groups].sort((a, b) => a.order - b.order).map((group) => group.id);
-    const position = ordered.indexOf(this.draggedGroupId) < ordered.indexOf(row.dataset.groupId) ? 'after' : 'before';
-    row.classList.add(`is-drop-${position}`);
   }
 
   handleImageDragLeave(event) {
@@ -1151,19 +1169,20 @@ export class PromptTemplateLibrary {
 
   handleDrop(event) {
     if (this.handleImageDrop(event)) return;
-    const target = event.target.closest('[data-group-id]');
-    if (!target || !this.draggedGroupId || target.dataset.groupId === DEFAULT_GROUP_ID) return;
+    if (!this.draggedGroupId) return;
+    const destination = this.previewGroupDrop(event);
+    if (destination === null) return this.handleDragEnd();
     event.preventDefault();
     const ordered = [...this.state.groups].sort((a, b) => a.order - b.order).map((group) => group.id);
     const sourceIndex = ordered.indexOf(this.draggedGroupId);
-    const targetIndex = ordered.indexOf(target.dataset.groupId);
-    if (sourceIndex < 0 || targetIndex < 0) return;
-    ordered.splice(sourceIndex, 1);
-    ordered.splice(targetIndex, 0, this.draggedGroupId);
-    reorderGroups(this.state, ordered);
-    this.persistState();
+    if (destination !== sourceIndex) {
+      ordered.splice(sourceIndex, 1);
+      ordered.splice(destination, 0, this.draggedGroupId);
+      reorderGroups(this.state, ordered);
+      this.persistState();
+    }
     this.handleDragEnd();
-    this.render();
+    if (destination !== sourceIndex) this.render();
   }
 
   handleKeydown(event) {

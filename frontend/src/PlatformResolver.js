@@ -75,9 +75,13 @@ export class PlatformResolver {
     return platform?.name || '暂无 API 平台';
   }
 
+  modelDisplayName(platformId, model) {
+    return this.platformById(platformId)?.modelNames?.[model] || model;
+  }
+
   modelLabel(data, kind) {
     const models = this.platformModels(data?.platformId, kind);
-    return models.includes(data?.model) ? data.model : '暂无可用模型';
+    return models.includes(data?.model) ? this.modelDisplayName(data.platformId, data.model) : '暂无可用模型';
   }
 
   generationConfigError(data) {

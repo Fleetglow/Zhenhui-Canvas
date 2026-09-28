@@ -39,13 +39,15 @@
 .settings-platforms > header > button { width: 32px; height: 32px; padding: 0; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-solid); color: var(--Text-Main); font-size: 20px; line-height: 30px; opacity: 1; cursor: pointer; }
 .settings-platforms > header > button:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 .settings-platforms > div { padding: 0 16px 6px; }
-.settings-platform-item { position: relative; width: 100%; height: 48px; padding: 0 12px 0 28px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); display: flex; align-items: center; text-align: left; font: inherit; font-size: 14px; opacity: 1; cursor: pointer; }
+.settings-platform-item { position: relative; width: 100%; height: 48px; padding: 0 12px 0 28px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); display: flex; align-items: center; text-align: left; font: inherit; font-size: 14px; opacity: 1; cursor: pointer; transition: transform 180ms ease; }
 .settings-platform-item:hover { background: var(--Colors-Neutral-Neutral-Alpha-2); }
 .settings-platform-item.is-active { background: var(--Colors-Neutral-Neutral-Alpha-3); font-weight: 500; }
-.settings-platform-drag { position: absolute; left: 12px; top: 19px; width: 6px; height: 10px; opacity: .65; background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 3px 3px; cursor: grab; }
+.settings-platform-drag { position: absolute; left: 8px; top: 16px; width: 16px; height: 16px; opacity: .65; cursor: grab; }
+.settings-platform-drag .settings-icon, .settings-platform-drag svg { width: 16px; height: 16px; }
 .settings-platform-drag:active { cursor: grabbing; }
-.settings-platform-item.is-dragging { opacity: .45; }
-.settings-platform-item.is-drop-target { box-shadow: inset 0 2px 0 var(--Colors-Accent-Accent-9); }
+.settings-platform-item.is-dragging { opacity: .25; }
+.settings-platform-item.is-drop-before { box-shadow: inset 0 2px 0 var(--Colors-Accent-Accent-9); }
+.settings-platform-item.is-drop-after { box-shadow: inset 0 -2px 0 var(--Colors-Accent-Accent-9); }
 .settings-delete-popover, .settings-storage-popover { position: fixed; z-index: 5; width: min(280px, calc(100vw - 16px)); padding: 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); background: var(--Panel-solid); box-shadow: 0 8px 32px rgba(15, 23, 42, .14); }
 .settings-storage-popover { top: 50%; left: 50%; transform: translate(-50%, -50%); }
 .settings-delete-popover.is-above { transform: translateY(-100%); }
@@ -98,14 +100,31 @@
 .settings-model-card > header .settings-outline-button { width: auto; }
 .settings-model-card > header [data-action="add-model"] { width: 100px; }
 .settings-model-card > div { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
-.settings-model-item { height: 40px; padding: 0 8px 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); display: flex; align-items: center; justify-content: space-between; font-size: 14px; }
-.settings-model-drag { width: 6px; height: 10px; margin-right: 10px; flex: 0 0 6px; opacity: .65; background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 3px 3px; cursor: grab; }
+.settings-model-item { height: 40px; padding: 0 8px 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); display: flex; align-items: center; justify-content: space-between; font-size: 14px; transition: transform 180ms ease; }
+.settings-model-drag { width: 16px; height: 16px; margin-right: 8px; flex: 0 0 16px; opacity: .65; cursor: grab; }
 .settings-model-drag:active { cursor: grabbing; }
-.settings-model-item.is-dragging { opacity: .45; }
-.settings-model-item.is-drop-target { box-shadow: inset 0 2px 0 var(--Colors-Accent-Accent-9); }
-.settings-model-item > input { flex: 1; height: 100%; padding: 0; border: 0; background: transparent; color: var(--Text-Main); font: inherit; font-size: 14px; outline: none; }
+.settings-model-item.is-dragging { opacity: .25; }
+.settings-model-item.is-drop-before { box-shadow: inset 0 2px 0 var(--Colors-Accent-Accent-9); }
+.settings-model-item.is-drop-after { box-shadow: inset 0 -2px 0 var(--Colors-Accent-Accent-9); }
+.settings-model-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--Text-Main); }
+.settings-model-item.is-editing { height: auto; min-height: 40px; flex-wrap: wrap; padding-top: 4px; padding-bottom: 8px; }
+.settings-model-item > button[data-action="edit-model"] { font-size: 12px; white-space: nowrap; }
+.settings-model-item > button[data-action="cancel-model-edit"] { width: auto; padding: 0 8px; color: var(--Text-Second); font-size: 12px; white-space: nowrap; }
+.settings-model-fields { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0 0 16px; }
+.settings-model-fields label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--Text-Second); font-size: 12px; }
+.settings-model-fields input { box-sizing: border-box; width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-6); background: var(--Panel-solid); color: var(--Text-Main); font: 13px var(--font); }
+.settings-model-fields input:focus-visible { outline: 2px solid var(--Colors-Accent-Accent-9); outline-offset: 1px; }
+.settings-model-key { display: flex; align-items: center; gap: 4px; }
+.settings-model-key input { flex: 1; min-width: 0; }
+.settings-model-key button { flex: none; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-6); background: var(--Panel-solid); cursor: pointer; }
+.settings-model-key button:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.settings-model-key .settings-icon, .settings-model-key .settings-icon svg { width: 16px; height: 16px; }
 .settings-model-item > button { width: 32px; height: 32px; padding: 8px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Second); opacity: 1; cursor: pointer; }
 .settings-model-item > button:hover { background: var(--Colors-Semantic-Error-Alpha-3); color: var(--Colors-Semantic-Error-11); }
+.settings-model-item > button[data-action="cancel-model-edit"]:hover { background: transparent; color: var(--Text-Main); text-decoration: underline; }
+.settings-model-item > button[data-action="edit-model"]:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); color: var(--Text-Main); }
+.settings-model-item.is-editing > button[data-action="edit-model"] { width: auto; padding: 0 8px; background: var(--Colors-Neutral-Neutral-12); color: var(--Colors-Neutral-Neutral-1); font-weight: 600; }
+.settings-model-item.is-editing > button[data-action="edit-model"]:hover { background: var(--Colors-Neutral-Neutral-11); color: var(--Colors-Neutral-Neutral-1); }
 .settings-model-item .settings-icon, .settings-model-item .settings-icon svg { width: 16px; height: 16px; }
 .settings-sections button, .settings-about button { min-height: 36px; padding: 0 14px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-solid); color: var(--Text-Main); }
 .settings-icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }

@@ -36,14 +36,17 @@ class SettingsService:
             protocol = str(item.get("protocol") or "openai").strip().lower()
             if protocol not in {"apimart", "openai"}:
                 protocol = "openai"
+            image_models = [str(model) for model in item.get("imageModels", []) if str(model).strip()]
+            text_models = [str(model) for model in item.get("textModels", []) if str(model).strip()]
             platforms.append({
                 "id": platform_id,
                 "name": str(item.get("name") or "新API"),
                 "baseURL": str(item.get("baseURL") or "https://"),
                 "apiKey": str(item.get("apiKey") or ""),
                 "protocol": protocol,
-                "imageModels": [str(model) for model in item.get("imageModels", []) if str(model).strip()],
-                "textModels": [str(model) for model in item.get("textModels", []) if str(model).strip()],
+                "imageModels": image_models,
+                "textModels": text_models,
+                "modelSettings": self._normalize_model_settings(item, image_models + text_models),
             })
         active = str(payload.get("activePlatformId") or "")
         if platforms and active not in {platform["id"] for platform in platforms}:
@@ -51,12 +54,15 @@ class SettingsService:
         translation = payload.get("translationPlatform")
         if isinstance(translation, dict):
             protocol = str(translation.get("protocol") or "openai").strip().lower()
+            text_models = [str(model) for model in translation.get("textModels", []) if str(model).strip()]
+            model_settings = self._normalize_model_settings(translation, text_models)
             translation = {
                 "name": str(translation.get("name") or "翻译优化"),
                 "baseURL": str(translation.get("baseURL") or "https://"),
                 "apiKey": str(translation.get("apiKey") or ""),
                 "protocol": protocol if protocol in {"apimart", "openai"} else "openai",
-                "textModels": [str(model) for model in translation.get("textModels", []) if str(model).strip()],
+                "textModels": text_models,
+                "modelSettings": model_settings,
             }
         else:
             translation = None
@@ -76,6 +82,19 @@ class SettingsService:
         }
         return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general, "agentSettings": agent}
 
+
+    def _normalize_model_settings(self, platform, models):
+        raw = platform.get("modelSettings") or {}
+        return {
+            model_id: {
+                "name": str(raw[model_id].get("name") or model_id),
+                "baseURL": str(raw[model_id].get("baseURL") or "").strip(),
+                "apiKey": raw[model_id].get("apiKey"),
+                **({"sourceId": raw[model_id]["sourceId"]} if raw[model_id].get("sourceId") else {}),
+            }
+            for model_id in dict.fromkeys(models)
+            if model_id in raw and isinstance(raw[model_id], dict)
+        }
 
     def load_settings(self, path: Optional[Path] = None, decrypt: bool = True) -> Dict[str, Any]:
         """读取设置。decrypt=False 时保留 enc:v2 密文（用于导出/备份，避免明文落盘；不写盘、无副作用）。"""
@@ -110,10 +129,13 @@ class SettingsService:
 
 
     def _api_key_holders(self, settings):
-        yield from settings.get("platforms") or []
+        for platform in settings.get("platforms") or []:
+            yield platform
+            yield from (platform.get("modelSettings") or {}).values()
         translation = settings.get("translationPlatform")
         if isinstance(translation, dict):
             yield translation
+            yield from (translation.get("modelSettings") or {}).values()
 
 
     def _decrypt_api_keys(self, settings):
@@ -192,6 +214,15 @@ class SettingsService:
                     str(platform.get("baseURL") or "").strip(),
                     f"平台「{platform.get('name') or platform['id']}」",
                 )
+        for platform in normalized["platforms"] + ([normalized["translationPlatform"]] if normalized["translationPlatform"] else []):
+            saved = next((item for item in existing_platforms if item["id"] == platform.get("id")), None) if platform.get("id") else existing.get("translationPlatform")
+            saved_models = (saved or {}).get("modelSettings") or {}
+            for model_id, model in platform["modelSettings"].items():
+                if model["apiKey"] is None:
+                    model["apiKey"] = (saved_models.get(model.get("sourceId", model_id)) or {}).get("apiKey", "")
+                else:
+                    model["apiKey"] = str(model["apiKey"])
+                model.pop("sourceId", None)
         if normalized["translationPlatform"] and self._is_blank_secret(normalized["translationPlatform"]["apiKey"]):
             saved_translation = existing.get("translationPlatform") or {}
             normalized["translationPlatform"]["apiKey"] = self._reusable_saved_api_key(
@@ -206,10 +237,24 @@ class SettingsService:
         return normalized
 
 
+    def _public_model_settings(self, platform):
+        result = {}
+        for model_id, model in (platform.get("modelSettings") or {}).items():
+            api_key = model.get("apiKey") or ""
+            usable = bool(api_key) and not is_encrypted(api_key)
+            result[model_id] = {
+                "name": model.get("name") or model_id,
+                "baseURL": model.get("baseURL") or "",
+                "hasApiKey": usable,
+                "apiKeyMask": f"••••••••••••{api_key[-4:]}" if usable else "",
+            }
+        return result
+
     def public_settings(self, settings):
         result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "translationPlatform": None, "generalSettings": settings.get("generalSettings", dict(self.runtime.general_settings)), "agentSettings": settings.get("agentSettings", {})}
         for item in settings.get("platforms", []):
-            platform = {key: value for key, value in item.items() if key != "apiKey"}
+            platform = {key: value for key, value in item.items() if key not in {"apiKey", "modelSettings"}}
+            platform["modelSettings"] = self._public_model_settings(item)
             api_key = item.get("apiKey", "")
             usable = bool(api_key) and not is_encrypted(api_key)
             platform["hasApiKey"] = usable
@@ -217,7 +262,8 @@ class SettingsService:
             result["platforms"].append(platform)
         translation = settings.get("translationPlatform")
         if translation:
-            platform = {key: value for key, value in translation.items() if key != "apiKey"}
+            platform = {key: value for key, value in translation.items() if key not in {"apiKey", "modelSettings"}}
+            platform["modelSettings"] = self._public_model_settings(translation)
             api_key = translation.get("apiKey", "")
             usable = bool(api_key) and not is_encrypted(api_key)
             platform["hasApiKey"] = usable

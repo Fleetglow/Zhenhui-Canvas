@@ -963,7 +963,7 @@ export class AgentPanel {
         this.settings[`${kind}Model`] = models[0] || "";
       this.fillSelect(
         modelSelect,
-        models.map((model) => ({ value: model, label: model })),
+        models.map((model) => ({ value: model, label: this.apiSettings.platforms.find((item) => item.id === platformId)?.modelNames?.[model] || model })),
         this.settings[`${kind}Model`],
         "无可用模型",
       );

@@ -54,6 +54,7 @@ export class SettingsPanel {
     this.storageImportProject = true;
     this.draggedPlatformId = null;
     this.draggedModel = null;
+    this.editingModels = new Map();
     this.root = document.createElement('div');
     this.root.className = 'settings-root';
     document.body.appendChild(this.root);
@@ -116,22 +117,21 @@ export class SettingsPanel {
 
   apiSettingsSnapshot() {
     const platforms = this.apiSettings.platforms
-      .filter((platform) => this.persistedPlatformIds.has(platform.id)
-        && String(platform.baseURL || '').trim()
-        && platform.hasApiKey)
-      .map(({ id, name, imageModels, textModels }) => ({
+      .filter((platform) => this.persistedPlatformIds.has(platform.id))
+      .map(({ id, name, imageModels, textModels, modelSettings, baseURL, hasApiKey }) => ({
         id,
         name,
-        imageModels: [...(imageModels || [])],
-        textModels: [...(textModels || [])],
-      }));
+        imageModels: (imageModels || []).filter((model) => /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey)),
+        textModels: (textModels || []).filter((model) => /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey)),
+        modelNames: Object.fromEntries(Object.entries(modelSettings || {}).map(([model, config]) => [model, config.name || model])),
+      })).filter((platform) => platform.imageModels.length || platform.textModels.length);
     const translation = this.apiSettings.translationPlatform;
     return {
       activePlatformId: platforms.some((platform) => platform.id === this.apiSettings.activePlatformId)
         ? this.apiSettings.activePlatformId
         : platforms[0]?.id || "",
       platforms,
-      translationConfigured: Boolean(translation?.hasApiKey && /^https?:\/\//.test(translation.baseURL || "") && String(translation.textModels?.[0] || "").trim()),
+      translationConfigured: Boolean(translation?.textModels?.[0]?.trim() && (translation.modelSettings?.[translation.textModels[0]]?.hasApiKey || translation.hasApiKey) && /^https?:\/\//.test(translation.modelSettings?.[translation.textModels[0]]?.baseURL || translation.baseURL || '')),
     };
   }
 
@@ -249,8 +249,8 @@ export class SettingsPanel {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const settings = await response.json();
       if (version !== this.apiSaveVersion) return;
-      settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: "" }));
-      settings.translationPlatform = settings.translationPlatform ? { ...settings.translationPlatform, apiKey: "" } : null;
+      settings.platforms = (settings.platforms || []).map((platform) => this.editablePlatform(platform));
+      settings.translationPlatform = settings.translationPlatform ? this.editablePlatform(settings.translationPlatform) : null;
       this.apiSettings = settings.platforms.length ? settings : defaultApiSettings();
       this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
       this.apiLoaded = true;
@@ -264,14 +264,65 @@ export class SettingsPanel {
     }
   }
 
+  savablePlatform({ hasApiKey, apiKeyMask, modelSettings, ...platform }) {
+    return {
+      ...platform,
+      modelSettings: Object.fromEntries(Object.entries(modelSettings || {}).map(([id, { hasApiKey, apiKeyMask, ...model }]) => [id, { ...model, baseURL: (model.baseURL || '').trim() }])),
+    };
+  }
+
+  editablePlatform(platform) {
+    return {
+      ...platform, apiKey: '',
+      modelSettings: Object.fromEntries(Object.entries(platform.modelSettings || {}).map(([id, model]) => [id, { ...model, apiKey: model.hasApiKey ? null : '' }])),
+    };
+  }
+
+  cancelModelEdit(type, index) {
+    const editKey = `${type}:${index}`;
+    const edit = this.editingModels.get(editKey);
+    const platform = this.activePlatform();
+    if (!edit || !platform) return;
+    const key = type === 'image' ? 'imageModels' : 'textModels';
+    const currentId = platform[key][index];
+    if (edit.originalId === null) platform[key].splice(index, 1);
+    else platform[key][index] = edit.originalId;
+    if (currentId !== edit.originalId && !platform.imageModels?.includes(currentId) && !platform.textModels?.includes(currentId)) {
+      if (edit.modelSettings[currentId]) (platform.modelSettings ||= {})[currentId] = edit.modelSettings[currentId];
+      else delete platform.modelSettings?.[currentId];
+    }
+    if (edit.originalId !== null) {
+      if (edit.modelSettings[edit.originalId]) (platform.modelSettings ||= {})[edit.originalId] = edit.modelSettings[edit.originalId];
+      else delete platform.modelSettings?.[edit.originalId];
+    }
+    this.editingModels.delete(editKey);
+    if (edit.originalId === null) {
+      for (const [key, value] of [...this.editingModels]) {
+        const [otherType, otherIndex] = key.split(':');
+        if (otherType === type && Number(otherIndex) > index) {
+          this.editingModels.delete(key);
+          this.editingModels.set(`${type}:${Number(otherIndex) - 1}`, value);
+        }
+      }
+    }
+  }
+
+  cancelModelEdits() {
+    for (const key of [...this.editingModels.keys()].reverse()) {
+      const [type, index] = key.split(':');
+      this.cancelModelEdit(type, Number(index));
+    }
+    this.notifyApiSettingsChange(true);
+  }
+
   saveApiSettings() {
     clearTimeout(this.apiNoticeTimer);
     this.apiNoticeTimer = null;
     const version = ++this.apiSaveVersion;
     const payload = {
       activePlatformId: this.apiSettings.activePlatformId,
-      platforms: this.apiSettings.platforms.map(({ hasApiKey, apiKeyMask, ...platform }) => platform),
-      translationPlatform: this.apiSettings.translationPlatform && (({ hasApiKey, apiKeyMask, ...platform }) => platform)(this.apiSettings.translationPlatform),
+      platforms: this.apiSettings.platforms.map((platform) => this.savablePlatform(platform)),
+      translationPlatform: this.apiSettings.translationPlatform && this.savablePlatform(this.apiSettings.translationPlatform),
     };
     const save = async () => {
       let saved = false;
@@ -290,9 +341,16 @@ export class SettingsPanel {
         }
         const settings = await response.json();
         if (payload.translationPlatform && !settings.translationPlatform) throw new Error('本地后端尚未重启，请重启服务后重新保存翻译优化配置');
+        for (const platform of [...payload.platforms, ...(payload.translationPlatform ? [payload.translationPlatform] : [])]) {
+          const returned = platform.id ? settings.platforms?.find((item) => item.id === platform.id) : settings.translationPlatform;
+          if (Object.entries(platform.modelSettings || {}).some(([id, model]) => {
+            const saved = returned?.modelSettings?.[id];
+            return !saved || saved.name !== model.name || saved.baseURL !== model.baseURL || (model.apiKey && !saved.hasApiKey);
+          })) throw new Error('后端未保存逐模型配置，请重启后端服务再保存');
+        }
         if (version !== this.apiSaveVersion) return;
-        settings.platforms = (settings.platforms || []).map((platform) => ({ ...platform, apiKey: "" }));
-      settings.translationPlatform = settings.translationPlatform ? { ...settings.translationPlatform, apiKey: "" } : null;
+        settings.platforms = (settings.platforms || []).map((platform) => this.editablePlatform(platform));
+        settings.translationPlatform = settings.translationPlatform ? this.editablePlatform(settings.translationPlatform) : null;
         this.apiSettings = settings;
         this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
         this.apiNotice = '已保存';
@@ -335,6 +393,7 @@ export class SettingsPanel {
   }
 
   close() {
+    if (this.editingModels.size) this.cancelModelEdits();
     this.sponsorOpen = false;
     this.deleteConfirmation = null;
     this.storageConfirmation = null;
@@ -385,9 +444,10 @@ export class SettingsPanel {
       'export-storage': () => this.exportStorage(),
       'import-storage': () => this.root.querySelector('[data-storage-import]')?.click(),
       'page': () => { this.page = target.dataset.page; this.generalNotice = ''; this.render(); },
-      'api-tab': () => { this.cancelApiVerification(); this.apiTab = target.dataset.tab; this.render(); },
+      'api-tab': () => { this.cancelApiVerification(); this.cancelModelEdits(); this.apiTab = target.dataset.tab; this.render(); },
       'select-platform': () => {
         this.cancelApiVerification();
+        this.cancelModelEdits();
         this.apiSettings.activePlatformId = target.dataset.platformId;
         this.apiNotice = '';
         this.apiVerifyResult = '';
@@ -397,6 +457,7 @@ export class SettingsPanel {
       },
       'add-platform': () => {
         this.cancelApiVerification();
+        this.cancelModelEdits();
         if (this.apiTab === 'translate') {
           this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
           this.notifyApiSettingsChange(true);
@@ -422,18 +483,47 @@ export class SettingsPanel {
       },
       'cancel-delete-platform': () => { this.deleteConfirmation = null; this.render(); },
       'confirm-delete-platform': () => this.confirmDeletePlatform(),
-      'save-platform': () => this.saveApiSettings(),
+      'save-platform': () => { this.editingModels.clear(); return this.saveApiSettings(); },
       'add-model': () => {
         const platform = this.activePlatform();
-        const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
+        const type = target.dataset.modelType;
+        const key = type === 'image' ? 'imageModels' : 'textModels';
         if (!platform) return;
         platform[key].push('');
+        this.editingModels.set(`${type}:${platform[key].length - 1}`, { originalId: null, modelSettings: structuredClone(platform.modelSettings || {}) });
         this.notifyApiSettingsChange(true);
-        this.render();
+        this.render({ preserveScroll: true });
         requestAnimationFrame(() => {
           const inputs = this.root.querySelectorAll(`input[data-model-input][data-model-type="${target.dataset.modelType}"]`);
           inputs[inputs.length - 1]?.focus();
         });
+      },
+      'edit-model': () => {
+        const type = target.dataset.modelType;
+        const index = Number(target.dataset.modelIndex);
+        const platform = this.activePlatform();
+        const key = type === 'image' ? 'imageModels' : 'textModels';
+        const editKey = `${type}:${index}`;
+        if (this.editingModels.has(editKey)) this.editingModels.delete(editKey);
+        else this.editingModels.set(editKey, { originalId: platform[key][index], modelSettings: structuredClone(platform.modelSettings || {}) });
+        this.render({ preserveScroll: true });
+      },
+      'cancel-model-edit': () => {
+        this.cancelModelEdit(target.dataset.modelType, Number(target.dataset.modelIndex));
+        this.notifyApiSettingsChange(true);
+        this.render({ preserveScroll: true });
+      },
+      'clear-model-key': () => {
+        const platform = this.activePlatform();
+        const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
+        const id = platform?.[key]?.[Number(target.dataset.modelIndex)];
+        const config = platform?.modelSettings?.[id];
+        if (!config) return;
+        config.apiKey = '';
+        config.hasApiKey = false;
+        config.apiKeyMask = '';
+        this.notifyApiSettingsChange(true);
+        this.render({ preserveScroll: true });
       },
       'fetch-models': () => this.fetchModels(target),
       'test-connection': () => this.testConnection(),
@@ -442,7 +532,12 @@ export class SettingsPanel {
         const platform = this.activePlatform();
         const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
         if (!platform) return;
+        const removed = platform[key];
         platform[key] = [];
+        for (const name of removed) {
+          if (!platform.imageModels.includes(name) && !platform.textModels.includes(name)) delete platform.modelSettings?.[name];
+        }
+        this.editingModels.clear();
         this.notifyApiSettingsChange(true);
         this.render();
       },
@@ -451,6 +546,7 @@ export class SettingsPanel {
         const index = Number(target.dataset.modelIndex);
         if (!platform || !Number.isInteger(index) || index <= 0) return;
         platform.textModels.unshift(platform.textModels.splice(index, 1)[0]);
+        this.editingModels.clear();
         this.notifyApiSettingsChange(true);
         this.render({ preserveScroll: true });
       },
@@ -458,7 +554,9 @@ export class SettingsPanel {
         const platform = this.activePlatform();
         const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
         if (!platform) return;
-        platform[key].splice(Number(target.dataset.modelIndex), 1);
+        const [removed] = platform[key].splice(Number(target.dataset.modelIndex), 1);
+        if (!platform.imageModels.includes(removed) && !platform.textModels.includes(removed)) delete platform.modelSettings?.[removed];
+        this.editingModels.clear();
         this.notifyApiSettingsChange(true);
         this.render({ preserveScroll: true });
       }
@@ -528,13 +626,34 @@ export class SettingsPanel {
       }
       return;
     }
+    const modelField = event.target.dataset.modelField;
+    if (modelField && platform) {
+      const key = event.target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
+      const id = platform[key]?.[Number(event.target.dataset.modelIndex)];
+      if (id === undefined) return;
+      platform.modelSettings ||= {};
+      const config = platform.modelSettings[id] ||= { name: id, baseURL: '', apiKey: '' };
+      config[modelField] = event.target.value;
+      if (modelField === 'apiKey') config.hasApiKey = Boolean(event.target.value);
+      this.notifyApiSettingsChange(true);
+      return;
+    }
     const modelInput = event.target.dataset.modelInput !== undefined;
     if (modelInput && platform) {
       const type = event.target.dataset.modelType;
       const index = parseInt(event.target.dataset.modelIndex, 10);
       const key = type === 'image' ? 'imageModels' : 'textModels';
       if (platform[key] && platform[key][index] !== undefined) {
-        platform[key][index] = event.target.value;
+        const oldId = platform[key][index];
+        const newId = event.target.value;
+        platform[key][index] = newId;
+        if (oldId !== newId && platform.modelSettings?.[oldId] && !platform.imageModels.includes(oldId) && !platform.textModels.includes(oldId)) {
+          const config = platform.modelSettings[oldId];
+          if (config.apiKey === null) config.sourceId ||= oldId;
+          if (config.name === oldId) config.name = newId;
+          platform.modelSettings[newId] = config;
+          delete platform.modelSettings[oldId];
+        }
         this.notifyApiSettingsChange(true);
       }
     }
@@ -929,18 +1048,18 @@ export class SettingsPanel {
     if (!platform || !this.modelSelector) return;
     const { allModels, selectedModels, modelCategories, textOnly } = this.modelSelector;
     const modelsToAdd = allModels.filter((model) => selectedModels.has(model.name));
-    if (!textOnly) platform.imageModels = [];
-    platform.textModels = [];
-    const imageSet = new Set();
-    const textSet = new Set();
-    for (const model of modelsToAdd) {
-      const category = modelCategories[model.name];
-      if (!textOnly && category === 'image') imageSet.add(model.name);
-      else if (category === 'text') textSet.add(model.name);
+    for (const [category, key] of [['image', 'imageModels'], ['text', 'textModels']]) {
+      if (textOnly && category === 'image') continue;
+      const selected = modelsToAdd.filter((model) => modelCategories[model.name] === category).map((model) => model.name);
+      platform[key] = [...platform[key].filter((name) => selected.includes(name)), ...selected.filter((name) => !platform[key].includes(name))];
     }
-    if (!textOnly) platform.imageModels = [...imageSet];
-    platform.textModels = [...textSet];
+    platform.modelSettings ||= {};
+    for (const model of modelsToAdd) platform.modelSettings[model.name] ||= { name: model.name, baseURL: '', apiKey: '' };
+    for (const name of Object.keys(platform.modelSettings)) {
+      if (!platform.imageModels.includes(name) && !platform.textModels.includes(name)) delete platform.modelSettings[name];
+    }
     this.closeModelSelector();
+    this.editingModels.clear();
     this.notifyApiSettingsChange(true);
     this.render({ preserveScroll: true });
   }
@@ -965,59 +1084,78 @@ export class SettingsPanel {
     handle.closest('.settings-platform-item')?.classList.add('is-dragging');
   }
 
+  previewDrop(event) {
+    const selector = this.draggedModel ? '.settings-model-item' : '.settings-platform-item';
+    const source = this.root.querySelector(`${selector}.is-dragging`);
+    const list = source?.parentElement;
+    if (!list?.contains(event.target)) return null;
+    const rows = [...list.children];
+    const sourceIndex = rows.indexOf(source);
+    const baseTop = source.getBoundingClientRect().top - source.offsetTop;
+    const before = rows.findIndex((row) => event.clientY < baseTop + row.offsetTop + row.offsetHeight / 2);
+    const insertion = before < 0 ? rows.length : before;
+    const destination = insertion - Number(sourceIndex < insertion);
+    const gap = rows.length > 1 ? rows[1].offsetTop - rows[0].offsetTop - rows[0].offsetHeight : 0;
+    const shift = source.offsetHeight + gap;
+    rows.forEach((row, index) => {
+      row.classList.toggle('is-drag-preview', index !== sourceIndex);
+      row.classList.remove('is-drop-before', 'is-drop-after');
+      row.style.transform = index > sourceIndex && index <= destination ? `translateY(-${shift}px)`
+        : index >= destination && index < sourceIndex ? `translateY(${shift}px)` : '';
+    });
+    (rows[insertion] || rows.at(-1)).classList.add(insertion < rows.length ? 'is-drop-before' : 'is-drop-after');
+    return destination;
+  }
+
   handleDragOver(event) {
-    if (this.draggedModel) {
-      const row = event.target.closest('.settings-model-item');
-      if (!row || row.dataset.modelType !== this.draggedModel.type || Number(row.dataset.modelIndex) === this.draggedModel.index) return;
-      event.preventDefault();
-      this.root.querySelectorAll('.settings-model-item.is-drop-target').forEach((item) => item.classList.remove('is-drop-target'));
-      row.classList.add('is-drop-target');
-      return;
-    }
-    const row = event.target.closest('.settings-platform-item');
-    if (!row || !this.draggedPlatformId || row.dataset.platformId === this.draggedPlatformId) return;
+    if (!this.draggedModel && !this.draggedPlatformId) return;
+    if (this.previewDrop(event) === null) return this.clearDragPreview();
     event.preventDefault();
-    this.root.querySelectorAll('.settings-platform-item.is-drop-target').forEach((item) => item.classList.remove('is-drop-target'));
-    row.classList.add('is-drop-target');
   }
 
   async handleDrop(event) {
     if (this.draggedModel) {
-      const row = event.target.closest('.settings-model-item');
-      if (!row || row.dataset.modelType !== this.draggedModel.type) return this.clearPlatformDrag();
+      const destination = this.previewDrop(event);
+      if (destination === null) return this.clearPlatformDrag();
       event.preventDefault();
       const key = this.draggedModel.type === 'image' ? 'imageModels' : 'textModels';
       const models = this.activePlatform()?.[key];
-      const targetIndex = Number(row.dataset.modelIndex);
-      if (!models || !Number.isInteger(targetIndex) || targetIndex === this.draggedModel.index) return this.clearPlatformDrag();
-      const [model] = models.splice(this.draggedModel.index, 1);
-      models.splice(targetIndex, 0, model);
+      const sourceIndex = this.draggedModel.index;
+      if (!models || destination === sourceIndex) return this.clearPlatformDrag();
+      const [model] = models.splice(sourceIndex, 1);
+      models.splice(destination, 0, model);
+      this.editingModels.clear();
       this.clearPlatformDrag();
       this.notifyApiSettingsChange(true);
       this.render({ preserveScroll: true });
       return;
     }
-    const row = event.target.closest('.settings-platform-item');
-    if (!row || !this.draggedPlatformId || row.dataset.platformId === this.draggedPlatformId) return this.clearPlatformDrag();
+    const destination = this.previewDrop(event);
+    if (destination === null) return this.clearPlatformDrag();
     event.preventDefault();
     const platforms = this.apiSettings.platforms;
     const sourceIndex = platforms.findIndex((item) => item.id === this.draggedPlatformId);
-    const targetIndex = platforms.findIndex((item) => item.id === row.dataset.platformId);
-    if (sourceIndex < 0 || targetIndex < 0) return this.clearPlatformDrag();
+    if (sourceIndex < 0 || destination === sourceIndex) return this.clearPlatformDrag();
     const [platform] = platforms.splice(sourceIndex, 1);
-    platforms.splice(targetIndex, 0, platform);
+    platforms.splice(destination, 0, platform);
     this.clearPlatformDrag();
     this.notifyApiSettingsChange(true);
     await this.saveApiSettings();
   }
 
+  clearDragPreview() {
+    this.root.querySelectorAll('.is-drag-preview, .is-drop-before, .is-drop-after').forEach((row) => {
+      row.classList.remove('is-drag-preview', 'is-drop-before', 'is-drop-after');
+      row.style.transform = '';
+    });
+  }
+
   clearPlatformDrag() {
     this.draggedPlatformId = null;
     this.draggedModel = null;
-    this.root.querySelectorAll('.settings-platform-item.is-dragging, .settings-platform-item.is-drop-target')
-      .forEach((item) => item.classList.remove('is-dragging', 'is-drop-target'));
-    this.root.querySelectorAll('.settings-model-item.is-dragging, .settings-model-item.is-drop-target')
-      .forEach((item) => item.classList.remove('is-dragging', 'is-drop-target'));
+    this.clearDragPreview();
+    this.root.querySelectorAll('.settings-platform-item.is-dragging, .settings-model-item.is-dragging')
+      .forEach((item) => item.classList.remove('is-dragging'));
   }
 
   switchRow(name, title, description) {
@@ -1050,12 +1188,19 @@ export class SettingsPanel {
     return `<div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">翻译优化</button></div>`;
   }
 
+  renderModelRow(name, type, index, active, translation = false) {
+    const config = active.modelSettings?.[name] || {};
+    const editing = this.editingModels.has(`${type}:${index}`);
+    const attrs = `data-model-type="${type}" data-model-index="${index}"`;
+    return `<div class="settings-model-item${editing ? ' is-editing' : ''}" ${attrs}><i class="settings-model-drag" draggable="true" ${attrs} title="拖拽排序" aria-hidden="true">${this.icon('template-sort')}</i><span class="settings-model-label">${escapeHtml(config.name || name)}</span>${translation ? `<button class="settings-model-default${index === 0 ? ' is-default' : ''}" data-action="set-default-model" data-model-index="${index}" ${index === 0 ? 'disabled' : ''}>${index === 0 ? '默认' : '设为默认'}</button>` : ''}${editing ? `<button data-action="cancel-model-edit" ${attrs}>取消</button>` : ''}<button data-action="edit-model" ${attrs} aria-label="${editing ? '完成编辑' : '编辑模型'}">${editing ? '完成' : this.icon('template-edit')}</button><button data-action="delete-model" ${attrs} aria-label="删除模型">${this.icon('template-delete')}</button>${editing ? `<div class="settings-model-fields"><label>模型 ID<input data-model-input ${attrs} value="${escapeHtml(name)}" placeholder="输入模型 ID"></label><label>显示名称<input data-model-field="name" ${attrs} value="${escapeHtml(config.name || name)}" placeholder="输入显示名称"></label><label>请求地址<input data-model-field="baseURL" ${attrs} value="${escapeHtml(config.baseURL || '')}" placeholder="留空使用全局请求地址"></label><label>API Key<div class="settings-model-key"><input data-model-field="apiKey" ${attrs} type="password" value="${escapeHtml(config.apiKey || '')}" placeholder="${escapeHtml(config.apiKeyMask || (config.hasApiKey ? '已保存（留空保持）' : '留空使用全局 API Key'))}" autocomplete="new-password">${config.hasApiKey ? `<button type="button" data-action="clear-model-key" ${attrs} aria-label="清除专属 API Key，改用全局 Key" title="清除专属 Key，改用全局 Key">${this.icon('template-delete')}</button>` : ''}</div></label></div>` : ''}</div>`;
+  }
+
   renderTranslationApi() {
     const active = this.activePlatform();
     if (!active) return `<div class="settings-api-page">${this.renderApiTabs()}<section class="settings-translation-empty settings-api-card"><strong>尚未配置翻译优化 API</strong><small>添加一个专用平台，用于翻译和优化。</small><button class="settings-primary-button" data-action="add-platform">添加平台</button></section></div>`;
     const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '可不填写');
     const defaultError = !active.textModels?.[0]?.trim();
-    const model = (name, index) => `<div class="settings-model-item" data-model-type="text" data-model-index="${index}"><i class="settings-model-drag" draggable="true" data-model-type="text" data-model-index="${index}" title="拖拽排序" aria-hidden="true"></i><input data-model-input data-model-type="text" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button class="settings-model-default${index === 0 ? ' is-default' : ''}" data-action="set-default-model" data-model-index="${index}" ${index === 0 ? 'disabled' : ''}>${index === 0 ? '默认' : '设为默认'}</button><button data-action="delete-model" data-model-type="text" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
+    const model = (name, index) => this.renderModelRow(name, 'text', index, active, true);
     return `<div class="settings-api-page">
       ${this.renderApiTabs()}
       <div class="settings-translation-content">
@@ -1070,8 +1215,8 @@ export class SettingsPanel {
   renderGenerateApi() {
     const active = this.activePlatform();
     if (!active) return '<div class="settings-api-page"></div>';
-    const platform = (item) => `<button class="settings-platform-item${item.id === active.id ? ' is-active' : ''}" data-action="select-platform" data-platform-id="${escapeHtml(item.id)}"><i class="settings-platform-drag" draggable="true" data-platform-id="${escapeHtml(item.id)}" title="拖拽排序" aria-hidden="true"></i><span>${escapeHtml(item.name)}</span></button>`;
-    const model = (name, type, index) => `<div class="settings-model-item" data-model-type="${type}" data-model-index="${index}"><i class="settings-model-drag" draggable="true" data-model-type="${type}" data-model-index="${index}" title="拖拽排序" aria-hidden="true"></i><input data-model-input data-model-type="${type}" data-model-index="${index}" value="${escapeHtml(name)}" placeholder="输入模型 ID"><button data-action="delete-model" data-model-type="${type}" data-model-index="${index}" aria-label="删除模型">${this.icon('template-delete')}</button></div>`;
+    const platform = (item) => `<button class="settings-platform-item${item.id === active.id ? ' is-active' : ''}" data-action="select-platform" data-platform-id="${escapeHtml(item.id)}"><i class="settings-platform-drag" draggable="true" data-platform-id="${escapeHtml(item.id)}" title="拖拽排序" aria-hidden="true">${this.icon('template-sort')}</i><span>${escapeHtml(item.name)}</span></button>`;
+    const model = (name, type, index) => this.renderModelRow(name, type, index, active);
     const modelCard = (title, type, models) => {
       const hasModels = models && models.length > 0;
       return `<section class="settings-api-card settings-model-card"><header><span>${title}</span><div class="settings-model-actions">${hasModels ? `<button class="settings-outline-button" data-action="clear-models" data-model-type="${type}">${this.icon('template-delete')}清空</button>` : ''}<button class="settings-outline-button" data-action="add-model" data-model-type="${type}"><b>＋</b>手动添加</button></div></header><div>${models.map((name, index) => model(name, type, index)).join('')}</div></section>`;

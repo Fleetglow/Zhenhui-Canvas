@@ -259,6 +259,7 @@ export class NodeManager {
       platforms: (settings.platforms || []).map((platform) => ({
         id: String(platform.id || ''),
         name: String(platform.name || platform.id || '新API'),
+        modelNames: platform.modelNames || {},
         imageModels: [...new Set((platform.imageModels || []).map(String).filter(Boolean))],
         textModels: [...new Set((platform.textModels || []).map(String).filter(Boolean))],
       })).filter((platform) => platform.id),
@@ -1972,7 +1973,7 @@ export class NodeManager {
   renderTextParamGroup(node, menu, label) {
     const isOpen = this.openTextMenu === `${node.id}:${menu}`;
     const platformOptions = this.platformsForKind('text').map((platform) => ({ value: platform.id, label: platform.name }));
-    const modelOptions = this.platformModels(node.data.platformId, 'text').map((model) => ({ value: model, label: model }));
+    const modelOptions = this.platformModels(node.data.platformId, 'text').map((model) => ({ value: model, label: this.platforms.modelDisplayName(node.data.platformId, model) }));
     const options = menu === 'platform' ? platformOptions : modelOptions;
     const key = menu === 'platform' ? 'platformId' : 'model';
     const current = node.data[key];
@@ -2077,7 +2078,7 @@ export class NodeManager {
     if (menu === 'model') {
       const models = this.platformModels(data.platformId, 'image');
       return models.length
-        ? models.map((value) => option('model', value)).join('')
+        ? models.map((value) => option('model', value, this.platforms.modelDisplayName(data.platformId, value))).join('')
         : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无生图模型</span></button>';
     }
     if (menu === 'count') return [1, 2, 4].map((value) => option('count', value, `${value}张`)).join('');

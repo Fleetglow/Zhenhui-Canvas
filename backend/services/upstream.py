@@ -140,12 +140,17 @@ class UpstreamService:
         await self.validate_outbound_url(str(request.url))
 
 
+    def model_platform(self, platform, model_id):
+        model = (platform.get("modelSettings") or {}).get(model_id) or {}
+        return {**platform, "baseURL": model.get("baseURL") or platform.get("baseURL"), "apiKey": model.get("apiKey") or platform.get("apiKey")}
+
     def resolve_image_platform(self, request: ImageGenerateRequest, settings):
         platform = next((item for item in settings.get("platforms", []) if item.get("id") == request.platformId), None)
         if not platform:
             raise HTTPException(status_code=400, detail="图片生成平台不可用")
         if request.model not in platform.get("imageModels", []):
             raise HTTPException(status_code=400, detail="图片生成模型不可用")
+        platform = self.model_platform(platform, request.model)
         base_url = str(platform.get("baseURL") or "").strip()
         parsed_url = urlparse(base_url)
         if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
@@ -160,6 +165,7 @@ class UpstreamService:
             raise HTTPException(status_code=400, detail="文本生成平台不可用")
         if request.model not in platform.get("textModels", []):
             raise HTTPException(status_code=400, detail="文本生成模型不可用")
+        platform = self.model_platform(platform, request.model)
         parsed_url = urlparse(str(platform.get("baseURL") or "").strip())
         if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
             raise HTTPException(status_code=400, detail="文本生成平台请求配置不完整")
@@ -172,10 +178,11 @@ class UpstreamService:
         if not platform:
             raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
         model = next((str(item).strip() for item in platform.get("textModels", []) if str(item).strip()), "")
-        parsed_url = urlparse(str(platform.get("baseURL") or "").strip())
-        if not model or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(platform.get("apiKey") or "").strip():
+        selected = self.model_platform(platform, model)
+        parsed_url = urlparse(str(selected.get("baseURL") or "").strip())
+        if not model or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(selected.get("apiKey") or "").strip():
             raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
-        _ensure_key_decryptable(str(platform.get("apiKey") or "").strip(), "翻译优化平台")
+        _ensure_key_decryptable(str(selected.get("apiKey") or "").strip(), "翻译优化平台")
         return platform, model
 
 
@@ -269,7 +276,7 @@ class UpstreamService:
         last_error = None
         for model in self.text_model_candidates(platform, requested):
             try:
-                return await self.request_openai_text(platform, model, prompt, system_prompt)
+                return await self.request_openai_text(self.model_platform(platform, model), model, prompt, system_prompt)
             except ModelUnavailableError as error:
                 logger.warning(f"翻译优化模型不可用，自动改用下一个候选: {model}")
                 last_error = error

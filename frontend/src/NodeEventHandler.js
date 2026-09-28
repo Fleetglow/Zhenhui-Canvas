@@ -413,7 +413,10 @@ export class NodeEventHandler {
     const bindInputSorting = (panel) => {
       const list = panel?.querySelector('.generation-input-list');
       if (!list) return;
-      const clearDropIndicator = () => list.querySelectorAll('.is-drop-before, .is-drop-after').forEach((item) => item.classList.remove('is-drop-before', 'is-drop-after'));
+      const clearDropIndicator = () => list.querySelectorAll('.generation-input-item').forEach((item) => {
+        item.classList.remove('is-drop-before', 'is-drop-after');
+        item.style.transform = '';
+      });
       list.addEventListener('pointerover', (event) => {
         const item = event.target.closest('.generation-input-item[data-input-kind="text"]');
         if (item && !item.contains(event.relatedTarget)) this.nm.showInputTextPreview(item);
@@ -430,8 +433,10 @@ export class NodeEventHandler {
           event.stopPropagation();
           const startX = event.clientX;
           const startY = event.clientY;
+          const startScrollLeft = list.scrollLeft;
           const pointerId = event.pointerId;
           let sorting = false;
+          let dragX = 0;
           let dropBefore;
           const move = (moveEvent) => {
             if (moveEvent.pointerId !== pointerId) return;
@@ -446,30 +451,30 @@ export class NodeEventHandler {
             const listRect = list.getBoundingClientRect();
             if (moveEvent.clientX < listRect.left + 24) list.scrollLeft -= 8;
             else if (moveEvent.clientX > listRect.right - 24) list.scrollLeft += 8;
-            clearDropIndicator();
             const kind = item.dataset.inputKind;
-            const siblings = [...list.querySelectorAll(`.generation-input-item[data-input-kind="${kind}"]:not(.is-dragging)`)];
-            // [R-26] 先一次性量完再比较：在 find 回调里逐个 getBoundingClientRect，
-            // 会把「读布局」与随后的 classList 写入交错开来，触发强制同步布局
-            // （layout thrashing）。先收集完，浏览器只需计算一次布局。
-            const measured = siblings.map((sibling) => ({ sibling, rect: sibling.getBoundingClientRect() }));
-            const target = measured.find(({ rect }) => moveEvent.clientX < rect.left + rect.width / 2);
-            if (target) {
-              target.sibling.classList.add('is-drop-before');
-              dropBefore = target.sibling;
-              return;
+            const siblings = [...list.querySelectorAll(`.generation-input-item[data-input-kind="${kind}"]`)];
+            const sourceIndex = siblings.indexOf(item);
+            const scale = item.getBoundingClientRect().width / item.offsetWidth;
+            const baseLeft = item.getBoundingClientRect().left - (item.offsetLeft + dragX) * scale;
+            const before = siblings.findIndex((sibling) => moveEvent.clientX < baseLeft + (sibling.offsetLeft + sibling.offsetWidth / 2) * scale);
+            const insertion = before < 0 ? siblings.length : before;
+            const destination = insertion - Number(sourceIndex < insertion);
+            const gap = siblings.length > 1 ? siblings[1].offsetLeft - siblings[0].offsetLeft - siblings[0].offsetWidth : 0;
+            const shift = item.offsetWidth + gap;
+            clearDropIndicator();
+            dragX = (moveEvent.clientX - startX) / scale + list.scrollLeft - startScrollLeft;
+            item.style.transform = `translateX(${dragX}px)`;
+            siblings.forEach((sibling, index) => {
+              if (sibling === item) return;
+              sibling.style.transform = index > sourceIndex && index <= destination ? `translateX(-${shift}px)`
+                : index >= destination && index < sourceIndex ? `translateX(${shift}px)` : '';
+            });
+            if (destination !== sourceIndex) {
+              (siblings[insertion] || siblings.at(-1)).classList.add(insertion < siblings.length ? 'is-drop-before' : 'is-drop-after');
             }
-            const last = siblings.at(-1);
-            if (last) {
-              last.classList.add('is-drop-after');
-              dropBefore = last.nextSibling;
-              return;
-            }
-            const boundary = kind === 'text'
-              ? list.querySelector('.generation-input-item[data-input-kind="image"]')
-              : [...list.querySelectorAll('.generation-input-item[data-input-kind="text"]')].at(-1);
-            if (boundary) boundary.classList.add(kind === 'text' ? 'is-drop-before' : 'is-drop-after');
-            dropBefore = kind === 'text' && boundary ? boundary : null;
+            const remaining = siblings.filter((sibling) => sibling !== item);
+            dropBefore = remaining[destination] || (kind === 'text'
+              ? list.querySelector('.generation-input-item[data-input-kind="image"]') : null);
           };
           const finish = (finishEvent) => {
             // 只响应发起拖拽的那个指针：其他指针（触屏双指/触控板混用）先抬起时

@@ -240,6 +240,8 @@ class StorageService:
           2. 本机没有的平台按原样导入，但逐条记入提示 —— 包内地址是不可信的。
           3. 数据包把 activePlatformId 指向**本机原本不存在**的平台时不接管，否则
              「新增一个 id + 设为默认」就绕过了规则 1 的改道防护。
+          4. 逐模型请求地址也按本机模型（未配置则按本机平台地址）保护，避免空模型 Key
+             回退到本机平台 Key 时发往数据包里的另一地址。
         """
         local = self.settings.load_settings()
         local_platforms = {
@@ -248,6 +250,19 @@ class StorageService:
             if isinstance(item, dict)
         }
         notices: list[str] = []
+
+        def protect_model_urls(item, local_item, label):
+            local_models = local_item.get("modelSettings") or {}
+            local_base = self._normalize_base_url(local_item.get("baseURL"))
+            for model_id, model in (item.get("modelSettings") or {}).items():
+                local_model_base = str((local_models.get(model_id) or {}).get("baseURL") or "").strip()
+                trusted = self._normalize_base_url(local_model_base) or local_base
+                incoming = self._normalize_base_url(model.get("baseURL")) or self._normalize_base_url(item.get("baseURL"))
+                if trusted and incoming and trusted != incoming:
+                    model["baseURL"] = local_model_base
+                    notices.append(f"平台「{label}」的模型「{model_id}」接口地址与本机不一致，已保留本机地址")
+                    logger.warning("[R-07] 导入配置试图改写平台 %s 的模型 %s 接口地址，已保留本机值", label, model_id)
+
         merged = []
         for item in imported.get("platforms", []):
             if not isinstance(item, dict):
@@ -259,6 +274,10 @@ class StorageService:
             if local_item is None:
                 if incoming_base:
                     notices.append(f"新增平台「{label}」的接口地址来自数据包（{incoming_base}），请确认可信后再填写 API Key")
+                for model_id, model in (item.get("modelSettings") or {}).items():
+                    model_base = self._normalize_base_url(model.get("baseURL"))
+                    if model_base and model_base != incoming_base:
+                        notices.append(f"新增平台「{label}」的模型「{model_id}」接口地址来自数据包（{model_base}），请确认可信后再填写 API Key")
                 merged.append(item)
                 continue
             if local_base and incoming_base and local_base != incoming_base:
@@ -272,6 +291,7 @@ class StorageService:
                     item["apiKey"] = local_item["apiKey"]
                 notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址与协议")
                 logger.warning("[R-07] 导入配置试图改写平台 %s 的接口地址，已保留本机值", label)
+            protect_model_urls(item, local_item, label)
             merged.append(item)
         imported = {**imported, "platforms": merged}
 
@@ -287,6 +307,13 @@ class StorageService:
         if isinstance(translation, dict) and translation:
             local_base = self._normalize_base_url(local_translation.get("baseURL"))
             incoming_base = self._normalize_base_url(translation.get("baseURL"))
+            if not local_translation:
+                if incoming_base:
+                    notices.append(f"翻译优化平台的接口地址来自数据包（{incoming_base}），请确认可信后再填写 API Key")
+                for model_id, model in (translation.get("modelSettings") or {}).items():
+                    model_base = self._normalize_base_url(model.get("baseURL"))
+                    if model_base and model_base != incoming_base:
+                        notices.append(f"翻译优化模型「{model_id}」接口地址来自数据包（{model_base}），请确认可信后再填写 API Key")
             if local_base and incoming_base and local_base != incoming_base:
                 translation = {**translation, "baseURL": str(local_translation.get("baseURL") or "").strip()}
                 local_protocol = str(local_translation.get("protocol") or "").strip()
@@ -297,6 +324,7 @@ class StorageService:
                 imported["translationPlatform"] = translation
                 notices.append("翻译优化平台的接口地址与数据包内不一致，已保留本机地址与协议")
                 logger.warning("[R-07] 导入配置试图改写翻译优化平台的接口地址，已保留本机值")
+            protect_model_urls(translation, local_translation, "翻译优化")
         return imported, notices
 
 
@@ -493,10 +521,14 @@ class StorageService:
         restored = self.settings.normalize_settings(imported)
         # [R-07] 不静默改写既有平台的连接目标：见 _merge_imported_settings
         restored, notices = self._merge_imported_settings(restored)
-        undecryptable = [p.get("id") for p in restored.get("platforms", []) if is_encrypted(str(p.get("apiKey", "")))]
-        translation = restored.get("translationPlatform") or {}
-        if is_encrypted(str(translation.get("apiKey", ""))):
-            undecryptable.append("translationPlatform")
+        undecryptable = []
+        for platform in restored.get("platforms", []) + ([restored["translationPlatform"]] if restored.get("translationPlatform") else []):
+            label = platform.get("name") or platform.get("id") or "翻译优化"
+            if is_encrypted(str(platform.get("apiKey", ""))):
+                undecryptable.append(label)
+            for model_id, model in (platform.get("modelSettings") or {}).items():
+                if is_encrypted(str(model.get("apiKey", ""))):
+                    undecryptable.append(f"{label} / {model_id}")
         if undecryptable:
             logger.warning(f"备份中的 API Key 无法在本机解密（.key 不匹配），需在设置中重新填写: {undecryptable}")
         self.settings._write_settings(restored)
