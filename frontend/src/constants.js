@@ -35,6 +35,7 @@ export const NODE_CONFIG = {
   text:      { w: NODE_W, h: NODE_H, label: '文本', icon: 'text' },
   [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'img2img' },
   preview:   { w: 512, h: 264, label: '预览', icon: 'preview' },
+  junction:  { w: 88, h: 48, label: '转接点', icon: 'split' },
 };
 
 export const TEXT_DEFAULTS = {

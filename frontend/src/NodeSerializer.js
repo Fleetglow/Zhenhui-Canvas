@@ -76,15 +76,17 @@ export class NodeSerializer {
       // 归一化必须放在展开 saved.data 之后：展开在最后，会用 project.json 里的字符串覆盖
       // 上面的数字默认值（否则 updatePromptResize 的 `startHeight + dy/scale` 会退化成字符串拼接）。
       data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
+      const savedW = Number(saved.w) || cfg.w;
+      const savedH = Number(saved.h) || cfg.h;
       const node = {
         id,
         type,
-        x: Number(saved.x) || 0,
-        y: Number(saved.y) || 0,
-        w: Number(saved.w) || cfg.w,
-        h: Number(saved.h) || cfg.h,
-        minW: isGeneration ? NODE_W : Number(saved.minW) || (type === 'preview' ? 300 : cfg.w),
-        minH: isGeneration ? NODE_H : Number(saved.minH) || cfg.h,
+        x: (Number(saved.x) || 0) + (type === 'junction' ? (savedW - cfg.w) / 2 : 0),
+        y: (Number(saved.y) || 0) + (type === 'junction' ? (savedH - cfg.h) / 2 : 0),
+        w: type === 'junction' ? cfg.w : savedW,
+        h: type === 'junction' ? cfg.h : savedH,
+        minW: type === 'junction' ? cfg.w : isGeneration ? NODE_W : Number(saved.minW) || (type === 'preview' ? 300 : cfg.w),
+        minH: type === 'junction' ? cfg.h : isGeneration ? NODE_H : Number(saved.minH) || cfg.h,
         data,
         container: null,
       };

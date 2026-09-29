@@ -7,6 +7,8 @@ export class EventRouter {
     this.callbacks = callbacks;
     this.projectNameClickTime = 0;
     this.minimapDragging = false;
+    this.junctionSweep = null;
+    this.suppressGestureContextMenu = false;
     this.bound = false;
     this.abortController = null;
     this.signal = null;
@@ -34,6 +36,9 @@ export class EventRouter {
   }
 
   unbind() {
+    if (this.junctionSweep) this.state.endHistoryBatch?.();
+    this.junctionSweep = null;
+    this.callbacks.clearJunctionTrail?.();
     this.abortController?.abort();
     this.abortController = null;
     this.signal = null;
@@ -54,17 +59,30 @@ export class EventRouter {
 
     // 全局指针事件（捕获阶段）
     this.on(document, 'pointerdown', (e) => {
+      if (e.button === 2) this.suppressGestureContextMenu = false;
       this.callbacks.unlockAudio();
       this.callbacks.handleDocumentPointerDown(e);
     }, { capture: true });
-    this.on(document, 'pointermove', this.callbacks.handleDocumentPointerMove, { capture: true });
+    this.on(document, 'pointermove', (e) => {
+      this.continueJunctionSweep(e);
+      this.callbacks.handleDocumentPointerMove(e);
+    }, { capture: true });
     const finishDocumentPointer = (e) => {
+      this.finishJunctionSweep(e);
       this.callbacks.handleDocumentPointerUp(e);
+      if (this.state.isKnifeCutting) this.suppressGestureContextMenu = true;
       if (this.callbacks.endKnifeCut(e)) return;
       if (this.callbacks.finishBoxSelect(e)) return;
     };
     this.on(document, 'pointerup', finishDocumentPointer, { capture: true });
     this.on(document, 'pointercancel', finishDocumentPointer, { capture: true });
+    this.on(document, 'contextmenu', (e) => {
+      if ((this.suppressGestureContextMenu || this.junctionSweep || this.state.isKnifeCutting) && this.callbacks.isCanvasPointerTarget(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.suppressGestureContextMenu = false;
+      }
+    }, { capture: true });
     this.on(canvas, 'pointerupoutside', (e) => {
       if (this.callbacks.endKnifeCut(e)) return;
       if (this.callbacks.finishBoxSelect(e)) return;
@@ -103,6 +121,19 @@ export class EventRouter {
 
     // 画布 pointerdown：平移/框选/切割/连线
     this.on(canvas, 'pointerdown', (e) => {
+      if (e.button === 2 && e.shiftKey && !this.state.isPanning) {
+        const point = this.callbacks.getCanvasPointFromEvent(e);
+        if (!this.state.nodeManager.getNodeAt(point.wx, point.wy)) {
+          this.junctionSweep = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, last: { x: point.wx, y: point.wy }, trail: [{ x: point.wx, y: point.wy }], excluded: new Set(), moved: false };
+          this.suppressGestureContextMenu = false;
+          this.state.beginHistoryBatch?.();
+        }
+        return;
+      }
+      if (e.button === 2 && e.ctrlKey && !e.shiftKey && !this.state.isPanning && this.callbacks.startKnifeCut(e)) {
+        this.suppressGestureContextMenu = true;
+        return;
+      }
       if (this.state.isPanning) return;
       if (e.button === 1) {
         this.callbacks.beginPan(e);
@@ -113,9 +144,6 @@ export class EventRouter {
         return;
       }
       if (e.button !== 0) return;
-
-      // Ctrl + 左键 = 切割模式
-      if (e.ctrlKey && this.callbacks.startKnifeCut(e)) return;
 
       const point = this.callbacks.getCanvasPointFromEvent(e);
       const clickedNode = this.state.nodeManager.getNodeAt(point.wx, point.wy);
@@ -185,6 +213,10 @@ export class EventRouter {
     // 右键菜单
     this.on(canvas, 'contextmenu', (e) => {
       e.preventDefault();
+      if (this.suppressGestureContextMenu || this.junctionSweep || this.state.isKnifeCutting) {
+        this.suppressGestureContextMenu = false;
+        return;
+      }
       const point = this.callbacks.getCanvasPointFromEvent(e);
       const clickedNode = this.state.nodeManager.getNodeAt(point.wx, point.wy);
       if (clickedNode) return;
@@ -240,6 +272,42 @@ export class EventRouter {
     this.resizeObserver = new ResizeObserver(() => this.callbacks.resizeCanvas());
     this.resizeObserver.observe(container);
     this.on(window, 'resize', this.callbacks.resizeCanvas);
+  }
+
+  continueJunctionSweep(event) {
+    const sweep = this.junctionSweep;
+    if (!sweep || sweep.pointerId !== event.pointerId) return;
+    if (!event.shiftKey || !(event.buttons & 2)) {
+      this.finishJunctionSweep(event);
+      return;
+    }
+    if (!sweep.moved && Math.hypot(event.clientX - sweep.startX, event.clientY - sweep.startY) < 3) return;
+    sweep.moved = true;
+    const point = this.callbacks.getCanvasPointFromEvent(event);
+    const next = { x: point.wx, y: point.wy };
+    const manager = this.state.connectionManager;
+    for (const hit of manager?.findConnectionsCrossing(sweep.last, next, sweep.excluded) || []) {
+      sweep.excluded.add(hit.connection);
+      const id = manager.splitConnection(hit.connection, hit.point.x, hit.point.y);
+      if (id) {
+        for (const edge of manager.connections) {
+          if (edge.fromNodeId === id || edge.toNodeId === id) sweep.excluded.add(edge);
+        }
+      }
+    }
+    sweep.last = next;
+    sweep.trail.push(next);
+    if (sweep.trail.length > 120) sweep.trail.shift();
+    this.callbacks.renderJunctionTrail?.(sweep.trail);
+  }
+
+  finishJunctionSweep(event) {
+    const sweep = this.junctionSweep;
+    if (!sweep || sweep.pointerId !== event.pointerId) return;
+    this.junctionSweep = null;
+    this.callbacks.clearJunctionTrail?.();
+    this.suppressGestureContextMenu = true;
+    this.state.endHistoryBatch?.();
   }
 
   // ===== 键盘快捷键 =====

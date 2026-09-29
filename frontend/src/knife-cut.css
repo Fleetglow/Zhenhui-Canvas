@@ -18,3 +18,8 @@ body.canvas-knife .canvas-node {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+.knife-trail-path.junction-trail-path {
+  stroke: #22c55e;
+  filter: drop-shadow(0 0 6px rgba(34, 197, 94, 0.35));
+}

@@ -61,7 +61,7 @@ export class NodeEventHandler {
     inputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const node = this.nm.getNode(id);
-      if (!node || (!isGenerationNode(node) && node.type !== 'text')) return;
+      if (!node || (!isGenerationNode(node) && node.type !== 'text' && node.type !== 'junction')) return;
       e.preventDefault();
       e.stopPropagation();
       this.state.connectionManager?.startDrawConnection(id, 'input');
@@ -795,16 +795,30 @@ export class NodeEventHandler {
       if (!this.nm.isDragging()) return;
       const point = this.nm.clientToWorld(event.clientX, event.clientY);
       this.nm.updateDrag(point.x, point.y);
+      const node = this.nm.getNode(this.nm.getDragging().id);
+      if (node?.type === 'junction') {
+        const target = this.state.connectionManager?.findSnapTarget(node.x + node.w / 2, node.y + node.h / 2, node.id);
+        this.state.connectionManager?.setSnapConnection(target?.connection || null);
+      }
     };
 
     const onDragEnd = (event) => {
       document.removeEventListener('pointermove', onDragMove, true);
       document.removeEventListener('pointerup', onDragEnd, true);
       document.removeEventListener('pointercancel', onDragEnd, true);
-      if (!this.nm.isDragging()) return;
+      if (!this.nm.isDragging()) {
+        this.state.connectionManager?.setSnapConnection(null);
+        return;
+      }
       const drag = this.nm.getDragging();
       const dragId = drag.id;
       const dragContainer = drag.container;
+      const node = this.nm.getNode(dragId);
+      this.state.connectionManager?.setSnapConnection(null);
+      if (node?.type === 'junction' && event.type === 'pointerup') {
+        const target = this.state.connectionManager?.findSnapTarget(node.x + node.w / 2, node.y + node.h / 2, dragId);
+        if (target) this.state.connectionManager.splitConnection(target.connection, target.point.x, target.point.y, dragId);
+      }
       this.nm.endDrag();
       dragContainer?.classList.remove('dragging');
       this.nm.getNode(dragId)?.container?.classList.remove('dragging');

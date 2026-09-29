@@ -960,6 +960,7 @@ export class NodeManager {
     const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
     if (!selected.length) return this.hideFloatingToolbar();
     const node = selected.length === 1 ? selected[0] : null;
+    if (node?.type === 'junction') return this.hideFloatingToolbar();
     if (node && this.openGenerationMenu === `${node.id}:resolution`) {
       this.hideFloatingToolbar();
       return;
@@ -1268,10 +1269,10 @@ export class NodeManager {
     }
     const node = {
       id: this.nextId++, type, x, y,
-      w: Number(saved.w) || cfg.w,
-      h: Number(saved.h) || cfg.h,
-      minW: isGeneration ? NODE_W : Number(saved.minW) || (type === 'preview' ? 300 : cfg.w),
-      minH: isGeneration ? NODE_H : Number(saved.minH) || cfg.h,
+      w: type === 'junction' ? cfg.w : Number(saved.w) || cfg.w,
+      h: type === 'junction' ? cfg.h : Number(saved.h) || cfg.h,
+      minW: type === 'junction' ? cfg.w : isGeneration ? NODE_W : Number(saved.minW) || (type === 'preview' ? 300 : cfg.w),
+      minH: type === 'junction' ? cfg.h : isGeneration ? NODE_H : Number(saved.minH) || cfg.h,
       data,
       container: null,
     };
@@ -1367,6 +1368,7 @@ export class NodeManager {
     if (node.type === 'preview') {
       return this.renderPreviewBody(node);
     }
+    if (node.type === 'junction') return `<div class="canvas-junction-content"><span class="canvas-node-icon">${this.inlineIcon('split')}</span>转接</div>`;
 
     return `
       <div class="canvas-node-content canvas-simple-node-content">
@@ -1880,23 +1882,13 @@ export class NodeManager {
   }
 
   hasConnectedTextInput(node) {
-    return (this.state.connectionManager?.connections || []).some((connection) => {
-      if (connection.toNodeId !== node?.id) return false;
-      const source = this.nodes.get(connection.fromNodeId);
-      return source?.type === 'text';
-    });
+    return Boolean(node && this.state.connectionManager?.getIncomingSources(node.id).some((source) => source.type === 'text'));
   }
 
   getGenerationInputs(node, incomingByNode) {
-    const connections = incomingByNode
-      ? (incomingByNode.get(node.id) || [])
-      : (this.state.connectionManager?.connections || []);
+    const sources = this.state.connectionManager?.getIncomingSources(node.id, incomingByNode) || [];
     const localReferences = (node.data.localReferences || []).map((value, index) => ({ id: `local:${index}`, key: `local:${index}`, kind: 'image', value, position: index }));
-    const inputs = [...connections
-      .filter((connection) => connection.toNodeId === node.id)
-      .map((connection) => this.nodes.get(connection.fromNodeId))
-      .filter(Boolean)
-      .flatMap((source) => {
+    const inputs = [...sources.flatMap((source) => {
         if (source.type === 'text') {
           return [{ id: source.id, key: `${source.id}:text`, kind: 'text', value: source.data.text || source.data.prompt || '' }];
         }
@@ -2723,7 +2715,8 @@ export class NodeManager {
 
     this.generationController?.clearGenerationTimer(id);
     if (this.openGenerationMenu?.startsWith(`${id}:`)) this.closeGenerationMenu();
-    this.state.connectionManager?.removeConnectionsForNode(id);
+    if (node.type === 'junction') this.state.connectionManager?.bypassJunction(id);
+    else this.state.connectionManager?.removeConnectionsForNode(id);
     if (this.dragging?.id === id) this.dragging = null;
     if (this.lastSelectedId === id) this.lastSelectedId = null;
     node.container?.remove();
@@ -2789,8 +2782,8 @@ export class NodeManager {
       if (!node) return;
       node.x = resize.anchor.x + (original.x - resize.anchor.x) * scale;
       node.y = resize.anchor.y + (original.y - resize.anchor.y) * scale;
-      node.w = original.w * scale;
-      node.h = original.h * scale;
+      node.w = node.type === 'junction' ? original.w : original.w * scale;
+      node.h = node.type === 'junction' ? original.h : original.h * scale;
       Object.assign(node.container.style, { left: `${node.x}px`, top: `${node.y}px`, width: `${node.w}px`, height: `${node.h}px` });
     });
     this.updateMultiSelectionBounds();

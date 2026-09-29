@@ -78,11 +78,8 @@ export class GenerationResultManager {
 
   prepareGenerationPreviewTargets(node) {
     if (!isGenerationNode(node)) return [];
-    const connected = (this.nm.state.connectionManager?.connections || [])
-      .filter((connection) => connection.fromNodeId === node.id)
-      .map((connection) => this.nm.nodes.get(connection.toNodeId))
-      .filter(isPreviewNode);
-    if (connected.length) return connected.map((preview) => preview.id);
+    const connected = this.nm.state.connectionManager?.getDownstreamPreviews(node.id) || [];
+    if (connected.length) return connected;
     if (!readSetting('outputToPreview')) return [];
     const preview = this.nm.createNodeFromSnapshot({
       type: 'preview',

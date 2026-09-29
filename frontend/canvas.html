@@ -2843,7 +2843,19 @@
       opacity: 1;
       pointer-events: auto;
     }
-
+    .canvas-node-junction .canvas-node-card { border-radius: 12px; }
+    .canvas-node-junction .canvas-node-card::before { background: var(--Panel-solid); }
+    .canvas-junction-content {
+      position: relative;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      color: var(--Text-Second);
+      font-size: 16px;
+      white-space: nowrap;
+    }
 
   </style>
 </head>
@@ -2979,6 +2991,10 @@
       <button class="menu-item" data-node-type="preview">
         <span class="menu-icon"><span class="ui-icon" data-icon="preview" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>预览</span>
+      </button>
+      <button class="menu-item" data-node-type="junction">
+        <span class="menu-icon"><span class="ui-icon" data-icon="split" data-icon-tone="neutral" aria-hidden="true"></span></span>
+        <span>转接点</span>
       </button>
     </div>
 

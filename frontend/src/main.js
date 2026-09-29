@@ -149,6 +149,7 @@ const state = {
   knifeTrail: [],
   knifeChanged: false,
   knifeSvg: null,
+  junctionSvg: null,
 };
 
 const PROJECT_SAVE_DELAY = 300;
@@ -2414,6 +2415,11 @@ function bindEvents() {
     startKnifeCut,
     continueKnifeCut,
     endKnifeCut,
+    renderJunctionTrail: (trail) => renderKnifeTrail(trail, true),
+    clearJunctionTrail: () => {
+      state.junctionSvg?.remove();
+      state.junctionSvg = null;
+    },
     beginBoxSelect,
     updateBoxSelect,
     finishBoxSelect,
@@ -2511,7 +2517,7 @@ function showContextMenu(x, y, { fromNodeId = null, toNodeId = null } = {}) {
   if (fromNodeId != null || toNodeId != null) {
     const fromNode = state.nodeManager?.nodes?.get(fromNodeId);
     const toNode = state.nodeManager?.nodes?.get(toNodeId);
-    const inputMenuTypes = new Set(['image-generation', 'text']);
+    const inputMenuTypes = new Set(['image-generation', 'text', 'junction']);
     let visibleCount = 0;
     menu.querySelectorAll('.menu-item[data-node-type]').forEach((item) => {
       const nodeType = item.dataset.nodeType;
@@ -2692,19 +2698,20 @@ function smoothKnifePath(pts) {
 }
 
 // 创建/更新切割轨迹 SVG
-function renderKnifeTrail() {
-  if (!state.knifeSvg) {
-    state.knifeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    state.knifeSvg.id = 'knife-trail-svg';
-    state.knifeSvg.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9999;';
-    document.body.appendChild(state.knifeSvg);
+function renderKnifeTrail(trail = state.knifeTrail, junction = false) {
+  const key = junction ? 'junctionSvg' : 'knifeSvg';
+  if (!state[key]) {
+    state[key] = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    state[key].id = junction ? 'junction-trail-svg' : 'knife-trail-svg';
+    state[key].style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9999;';
+    document.body.appendChild(state[key]);
   }
 
-  state.knifeSvg.innerHTML = '';
-  if (state.knifeTrail.length < 2) return;
+  state[key].innerHTML = '';
+  if (trail.length < 2) return;
 
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  const screenPts = state.knifeTrail.map((pt) => ({
+  const screenPts = trail.map((pt) => ({
     x: pt.x * state.scale + state.position.x,
     y: pt.y * state.scale + state.position.y,
   }));
@@ -2717,7 +2724,8 @@ function renderKnifeTrail() {
   path.style.filter = 'drop-shadow(0 0 6px rgba(239,68,68,0.35))';
   // knife-cut.css 的 .knife-trail-path 负责圆角线帽/连接；上面保留属性值作为样式表未加载时的兜底
   path.classList.add('knife-trail-path');
-  state.knifeSvg.appendChild(path);
+  if (junction) path.classList.add('junction-trail-path');
+  state[key].appendChild(path);
 }
 
 // 清理切割状态
@@ -2734,7 +2742,7 @@ function cleanupKnifeMode() {
 
 // 开始切割
 function startKnifeCut(e) {
-  if (e.button !== 0 || !e.ctrlKey) return false;
+  if (e.button !== 2 || !e.ctrlKey || e.shiftKey) return false;
   const point = getCanvasPointFromEvent(e);
   const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
   if (clickedNode) return false;
@@ -2752,8 +2760,8 @@ function startKnifeCut(e) {
 // 继续切割
 function continueKnifeCut(e) {
   if (!state.isKnifeCutting) return;
-  if (!e.ctrlKey) {
-    cleanupKnifeMode();
+  if (!e.ctrlKey || !(e.buttons & 2)) {
+    endKnifeCut(e);
     return;
   }
 

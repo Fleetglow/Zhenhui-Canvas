@@ -1,14 +1,32 @@
 import * as PIXI from 'pixi.js';
 import { icons as svgIcons } from './icons.js';
 
-function pointSegmentDistanceSquared(px, py, ax, ay, bx, by) {
+function closestPointOnSegment(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
   const dy = by - ay;
   const lengthSquared = dx * dx + dy * dy;
   const t = lengthSquared ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared)) : 0;
   const x = ax + dx * t;
   const y = ay + dy * t;
-  return (px - x) ** 2 + (py - y) ** 2;
+  return { x, y, distanceSquared: (px - x) ** 2 + (py - y) ** 2 };
+}
+
+function pointSegmentDistanceSquared(px, py, ax, ay, bx, by) {
+  return closestPointOnSegment(px, py, ax, ay, bx, by).distanceSquared;
+}
+
+function segmentIntersection(a, b, c, d) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const ex = d.x - c.x;
+  const ey = d.y - c.y;
+  const denominator = dx * ey - dy * ex;
+  if (!denominator) return null;
+  const t = ((c.x - a.x) * ey - (c.y - a.y) * ex) / denominator;
+  const u = ((c.x - a.x) * dy - (c.y - a.y) * dx) / denominator;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1
+    ? { x: a.x + t * dx, y: a.y + t * dy, progress: t }
+    : null;
 }
 
 // [R31] 按主题缓存 token 描边：键 = 主题标识 + token。网格/连线颜色由 CSS 变量
@@ -85,6 +103,7 @@ export class ConnectionManager {
     this.drawingConnection = null;
     this.selectedConnection = null;
     this.hoveredConnection = null;
+    this.snapConnection = null;
     this.disconnectButton = this.createDisconnectButton();
     this.animationElapsed = 0;
     this.animationTickerAttached = false;
@@ -172,6 +191,7 @@ export class ConnectionManager {
   restoreConnections(savedConnections = []) {
     this.cancelDrawConnection();
     this.setHoveredConnection(null);
+    this.snapConnection = null;
     this.connections.forEach((connection) => {
       connection.graphics?.destroy();
       connection.animationGraphics?.destroy();
@@ -256,15 +276,119 @@ export class ConnectionManager {
 
   canConnectTypes(fromType, toType) {
     if (!fromType || !toType || fromType === 'preview') return false;
-    if (toType === 'preview' && fromType !== 'image-generation') return false;
+    if (toType === 'preview' && fromType !== 'image-generation' && fromType !== 'junction') return false;
     return true;
   }
 
   canConnect(fromNodeId, toNodeId) {
     const fromNode = this.state.nodeManager?.nodes?.get(fromNodeId);
     const toNode = this.state.nodeManager?.nodes?.get(toNodeId);
-    if (!fromNode || !toNode || fromNodeId === toNodeId) return false;
-    return this.canConnectTypes(fromNode.type, toNode.type);
+    if (!fromNode || !toNode || fromNodeId === toNodeId || !this.canConnectTypes(fromNode.type, toNode.type)) return false;
+    if (fromNode.type !== 'junction' && toNode.type !== 'junction') return true;
+    const visited = new Set([toNodeId]);
+    const pending = [toNodeId];
+    for (let i = 0; i < pending.length; i += 1) {
+      for (const edge of this.connections) {
+        if (edge.fromNodeId !== pending[i]) continue;
+        if (edge.toNodeId === fromNodeId) return false;
+        if (!visited.has(edge.toNodeId)) {
+          visited.add(edge.toNodeId);
+          pending.push(edge.toNodeId);
+        }
+      }
+    }
+    return true;
+  }
+
+  // Only junctions are transparent: ordinary nodes keep their own output semantics.
+  getIncomingSources(nodeId, incomingByNode) {
+    const sources = [];
+    const seenSources = new Set();
+    const visitedJunctions = new Set();
+    const visit = (id) => {
+      if (visitedJunctions.has(id)) return;
+      visitedJunctions.add(id);
+      for (const edge of incomingByNode?.get(id) || this.connections) {
+        if (edge.toNodeId !== id) continue;
+        const source = this.state.nodeManager?.nodes?.get(edge.fromNodeId);
+        if (!source) continue;
+        if (source.type === 'junction') visit(source.id);
+        else if (!seenSources.has(source.id)) {
+          seenSources.add(source.id);
+          sources.push(source);
+        }
+      }
+    };
+    visit(nodeId);
+    return sources;
+  }
+
+  getDownstreamPreviews(nodeId) {
+    const previews = [];
+    const visited = new Set([nodeId]);
+    const pending = [nodeId];
+    for (let i = 0; i < pending.length; i += 1) {
+      for (const edge of this.connections) {
+        if (edge.fromNodeId !== pending[i] || visited.has(edge.toNodeId)) continue;
+        visited.add(edge.toNodeId);
+        const node = this.state.nodeManager?.nodes?.get(edge.toNodeId);
+        if (node?.type === 'junction') pending.push(node.id);
+        else if (node?.type === 'preview') previews.push(node.id);
+      }
+    }
+    return previews;
+  }
+
+  splitConnection(connection, x, y, junctionId = null) {
+    const index = this.connections.indexOf(connection);
+    if (index < 0) return null;
+    if (junctionId != null && (this.connections.some((edge) => edge.fromNodeId === junctionId || edge.toNodeId === junctionId)
+      || !this.canConnect(connection.fromNodeId, junctionId) || !this.canConnect(junctionId, connection.toNodeId))) return null;
+    const id = junctionId ?? this.state.nodeManager.createNode('junction', x - 12, y - 12);
+    const node = this.state.nodeManager.nodes.get(id);
+    node.x = x - node.w / 2;
+    node.y = y - node.h / 2;
+    node.container.style.left = `${node.x}px`;
+    node.container.style.top = `${node.y}px`;
+    const downstreamId = connection.toNodeId;
+    connection.toNodeId = id;
+    this.redrawConnection(connection);
+    const next = { fromNodeId: id, toNodeId: downstreamId };
+    this.connections.splice(index + 1, 0, next);
+    this.redrawConnection(next);
+    this.state.nodeManager.updateParamPanels();
+    this.state.nodeManager.requestMinimapRender();
+    this.state.scheduleHistoryCapture?.();
+    this.state.saveProject?.();
+    return id;
+  }
+
+  bypassJunction(id) {
+    const original = [...this.connections];
+    const incoming = original.filter((edge) => edge.toNodeId === id);
+    this.removeConnectionsForNode(id);
+    const existing = new Set(this.connections.map((edge) => `${edge.fromNodeId}:${edge.toNodeId}`));
+    const rebuilt = [];
+    const added = [];
+    for (const edge of original) {
+      if (edge.fromNodeId === id) {
+        for (const source of incoming) {
+          const from = source.fromNodeId;
+          const to = edge.toNodeId;
+          const key = `${from}:${to}`;
+          if (existing.has(key) || !this.canConnect(from, to)) continue;
+          const next = { fromNodeId: from, toNodeId: to };
+          rebuilt.push(next);
+          added.push(next);
+          existing.add(key);
+        }
+      } else if (edge.toNodeId !== id) rebuilt.push(edge);
+    }
+    this.connections = rebuilt;
+    added.forEach((edge) => this.redrawConnection(edge));
+    this.state.nodeManager?.updateParamPanels();
+    this.state.scheduleHistoryCapture?.();
+    this.state.saveProject?.();
   }
 
   createConnection(fromNodeId, toNodeId, captureHistory = true) {
@@ -288,6 +412,14 @@ export class ConnectionManager {
     return true;
   }
 
+  setSnapConnection(connection) {
+    if (this.snapConnection === connection) return;
+    const previous = this.snapConnection;
+    this.snapConnection = connection;
+    if (previous && this.connections.includes(previous)) this.redrawConnection(previous);
+    if (connection) this.redrawConnection(connection);
+  }
+
   redrawConnection(conn) {
     const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
     const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
@@ -304,8 +436,10 @@ export class ConnectionManager {
     const dx = Math.abs(to.x - from.x) * 0.5;
     g.moveTo(from.x, from.y);
     g.bezierCurveTo(from.x + dx, from.y, to.x - dx, to.y, to.x, to.y);
-    const stroke = readConnectionStroke();
-    g.setStrokeStyle({ width: 2, color: stroke.color, alpha: stroke.alpha });
+    const stroke = conn === this.snapConnection
+      ? { color: 0x22c55e, alpha: 1 }
+      : readConnectionStroke();
+    g.setStrokeStyle({ width: conn === this.snapConnection ? 3 : 2, color: stroke.color, alpha: stroke.alpha });
     g.stroke();
     if (conn === this.hoveredConnection) this.updateDisconnectButton();
   }
@@ -361,6 +495,54 @@ export class ConnectionManager {
     return null;
   }
 
+  closestPointOnConnection(connection, x, y) {
+    const from = this.state.nodeManager.getOutputPoint(connection.fromNodeId);
+    const to = this.state.nodeManager.getInputPoint(connection.toNodeId);
+    if (!from || !to) return null;
+    let previous = from;
+    let nearest = null;
+    for (let step = 1; step <= 48; step += 1) {
+      const current = getCurvePoint(from, to, step / 48);
+      const point = closestPointOnSegment(x, y, previous.x, previous.y, current.x, current.y);
+      if (!nearest || point.distanceSquared < nearest.distanceSquared) nearest = point;
+      previous = current;
+    }
+    return nearest;
+  }
+
+  findSnapTarget(x, y, junctionId = null) {
+    if (junctionId != null && this.connections.some((edge) => edge.fromNodeId === junctionId || edge.toNodeId === junctionId)) return null;
+    const threshold = 12 / Math.max(this.state.scale || 1, 0.1);
+    let nearest = null;
+    for (const connection of this.connections) {
+      if (connection.fromNodeId === junctionId || connection.toNodeId === junctionId || !this.isConnectionNear(connection, x, y, threshold)) continue;
+      if (junctionId != null && (!this.canConnect(connection.fromNodeId, junctionId) || !this.canConnect(junctionId, connection.toNodeId))) continue;
+      const point = this.closestPointOnConnection(connection, x, y);
+      if (point && (!nearest || point.distanceSquared < nearest.point.distanceSquared)) nearest = { connection, point };
+    }
+    return nearest;
+  }
+
+  findConnectionsCrossing(from, to, excluded = new Set()) {
+    const hits = [];
+    for (const connection of this.connections) {
+      if (excluded.has(connection)) continue;
+      const start = this.state.nodeManager.getOutputPoint(connection.fromNodeId);
+      const end = this.state.nodeManager.getInputPoint(connection.toNodeId);
+      if (!start || !end) continue;
+      let previous = start;
+      let hit = null;
+      for (let step = 1; step <= 24; step += 1) {
+        const current = getCurvePoint(start, end, step / 24);
+        const crossing = segmentIntersection(from, to, previous, current);
+        if (crossing && (!hit || crossing.progress < hit.progress)) hit = crossing;
+        previous = current;
+      }
+      if (hit) hits.push({ connection, point: hit });
+    }
+    return hits.sort((a, b) => a.point.progress - b.point.progress);
+  }
+
   selectConnectionAt(x, y) {
     const selected = this.findConnectionAt(x, y);
     this.selectConnection(selected);
@@ -404,6 +586,7 @@ export class ConnectionManager {
     const [connection] = this.connections.splice(index, 1);
     if (this.selectedConnection === connection) this.selectedConnection = null;
     if (this.hoveredConnection === connection) this.setHoveredConnection(null);
+    if (this.snapConnection === connection) this.snapConnection = null;
     connection.graphics?.destroy();
     connection.animationGraphics?.destroy();
     this.state.nodeManager?.updateParamPanels();
@@ -422,6 +605,7 @@ export class ConnectionManager {
     if (this.hoveredConnection?.fromNodeId === nodeId || this.hoveredConnection?.toNodeId === nodeId) {
       this.setHoveredConnection(null);
     }
+    if (this.snapConnection?.fromNodeId === nodeId || this.snapConnection?.toNodeId === nodeId) this.snapConnection = null;
     this.connections.forEach(conn => {
       if (conn.fromNodeId === nodeId || conn.toNodeId === nodeId) {
         conn.graphics?.destroy();

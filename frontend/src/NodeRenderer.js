@@ -85,7 +85,7 @@ export class NodeRenderer {
         <button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>
         <button class="canvas-node-port canvas-node-port-out" type="button" aria-label="输出端口"></button>
         ${this.nm.renderNodeBody(node)}
-        <button class="canvas-node-resize-handle" type="button" aria-label="调整节点尺寸"></button>
+        ${node.type === 'junction' ? '' : '<button class="canvas-node-resize-handle" type="button" aria-label="调整节点尺寸"></button>'}
       </div>
     `;
 
