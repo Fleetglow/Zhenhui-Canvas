@@ -343,7 +343,7 @@ class UpstreamService:
             })
             for image_url in attachment.get("imageUrls", []) if isinstance(attachment.get("imageUrls"), list) else []:
                 if len(image_urls) >= MAX_REFERENCE_IMAGES:
-                    break
+                    raise HTTPException(status_code=400, detail=f"对话参考图最多支持 {MAX_REFERENCE_IMAGES} 张，请先移除多余图片")
                 original = str(image_url or "").strip()
                 if original.startswith(("/api/assets/", "/api/projects/")):
                     original = await self.convert_reference_to_data_url(original, project_id=request.projectId)

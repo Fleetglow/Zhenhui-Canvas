@@ -6,6 +6,8 @@ export const GENERATION_MIN_SHORT_SIDE = 160;
 export const GENERATION_MULTI_COLUMNS = 2;
 export const GENERATION_MULTI_GRID_HORIZONTAL_SPACE = 8;
 export const PREVIEW_COLUMNS = 4;
+export const GROUP_DEFAULT_COLUMNS = 2;
+export const COLLECTION_COLORS = ['neutral', 'blue', 'green', 'yellow', 'red'];
 export const PREVIEW_MIN_COLUMNS = 2;
 export const PREVIEW_TILE_SIZE = 180;
 export const PREVIEW_GAP = 8;
@@ -13,9 +15,8 @@ export const PREVIEW_PADDING = 12;
 export const PREVIEW_SECTION_GAP = 12;
 export const PREVIEW_HEADER_HEIGHT = 28;
 
-// 参考图数量上限。必须与后端 backend/models/schemas.py 的 MAX_REFERENCE_IMAGES 保持一致：
-// 此前后端单独收紧到 8、前端仍允许 16，第 9 张参考图会让整个请求 422。
-export const MAX_REFERENCE_IMAGES = 16;
+// 参考图数量上限须与 backend/models/schemas.py 保持一致。
+export const MAX_REFERENCE_IMAGES = 32;
 
 export const IMAGE_GENERATION_TYPE = 'image-generation';
 
@@ -31,11 +32,38 @@ export function isTextNode(node) {
   return node?.type === 'text';
 }
 
+export const COLLECTION_TYPE = 'collection';
+export const GROUP_TYPE = 'group';
+
+export function isCollectionNode(node) {
+  return node?.type === COLLECTION_TYPE;
+}
+
+export function isGroupNode(node) {
+  return node?.type === GROUP_TYPE;
+}
+
+export function isContainerNode(node) {
+  return isCollectionNode(node) || isGroupNode(node);
+}
+
+export function memberIdsOf(data) {
+  return Array.isArray(data?.memberIds) ? data.memberIds : [];
+}
+
+export function storedNodeType(type) {
+  if (NODE_CONFIG[type]) return type;
+  if (type === GROUP_TYPE) return GROUP_TYPE;
+  return 'text';
+}
+
 export const NODE_CONFIG = {
   text:      { w: NODE_W, h: NODE_H, label: '文本', icon: 'text' },
   [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'img2img' },
   preview:   { w: 512, h: 264, label: '预览', icon: 'preview' },
   junction:  { w: 88, h: 48, label: '转接点', icon: 'split' },
+  [COLLECTION_TYPE]: { w: 148, h: 40, label: '收纳', icon: 'folder' },
+  [GROUP_TYPE]: { w: 512, h: 264, label: '群组', icon: 'grid' },
 };
 
 export const TEXT_DEFAULTS = {

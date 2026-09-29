@@ -1,4 +1,4 @@
-import { PREVIEW_COLUMNS, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode } from './constants.js';
+import { PREVIEW_COLUMNS, isGenerationNode, isPreviewNode } from './constants.js';
 import { readSetting } from './settingsStore.js';
 
 export class GenerationResultManager {
@@ -45,9 +45,6 @@ export class GenerationResultManager {
     const inputs = this.nm.getGenerationInputs(node);
     const refs = [];
     const addRef = (url, name) => {
-      // 上限与后端 MAX_REFERENCE_IMAGES 一致：此前这里无上限，节点挂满参考图时请求
-      // 会超出后端校验而整批 422（而不是忽略多余项）。
-      if (refs.length >= MAX_REFERENCE_IMAGES) return;
       if (url && !refs.some((ref) => ref.url === url)) refs.push({ url, name });
     };
     addRef(data.image, '参考图1');

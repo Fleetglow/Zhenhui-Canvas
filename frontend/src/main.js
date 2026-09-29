@@ -1756,8 +1756,9 @@ function focusSelection() {
   }
 
   // 没选中节点但有节点：聚焦所有节点
+  focusNodes = focusNodes.filter((node) => !state.nodeManager?.isCanvasHidden?.(node.id));
   if (focusNodes.length === 0 && nodeMap && nodeMap.size > 0) {
-    focusNodes = Array.from(nodeMap.values());
+    focusNodes = Array.from(nodeMap.values()).filter((node) => !state.nodeManager?.isCanvasHidden?.(node.id));
   }
 
   // 无任何节点：原点居中，100% 缩放
@@ -1828,12 +1829,19 @@ function calcMinimapBounds() {
     return { x: r.x - 500, y: r.y - 500, w: r.w + 1000, h: r.h + 1000 };
   }
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let anyNode = false;
   for (const [id, node] of nodeMap.entries()) {
+    if (state.nodeManager?.isCanvasHidden?.(id)) continue;
+    anyNode = true;
     const r = getNodeRect(node);
     minX = Math.min(minX, r.x);
     minY = Math.min(minY, r.y);
     maxX = Math.max(maxX, r.x + r.w);
     maxY = Math.max(maxY, r.y + r.h);
+  }
+  if (!anyNode) {
+    const r = getCurrentViewRect();
+    return { x: r.x - 500, y: r.y - 500, w: r.w + 1000, h: r.h + 1000 };
   }
   // 也把当前视口加进去
   const vr = getCurrentViewRect();
@@ -1888,6 +1896,7 @@ function renderMinimap() {
     const cellSize = Math.max(4, Math.round(mapW / MINIMAP_CLUSTER_DIVISIONS));
     const cells = new Map();
     nodeMap.forEach((node, id) => {
+      if (state.nodeManager?.isCanvasHidden?.(id)) return;
       const r = getNodeRect(node);
       const left   = ox + (r.x - bounds.x) * scale;
       const top    = oy + (r.y - bounds.y) * scale;
@@ -2627,14 +2636,9 @@ function cubicPoint(from, to, t) {
 
 // 切割线是否命中连线
 function knifeHitsConnection(a, b, connection) {
-  const fromNode = state.nodeManager.nodes.get(connection.fromNodeId);
-  const toNode = state.nodeManager.nodes.get(connection.toNodeId);
-  if (!fromNode || !toNode) return false;
-
-  const fromRect = getNodeRect(fromNode);
-  const toRect = getNodeRect(toNode);
-  const from = { x: fromRect.x + fromRect.w, y: fromRect.y + fromRect.h / 2 };
-  const to = { x: toRect.x, y: toRect.y + toRect.h / 2 };
+  const ends = state.nodeManager?.connectionVisualPoints?.(connection.fromNodeId, connection.toNodeId);
+  if (!ends) return false;
+  const { from, to } = ends;
 
   const threshold = Math.max(8, KNIFE_HIT_THRESHOLD / state.scale);
   let prev = cubicPoint(from, to, 0);
@@ -2658,6 +2662,7 @@ function applyKnifeCut(from, to) {
   // serializeConnections 全量深拷贝（getNodeRect 与 knifeHitsConnection 本就吃活对象）。
   const nodeHits = new Set();
   for (const node of state.nodeManager.nodes.values()) {
+    if (state.nodeManager.isCanvasHidden(node.id)) continue;
     if (segmentIntersectsRect(from, to, getNodeRect(node))) nodeHits.add(node.id);
   }
 

@@ -15,7 +15,7 @@ import { readSetting } from './settingsStore.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { zip } from 'fflate';
-import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, isGenerationNode, isPreviewNode, isTextNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS } from './constants.js';
+import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -163,6 +163,8 @@ const PARAM_ICONS = {
   close: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="8" cy="8" r="8" fill="var(--Colors-Neutral-Neutral-1, #FCFCFD)"/><circle cx="8" cy="8" r="7.5" stroke="var(--Colors-Neutral-Neutral-Alpha-4, rgba(0, 0, 45, 0.0902))" stroke-opacity="1"/><path d="M10.6464 4.64644C10.8417 4.45118 11.1582 4.45119 11.3535 4.64644C11.5487 4.84169 11.5487 5.1582 11.3535 5.35347L8.70601 7.99995L11.3525 10.6464C11.5477 10.8417 11.5478 11.1582 11.3525 11.3535C11.1572 11.5486 10.8407 11.5487 10.6455 11.3535L7.99995 8.70698L5.35444 11.3535C5.15924 11.5487 4.8427 11.5486 4.64741 11.3535C4.45214 11.1582 4.45216 10.8417 4.64741 10.6464L7.29292 7.99995L4.64644 5.35347C4.45119 5.1582 4.45118 4.84169 4.64644 4.64644C4.8417 4.45119 5.15822 4.45118 5.35347 4.64644L7.99995 7.29292L10.6464 4.64644Z" fill="var(--Colors-Neutral-Neutral-12, #1C2024)"/></svg>`,
   previewArrowLeft: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.5 3.5L5 8L9.5 12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   previewArrowRight: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 3.5L11 8L6.5 12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  foldUp: `<svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.33787 12.2499C4.13431 12.4365 3.81802 12.4228 3.63143 12.2192C3.44483 12.0156 3.45858 11.6994 3.66214 11.5128L7.22752 8.2445C7.32032 8.15936 7.42188 8.06618 7.51867 7.9981C7.63271 7.91788 7.79233 7.83353 8 7.83353C8.20767 7.83353 8.36729 7.91788 8.48134 7.9981C8.57812 8.06618 8.67968 8.15936 8.77249 8.2445L12.3379 11.5128C12.5414 11.6994 12.5552 12.0156 12.3686 12.2192C12.182 12.4228 11.8657 12.4365 11.6621 12.2499L8.11262 8.9962C8.06785 8.95515 8.03168 8.92203 8 8.89388C7.96832 8.92203 7.93216 8.95515 7.88738 8.9962L4.33787 12.2499Z" fill="#1C2024"/><path d="M4.33787 7.91655C4.13431 8.10314 3.81802 8.08939 3.63143 7.88583C3.44483 7.68227 3.45858 7.36599 3.66214 7.17939L7.22752 3.91112C7.32032 3.82599 7.42189 3.73281 7.51867 3.66473C7.63271 3.58451 7.79233 3.50016 8 3.50016C8.20767 3.50016 8.36729 3.5845 8.48134 3.66473C8.57812 3.73281 8.67968 3.82598 8.77248 3.91111L12.3379 7.17939C12.5414 7.36599 12.5552 7.68227 12.3686 7.88583C12.182 8.08939 11.8657 8.10314 11.6621 7.91655L8.11262 4.66282C8.06785 4.62178 8.03168 4.58866 8 4.56051C7.96832 4.58866 7.93216 4.62178 7.88738 4.66282L4.33787 7.91655Z" fill="#1C2024"/></svg>`,
+  unfoldDown: `<svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.33787 3.63143C4.13431 3.44483 3.81802 3.45858 3.63143 3.66214C3.44483 3.8657 3.45858 4.18198 3.66214 4.36858L7.22752 7.63685C7.32032 7.72199 7.42188 7.81516 7.51867 7.88325C7.63271 7.96347 7.79233 8.04781 8 8.04781C8.20767 8.04781 8.36729 7.96347 8.48134 7.88325C8.57812 7.81516 8.67968 7.72199 8.77249 7.63685L12.3379 4.36858C12.5414 4.18198 12.5552 3.8657 12.3686 3.66214C12.182 3.45858 11.8657 3.44483 11.6621 3.63143L8.11262 6.88515C8.06785 6.92619 8.03168 6.95932 8 6.98747C7.96832 6.95932 7.93216 6.92619 7.88738 6.88515L4.33787 3.63143Z" fill="#1C2024"/><path d="M4.33787 7.9648C4.13431 7.7782 3.81802 7.79195 3.63143 7.99551C3.44483 8.19907 3.45858 8.51536 3.66214 8.70195L7.22752 11.9702C7.32032 12.0554 7.42189 12.1485 7.51867 12.2166C7.63271 12.2968 7.79233 12.3812 8 12.3812C8.20767 12.3812 8.36729 12.2968 8.48134 12.2166C8.57812 12.1485 8.67968 12.0554 8.77248 11.9702L12.3379 8.70195C12.5414 8.51536 12.5552 8.19907 12.3686 7.99551C12.182 7.79195 11.8657 7.7782 11.6621 7.9648L8.11262 11.2185C8.06785 11.2596 8.03168 11.2927 8 11.3208C7.96832 11.2927 7.93216 11.2596 7.88738 11.2185L4.33787 7.9648Z" fill="#1C2024"/></svg>`,
 };
 
 export class NodeManager {
@@ -221,7 +223,7 @@ export class NodeManager {
     this.clipboard = { nodes: [], connections: [] };
     this.eventHandler = new NodeEventHandler(this, this.state);
     document.addEventListener('pointerdown', (event) => {
-      if (!event.target.closest('.floating-toolbar')) this.closeFloatingEditMenu();
+      if (!event.target.closest('.floating-toolbar')) this.closeFloatingMenus();
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
       const clickedToolbarOrTile = event.target.closest('.generation-result-tile.generation-tile-success, .floating-toolbar');
@@ -741,7 +743,15 @@ export class NodeManager {
     
     // 创建所有可能的按钮（用 data-button-type 标记）
     const allButtons = [
-      { action: 'send-to-agent', icon: 'agent-new-chat', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'] },
+      { action: 'send-to-agent', icon: 'agent-new-chat', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'], multiFixed: true, minCount: 2 },
+      { action: 'group-selection', icon: 'folder', title: '群组', types: ['multiple'], multiFixed: true, minCount: 2 },
+      { action: 'collect-selection', icon: 'collection-outline', title: '收纳', types: ['multiple'], multiFixed: true, minCount: 2 },
+      { action: 'toggle-collection', icon: 'foldUp', title: '折叠', types: ['collection'] },
+      { action: 'collection-color-menu', icon: 'color-settings', title: '颜色', types: ['collection'] },
+      { action: 'dissolve-collection', icon: 'split', title: '解散', types: ['collection'] },
+      { action: 'dissolve-group', icon: 'split', title: '解散', types: ['group'] },
+      { separatorFor: 'batch-run' },
+      { action: 'batch-run', icon: 'play', title: '批量运行', types: ['multiple'], batchRun: true },
       null,
       { action: 'edit', icon: 'annotation', title: '编辑', types: ['uploaded', 'generated'] },
       { action: 'generate', icon: 'generate', title: '生成', types: ['uploaded'] },
@@ -750,12 +760,15 @@ export class NodeManager {
       null,
       { action: 'upload', icon: 'upload', title: '上传', types: ['uploaded', 'generated'] },
       { action: 'download', icon: 'preview-download', title: '下载', types: ['uploaded', 'generated'] },
+      null,
+      { action: 'quick-run', icon: 'play', title: '运行', types: ['empty', 'uploaded', 'generated'] },
     ];
     
     allButtons.forEach((config) => {
-      if (!config) {
+      if (!config || config.separatorFor) {
         const separator = document.createElement('span');
         separator.className = 'floating-toolbar-separator';
+        if (config?.separatorFor) separator.dataset.separatorFor = config.separatorFor;
         toolbar.appendChild(separator);
         return;
       }
@@ -765,8 +778,13 @@ export class NodeManager {
       button.className = 'floating-toolbar-btn';
       button.dataset.action = action;
       button.dataset.buttonTypes = types.join(',');
+      button.dataset.label = title;
       button.title = title;
-      if (action === 'edit') {
+      if (config.multiFixed) button.dataset.multiFixed = '1';
+      if (config.minCount) button.dataset.minCount = String(config.minCount);
+      if (config.available === false) button.dataset.available = '0';
+      if (config.batchRun) button.dataset.batchRun = '1';
+      if (action === 'edit' || action === 'collection-color-menu') {
         button.setAttribute('aria-haspopup', 'menu');
         button.setAttribute('aria-expanded', 'false');
       }
@@ -814,7 +832,25 @@ export class NodeManager {
       editMenu.appendChild(item);
     });
     toolbar.appendChild(editMenu);
-    
+    const colorMenu = document.createElement('div');
+    colorMenu.className = 'floating-edit-menu floating-color-menu';
+    colorMenu.setAttribute('role', 'menu');
+    colorMenu.setAttribute('aria-label', '收纳颜色');
+    COLLECTION_COLORS.forEach((color, index) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `floating-edit-menu-item floating-color-menu-item canvas-collection-color-${color}`;
+      item.dataset.action = 'set-collection-color';
+      item.dataset.color = color;
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', 'false');
+      item.setAttribute('aria-label', ['中性', '蓝', '绿', '黄', '红'][index]);
+      item.title = item.getAttribute('aria-label');
+      item.innerHTML = '<span class="floating-color-swatch" aria-hidden="true"></span>';
+      colorMenu.appendChild(item);
+    });
+    toolbar.appendChild(colorMenu);
+
     // 绑定事件监听器
     toolbar.addEventListener('click', async (e) => {
       const menuItem = e.target.closest('.floating-edit-menu-item');
@@ -822,6 +858,7 @@ export class NodeManager {
       if (!menuItem && !button) return;
       
       const action = menuItem?.dataset.action || button.dataset.action;
+      if (button?.disabled) return;
       const nodeId = this.selectedId;
       if (!nodeId) return;
       
@@ -831,17 +868,61 @@ export class NodeManager {
       e.preventDefault();
       e.stopPropagation();
 
-      if (action === 'edit') {
-        const isOpen = toolbar.classList.toggle('is-edit-menu-open');
-        editMenu.style.left = `${button.offsetLeft}px`;
-        button.setAttribute('aria-expanded', String(isOpen));
+      if (action === 'edit' || action === 'collection-color-menu') {
+        const color = action === 'collection-color-menu';
+        const menu = color ? colorMenu : editMenu;
+        const className = color ? 'is-color-menu-open' : 'is-edit-menu-open';
+        const wasOpen = toolbar.classList.contains(className);
+        this.closeFloatingMenus();
+        toolbar.classList.toggle(className, !wasOpen);
+        menu.style.left = `${button.offsetLeft}px`;
+        button.setAttribute('aria-expanded', String(!wasOpen));
         return;
       }
-      this.closeFloatingEditMenu();
+      if (action !== 'set-collection-color') this.closeFloatingMenus();
       
       switch (action) {
         case 'send-to-agent':
           this.state.agentPanel?.attachNodes([...this.selectedIds]);
+          break;
+        case 'quick-run':
+          void this.runGeneration(nodeId);
+          break;
+        case 'batch-run': {
+          if (button.dataset.running === '1') break;
+          const ids = this.batchImageIds();
+          button.dataset.running = '1';
+          button.disabled = true;
+          try {
+            for (const id of ids) await this.runGeneration(id);
+          } finally {
+            delete button.dataset.running;
+            this.updateFloatingToolbar();
+          }
+          break;
+        }
+        case 'group-selection':
+          this.createGroupFromSelection();
+          break;
+        case 'collect-selection':
+          this.createCollectionFromSelection();
+          break;
+        case 'toggle-collection':
+          this.toggleCollection(nodeId);
+          break;
+        case 'set-collection-color':
+          if (isCollectionNode(node) && COLLECTION_COLORS.includes(menuItem?.dataset.color)) {
+            node.data.color = menuItem.dataset.color;
+            this.refreshNode(node);
+            this.scheduleHistory();
+            this.updateFloatingToolbar();
+          }
+          break;
+        case 'dissolve-collection':
+          this.dissolveCollection(nodeId);
+          break;
+        case 'dissolve-group':
+          this.dissolveGroup(nodeId);
           break;
         case 'crop':
         case 'annotation':
@@ -852,13 +933,9 @@ export class NodeManager {
         case 'generate':
           this.openGenerationParams(nodeId);
           break;
-        case 'regenerate': {
-          const image = this.toolbarImage(node);
-          this.applyImageGenerationSettings(node, image?.meta);
-          this.refreshGenerationNode(node);
+        case 'regenerate':
           this.openGenerationParams(nodeId);
           break;
-        }
         case 'map': {
           const data = this.ensureGenerationData(node);
           const selectedIndex = Number.isInteger(data.selectedResultIndex) ? data.selectedResultIndex : -1;
@@ -929,15 +1006,15 @@ export class NodeManager {
     return toolbar;
   }
 
-  closeFloatingEditMenu() {
+  closeFloatingMenus() {
     if (!this.floatingToolbar) return;
-    this.floatingToolbar.classList.remove('is-edit-menu-open');
-    this.floatingToolbar.querySelector('[data-action="edit"]')?.setAttribute('aria-expanded', 'false');
+    this.floatingToolbar.classList.remove('is-edit-menu-open', 'is-color-menu-open');
+    this.floatingToolbar.querySelectorAll('[aria-haspopup="menu"]').forEach((button) => button.setAttribute('aria-expanded', 'false'));
   }
 
   hideFloatingToolbar() {
     if (!this.floatingToolbar) return;
-    this.closeFloatingEditMenu();
+    this.closeFloatingMenus();
     this.floatingToolbar.classList.remove('is-visible');
   }
 
@@ -948,6 +1025,12 @@ export class NodeManager {
       node.container?.querySelector('.generation-result-tile.is-selected')?.classList.remove('is-selected');
       this.scheduleHistory();
     }
+  }
+
+  batchImageIds(nodes = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean)) {
+    const content = nodes.filter((node) => node.type !== 'junction');
+    if (!content.length || content.some((node) => !isGenerationNode(node))) return [];
+    return content.map((node) => node.id);
   }
 
   updateFloatingToolbar() {
@@ -967,7 +1050,9 @@ export class NodeManager {
     }
 
     let buttonType = 'multiple';
-    if (node?.type === 'text') buttonType = 'text';
+    if (node?.type === 'collection') buttonType = 'collection';
+    else if (node?.type === 'group') buttonType = 'group';
+    else if (node?.type === 'text') buttonType = 'text';
     else if (node?.type === 'preview') buttonType = 'preview';
     else if (node && isGenerationNode(node)) {
       const hasImage = Boolean(node.data.image);
@@ -979,11 +1064,54 @@ export class NodeManager {
       }
       buttonType = hasResult ? 'generated' : hasImage ? 'uploaded' : 'empty';
     }
+    const batchIds = this.batchImageIds(selected);
+    if (isCollectionNode(node)) this.floatingToolbar.querySelectorAll('.floating-color-menu-item').forEach((item) => {
+      item.setAttribute('aria-checked', String(item.dataset.color === node.data.color));
+    });
     this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
-      button.style.display = button.dataset.buttonTypes.split(',').includes(buttonType) ? '' : 'none';
+      const matches = button.dataset.buttonTypes.split(',').includes(buttonType);
+      const show = button.dataset.batchRun === '1' ? buttonType === 'multiple' && batchIds.length > 0 : matches;
+      button.style.display = show ? '' : 'none';
+      if (button.dataset.available === '0') {
+        button.disabled = true;
+        button.title = '尚未开放';
+        return;
+      }
+      if (button.dataset.action === 'collect-selection' || button.dataset.action === 'group-selection') {
+        const reason = button.dataset.action === 'collect-selection' ? this.collectBlockReason(selected) : this.groupBlockReason(selected);
+        button.disabled = Boolean(reason);
+        button.title = reason || button.dataset.label;
+        return;
+      }
+      if (button.dataset.action === 'quick-run') {
+        button.disabled = node?.data.status === 'generating' || this.generationController?.timers.has(node?.id);
+        return;
+      }
+      if (button.dataset.action === 'toggle-collection' && node?.type === 'collection') {
+        const label = node.data?.collapsed ? '展开' : '折叠';
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.querySelector('.floating-toolbar-icon').innerHTML = this.inlineIcon(node.data.collapsed ? 'unfoldDown' : 'foldUp');
+        const text = [...button.querySelectorAll('span')].at(-1);
+        if (text) text.textContent = label;
+      }
+      if (buttonType === 'multiple' && button.dataset.multiFixed === '1') {
+        const minCount = Number(button.dataset.minCount || 0);
+        const tooFew = minCount > 0 && selected.length < minCount;
+        button.disabled = tooFew;
+        button.title = tooFew ? '至少选择两个节点' : button.dataset.label;
+        return;
+      }
+      if (button.dataset.multiFixed === '1' || button.dataset.batchRun === '1') {
+        button.disabled = button.dataset.running === '1';
+        button.title = button.dataset.label;
+      }
     });
     this.floatingToolbar.querySelectorAll('.floating-toolbar-separator').forEach((separator) => {
-      separator.style.display = ['uploaded', 'generated'].includes(buttonType) ? '' : 'none';
+      const show = separator.dataset.separatorFor === 'batch-run'
+        ? buttonType === 'multiple' && batchIds.length > 0
+        : ['uploaded', 'generated'].includes(buttonType);
+      separator.style.display = show ? '' : 'none';
     });
 
     const left = Math.min(...selected.map((item) => item.x));
@@ -1082,13 +1210,28 @@ export class NodeManager {
     const changed = [...next.values()].filter((item) => item.x !== Math.round(item.node.x) || item.y !== Math.round(item.node.y));
     if (!changed.length) return false;
     changed.forEach(({ node, x, y }) => {
+      const dx = x - node.x;
+      const dy = y - node.y;
       node.x = x;
       node.y = y;
       if (node.container) {
         node.container.style.left = `${x}px`;
         node.container.style.top = `${y}px`;
       }
+      if (!dx && !dy) return;
+      for (const memberId of this.containerDescendants(node.id)) {
+        if (next.has(memberId)) continue;
+        const member = this.nodes.get(memberId);
+        if (!member) continue;
+        member.x += dx;
+        member.y += dy;
+        if (member.container) {
+          member.container.style.left = `${member.x}px`;
+          member.container.style.top = `${member.y}px`;
+        }
+      }
     });
+    this.fitAllContainerBounds();
     this.state.connectionManager?.redraw();
     this.updateMultiSelectionBounds();
     this.updateFloatingToolbar();
@@ -1216,7 +1359,7 @@ export class NodeManager {
     this.serializer.restoreNodes(savedNodes);
   }
 
-  createNode(type, x, y) {
+  createNode(type, x, y, options = {}) {
     const id = this.nextId++;
     const cfg = NODE_CONFIG[type] || NODE_CONFIG.text;
     const isGeneration = isGenerationNode({ type });
@@ -1234,6 +1377,8 @@ export class NodeManager {
         ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
         ...(isGeneration ? { count: 1 } : {}),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
+        ...(type === COLLECTION_TYPE ? { memberIds: [], collapsed: false, color: 'neutral', label: '收纳' } : {}),
+        ...(type === GROUP_TYPE ? { memberIds: [], columns: GROUP_DEFAULT_COLUMNS, label: '群组' } : {}),
         image: null, status: 'idle',
       },
       container: null,
@@ -1243,24 +1388,27 @@ export class NodeManager {
     node.container = this.createNodeElement(node);
     this.nodes.set(id, node);
     this.layer?.appendChild(node.container);
-    this.selectNode(id);
+    if (options.select !== false) this.selectNode(id);
     this.requestMinimapRender();
-    this.scheduleHistory();
+    if (options.history !== false) this.scheduleHistory();
     return id;
   }
 
   createNodeFromSnapshot(saved, x = saved.x, y = saved.y) {
-    const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
-    const cfg = NODE_CONFIG[type];
+    const type = storedNodeType(saved.type);
+    const cfg = NODE_CONFIG[type] || { w: 168, h: 44 };
     const isGeneration = isGenerationNode({ type });
     const data = {
       text: '', prompt: '', promptHeight: isGeneration ? 120 : 116, image: null, status: 'idle',
       ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
       ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
+      ...(type === GROUP_TYPE ? { columns: GROUP_DEFAULT_COLUMNS } : {}),
       ...cloneSerializable(saved.data || {}),
     };
     // 同 restoreNodes：展开在最后，需在其后把 promptHeight 归一为区间内的数字
     data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
+    if (isContainerNode({ type })) data.memberIds = memberIdsOf(data);
+    if (type === COLLECTION_TYPE && !COLLECTION_COLORS.includes(data.color)) data.color = 'neutral';
     if (isGeneration && data.status === 'generating') {
       data.status = 'idle';
       data.elapsed = 0;
@@ -1369,6 +1517,8 @@ export class NodeManager {
       return this.renderPreviewBody(node);
     }
     if (node.type === 'junction') return `<div class="canvas-junction-content"><span class="canvas-node-icon">${this.inlineIcon('split')}</span>转接</div>`;
+    if (node.type === 'collection') return this.renderCollectionBody(node);
+    if (node.type === 'group') return this.renderGroupBody(node);
 
     return `
       <div class="canvas-node-content canvas-simple-node-content">
@@ -1881,25 +2031,92 @@ export class NodeManager {
     this.requestMinimapRender();
   }
 
-  hasConnectedTextInput(node) {
-    return Boolean(node && this.state.connectionManager?.getIncomingSources(node.id).some((source) => source.type === 'text'));
+  hasConnectedTextInput(node, incomingByNode) {
+    return Boolean(node && this.getGenerationInputs(node, incomingByNode).some((input) => input.kind === 'text'));
   }
 
+  groupMemberOutputs(group, consumerId) {
+    if (!isGroupNode(group)) return [];
+    const outputs = [];
+    for (const raw of memberIdsOf(group.data)) {
+      const member = this.nodes.get(Number(raw));
+      if (!member || member.id === group.id || member.id === Number(consumerId)) continue;
+      if (member.type === 'text') {
+        const value = [member.data.text, member.data.prompt].map((item) => String(item || '')).find((item) => item.trim()) || '';
+        if (!value.trim()) continue;
+        outputs.push({ id: member.id, originId: group.id, key: `${member.id}:text`, kind: 'text', value });
+        continue;
+      }
+      if (!isGenerationNode(member)) continue;
+      const generated = (member.data.results || []).filter((result) => result?.status === 'success' && result.url);
+      if (generated.length) {
+        generated.forEach((result, index) => outputs.push({ id: member.id, originId: group.id, key: `${member.id}:image:${result.id || index}`, kind: 'image', value: result.url }));
+      } else if (member.data.image) {
+        outputs.push({ id: member.id, originId: group.id, key: `${member.id}:image`, kind: 'image', value: member.data.image });
+      }
+    }
+    return outputs;
+  }
+
+  emptyGroupInputNotice(node, incomingByNode) {
+    const sources = this.state.connectionManager?.getIncomingSources(node?.id, incomingByNode) || [];
+    return sources.some((source) => source.type === 'group' && !this.groupMemberOutputs(source, node.id).length)
+      ? '群组没有可输出的文本或图片'
+      : '';
+  }
+
+  renderCollectionBody(node) {
+    const count = memberIdsOf(node.data).length;
+    return `<div class="canvas-collection-content"><span>收纳</span><span class="canvas-collection-count">${count}</span></div>`;
+  }
+
+  renderGroupBody(node) {
+    const count = memberIdsOf(node.data).length;
+    const columns = Math.min(8, Math.max(2, Math.trunc(Number(node.data.columns)) || GROUP_DEFAULT_COLUMNS));
+    return `<div class="canvas-node-content canvas-preview-node-content canvas-group-content">
+      <div class="preview-node-header">
+        <div class="preview-node-title-group"><span class="preview-node-title">群组</span><span class="preview-node-count">${count}</span></div>
+        <div class="preview-columns-control"><span>自定义列数</span><div class="preview-columns-stepper">
+          <button class="preview-columns-button" type="button" data-group-columns="decrement" aria-label="减少群组列数">${this.inlineIcon('previewArrowLeft')}</button>
+          <span class="preview-columns-value">${columns}</span>
+          <button class="preview-columns-button" type="button" data-group-columns="increment" aria-label="增加群组列数">${this.inlineIcon('previewArrowRight')}</button>
+        </div></div>
+      </div>${count ? '' : '<div class="canvas-group-empty">拖入节点到群组</div>'}
+    </div>`;
+  }
+
+  // 折叠只藏画布交互。生成仍走真实连线，不跳过收纳里的节点。
   getGenerationInputs(node, incomingByNode) {
     const sources = this.state.connectionManager?.getIncomingSources(node.id, incomingByNode) || [];
     const localReferences = (node.data.localReferences || []).map((value, index) => ({ id: `local:${index}`, key: `local:${index}`, kind: 'image', value, position: index }));
-    const inputs = [...sources.flatMap((source) => {
-        if (source.type === 'text') {
-          return [{ id: source.id, key: `${source.id}:text`, kind: 'text', value: source.data.text || source.data.prompt || '' }];
-        }
-        const generated = isGenerationNode(source)
-          ? (source.data.results || []).filter((result) => result?.status === 'success' && result.url)
-          : [];
-        return generated.length
-          ? generated.map((result, index) => ({ id: source.id, key: `${source.id}:image:${result.id || index}`, kind: 'image', value: result.url }))
-          : [source.data.image ? { id: source.id, key: `${source.id}:image`, kind: 'image', value: source.data.image } : null].filter(Boolean);
-      }), ...localReferences]
-      .filter((input) => isSafeGenerationInputId(input.id));
+    const inputs = [];
+    const byKey = new Map();
+    const add = (input) => {
+      if (!input || !isSafeGenerationInputId(input.id)) return;
+      const prev = byKey.get(input.key);
+      if (prev) {
+        if (input.originId != null && input.originId !== input.id) prev.originId = input.originId;
+        return;
+      }
+      byKey.set(input.key, input);
+      inputs.push(input);
+    };
+    for (const source of sources) {
+      if (source.type === 'group') {
+        this.groupMemberOutputs(source, node.id).forEach(add);
+        continue;
+      }
+      if (source.type === 'text') {
+        add({ id: source.id, originId: source.id, key: `${source.id}:text`, kind: 'text', value: source.data.text || source.data.prompt || '' });
+        continue;
+      }
+      const generated = isGenerationNode(source)
+        ? (source.data.results || []).filter((result) => result?.status === 'success' && result.url)
+        : [];
+      if (generated.length) generated.forEach((result, index) => add({ id: source.id, originId: source.id, key: `${source.id}:image:${result.id || index}`, kind: 'image', value: result.url }));
+      else if (source.data.image) add({ id: source.id, originId: source.id, key: `${source.id}:image`, kind: 'image', value: source.data.image });
+    }
+    localReferences.forEach(add);
     const inputOrder = Array.isArray(node.data.inputOrder) ? node.data.inputOrder : [];
     const positions = new Map(inputOrder.map((key, index) => [String(key), index]));
     const ordered = inputs
@@ -2029,7 +2246,12 @@ export class NodeManager {
 
   renderGenerationInputs(node) {
     const inputs = this.getGenerationInputs(node);
-    if (!inputs.length) return '<span class="generation-input-empty">连接文本或图片节点作为输入来源</span>';
+    const notice = this.emptyGroupInputNotice(node);
+    if (!inputs.length) {
+      return notice
+        ? `<span class="generation-group-empty">${escapeHtml(notice)}</span>`
+        : '<span class="generation-input-empty">连接文本或图片节点作为输入来源</span>';
+    }
     const items = inputs.map((input) => `
       <div class="generation-input-item" data-source-id="${input.id}" data-input-key="${escapeHtml(input.key)}" data-input-kind="${input.kind}" aria-label="${escapeHtml(input.label)}">
         <div class="generation-input-preview generation-input-${input.kind}">
@@ -2041,12 +2263,12 @@ export class NodeManager {
         </div>
         <span class="generation-input-badge">
           <span class="generation-input-index">${input.index}</span>
-          <button class="generation-input-remove" type="button" data-source-id="${input.id}" data-input-key="${escapeHtml(input.key)}" aria-label="删除${escapeHtml(input.label)}">${this.inlineIcon('close')}</button>
+          <button class="generation-input-remove" type="button" data-source-id="${input.id}" data-origin-id="${escapeHtml(String(input.originId ?? input.id))}" data-input-key="${escapeHtml(input.key)}" aria-label="删除${escapeHtml(input.label)}">${this.inlineIcon('close')}</button>
         </span>
         <span class="generation-input-label">${escapeHtml(input.label)}</span>
       </div>
     `).join('');
-    return items;
+    return notice ? `${items}<span class="generation-group-empty">${escapeHtml(notice)}</span>` : items;
   }
 
   renderGenerationMenu(node, menu) {
@@ -2207,7 +2429,7 @@ export class NodeManager {
               <button class="generation-param-icon-button" type="button" data-action="open-prompt-library" aria-label="提示词模板库" title="提示词模板库"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('template')}</button>
               <button class="generation-param-icon-button" type="button" data-translation-action="translate" aria-label="翻译" title="翻译"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('translate')}</button>
               <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('optimize')}</button>
-              <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"><span>${this.inlineIcon('play')}</span></button>
+              <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"${data.status === 'generating' || this.generationController?.timers.has(node.id) ? ' disabled' : ''}><span>${this.inlineIcon('play')}</span></button>
             </div>
           </div>
         </div>
@@ -2217,6 +2439,9 @@ export class NodeManager {
 
   refreshNode(node) {
     this.renderer.refreshNode(node);
+    const parent = this.nodes.get(this.containerParentId(node?.id));
+    if (isGroupNode(parent) && this.dragging?.id !== node?.id) this.layoutGroupMembers(parent.id);
+    else if (parent && !isGroupNode(parent)) this.fitContainerBounds(parent);
   }
 
   refreshGenerationNode(node) {
@@ -2315,7 +2540,8 @@ export class NodeManager {
     try {
       const configError = this.textConfigError(node.data);
       if (configError) throw new Error(configError);
-      if (useImageToText && imageInputs.length > 32) throw new Error('图片描述最多支持 32 张图片');
+      if (imageInputs.length > MAX_REFERENCE_IMAGES) throw new Error(`参考图最多支持 ${MAX_REFERENCE_IMAGES} 张，当前 ${imageInputs.length} 张，请先移除多余图片`);
+      if (prompt.length > 20000) throw new Error('提示词最多支持 20000 字，请先缩短内容');
       if (!hasImageInput && !prompt) throw new Error('请输入文本生成提示词');
       node.data.textError = '';
       // 重试时立即消掉上一次的红色报错，不等请求返回（此路径不重建节点 DOM，故手动移除）
@@ -2514,8 +2740,9 @@ export class NodeManager {
   }
 
   selectAllNodes() {
-    if (this.nodes.size === 0) return false;
-    for (const id of this.nodes.keys()) {
+    const ids = [...this.nodes.keys()].filter((id) => !this.isCanvasHidden(id));
+    if (!ids.length) return false;
+    for (const id of ids) {
       this.selectedIds.add(id);
       this.setSelected(id, true);
       this.selectedId = id;
@@ -2531,6 +2758,7 @@ export class NodeManager {
     if (!additive) this.deselectAll(false);
     let changed = false;
     for (const [id, node] of this.nodes) {
+      if (this.isCanvasHidden(id)) continue;
       const nodeRect = { x: node.x, y: node.y, w: node.w, h: node.h };
       if (!this.rectsIntersect(rect, nodeRect)) continue;
       this.selectedIds.add(id);
@@ -2607,14 +2835,17 @@ export class NodeManager {
         node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
           // [R30] 输入签名缓存：进度 tick 高频调用本方法，输入未变时跳过 innerHTML
           // 重建（重建会导致图片重新加载闪烁）。签名挂在 dataset 上，DOM 销毁即清理。
-          const signature = JSON.stringify(this.getGenerationInputs(node, incomingByNode));
+          const signature = JSON.stringify({
+            inputs: this.getGenerationInputs(node, incomingByNode),
+            notice: this.emptyGroupInputNotice(node, incomingByNode),
+          });
           if (list.dataset.inputSignature === signature) return;
           list.dataset.inputSignature = signature;
           list.innerHTML = this.renderGenerationInputs(node);
         });
       }
       if (isImageGenerationNode) {
-        const hasConnectedText = this.hasConnectedTextInput(node);
+        const hasConnectedText = this.hasConnectedTextInput(node, incomingByNode);
         const editor = node.container?.querySelector('.generation-prompt-editor');
         editor?.classList.toggle('is-empty', hasConnectedText || !node.data.prompt?.trim());
         // 有上游文本时只清空编辑器**显示**，刻意保留 node.data.prompt：
@@ -2629,7 +2860,7 @@ export class NodeManager {
       }
       if (isTextNode) {
         const limitError = node.container?.querySelector('.text-node-image-limit-error');
-        if (limitError) limitError.hidden = this.getGenerationInputs(node, incomingByNode).filter((input) => input.kind === 'image' && input.value).length <= 32;
+        if (limitError) limitError.hidden = this.getGenerationInputs(node, incomingByNode).filter((input) => input.kind === 'image' && input.value).length <= MAX_REFERENCE_IMAGES;
       }
     }
   }
@@ -2684,7 +2915,7 @@ export class NodeManager {
   restoreSelection(ids = []) {
     this.deselectAll(false);
     ids.forEach((id) => {
-      if (!this.nodes.has(id)) return;
+      if (!this.nodes.has(id) || this.isCanvasHidden(id)) return;
       this.selectedIds.add(id);
       this.selectedId = id;
       this.setSelected(id, true);
@@ -2698,21 +2929,38 @@ export class NodeManager {
     const ids = this.selectedIds.size ? Array.from(this.selectedIds) : (this.selectedId ? [this.selectedId] : []);
     if (!ids.length) return false;
     let deleted = false;
-    for (const id of ids) {
-      deleted = this.deleteNode(id, false) || deleted;
+    this.state.beginHistoryBatch?.();
+    try {
+      for (const id of ids) deleted = this.deleteNode(id, false) || deleted;
+      this.selectedId = this.selectedIds.size ? Array.from(this.selectedIds).at(-1) : null;
+      this.setSelection(this.selectedIds, { active: this.selectedId });
+      this.updateParamPanels();
+      this.requestMinimapRender();
+    } finally {
+      this.state.endHistoryBatch?.();
+      this.scheduleHistory();
     }
-    this.selectedId = this.selectedIds.size ? Array.from(this.selectedIds).at(-1) : null;
-    this.setSelection(this.selectedIds, { active: this.selectedId });
-    this.updateParamPanels();
-    this.requestMinimapRender();
-    this.scheduleHistory();
     return deleted;
   }
 
   deleteNode(id, refresh = true) {
     const node = this.nodes.get(id);
     if (!node) return false;
+    const batch = isContainerNode(node);
+    if (batch) this.state.beginHistoryBatch?.();
+    try {
+      if (isContainerNode(node)) {
+        for (const memberId of this.containerDescendants(id)) this.deleteNode(memberId, false);
+      }
+      return this.removeNodeRecord(node, refresh);
+    } finally {
+      if (batch) this.state.endHistoryBatch?.();
+    }
+  }
 
+  removeNodeRecord(node, refresh = true) {
+    const id = node.id;
+    const parents = this.detachMember(id);
     this.generationController?.clearGenerationTimer(id);
     if (this.openGenerationMenu?.startsWith(`${id}:`)) this.closeGenerationMenu();
     if (node.type === 'junction') this.state.connectionManager?.bypassJunction(id);
@@ -2732,6 +2980,12 @@ export class NodeManager {
     this.updateParamPanels();
 
     if (refresh) this.requestMinimapRender();
+    parents.forEach((parent) => {
+      if (this.nodes.has(parent.id)) {
+        this.fitContainerBounds(parent);
+        this.refreshNode(parent);
+      }
+    });
     this.scheduleHistory();
     return true;
   }
@@ -2759,6 +3013,8 @@ export class NodeManager {
       handle.removeEventListener('pointerup', finish);
       handle.removeEventListener('pointercancel', finish);
       this.multiSelectionResizing = null;
+      this.fitAllContainerBounds();
+      this.state.connectionManager?.redraw();
       this.scheduleHistory();
       this.state.saveProject?.(true);
       this.requestMinimapRender();
@@ -2794,8 +3050,9 @@ export class NodeManager {
   startDrag(id, nodeX, nodeY, pointerX, pointerY, includeDownstream = false) {
     const node = this.nodes.get(id);
     if (!node) return;
-    const ids = includeDownstream ? [id] : this.selectedIds.has(id) ? [...this.selectedIds] : [id];
-    if (includeDownstream) {
+    const parent = this.nodes.get(this.containerParentId(id));
+    const ids = parent ? [id] : includeDownstream ? [id] : this.selectedIds.has(id) ? [...this.selectedIds] : [id];
+    if (includeDownstream && !parent) {
       const seen = new Set(ids);
       const connections = this.state.connectionManager?.connections || [];
       for (let index = 0; index < ids.length; index += 1) {
@@ -2806,20 +3063,33 @@ export class NodeManager {
         }
       }
     }
-    const items = ids.map((nodeId) => {
+    const dragIds = [...ids];
+    ids.forEach((nodeId) => {
+      this.containerDescendants(nodeId).forEach((memberId) => {
+        if (!dragIds.includes(memberId)) dragIds.push(memberId);
+      });
+    });
+    const items = dragIds.map((nodeId) => {
       const item = this.nodes.get(nodeId);
       return item && { id: nodeId, x: item.x, y: item.y };
     }).filter(Boolean);
-    this.dragging = { id, nodeX, nodeY, pointerX, pointerY, items, container: node.container };
-    // 拖动开始时隐藏工具条
-    if (this.floatingToolbar) {
-      this.floatingToolbar.classList.remove('is-visible');
-    }
-    
-    // 拖动时隐藏工具条
-    if (this.floatingToolbar) {
-      this.floatingToolbar.classList.remove('is-visible');
-    }
+    this.dragging = {
+      id, nodeX, nodeY, pointerX, pointerY, items, container: node.container,
+      parentId: parent?.id ?? null,
+      bounds: parent && { x: parent.x, y: parent.y, w: parent.w, h: parent.h },
+    };
+    this.floatingToolbar?.classList.remove('is-visible');
+  }
+
+  getDropTarget(dragged) {
+    if (!dragged || this.dragging?.parentId != null) return null;
+    const containers = [...this.nodes.values()].filter((node) => isContainerNode(node) && !this.isCanvasHidden(node.id)
+      && !this.memberLinkIllegal(node, dragged.id));
+    const touching = (node) => dragged.x <= node.x + node.w && dragged.x + dragged.w >= node.x
+      && dragged.y <= node.y + node.h && dragged.y + dragged.h >= node.y;
+    return (!isContainerNode(dragged) && containers.find((node) => isGroupNode(node) && touching(node)))
+      || containers.find((node) => isCollectionNode(node) && !node.data.collapsed && touching(node))
+      || null;
   }
 
   updateDrag(pointerX, pointerY) {
@@ -2841,17 +3111,80 @@ export class NodeManager {
       node.container.style.left = `${node.x}px`;
       node.container.style.top = `${node.y}px`;
     });
+    const { parentId, id } = this.dragging;
+    this.dragging.dropX = pointerX;
+    this.dragging.dropY = pointerY;
+    const parent = this.nodes.get(parentId);
+    if (isGroupNode(parent) && pointerX >= parent.x && pointerX <= parent.x + parent.w
+      && pointerY >= parent.y + 40 && pointerY <= parent.y + parent.h) {
+      const order = parent.data.memberIds;
+      const current = order.indexOf(id);
+      const target = this.groupInsertionIndex(parent, pointerX, pointerY, id);
+      if (current >= 0 && target !== current) {
+        order.splice(current, 1);
+        order.splice(target, 0, id);
+        this.layoutGroupMembers(parent.id, false, id);
+      }
+    }
+    const target = this.getDropTarget(this.nodes.get(id));
+    const previous = this.nodes.get(this.dragging.dropTargetId);
+    if (previous?.id !== target?.id) {
+      previous?.container.classList.remove('is-drop-target');
+      target?.container.classList.add('is-drop-target');
+      this.dragging.dropTargetId = target?.id ?? null;
+    }
     this.state.connectionManager?.redraw();
     this.updateMultiSelectionBounds();
     this.requestMinimapRender();
   }
 
   endDrag() {
+    const dragged = this.nodes.get(this.dragging?.id);
+    const moved = this.dragging?.items.some((item) => item.id === dragged?.id && (item.x !== dragged.x || item.y !== dragged.y));
+    const parent = this.nodes.get(this.dragging?.parentId);
+    const bounds = this.dragging?.bounds;
+    if (moved && dragged && parent && bounds) {
+      const outside = dragged.x + dragged.w < bounds.x || dragged.x > bounds.x + bounds.w
+        || dragged.y + dragged.h < bounds.y || dragged.y > bounds.y + bounds.h;
+      if (outside) {
+        this.detachMember(dragged.id);
+        if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+        this.fitContainerBounds(parent);
+        this.refreshNode(parent);
+      } else if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+    }
+    if (moved && dragged && !parent && !this.containerParentId(dragged.id)) {
+      const x = this.dragging.dropX ?? dragged.x + dragged.w / 2;
+      const y = this.dragging.dropY ?? dragged.y + dragged.h / 2;
+      const target = this.getDropTarget(dragged);
+      if (isGroupNode(target)) {
+        const index = this.groupInsertionIndex(target, x, y);
+        target.data.memberIds.splice(index, 0, dragged.id);
+        if (this.rewireGroupOutputs(target, [dragged.id])) {
+          this.layoutGroupMembers(target.id);
+          this.refreshNode(target);
+        } else {
+          target.data.memberIds.splice(index, 1);
+          errorHandler.show('无法加入群组：原有连线未能改接');
+        }
+      } else if (isCollectionNode(target)) {
+        target.data.memberIds.push(dragged.id);
+        this.fitContainerBounds(target);
+        this.refreshNode(target);
+      }
+    }
+    for (const item of this.dragging?.items || []) {
+      const owner = this.nodes.get(this.containerParentId(item.id));
+      if (!owner) continue;
+      if (isGroupNode(owner) && item.id === dragged?.id) this.layoutGroupMembers(owner.id, false);
+      else if (!isGroupNode(owner)) this.fitContainerBounds(owner);
+    }
+    this.state.connectionManager?.redraw();
     this.requestMinimapRender();
+    this.nodes.get(this.dragging?.dropTargetId)?.container.classList.remove('is-drop-target');
     this.dragging = null;
     this.scheduleHistory();
     this.state.saveProject?.(true);
-    // 拖动结束后重新显示工具条
     this.updateFloatingToolbar();
   }
 
@@ -2878,6 +3211,7 @@ export class NodeManager {
     if (!node) return;
     const isGeneration = isGenerationNode(node);
     const ratio = this.resizing.ratio;
+    const members = isCollectionNode(node) ? memberIdsOf(node.data).map((memberId) => this.nodes.get(memberId)).filter(Boolean) : [];
     const minW = isPreviewNode(node)
       ? (node.data.images?.length ? this.getPreviewWidth(PREVIEW_MIN_COLUMNS) : 512)
       : isGeneration && ratio
@@ -2886,7 +3220,8 @@ export class NodeManager {
             ? this.getGenerationMultiMinWidth(node, ratio)
             : this.getGenerationSingleMinWidth(ratio)
           : this.getGenerationImageMinWidth(ratio)
-        : isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minW || NODE_W);
+        : isCollectionNode(node) ? Math.max(node.minW || NODE_CONFIG.collection.w, ...members.map((member) => member.x + member.w - node.x + 12))
+          : isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minW || NODE_W);
     let newW;
     let newH;
     if (ratio) {
@@ -2901,13 +3236,15 @@ export class NodeManager {
         : newW / ratio;
     } else {
       newW = Math.max(minW, nodeW + (pointerX - px));
-      newH = Math.max(isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minH || NODE_H), nodeH + (pointerY - py));
+      const minH = isCollectionNode(node) ? Math.max(node.minH || NODE_CONFIG.collection.h, ...members.map((member) => member.y + member.h - node.y + 12))
+        : isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minH || NODE_H);
+      newH = Math.max(minH, nodeH + (pointerY - py));
       if (this.state.snapEnabled) {
         const grid = this.state.gridSize;
         newW = Math.round(newW / grid) * grid;
         newH = Math.round(newH / grid) * grid;
         newW = Math.max(minW, newW);
-        newH = Math.max(isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minH || NODE_H), newH);
+        newH = Math.max(minH, newH);
       }
       if (isGeneration && Math.max(newW, newH) < GENERATION_MIN_LONG_SIDE) {
         const scale = GENERATION_MIN_LONG_SIDE / Math.max(newW, newH);
@@ -2927,12 +3264,23 @@ export class NodeManager {
     }
     node.container.style.width = `${newW}px`;
     node.container.style.height = `${newH}px`;
+    const parent = this.nodes.get(this.containerParentId(id));
+    if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
     this.updateMultiSelectionBounds();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
   }
 
   endResize() {
+    const node = this.nodes.get(this.resizing?.id);
+    if (isCollectionNode(node)) {
+      node.data.manualSize = true;
+      this.fitContainerBounds(node);
+    }
+    const parent = this.nodes.get(this.containerParentId(this.resizing?.id));
+    if (isGroupNode(parent)) this.layoutGroupMembers(parent.id);
+    else if (parent) this.fitContainerBounds(parent);
+    this.state.connectionManager?.redraw();
     this.requestMinimapRender();
     this.resizing = null;
     this.scheduleHistory();
@@ -2970,16 +3318,34 @@ export class NodeManager {
     const clamp = (value) => Math.max(-100000, Math.min(100000, value));
     const absoluteX = Number(x);
     const absoluteY = Number(y);
+    const idSet = new Set(ids.map((id) => Number(id)));
     ids.forEach((id, index) => {
       const node = this.nodes.get(Number(id));
       if (!node) return;
-      node.x = clamp(Number.isFinite(absoluteX) ? absoluteX + index * step : node.x + (Number(dx) || 0));
-      node.y = clamp(Number.isFinite(absoluteY) ? absoluteY + index * step : node.y + (Number(dy) || 0));
+      const nextX = clamp(Number.isFinite(absoluteX) ? absoluteX + index * step : node.x + (Number(dx) || 0));
+      const nextY = clamp(Number.isFinite(absoluteY) ? absoluteY + index * step : node.y + (Number(dy) || 0));
+      const movedX = nextX - node.x;
+      const movedY = nextY - node.y;
+      node.x = nextX;
+      node.y = nextY;
       if (node.container) {
         node.container.style.left = `${node.x}px`;
         node.container.style.top = `${node.y}px`;
       }
+      if (!movedX && !movedY) return;
+      for (const memberId of this.containerDescendants(node.id)) {
+        if (idSet.has(memberId)) continue;
+        const member = this.nodes.get(memberId);
+        if (!member) continue;
+        member.x = clamp(member.x + movedX);
+        member.y = clamp(member.y + movedY);
+        if (member.container) {
+          member.container.style.left = `${member.x}px`;
+          member.container.style.top = `${member.y}px`;
+        }
+      }
     });
+    this.fitAllContainerBounds();
     this.state.connectionManager?.redraw();
     this.updateMultiSelectionBounds();
     this.updateFloatingToolbar();
@@ -2993,10 +3359,17 @@ export class NodeManager {
     const clamp = (value, min) => Math.max(min, Math.min(4096, value));
     node.w = clamp(Number(width) || node.w, node.minW || 160);
     node.h = clamp(Number(height) || node.h, node.minH || 120);
+    if (isCollectionNode(node)) {
+      if (!node.data.collapsed) node.data.manualSize = true;
+      this.fitContainerBounds(node);
+    }
     if (node.container) {
       node.container.style.width = `${node.w}px`;
       node.container.style.height = `${node.h}px`;
     }
+    const parent = this.nodes.get(this.containerParentId(node.id));
+    if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+    else if (parent) this.fitContainerBounds(parent);
     this.state.connectionManager?.redraw();
     this.updateMultiSelectionBounds();
     this.requestMinimapRender();
@@ -3246,11 +3619,566 @@ export class NodeManager {
   }
 
   getNodeAt(wx, wy) {
-    for (const [, node] of this.nodes) {
-      if (wx >= node.x && wx <= node.x + node.w &&
-          wy >= node.y && wy <= node.y + node.h) return node;
+    let container = null;
+    for (const node of this.nodes.values()) {
+      if (this.isCanvasHidden(node.id)) continue;
+      if (wx < node.x || wx > node.x + node.w || wy < node.y || wy > node.y + node.h) continue;
+      if (!isContainerNode(node)) return node;
+      container ||= node;
+    }
+    return container;
+  }
+
+  containerParentId(id) {
+    for (const node of this.nodes.values()) {
+      if (!isContainerNode(node) || !memberIdsOf(node.data).includes(id)) continue;
+      return node.id;
     }
     return null;
+  }
+
+  fitCollectionSize(id) {
+    const node = this.nodes.get(id);
+    if (!isCollectionNode(node) || node.data.collapsed) return;
+    node.data.manualSize = false;
+    delete node.data.expandedSize;
+    this.fitContainerBounds(node);
+    this.refreshNode(node);
+    this.state.connectionManager?.redraw();
+    this.updateFloatingToolbar();
+    this.requestMinimapRender();
+    this.scheduleHistory();
+  }
+
+  fitContainerBounds(container) {
+    if (!isContainerNode(container)) return;
+    const cfg = NODE_CONFIG[container.type];
+    const members = memberIdsOf(container.data).map((id) => this.nodes.get(id)).filter(Boolean);
+    if (isCollectionNode(container) && container.data.collapsed) {
+      container.w = cfg.w;
+      container.h = cfg.h;
+    } else if (isCollectionNode(container) && container.data.manualSize) {
+      const right = container.x + container.w;
+      const bottom = container.y + container.h;
+      if (members.length) {
+        container.x = Math.min(container.x, ...members.map((node) => node.x - 12));
+        container.y = Math.min(container.y, ...members.map((node) => node.y - 52));
+      }
+      container.w = Math.max(cfg.w, right - container.x, ...members.map((node) => node.x + node.w - container.x + 12));
+      container.h = Math.max(cfg.h, bottom - container.y, ...members.map((node) => node.y + node.h - container.y + 12));
+    } else if (members.length) {
+      const left = Math.min(...members.map((node) => node.x));
+      const top = Math.min(...members.map((node) => node.y));
+      const right = Math.max(...members.map((node) => node.x + node.w));
+      const bottom = Math.max(...members.map((node) => node.y + node.h));
+      container.x = left - 12;
+      container.y = top - 52;
+      container.w = Math.max(cfg.w, right - left + 24);
+      container.h = Math.max(cfg.h, bottom - top + 64);
+    } else {
+      container.w = cfg.w;
+      container.h = cfg.h;
+    }
+    if (container.container) Object.assign(container.container.style, {
+      left: `${container.x}px`, top: `${container.y}px`, width: `${container.w}px`, height: `${container.h}px`,
+    });
+    const parent = this.nodes.get(this.containerParentId(container.id));
+    if (parent) this.fitContainerBounds(parent);
+  }
+
+  fitAllContainerBounds() {
+    for (const node of this.nodes.values()) if (isGroupNode(node)) this.layoutGroupMembers(node.id, false);
+    for (const node of this.nodes.values()) if (isContainerNode(node)) this.fitContainerBounds(node);
+  }
+
+  containerDescendants(id) {
+    const node = this.nodes.get(id);
+    if (!isContainerNode(node)) return [];
+    const out = [];
+    const seen = new Set([id]);
+    const stack = [...memberIdsOf(node.data)];
+    while (stack.length) {
+      const childId = Number(stack.pop());
+      if (!Number.isInteger(childId) || seen.has(childId)) continue;
+      seen.add(childId);
+      out.push(childId);
+      const child = this.nodes.get(childId);
+      if (isContainerNode(child)) stack.push(...memberIdsOf(child.data));
+    }
+    return out;
+  }
+
+  collapsedCollectionAncestor(id) {
+    const seen = new Set();
+    let parentId = this.containerParentId(id);
+    while (parentId != null && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parent = this.nodes.get(parentId);
+      if (isCollectionNode(parent) && parent.data?.collapsed === true) return parentId;
+      parentId = this.containerParentId(parentId);
+    }
+    return null;
+  }
+
+  isCanvasHidden(id) {
+    return this.collapsedCollectionAncestor(id) != null;
+  }
+
+  subtreeHasType(startId, type, seen = new Set()) {
+    const id = Number(startId);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const node = this.nodes.get(id);
+    if (!node) return false;
+    if (node.type === type) return true;
+    if (!isContainerNode(node)) return false;
+    return memberIdsOf(node.data).some((memberId) => this.subtreeHasType(memberId, type, seen));
+  }
+
+  containerReaches(startId, targetId, seen = new Set()) {
+    const id = Number(startId);
+    if (id === targetId) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const node = this.nodes.get(id);
+    if (!isContainerNode(node)) return false;
+    return memberIdsOf(node.data).some((memberId) => this.containerReaches(memberId, targetId, seen));
+  }
+
+  memberLinkIllegal(container, memberId) {
+    if (this.containerReaches(memberId, container.id)) return true;
+    if (container.type === COLLECTION_TYPE && this.subtreeHasType(memberId, COLLECTION_TYPE)) return true;
+    if (container.type === GROUP_TYPE && (this.subtreeHasType(memberId, GROUP_TYPE) || this.subtreeHasType(memberId, COLLECTION_TYPE))) return true;
+    return false;
+  }
+
+  sanitizeContainerMembers() {
+    const containers = [...this.nodes.values()].filter((node) => isContainerNode(node)).sort((a, b) => a.id - b.id);
+    for (const container of containers) {
+      if (!container.data || typeof container.data !== 'object') container.data = {};
+      const seen = new Set();
+      const memberIds = [];
+      for (const raw of memberIdsOf(container.data)) {
+        const id = Number(raw);
+        if (!Number.isInteger(id) || id === container.id || seen.has(id) || !this.nodes.has(id)) continue;
+        seen.add(id);
+        memberIds.push(id);
+      }
+      container.data.memberIds = memberIds;
+      if (container.type === COLLECTION_TYPE) container.data.collapsed = container.data.collapsed === true;
+    }
+    const owner = new Map();
+    for (const container of containers) {
+      container.data.memberIds = container.data.memberIds.filter((id) => {
+        if (owner.has(id)) return false;
+        owner.set(id, container.id);
+        return true;
+      });
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const container of containers) {
+        const next = [];
+        for (const id of container.data.memberIds) {
+          if (this.memberLinkIllegal(container, id)) {
+            changed = true;
+            continue;
+          }
+          next.push(id);
+        }
+        container.data.memberIds = next;
+      }
+    }
+  }
+
+  syncNodeCanvasVisibility(node, el = node?.container) {
+    if (!node || !el) return;
+    const hidden = this.isCanvasHidden(node.id);
+    el.hidden = hidden;
+    el.inert = hidden;
+    if (hidden) el.setAttribute('aria-hidden', 'true');
+    else el.removeAttribute('aria-hidden');
+  }
+
+  applyContainerVisibility() {
+    this.fitAllContainerBounds();
+    for (const node of this.nodes.values()) this.syncNodeCanvasVisibility(node);
+    for (const id of [...this.selectedIds]) {
+      if (!this.isCanvasHidden(id)) continue;
+      this.selectedIds.delete(id);
+      this.setSelected(id, false);
+    }
+    if (this.selectedId != null && !this.selectedIds.has(this.selectedId)) {
+      this.selectedId = this.selectedIds.size ? [...this.selectedIds].at(-1) : null;
+    }
+    this.setSelection(this.selectedIds, { active: this.selectedId });
+  }
+
+  detachMember(id) {
+    const parents = [];
+    for (const node of this.nodes.values()) {
+      if (!isContainerNode(node) || !Array.isArray(node.data?.memberIds) || !node.data.memberIds.includes(id)) continue;
+      node.data.memberIds = node.data.memberIds.filter((memberId) => memberId !== id);
+      if (isCollectionNode(node) && !node.data.collapsed) node.data.manualSize = true;
+      parents.push(node);
+    }
+    return parents;
+  }
+
+  collectBlockReason(nodes) {
+    if (!Array.isArray(nodes) || nodes.length < 2) return '至少选择两个节点';
+    if (nodes.some((node) => !node || node.type === COLLECTION_TYPE)) return '不能收纳收纳';
+    if (nodes.some((node) => this.containerParentId(node.id) != null)) return '已属于其他容器';
+    if (nodes.some((node) => this.subtreeHasType(node.id, COLLECTION_TYPE))) return '不能间接包含收纳';
+    return '';
+  }
+
+  groupBlockReason(nodes) {
+    if (!Array.isArray(nodes) || nodes.length < 2) return '至少选择两个节点';
+    if (nodes.some((node) => !node || node.type === GROUP_TYPE || node.type === COLLECTION_TYPE)) return '不能包含群组或收纳';
+    if (nodes.some((node) => this.containerParentId(node.id) != null)) return '已属于其他容器';
+    if (nodes.some((node) => this.subtreeHasType(node.id, GROUP_TYPE) || this.subtreeHasType(node.id, COLLECTION_TYPE))) return '不能间接包含容器';
+    return '';
+  }
+
+  createCollectionFromSelection() {
+    const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+    if (this.collectBlockReason(selected)) return false;
+    const left = Math.min(...selected.map((node) => node.x));
+    const top = Math.min(...selected.map((node) => node.y));
+    this.state.beginHistoryBatch?.();
+    try {
+      const id = this.createNode(COLLECTION_TYPE, left - 12, top - 52, { select: false, history: false });
+      const node = this.nodes.get(id);
+      node.data.memberIds = selected.map((item) => item.id);
+      node.data.collapsed = false;
+      node.data.label = '收纳';
+      this.applyContainerVisibility();
+      this.refreshNode(node);
+      this.selectNode(id);
+      this.state.connectionManager?.redraw();
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
+      this.scheduleHistory();
+    }
+  }
+
+  toggleCollection(id = this.selectedId) {
+    const node = this.nodes.get(id);
+    if (!isCollectionNode(node)) return false;
+    const expanding = node.data.collapsed;
+    const centerX = node.x + node.w / 2;
+    const top = node.y;
+    if (!expanding) node.data.expandedSize = { w: node.w, h: node.h };
+    node.data.collapsed = !expanding;
+    if (expanding && node.data.expandedSize) {
+      node.x = centerX - node.data.expandedSize.w / 2;
+      if (node.data.manualSize) {
+        node.w = node.data.expandedSize.w;
+        node.h = node.data.expandedSize.h;
+      }
+    }
+    this.applyContainerVisibility();
+    const dx = centerX - node.x - node.w / 2;
+    const dy = top - node.y;
+    node.x += dx;
+    node.y += dy;
+    node.container.style.left = `${node.x}px`;
+    node.container.style.top = `${node.y}px`;
+    if (expanding) this.containerDescendants(id).forEach((memberId) => {
+      const member = this.nodes.get(memberId);
+      member.x += dx;
+      member.y += dy;
+      member.container.style.left = `${member.x}px`;
+      member.container.style.top = `${member.y}px`;
+    });
+    this.state.connectionManager?.redraw();
+    this.refreshNode(node);
+    this.updateFloatingToolbar();
+    this.scheduleHistory();
+    return true;
+  }
+
+  createGroupFromSelection() {
+    const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+    if (this.groupBlockReason(selected)) return false;
+    const top = Math.min(...selected.map((node) => node.y));
+    this.state.beginHistoryBatch?.();
+    try {
+      const id = this.createNode(GROUP_TYPE, Math.min(...selected.map((node) => node.x)) - 12, top - 52, { select: false, history: false });
+      const node = this.nodes.get(id);
+      node.data.memberIds = selected.map((item) => item.id);
+      node.data.label = '群组';
+      if (!this.rewireGroupOutputs(node, selected.map((item) => item.id))) {
+        node.data.memberIds = [];
+        this.deleteNode(id, false);
+        errorHandler.show('无法创建群组：原有连线未能改接');
+        return false;
+      }
+      this.layoutGroupMembers(id);
+      this.refreshNode(node);
+      this.selectNode(id);
+      this.state.connectionManager?.redraw();
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
+      this.scheduleHistory();
+    }
+  }
+
+  rewireGroupOutputs(group, memberIds) {
+    const manager = this.state.connectionManager;
+    if (!manager) return true;
+    const members = new Set(memberIds);
+    const groupMembers = new Set(memberIdsOf(group.data));
+    const replace = manager.connections.filter(({ fromNodeId, toNodeId }) => {
+      const source = this.nodes.get(fromNodeId);
+      const target = this.nodes.get(toNodeId);
+      return members.has(fromNodeId) && !groupMembers.has(toNodeId)
+        && (source?.type === 'text' || isGenerationNode(source))
+        && (target?.type === 'text' || isGenerationNode(target) || target?.type === 'junction');
+    });
+    const targets = [...new Set(replace.map(({ toNodeId }) => toNodeId))]
+      .filter((id) => !manager.connections.some((edge) => edge.fromNodeId === group.id && edge.toNodeId === id));
+    if (manager.connections.length - replace.length + targets.length > 20000
+      || targets.some((id) => !manager.canConnect(group.id, id))) return false;
+    const added = [];
+    for (const id of targets) {
+      if (!manager.createConnection(group.id, id, false)) {
+        added.forEach((targetId) => manager.removeConnection(group.id, targetId));
+        return false;
+      }
+      added.push(id);
+    }
+    replace.forEach(({ fromNodeId, toNodeId }) => manager.removeConnection(fromNodeId, toNodeId));
+    return true;
+  }
+
+  groupSlots(group, excludedId = null) {
+    const members = memberIdsOf(group.data).filter((id) => id !== excludedId).map((id) => this.nodes.get(id)).filter(Boolean);
+    const columns = Math.min(8, Math.max(2, Math.trunc(Number(group.data.columns)) || GROUP_DEFAULT_COLUMNS));
+    const slots = [];
+    let y = group.y + 52;
+    for (let start = 0; start < members.length; start += columns) {
+      const row = members.slice(start, start + columns);
+      let x = group.x + 12;
+      row.forEach((member) => {
+        slots.push({ member, x, y });
+        x += member.w + 8;
+      });
+      y += Math.max(...row.map((member) => member.h)) + 8;
+    }
+    return slots;
+  }
+
+  groupInsertionIndex(group, x, y, excludedId = null) {
+    const slots = this.groupSlots(group, excludedId);
+    if (!slots.length) return 0;
+    const rows = [...new Set(slots.map((slot) => slot.y))].map((top) => slots.filter((slot) => slot.y === top));
+    const row = rows.reduce((closest, next) => {
+      const distance = (items) => Math.abs(y - items[0].y - Math.max(...items.map((slot) => slot.member.h)) / 2);
+      return distance(next) < distance(closest) ? next : closest;
+    });
+    const before = row.find((slot) => x < slot.x + slot.member.w / 2);
+    return before ? slots.indexOf(before) : slots.indexOf(row.at(-1)) + 1;
+  }
+
+  layoutGroupMembers(id = this.selectedId, save = true, draggingId = null) {
+    const group = this.nodes.get(id);
+    if (!isGroupNode(group)) return false;
+    const slots = this.groupSlots(group);
+    if (!slots.length) return false;
+    let changed = false;
+    let right = group.x + NODE_CONFIG[GROUP_TYPE].w - 12;
+    let bottom = group.y + NODE_CONFIG[GROUP_TYPE].h - 12;
+    slots.forEach(({ member, x, y }) => {
+      right = Math.max(right, x + member.w);
+      bottom = Math.max(bottom, y + member.h);
+      if (member.id === draggingId || (member.x === x && member.y === y)) return;
+      changed = true;
+      member.x = x;
+      member.y = y;
+      Object.assign(member.container.style, { left: `${x}px`, top: `${y}px` });
+    });
+    if (draggingId != null) {
+      const w = right - group.x + 12;
+      const h = bottom - group.y + 12;
+      changed ||= group.w !== w || group.h !== h;
+      group.w = w;
+      group.h = h;
+      Object.assign(group.container.style, { width: `${w}px`, height: `${h}px` });
+    } else this.fitContainerBounds(group);
+    if (!changed) return false;
+    this.state.connectionManager?.redraw();
+    this.updateFloatingToolbar();
+    this.requestMinimapRender();
+    if (save) this.scheduleHistory();
+    return true;
+  }
+
+  setGroupColumns(id, value) {
+    const group = this.nodes.get(id);
+    if (!isGroupNode(group)) return;
+    const columns = Math.min(8, Math.max(2, Math.trunc(Number(value)) || GROUP_DEFAULT_COLUMNS));
+    if (columns === group.data.columns) return;
+    group.data.columns = columns;
+    this.layoutGroupMembers(id);
+    this.refreshNode(group);
+    this.scheduleHistory();
+  }
+
+  dissolveCollection(id = this.selectedId) {
+    const node = this.nodes.get(id);
+    if (!isCollectionNode(node)) return false;
+    this.state.beginHistoryBatch?.();
+    try {
+      node.data.memberIds = [];
+      this.deleteNode(id, false);
+      this.applyContainerVisibility();
+      this.state.connectionManager?.redraw();
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
+      this.scheduleHistory();
+    }
+  }
+
+  groupOutputMembers(group) {
+    const members = [];
+    const seen = new Set();
+    for (const raw of memberIdsOf(group.data)) {
+      const member = this.nodes.get(Number(raw));
+      if (!member || member.id === group.id || seen.has(member.id)) continue;
+      if (member.type !== 'text' && !isGenerationNode(member)) continue;
+      seen.add(member.id);
+      members.push(member);
+    }
+    return members;
+  }
+
+  groupOutgoingTargets(group) {
+    const targets = [];
+    const seen = new Set();
+    for (const edge of this.state.connectionManager?.connections || []) {
+      if (edge.fromNodeId !== group.id || seen.has(edge.toNodeId)) continue;
+      seen.add(edge.toNodeId);
+      targets.push(edge.toNodeId);
+    }
+    return targets;
+  }
+
+  groupDissolveBlockReason(group) {
+    const providers = this.groupOutputMembers(group);
+    const targets = this.groupOutgoingTargets(group);
+    if (targets.length && !providers.length) return '无法解散：群组没有可改接的文本或图片节点';
+    const connections = this.state.connectionManager?.connections || [];
+    const existing = new Set(connections.map((edge) => `${edge.fromNodeId}:${edge.toNodeId}`));
+    let added = 0;
+    for (const targetId of targets) {
+      const target = this.nodes.get(targetId);
+      if (!target) return '无法解散：下游节点不存在';
+      for (const provider of providers) {
+        const key = `${provider.id}:${target.id}`;
+        if (existing.has(key)) continue;
+        if (provider.id === target.id) return '无法解散：不能把节点连接到自己';
+        if (!this.state.connectionManager.canConnectTypes(provider.type, target.type)) {
+          const fromLabel = NODE_CONFIG[provider.type]?.label || provider.type;
+          const toLabel = NODE_CONFIG[target.type]?.label || target.type;
+          return `无法解散：${fromLabel}不能连接到${toLabel}`;
+        }
+        if (!this.state.connectionManager.canConnect(provider.id, target.id)) return '无法解散：连线会形成循环';
+        existing.add(key);
+        added += 1;
+      }
+    }
+    const groupEdges = connections.filter((edge) => edge.fromNodeId === group.id || edge.toNodeId === group.id).length;
+    if (connections.length - groupEdges + added > 20000) return '无法解散：连线将超过 20000 条';
+    return '';
+  }
+
+  dissolveGroup(id = this.selectedId) {
+    const group = this.nodes.get(Number(id));
+    if (!isGroupNode(group)) return false;
+    const reason = this.groupDissolveBlockReason(group);
+    if (reason) {
+      errorHandler.show(reason);
+      return false;
+    }
+    const released = [];
+    const seenMember = new Set();
+    for (const raw of memberIdsOf(group.data)) {
+      const memberId = Number(raw);
+      if (!Number.isInteger(memberId) || memberId === group.id || seenMember.has(memberId) || !this.nodes.has(memberId)) continue;
+      seenMember.add(memberId);
+      released.push(memberId);
+    }
+    this.state.beginHistoryBatch?.();
+    const created = [];
+    try {
+      const connectionManager = this.state.connectionManager;
+      for (const targetId of this.groupOutgoingTargets(group)) {
+        for (const provider of this.groupOutputMembers(group)) {
+          if (connectionManager.connections.some((edge) => edge.fromNodeId === provider.id && edge.toNodeId === targetId)) continue;
+          if (!connectionManager.createConnection(provider.id, targetId, false)) {
+            created.forEach(([from, to]) => connectionManager.removeConnection(from, to));
+            errorHandler.show('无法解散：连线未能建立');
+            return false;
+          }
+          created.push([provider.id, targetId]);
+        }
+      }
+      const liftedParents = [];
+      for (const parent of this.nodes.values()) {
+        if (!isCollectionNode(parent)) continue;
+        const ids = memberIdsOf(parent.data);
+        if (!ids.some((memberId) => Number(memberId) === group.id)) continue;
+        const next = [];
+        const seen = new Set();
+        for (const raw of ids) {
+          const current = Number(raw);
+          const incoming = current === group.id ? released : [current];
+          for (const memberId of incoming) {
+            if (!Number.isInteger(memberId) || memberId === parent.id || seen.has(memberId) || !this.nodes.has(memberId)) continue;
+            seen.add(memberId);
+            next.push(memberId);
+          }
+        }
+        parent.data.memberIds = next;
+        liftedParents.push(parent);
+      }
+      group.data.memberIds = [];
+      this.deleteNode(group.id, false);
+      this.applyContainerVisibility();
+      liftedParents.forEach((parent) => {
+        if (this.nodes.has(parent.id)) this.refreshNode(parent);
+      });
+      connectionManager?.redraw();
+      return true;
+    } finally {
+      this.state.endHistoryBatch?.();
+      this.scheduleHistory();
+    }
+  }
+
+  projectToCapsuleEdge(container, toward) {
+    const cx = container.x + container.w / 2;
+    return { x: toward.x < cx ? container.x : container.x + container.w, y: container.y + container.h / 2 };
+  }
+
+  connectionVisualPoints(fromId, toId) {
+    const realFrom = this.getOutputPoint(fromId);
+    const realTo = this.getInputPoint(toId);
+    if (!realFrom || !realTo) return null;
+    const fromOwner = this.collapsedCollectionAncestor(fromId);
+    const toOwner = this.collapsedCollectionAncestor(toId);
+    if (fromOwner && fromOwner === toOwner) return null;
+    const fromBox = fromOwner ? this.nodes.get(fromOwner) : null;
+    const toBox = toOwner ? this.nodes.get(toOwner) : null;
+    const from = fromBox ? this.projectToCapsuleEdge(fromBox, toBox ? { x: toBox.x + toBox.w / 2, y: toBox.y + toBox.h / 2 } : realTo) : realFrom;
+    const to = toBox ? this.projectToCapsuleEdge(toBox, fromBox ? { x: fromBox.x + fromBox.w / 2, y: fromBox.y + fromBox.h / 2 } : realFrom) : realTo;
+    return { from, to };
   }
 
   getInputPoint(nodeId) {

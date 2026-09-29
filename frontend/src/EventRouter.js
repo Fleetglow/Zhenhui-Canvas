@@ -349,6 +349,18 @@ export class EventRouter {
         return;
       }
 
+      // Ctrl+G 群组，Alt+G 收纳
+      if (e.code === 'KeyG' && !e.shiftKey && !e.metaKey
+        && ((e.ctrlKey && !e.altKey) || (e.altKey && !e.ctrlKey))) {
+        e.preventDefault();
+        if (e.repeat || e.isComposing) return;
+        const created = e.ctrlKey
+          ? this.state.nodeManager?.createGroupFromSelection()
+          : this.state.nodeManager?.createCollectionFromSelection();
+        if (created) this.callbacks.scheduleMinimapRender();
+        return;
+      }
+
       // Space 空格平移
       if (e.code === 'Space') {
         // [7.6 / WCAG 2.1.1 A] 焦点在「可按 Space 激活」的控件上时，Space 属于激活语义，

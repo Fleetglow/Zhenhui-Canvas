@@ -4,11 +4,8 @@ import math
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Any, Dict, Optional, List, Union
 
-# 参考图数量上限。前端 frontend/src/AgentPanel.js 的 `slice(0, 16)`、NodeManager 的
-# getGenerationSnapshot 与 backend/main.py 里 Agent 附件的截断都用这个量级；
-# 此前后端单方面收紧到 8，而前端允许 16，导致第 9 张参考图必然 422
-# （且错误文案被压成「请求参数无效」，用户无法归因）。
-MAX_REFERENCE_IMAGES = 16
+# 与 frontend/src/constants.js 保持一致；超限由入口明确报错，不静默截断。
+MAX_REFERENCE_IMAGES = 32
 
 # [D-13] 提示词长度上限。此前 prompt 完全没有长度约束：超长文本会原样转发给上游
 # （上游普遍有自己的截断/计费口径，容易被放大成意料外的开销），也会让落盘的
@@ -70,7 +67,7 @@ class ImageToTextRequest(BaseModel):
     projectId: Optional[str] = None
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    imageUrls: List[str] = Field(min_length=1, max_length=32)
+    imageUrls: List[str] = Field(min_length=1, max_length=MAX_REFERENCE_IMAGES)
     prompt: str = Field(default="你必须用中文回答。请按图片顺序分别描述每张图片,详细描述图片的主体、风格、构图、色彩、光影和氛围,生成适合 AI 生图的提示词。每张图片单独输出一段,段落之间空一行;不要把多张图片合并成一段,不要输出共同总结。只输出中文段落,不加标题、编号或解释。", max_length=MAX_PROMPT_LENGTH)
 
 

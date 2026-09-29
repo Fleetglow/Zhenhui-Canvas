@@ -1,5 +1,5 @@
 import { apiErrorMessage, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
-import { isGenerationNode } from './constants.js';
+import { MAX_REFERENCE_IMAGES, isGenerationNode } from './constants.js';
 
 // 与 AgentPanel.pollAgentJob 相同的轮询退避策略：任务可能长时间处于 generating，
 // 固定 1s 轮询会持续压后端；退避到上限 5s 既保证响应性又避免无意义的请求风暴。
@@ -365,8 +365,9 @@ export class GenerationController {
   async runGeneration(id) {
     const node = this.nodeManager.nodes.get(id);
     if (!node || !isGenerationNode(node)) return;
-    this.clearGenerationTimer(id);
     const data = this.nodeManager.ensureGenerationData(node);
+    if (data.status === 'generating' || this.timers.has(id)) return;
+    node.container?.querySelectorAll('.generation-run-btn').forEach((button) => { button.disabled = true; });
     const startedAt = Date.now();
     const batchId = `${id}-${startedAt}`;
     let previewIds = [];
@@ -383,6 +384,9 @@ export class GenerationController {
         data.automaticRatioHeight = automaticRatio.height;
         this.nodeManager.calculateGenerationSize(node);
       }
+      const snapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
+      if (snapshot.refs.length > MAX_REFERENCE_IMAGES) throw new Error(`参考图最多支持 ${MAX_REFERENCE_IMAGES} 张，当前 ${snapshot.refs.length} 张，请先移除多余图片`);
+      if (snapshot.prompt.length > 20000) throw new Error('提示词最多支持 20000 字，请先缩短内容');
       previewIds = this.nodeManager.prepareGenerationPreviewTargets(node);
       const previousSuccessResults = (data.results || []).filter((result) => result?.status === 'success' && result.url && !result.logId);
       if (previousSuccessResults.length > 0) {
@@ -401,7 +405,6 @@ export class GenerationController {
       data.generationDisplayWidth = 0;
       data.status = 'generating';
       data.elapsed = 0;
-      const snapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
       const request = {
         projectId: this.state.projectId,
         platformId: data.platformId,

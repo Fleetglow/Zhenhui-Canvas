@@ -15,7 +15,9 @@ export class ClipboardController {
   }
 
   selectedSnapshots() {
-    return this.nm.serializeNodes().filter((node) => this.nm.selectedIds.has(node.id));
+    const ids = new Set(this.nm.selectedIds);
+    for (const id of ids) this.nm.containerDescendants(id).forEach((memberId) => ids.add(memberId));
+    return this.nm.serializeNodes().filter((node) => ids.has(node.id));
   }
 
   normalizeCopiedGeneration(snapshot) {
@@ -49,6 +51,14 @@ export class ClipboardController {
       idMap.set(snapshot.id, copy.id);
       return copy;
     });
+    copies.forEach((copy) => {
+      if (!Array.isArray(copy.data?.memberIds)) return;
+      copy.data.memberIds = copy.data.memberIds
+        .map((memberId) => idMap.get(Number(memberId)))
+        .filter((memberId) => memberId != null);
+    });
+    this.nm.sanitizeContainerMembers();
+    this.nm.applyContainerVisibility();
     connections.forEach((connection) => {
       this.nm.state.connectionManager?.createConnection(
         idMap.get(connection.fromNodeId) || connection.fromNodeId,
@@ -58,6 +68,7 @@ export class ClipboardController {
     });
     this.nm.deselectAll(false);
     copies.forEach((copy) => {
+      if (this.nm.isCanvasHidden(copy.id)) return;
       this.nm.selectedIds.add(copy.id);
       this.nm.setSelected(copy.id, true);
       this.nm.selectedId = copy.id;

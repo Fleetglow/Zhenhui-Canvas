@@ -161,12 +161,12 @@ export class ConnectionManager {
       button?.classList.remove('is-visible');
       return;
     }
-    const from = this.state.nodeManager.getOutputPoint(connection.fromNodeId);
-    const to = this.state.nodeManager.getInputPoint(connection.toNodeId);
-    if (!from || !to) {
+    const ends = this.visualEnds(connection);
+    if (!ends) {
       button.classList.remove('is-visible');
       return;
     }
+    const { from, to } = ends;
     const point = getCurvePoint(from, to, 0.5);
     button.style.left = `${point.x}px`;
     button.style.top = `${point.y}px`;
@@ -253,9 +253,12 @@ export class ConnectionManager {
   }
 
   drawConnectionAnimation(conn, progress) {
-    const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
-    const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
-    if (!from || !to) return;
+    const ends = this.visualEnds(conn);
+    if (!ends) {
+      this.clearAnimationGraphics(conn);
+      return;
+    }
+    const { from, to } = ends;
     const graphics = this.ensureAnimationGraphics(conn);
     const stroke = readAnimationStroke();
     graphics.clear();
@@ -274,8 +277,26 @@ export class ConnectionManager {
     });
   }
 
+  visualEnds(conn) {
+    const nodes = this.state.nodeManager;
+    const fromOwner = nodes?.collapsedCollectionAncestor(conn.fromNodeId);
+    const toOwner = nodes?.collapsedCollectionAncestor(conn.toNodeId);
+    if (fromOwner != null || toOwner != null) {
+      // ponytail: 折叠连线逐条查重；大量重合连线出现性能问题时再按容器端点建索引。
+      const from = fromOwner ?? conn.fromNodeId;
+      const to = toOwner ?? conn.toNodeId;
+      for (const other of this.connections) {
+        if (other === conn) break;
+        if ((nodes.collapsedCollectionAncestor(other.fromNodeId) ?? other.fromNodeId) === from
+          && (nodes.collapsedCollectionAncestor(other.toNodeId) ?? other.toNodeId) === to) return null;
+      }
+    }
+    return nodes?.connectionVisualPoints(conn.fromNodeId, conn.toNodeId) || null;
+  }
+
   canConnectTypes(fromType, toType) {
-    if (!fromType || !toType || fromType === 'preview') return false;
+    if (!fromType || !toType || fromType === 'preview' || fromType === 'collection' || toType === 'collection' || toType === 'group') return false;
+    if (fromType === 'group') return toType === 'text' || toType === 'image-generation' || toType === 'junction';
     if (toType === 'preview' && fromType !== 'image-generation' && fromType !== 'junction') return false;
     return true;
   }
@@ -284,6 +305,8 @@ export class ConnectionManager {
     const fromNode = this.state.nodeManager?.nodes?.get(fromNodeId);
     const toNode = this.state.nodeManager?.nodes?.get(toNodeId);
     if (!fromNode || !toNode || fromNodeId === toNodeId || !this.canConnectTypes(fromNode.type, toNode.type)) return false;
+    const memberIds = fromNode.data?.memberIds;
+    if (fromNode.type === 'group' && Array.isArray(memberIds) && memberIds.some((id) => Number(id) === Number(toNodeId))) return false;
     if (fromNode.type !== 'junction' && toNode.type !== 'junction') return true;
     const visited = new Set([toNodeId]);
     const pending = [toNodeId];
@@ -327,6 +350,12 @@ export class ConnectionManager {
     const previews = [];
     const visited = new Set([nodeId]);
     const pending = [nodeId];
+    const nodes = this.state.nodeManager;
+    const owner = nodes?.nodes?.get(nodes.containerParentId?.(nodeId));
+    if (owner?.type === 'group') {
+      visited.add(owner.id);
+      pending.push(owner.id);
+    }
     for (let i = 0; i < pending.length; i += 1) {
       for (const edge of this.connections) {
         if (edge.fromNodeId !== pending[i] || visited.has(edge.toNodeId)) continue;
@@ -352,10 +381,9 @@ export class ConnectionManager {
     node.container.style.top = `${node.y}px`;
     const downstreamId = connection.toNodeId;
     connection.toNodeId = id;
-    this.redrawConnection(connection);
     const next = { fromNodeId: id, toNodeId: downstreamId };
     this.connections.splice(index + 1, 0, next);
-    this.redrawConnection(next);
+    this.redraw();
     this.state.nodeManager.updateParamPanels();
     this.state.nodeManager.requestMinimapRender();
     this.state.scheduleHistoryCapture?.();
@@ -369,7 +397,6 @@ export class ConnectionManager {
     this.removeConnectionsForNode(id);
     const existing = new Set(this.connections.map((edge) => `${edge.fromNodeId}:${edge.toNodeId}`));
     const rebuilt = [];
-    const added = [];
     for (const edge of original) {
       if (edge.fromNodeId === id) {
         for (const source of incoming) {
@@ -379,13 +406,12 @@ export class ConnectionManager {
           if (existing.has(key) || !this.canConnect(from, to)) continue;
           const next = { fromNodeId: from, toNodeId: to };
           rebuilt.push(next);
-          added.push(next);
           existing.add(key);
         }
       } else if (edge.toNodeId !== id) rebuilt.push(edge);
     }
     this.connections = rebuilt;
-    added.forEach((edge) => this.redrawConnection(edge));
+    this.redraw();
     this.state.nodeManager?.updateParamPanels();
     this.state.scheduleHistoryCapture?.();
     this.state.saveProject?.();
@@ -421,17 +447,15 @@ export class ConnectionManager {
   }
 
   redrawConnection(conn) {
-    const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
-    const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
-    if (!from || !to) return;
-
+    const ends = this.visualEnds(conn);
     if (!conn.graphics) {
       conn.graphics = new PIXI.Graphics();
       this.state.connectionLayer.addChild(conn.graphics);
     }
-
     const g = conn.graphics;
     g.clear();
+    if (!ends) return;
+    const { from, to } = ends;
 
     const dx = Math.abs(to.x - from.x) * 0.5;
     g.moveTo(from.x, from.y);
@@ -445,9 +469,9 @@ export class ConnectionManager {
   }
 
   isConnectionNear(conn, x, y, threshold) {
-    const from = this.state.nodeManager.getOutputPoint(conn.fromNodeId);
-    const to = this.state.nodeManager.getInputPoint(conn.toNodeId);
-    if (!from || !to) return false;
+    const ends = this.visualEnds(conn);
+    if (!ends) return false;
+    const { from, to } = ends;
 
     // [R31] 包围盒粗筛：三次贝塞尔控制点为 from.x+dx / to.x-dx（dx=|Δx|/2）。
     // 反向连线（to.x < from.x）时控制点落在端点包围盒外、曲线向外鼓出，
@@ -496,9 +520,9 @@ export class ConnectionManager {
   }
 
   closestPointOnConnection(connection, x, y) {
-    const from = this.state.nodeManager.getOutputPoint(connection.fromNodeId);
-    const to = this.state.nodeManager.getInputPoint(connection.toNodeId);
-    if (!from || !to) return null;
+    const ends = this.visualEnds(connection);
+    if (!ends) return null;
+    const { from, to } = ends;
     let previous = from;
     let nearest = null;
     for (let step = 1; step <= 48; step += 1) {
@@ -527,9 +551,9 @@ export class ConnectionManager {
     const hits = [];
     for (const connection of this.connections) {
       if (excluded.has(connection)) continue;
-      const start = this.state.nodeManager.getOutputPoint(connection.fromNodeId);
-      const end = this.state.nodeManager.getInputPoint(connection.toNodeId);
-      if (!start || !end) continue;
+      const ends = this.visualEnds(connection);
+      if (!ends) continue;
+      const { from: start, to: end } = ends;
       let previous = start;
       let hit = null;
       for (let step = 1; step <= 24; step += 1) {
@@ -583,12 +607,15 @@ export class ConnectionManager {
       connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
     );
     if (index < 0) return false;
+    const folded = this.state.nodeManager?.collapsedCollectionAncestor(fromNodeId) != null
+      || this.state.nodeManager?.collapsedCollectionAncestor(toNodeId) != null;
     const [connection] = this.connections.splice(index, 1);
     if (this.selectedConnection === connection) this.selectedConnection = null;
     if (this.hoveredConnection === connection) this.setHoveredConnection(null);
     if (this.snapConnection === connection) this.snapConnection = null;
     connection.graphics?.destroy();
     connection.animationGraphics?.destroy();
+    if (folded) this.redraw();
     this.state.nodeManager?.updateParamPanels();
     // 切割模式下不自动捕获历史（由切割函数统一管理）
     if (!this.state.isKnifeCutting) {
@@ -615,6 +642,7 @@ export class ConnectionManager {
     this.connections = this.connections.filter(conn =>
       conn.fromNodeId !== nodeId && conn.toNodeId !== nodeId
     );
+    this.redraw();
     this.state.nodeManager?.updateParamPanels();
   }
 

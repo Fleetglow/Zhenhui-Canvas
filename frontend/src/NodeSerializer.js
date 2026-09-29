@@ -1,4 +1,4 @@
-import { NODE_W, NODE_H, PREVIEW_COLUMNS, isGenerationNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS } from './constants.js';
+import { NODE_W, NODE_H, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, isGenerationNode, isContainerNode, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
 export function cloneSerializable(value) {
   return JSON.parse(JSON.stringify(value));
@@ -60,8 +60,8 @@ export class NodeSerializer {
     savedNodes.forEach((saved) => {
       const id = Number(saved?.id);
       if (!Number.isFinite(id)) return;
-      const type = NODE_CONFIG[saved.type] ? saved.type : 'text';
-      const cfg = NODE_CONFIG[type];
+      const type = storedNodeType(saved.type);
+      const cfg = NODE_CONFIG[type] || { w: 168, h: 44 };
       const isGeneration = isGenerationNode({ type });
       const data = {
         text: '',
@@ -71,11 +71,14 @@ export class NodeSerializer {
         status: 'idle',
         ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
+        ...(type === 'group' ? { columns: GROUP_DEFAULT_COLUMNS } : {}),
         ...cloneSerializable(saved.data || {}),
       };
       // 归一化必须放在展开 saved.data 之后：展开在最后，会用 project.json 里的字符串覆盖
       // 上面的数字默认值（否则 updatePromptResize 的 `startHeight + dy/scale` 会退化成字符串拼接）。
       data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
+      if (isContainerNode({ type })) data.memberIds = memberIdsOf(data);
+      if (type === 'collection' && !COLLECTION_COLORS.includes(data.color)) data.color = 'neutral';
       const savedW = Number(saved.w) || cfg.w;
       const savedH = Number(saved.h) || cfg.h;
       const node = {
@@ -103,6 +106,8 @@ export class NodeSerializer {
       };
     });
 
+    this.nm.sanitizeContainerMembers();
+    this.nm.applyContainerVisibility();
     this.nm.requestMinimapRender();
   }
 }

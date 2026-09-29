@@ -1040,12 +1040,15 @@ export class AgentPanel {
       if (type === "image/jpg" || supported.has(type)) return true;
       return !type && /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(file.name || "");
     });
-    const room =
-      16 -
-      this.draftAttachments.filter((item) => item.type === "image-upload")
-        .length;
-    this.uploadNotice = incoming.length > room ? "单次最多添加 16 张图片" : "";
-    for (const file of incoming.slice(0, Math.max(0, room))) {
+    const room = MAX_REFERENCE_IMAGES - this.draftAttachments.filter((item) => item.type === "image-upload").length;
+    if (incoming.length > room) {
+      this.uploadNotice = `最多添加 ${MAX_REFERENCE_IMAGES} 张图片，请先移除多余图片`;
+      this.renderAttachments();
+      this.input.focus();
+      return;
+    }
+    this.uploadNotice = "";
+    for (const file of incoming) {
       if (file.size > 50 * 1024 * 1024) {
         this.uploadNotice = `${file.name} 超过 50MB`;
         continue;
@@ -1149,15 +1152,19 @@ export class AgentPanel {
       text: text(data.text),
       prompt: text(data.prompt),
       params,
-      imageUrls: [...new Set(imageUrls)].slice(0, MAX_REFERENCE_IMAGES),
+      imageUrls: [...new Set(imageUrls)],
       snapshot: node,
     };
   }
 
   activeAttachments() {
-    return (this.session()?.messages || []).flatMap(
-      (message) => message.attachments || [],
-    );
+    const messages = this.session()?.messages || [];
+    return messages.flatMap((message, index) => {
+      const next = messages[index + 1];
+      if (message.role === "user" && next?.role === "assistant" && next.status === "error"
+        && /^对话参考图最多支持 \d+ 张，当前 \d+ 张/.test(next.content || "")) return [];
+      return message.attachments || [];
+    });
   }
 
   async send() {
@@ -1165,9 +1172,20 @@ export class AgentPanel {
     if (!content || this.isBusy()) return;
     if (!this.settings.textPlatformId || !this.settings.textModel)
       return this.notice("请先选择可用的文本模型");
+    const attachments = clone(this.draftAttachments);
+    const contextAttachments = [...new Map([...this.activeAttachments(), ...attachments].map((attachment) => [
+      attachment.nodeId, attachment,
+    ])).values()];
+    const imageCount = contextAttachments.reduce((total, attachment) => total + (attachment.imageUrls?.length || 0), 0);
+    if (imageCount > MAX_REFERENCE_IMAGES) {
+      this.uploadNotice = `对话参考图最多支持 ${MAX_REFERENCE_IMAGES} 张，当前 ${imageCount} 张，请移除本轮多余图片或新建对话`;
+      this.renderAttachments();
+      this.input.focus();
+      return;
+    }
+    this.uploadNotice = "";
     const session = this.commitDraftSession();
     if (!session) return;
-    const attachments = clone(this.draftAttachments);
     const userMessage = {
       id: uid("message"),
       role: "user",
@@ -1204,14 +1222,6 @@ export class AgentPanel {
             content: `${messageContent || ""}${priorOperations?.length ? `\n\n画布操作：${priorOperations.map((item) => item.tool).join("、")}` : ""}${results?.some((item) => !item.success) ? "\n部分操作失败。" : ""}${images?.length ? `\n\n本轮生成图片：${images.slice(0, 4).map((image) => `参考图标记 agent-image:${image.id}；原提示词：${text(image.meta?.prompt || image.meta?.run?.prompt || "").slice(0, 2000)}`).join("；")}` : ""}`,
           }),
         );
-      const contextAttachments = [
-        ...new Map(
-          this.activeAttachments().map((attachment) => [
-            attachment.nodeId,
-            attachment,
-          ]),
-        ).values(),
-      ];
       const currentIds = new Set(attachments.map((attachment) => attachment.nodeId));
       contextAttachments.sort((a, b) => Number(currentIds.has(b.nodeId)) - Number(currentIds.has(a.nodeId)));
       const agentRequest = {
@@ -2265,7 +2275,8 @@ export class AgentPanel {
           ...this.activeAttachments().flatMap((item) => item.imageUrls || []),
         ].filter(Boolean),
       ),
-    ].slice(0, MAX_REFERENCE_IMAGES).map((url, index) => ({ url, name: `参考图${index + 1}` }));
+    ].map((url, index) => ({ url, name: `参考图${index + 1}` }));
+    if (refs.length > MAX_REFERENCE_IMAGES) throw new Error(`参考图最多支持 ${MAX_REFERENCE_IMAGES} 张，当前 ${refs.length} 张，请先移除多余图片`);
     const agentRatio = args.ratio ?? args.params?.ratio;
     const agentResolution = String(args.resolution ?? args.params?.resolution ?? "").toUpperCase();
     const params = await this.generationParams({

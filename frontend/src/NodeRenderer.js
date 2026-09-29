@@ -1,4 +1,4 @@
-import { isGenerationNode } from './constants.js';
+import { isGenerationNode, COLLECTION_COLORS } from './constants.js';
 
 function cssVar(name, fallback) {
   if (typeof document === 'undefined') return fallback;
@@ -72,6 +72,8 @@ export class NodeRenderer {
     const kept = ['dragging', 'resizing', 'hover'].filter((name) => el.classList.contains(name));
     el.className = `canvas-node canvas-node-${node.type}`;
     kept.forEach((name) => el.classList.add(name));
+    el.classList.toggle('is-collapsed', node.type === 'collection' && node.data?.collapsed === true);
+    if (node.type === 'collection') el.classList.add(`canvas-collection-color-${COLLECTION_COLORS.includes(node.data?.color) ? node.data.color : 'neutral'}`);
     el.classList.toggle('has-image-data', isGenerationNode(node) && Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
     el.classList.toggle('has-multiple-images', isGenerationNode(node) && node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
     el.dataset.nodeId = String(node.id);
@@ -80,15 +82,26 @@ export class NodeRenderer {
     el.style.width = `${node.w}px`;
     el.style.height = `${node.h}px`;
 
+    const inputPort = node.type === 'group' ? '' : '<button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>';
     el.innerHTML = `
       <div class="canvas-node-card">
-        <button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>
+        ${inputPort}
         <button class="canvas-node-port canvas-node-port-out" type="button" aria-label="输出端口"></button>
         ${this.nm.renderNodeBody(node)}
-        ${node.type === 'junction' ? '' : '<button class="canvas-node-resize-handle" type="button" aria-label="调整节点尺寸"></button>'}
+        ${node.type === 'junction' || node.type === 'group' || (node.type === 'collection' && node.data?.collapsed) ? '' : '<button class="canvas-node-resize-handle" type="button" aria-label="调整节点尺寸"></button>'}
       </div>
     `;
-
+    if (node.type === 'collection') {
+      const count = Array.isArray(node.data?.memberIds) ? node.data.memberIds.length : 0;
+      el.setAttribute('role', 'group');
+      el.setAttribute('aria-label', `收纳，${count} 个节点，${node.data?.collapsed ? '已折叠' : '已展开'}`);
+    }
+    if (node.type === 'group') {
+      const count = Array.isArray(node.data?.memberIds) ? node.data.memberIds.length : 0;
+      el.setAttribute('role', 'group');
+      el.setAttribute('aria-label', `群组，${count} 个节点`);
+    }
+    this.nm.syncNodeCanvasVisibility(node, el);
     this.nm.bindEvents(el, node.id);
     return el;
   }

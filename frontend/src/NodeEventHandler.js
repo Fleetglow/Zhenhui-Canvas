@@ -23,6 +23,7 @@ export class NodeEventHandler {
     this.nm = nodeManager;
     this.state = state;
     this.bindings = new WeakMap();
+    this.lastCollectionPointerDown = null;
   }
 
   bindEvents(container, id) {
@@ -161,10 +162,11 @@ export class NodeEventHandler {
         event.preventDefault();
         event.stopPropagation();
         const node = this.nm.getNode(id);
-        if (!isPreviewNode(node)) return;
+        if (!node) return;
         const current = Math.max(1, Number(node.data.columns) || PREVIEW_COLUMNS);
-        const next = button.dataset.previewColumns === 'increment' ? current + 1 : current - 1;
-        this.nm.setPreviewColumns(id, next);
+        const next = (button.dataset.previewColumns || button.dataset.groupColumns) === 'increment' ? current + 1 : current - 1;
+        if (button.dataset.groupColumns) this.nm.setGroupColumns(id, next);
+        else if (isPreviewNode(node)) this.nm.setPreviewColumns(id, next);
       }, { signal });
     });
 
@@ -398,7 +400,7 @@ export class NodeEventHandler {
       event.preventDefault();
       event.stopPropagation();
       this.nm.removeGenerationInput(id, button.dataset.inputKey);
-      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+      this.disconnectGenerationInput(button, id);
     }, { signal });
     generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation(), { signal });
     generationPanel?.addEventListener('click', (event) => {
@@ -407,7 +409,7 @@ export class NodeEventHandler {
       event.preventDefault();
       event.stopPropagation();
       this.nm.removeGenerationInput(id, button.dataset.inputKey);
-      if (!String(button.dataset.inputKey).startsWith('local:')) this.state.connectionManager?.removeConnection(Number(button.dataset.sourceId), id);
+      this.disconnectGenerationInput(button, id);
     }, { signal });
 
     const bindInputSorting = (panel) => {
@@ -651,7 +653,8 @@ export class NodeEventHandler {
       e.preventDefault();
       e.stopPropagation();
       const node = this.nm.getNode(id);
-      if (node) this.nm.fitPreviewSize(node);
+      if (node?.type === 'collection') this.nm.fitCollectionSize(id);
+      else if (node) this.nm.fitPreviewSize(node);
     }, { signal });
 
     resizeHandle?.addEventListener('pointerdown', (e) => {
@@ -692,9 +695,26 @@ export class NodeEventHandler {
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
+      if (this.nm.isCanvasHidden(id)) return;
       if (e.target.closest('.generation-error-copy, .generation-error-text, .canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
         e.stopPropagation();
         return;
+      }
+      const collectionTitle = e.target.closest('.canvas-collection-content');
+      if (collectionTitle && container.contains(collectionTitle) && this.nm.getNode(id)?.type === 'collection') {
+        const previous = this.lastCollectionPointerDown;
+        const now = performance.now();
+        const isDoubleClick = previous?.id === id && now - previous.time <= 360
+          && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) <= 6;
+        this.lastCollectionPointerDown = isDoubleClick ? null : { id, time: now, x: e.clientX, y: e.clientY };
+        if (isDoubleClick) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.nm.toggleCollection(id);
+          return;
+        }
+      } else {
+        this.lastCollectionPointerDown = null;
       }
       const generationResultTile = e.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
       if (generationResultTile) {
@@ -793,6 +813,10 @@ export class NodeEventHandler {
     // 结束时按 id 现查容器，避免内容被换掉后监听落在旧子节点上。
     const onDragMove = (event) => {
       if (!this.nm.isDragging()) return;
+      const previous = this.lastCollectionPointerDown;
+      if (previous?.id === id && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 6) {
+        this.lastCollectionPointerDown = null;
+      }
       const point = this.nm.clientToWorld(event.clientX, event.clientY);
       this.nm.updateDrag(point.x, point.y);
       const node = this.nm.getNode(this.nm.getDragging().id);
@@ -828,6 +852,12 @@ export class NodeEventHandler {
 
     container.addEventListener('pointerenter', () => container.classList.add('hover'), { signal });
     container.addEventListener('pointerleave', () => container.classList.remove('hover'), { signal });
+  }
+
+  disconnectGenerationInput(button, nodeId) {
+    if (String(button.dataset.inputKey).startsWith('local:')) return;
+    const originId = Number(button.dataset.originId || button.dataset.sourceId);
+    if (Number.isInteger(originId)) this.state.connectionManager?.removeConnection(originId, nodeId);
   }
 
 }

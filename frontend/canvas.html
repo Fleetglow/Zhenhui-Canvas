@@ -614,6 +614,7 @@
       font-family: var(--font);
       transform: translateZ(0);
     }
+    .canvas-node:not(:is(.canvas-node-group, .canvas-node-collection)) { z-index: 2; }
 
     /* ========== 悬浮工具条 ========== */
     .floating-toolbar {
@@ -662,6 +663,13 @@
     .floating-toolbar-btn:hover {
       background: var(--Colors-Neutral-Neutral-Alpha-3);
     }
+    .floating-toolbar-btn:disabled {
+      opacity: .55;
+      cursor: not-allowed;
+    }
+    .floating-toolbar-btn:disabled:hover {
+      background: transparent;
+    }
     .floating-toolbar-separator {
       width: 1px;
       height: 20px;
@@ -699,9 +707,15 @@
       border-radius: 12px;
       box-shadow: var(--panel-shadow);
     }
-    .floating-toolbar.is-edit-menu-open .floating-edit-menu {
+    .floating-toolbar.is-edit-menu-open .floating-edit-menu:not(.floating-color-menu),
+    .floating-toolbar.is-color-menu-open .floating-color-menu {
       display: flex;
     }
+    .floating-color-menu { width: auto; flex-direction: row; gap: 4px; padding: 6px; }
+    .floating-color-menu .floating-color-menu-item { width: 32px; height: 32px; padding: 0; justify-content: center; }
+    .floating-color-swatch { width: 20px; height: 20px; border-radius: 50%; background: var(--collection-border); }
+    .floating-color-menu-item[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--collection-border); }
+    .floating-color-menu-item:focus-visible { outline: 2px solid var(--Text-Main); outline-offset: 1px; }
     .floating-edit-menu-item {
       width: 100px;
       height: 36px;
@@ -1503,7 +1517,8 @@
       bottom: calc(100% - 1px);
       border-bottom-color: var(--Panel-solid);
     }
-    .generation-input-empty {
+    .generation-input-empty,
+    .generation-group-empty {
       color: var(--Text-Disable);
       font-size: 12px;
       line-height: 40px;
@@ -2856,6 +2871,72 @@
       font-size: 16px;
       white-space: nowrap;
     }
+    .canvas-node[hidden] { display: none !important; }
+    .canvas-node-collection,
+    .canvas-node-collection.selected,
+    .canvas-node-collection.dragging { z-index: 0; }
+    .canvas-node-group,
+    .canvas-node-group.selected,
+    .canvas-node-group.dragging { z-index: 1; }
+    .canvas-node-group .canvas-node-port-in { display: none; }
+    .canvas-node-group .canvas-node-card { border-radius: 12px; }
+    .canvas-node-group .canvas-node-card::before { background: var(--Colors-Neutral-Neutral-2); }
+    .canvas-node-group.is-drop-target .canvas-node-card { border-color: var(--Colors-Green-Alpha-9); }
+    .canvas-node-group.is-drop-target .canvas-node-card::before { background: var(--Colors-Green-Alpha-5); }
+    .canvas-group-content { box-sizing: border-box; height: 100%; }
+    .canvas-group-empty {
+      flex: 1;
+      display: grid;
+      place-items: center;
+      color: var(--Text-Disable);
+      font-size: 13px;
+    }
+    .canvas-collection-color-neutral { --collection-fill: var(--Colors-Neutral-Neutral-Alpha-2); --collection-border: var(--Colors-Neutral-Neutral-Alpha-8); }
+    .canvas-collection-color-blue { --collection-fill: var(--Colors-Blue-Alpha-3); --collection-border: var(--Colors-Blue-Alpha-8); }
+    .canvas-collection-color-green { --collection-fill: var(--Colors-Green-Alpha-3); --collection-border: var(--Colors-Green-Alpha-8); }
+    .canvas-collection-color-yellow { --collection-fill: var(--Colors-Yellow-Alpha-2); --collection-border: var(--Colors-Yellow-Alpha-6); }
+    [data-theme="dark"] .canvas-collection-color-yellow { --collection-fill: var(--Colors-Yellow-Alpha-4); --collection-border: var(--Colors-Yellow-Alpha-8); }
+    .canvas-collection-color-red { --collection-fill: var(--Colors-Red-Alpha-3); --collection-border: var(--Colors-Red-Alpha-8); }
+    .canvas-node-collection.is-drop-target { --collection-fill: var(--Colors-Green-Alpha-5); --collection-border: var(--Colors-Green-Alpha-9); }
+    .canvas-node-collection .canvas-node-port { display: none; }
+    .canvas-node-collection .canvas-node-card,
+    .canvas-node-collection.selected .canvas-node-card,
+    .canvas-node-collection.hover .canvas-node-card { border-radius: 12px; border-style: dashed; border-color: var(--collection-border); }
+    .canvas-node-collection .canvas-node-card::before {
+      background: var(--collection-fill);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    .canvas-node-collection.is-collapsed .canvas-node-card { border-radius: 999px; border-style: solid; }
+    .canvas-node-group.hover:not(.selected) .canvas-node-card,
+    .canvas-node-collection.hover:not(.selected) .canvas-node-card { transform: none; }
+    .canvas-collection-content {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 12px;
+      color: var(--Text-Title, var(--Text-Second));
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    .canvas-node-collection.is-collapsed .canvas-collection-content {
+      height: 100%;
+      justify-content: center;
+      padding: 0 12px;
+    }
+    .canvas-collection-count {
+      min-width: 18px;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--Colors-Neutral-Neutral-Alpha-3, rgba(0, 0, 0, 0.06));
+      color: var(--Text-Second);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
 
   </style>
 </head>
@@ -2991,6 +3072,10 @@
       <button class="menu-item" data-node-type="preview">
         <span class="menu-icon"><span class="ui-icon" data-icon="preview" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>预览</span>
+      </button>
+      <button class="menu-item" data-node-type="group">
+        <span class="menu-icon"><span class="ui-icon" data-icon="folder" data-icon-tone="neutral" aria-hidden="true"></span></span>
+        <span>群组</span>
       </button>
       <button class="menu-item" data-node-type="junction">
         <span class="menu-icon"><span class="ui-icon" data-icon="split" data-icon-tone="neutral" aria-hidden="true"></span></span>
