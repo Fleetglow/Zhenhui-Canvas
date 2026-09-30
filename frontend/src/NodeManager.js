@@ -746,10 +746,9 @@ export class NodeManager {
       { action: 'send-to-agent', icon: 'agent-new-chat', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'], multiFixed: true, minCount: 2 },
       { action: 'group-selection', icon: 'folder', title: '群组', types: ['multiple'], multiFixed: true, minCount: 2 },
       { action: 'collect-selection', icon: 'collection-outline', title: '收纳', types: ['multiple'], multiFixed: true, minCount: 2 },
-      { action: 'toggle-collection', icon: 'foldUp', title: '折叠', types: ['collection'] },
       { action: 'collection-color-menu', icon: 'color-settings', title: '颜色', types: ['collection'] },
-      { action: 'dissolve-collection', icon: 'split', title: '解散', types: ['collection'] },
-      { action: 'dissolve-group', icon: 'split', title: '解散', types: ['group'] },
+      { action: 'dissolve-collection', icon: 'dissolve', title: '解散', types: ['collection'] },
+      { action: 'dissolve-group', icon: 'dissolve', title: '解散', types: ['group'] },
       { separatorFor: 'batch-run' },
       { action: 'batch-run', icon: 'play', title: '批量运行', types: ['multiple'], batchRun: true },
       null,
@@ -906,9 +905,6 @@ export class NodeManager {
           break;
         case 'collect-selection':
           this.createCollectionFromSelection();
-          break;
-        case 'toggle-collection':
-          this.toggleCollection(nodeId);
           break;
         case 'set-collection-color':
           if (isCollectionNode(node) && COLLECTION_COLORS.includes(menuItem?.dataset.color)) {
@@ -1086,14 +1082,6 @@ export class NodeManager {
       if (button.dataset.action === 'quick-run') {
         button.disabled = node?.data.status === 'generating' || this.generationController?.timers.has(node?.id);
         return;
-      }
-      if (button.dataset.action === 'toggle-collection' && node?.type === 'collection') {
-        const label = node.data?.collapsed ? '展开' : '折叠';
-        button.title = label;
-        button.setAttribute('aria-label', label);
-        button.querySelector('.floating-toolbar-icon').innerHTML = this.inlineIcon(node.data.collapsed ? 'unfoldDown' : 'foldUp');
-        const text = [...button.querySelectorAll('span')].at(-1);
-        if (text) text.textContent = label;
       }
       if (buttonType === 'multiple' && button.dataset.multiFixed === '1') {
         const minCount = Number(button.dataset.minCount || 0);
@@ -1648,13 +1636,10 @@ export class NodeManager {
       const savedResult = split || mode === 'send' || mode === 'img2img';
       const meta = image.meta || {};
       const measured = await this.measureImageSize(image.url, naturalWidth || image.width, naturalHeight || image.height);
-      const requestWidth = Number(meta.request?.customWidth);
-      const requestHeight = Number(meta.request?.customHeight);
       const storedWidth = Number(image.width);
       const storedHeight = Number(image.height);
-      const useRequestSize = savedResult && ((requestWidth > 1 && requestHeight > 1) || (storedWidth > 1 && storedHeight > 1));
-      const imageWidth = Math.max(1, useRequestSize ? (requestWidth || storedWidth) : (measured.width || storedWidth || Number(naturalWidth) || 1));
-      const imageHeight = Math.max(1, useRequestSize ? (requestHeight || storedHeight) : (measured.height || storedHeight || Number(naturalHeight) || 1));
+      const imageWidth = Math.max(1, measured.width || storedWidth || Number(naturalWidth) || 1);
+      const imageHeight = Math.max(1, measured.height || storedHeight || Number(naturalHeight) || 1);
       const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
@@ -2067,7 +2052,7 @@ export class NodeManager {
 
   renderCollectionBody(node) {
     const count = memberIdsOf(node.data).length;
-    return `<div class="canvas-collection-content"><span>收纳</span><span class="canvas-collection-count">${count}</span></div>`;
+    return `<div class="canvas-collection-content"><span class="canvas-container-title">${escapeHtml(node.data.label || '收纳')}</span><span class="canvas-collection-count">${count}</span><button class="canvas-collection-toggle" type="button" aria-label="${node.data.collapsed ? '展开' : '折叠'}" title="${node.data.collapsed ? '展开' : '折叠'}" aria-expanded="${!node.data.collapsed}">${this.inlineIcon(node.data.collapsed ? 'unfoldDown' : 'foldUp')}</button></div>`;
   }
 
   renderGroupBody(node) {
@@ -2075,7 +2060,7 @@ export class NodeManager {
     const columns = Math.min(8, Math.max(2, Math.trunc(Number(node.data.columns)) || GROUP_DEFAULT_COLUMNS));
     return `<div class="canvas-node-content canvas-preview-node-content canvas-group-content">
       <div class="preview-node-header">
-        <div class="preview-node-title-group"><span class="preview-node-title">群组</span><span class="preview-node-count">${count}</span></div>
+        <div class="preview-node-title-group"><span class="preview-node-title canvas-container-title">${escapeHtml(node.data.label || '群组')}</span><span class="preview-node-count">${count}</span></div>
         <div class="preview-columns-control"><span>自定义列数</span><div class="preview-columns-stepper">
           <button class="preview-columns-button" type="button" data-group-columns="decrement" aria-label="减少群组列数">${this.inlineIcon('previewArrowLeft')}</button>
           <span class="preview-columns-value">${columns}</span>
@@ -2083,6 +2068,52 @@ export class NodeManager {
         </div></div>
       </div>${count ? '' : '<div class="canvas-group-empty">拖入节点到群组</div>'}
     </div>`;
+  }
+
+  startContainerRename(id) {
+    const node = this.nodes.get(id);
+    if (!isContainerNode(node)) return;
+    const title = node.container?.querySelector('.canvas-container-title');
+    if (!title) return;
+    const input = document.createElement('input');
+    input.className = 'canvas-container-title-input';
+    input.type = 'text';
+    input.maxLength = 60;
+    input.setAttribute('aria-label', '重命名标题');
+    input.value = node.data.label || (node.type === 'group' ? '群组' : '收纳');
+    input.addEventListener('pointerdown', (event) => event.stopPropagation());
+    input.addEventListener('click', (event) => event.stopPropagation());
+    const commitOnOutside = (event) => {
+      if (!input.contains(event.target)) input.blur();
+    };
+    document.addEventListener('pointerdown', commitOnOutside, true);
+    let cancelled = false;
+    input.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter' || event.key === 'Escape') {
+        event.preventDefault();
+        cancelled = event.key === 'Escape';
+        input.blur();
+      }
+    });
+    input.addEventListener('blur', () => {
+      document.removeEventListener('pointerdown', commitOnOutside, true);
+      const label = input.value.trim();
+      if (!cancelled && label && label !== node.data.label) {
+        node.data.label = label;
+        this.scheduleHistory();
+        void this.state.saveProject?.(true);
+      }
+      if (node.container?.contains(input)) {
+        title.textContent = node.data.label || (node.type === 'group' ? '群组' : '收纳');
+        input.replaceWith(title);
+        const count = memberIdsOf(node.data).length;
+        node.container.setAttribute('aria-label', `${title.textContent}，${count} 个节点${node.type === 'collection' ? `，${node.data.collapsed ? '已折叠' : '已展开'}` : ''}`);
+      }
+    }, { once: true });
+    title.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
   // 折叠只藏画布交互。生成仍走真实连线，不跳过收纳里的节点。
@@ -3869,19 +3900,18 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!isCollectionNode(node)) return false;
     const expanding = node.data.collapsed;
-    const centerX = node.x + node.w / 2;
+    const left = node.x;
     const top = node.y;
     if (!expanding) node.data.expandedSize = { w: node.w, h: node.h };
     node.data.collapsed = !expanding;
     if (expanding && node.data.expandedSize) {
-      node.x = centerX - node.data.expandedSize.w / 2;
       if (node.data.manualSize) {
         node.w = node.data.expandedSize.w;
         node.h = node.data.expandedSize.h;
       }
     }
     this.applyContainerVisibility();
-    const dx = centerX - node.x - node.w / 2;
+    const dx = left - node.x;
     const dy = top - node.y;
     node.x += dx;
     node.y += dy;

@@ -23,7 +23,7 @@ export class NodeEventHandler {
     this.nm = nodeManager;
     this.state = state;
     this.bindings = new WeakMap();
-    this.lastCollectionPointerDown = null;
+    this.lastContainerTitlePointerDown = null;
   }
 
   bindEvents(container, id) {
@@ -637,6 +637,18 @@ export class NodeEventHandler {
     });
 
     container.querySelectorAll('.generation-param-input').forEach((input) => {
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Tab') return;
+        const menu = input.closest('.generation-param-menu');
+        const inputs = [...(menu?.querySelectorAll('.generation-param-input') || [])];
+        const index = inputs.indexOf(input);
+        const nextKey = inputs[index + (event.shiftKey ? -1 : 1)]?.dataset.key;
+        if (!nextKey) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.nm.setGenerationOption(id, input.dataset.key, input.value);
+        this.nm.getNode(id)?.container?.querySelector(`.generation-param-input[data-key="${nextKey}"]`)?.focus();
+      }, { signal });
       input.addEventListener('change', (event) => {
         event.stopPropagation();
         this.nm.setGenerationOption(id, input.dataset.key, input.value);
@@ -692,6 +704,12 @@ export class NodeEventHandler {
     resizeHandle?.addEventListener('pointerup', finishResize, { signal });
     resizeHandle?.addEventListener('pointercancel', finishResize, { signal });
 
+    container.querySelector('.canvas-collection-toggle')?.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
+    container.querySelector('.canvas-collection-toggle')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.nm.toggleCollection(id);
+    }, { signal });
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
@@ -700,21 +718,25 @@ export class NodeEventHandler {
         e.stopPropagation();
         return;
       }
-      const collectionTitle = e.target.closest('.canvas-collection-content');
-      if (collectionTitle && container.contains(collectionTitle) && this.nm.getNode(id)?.type === 'collection') {
-        const previous = this.lastCollectionPointerDown;
+      if (e.target.closest('.canvas-container-title-input')) {
+        e.stopPropagation();
+        return;
+      }
+      const titleHeader = e.target.closest('.canvas-collection-content, .canvas-group-content .preview-node-header');
+      if (titleHeader && !e.target.closest('.canvas-collection-toggle, .preview-columns-control')) {
+        const previous = this.lastContainerTitlePointerDown;
         const now = performance.now();
         const isDoubleClick = previous?.id === id && now - previous.time <= 360
           && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) <= 6;
-        this.lastCollectionPointerDown = isDoubleClick ? null : { id, time: now, x: e.clientX, y: e.clientY };
+        this.lastContainerTitlePointerDown = isDoubleClick ? null : { id, time: now, x: e.clientX, y: e.clientY };
         if (isDoubleClick) {
           e.preventDefault();
           e.stopPropagation();
-          this.nm.toggleCollection(id);
+          this.nm.startContainerRename(id);
           return;
         }
       } else {
-        this.lastCollectionPointerDown = null;
+        this.lastContainerTitlePointerDown = null;
       }
       const generationResultTile = e.target.closest('.generation-result-tile.generation-tile-success[data-result-index]');
       if (generationResultTile) {
@@ -813,9 +835,9 @@ export class NodeEventHandler {
     // 结束时按 id 现查容器，避免内容被换掉后监听落在旧子节点上。
     const onDragMove = (event) => {
       if (!this.nm.isDragging()) return;
-      const previous = this.lastCollectionPointerDown;
+      const previous = this.lastContainerTitlePointerDown;
       if (previous?.id === id && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 6) {
-        this.lastCollectionPointerDown = null;
+        this.lastContainerTitlePointerDown = null;
       }
       const point = this.nm.clientToWorld(event.clientX, event.clientY);
       this.nm.updateDrag(point.x, point.y);

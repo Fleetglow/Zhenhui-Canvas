@@ -2211,14 +2211,14 @@ function finishBoxSelect(e) {
   return true;
 }
 
-function isCanvasWheelTarget(target) {
+function isCanvasWheelTarget(target, event) {
   if (!target?.closest) return false;
   if (target.closest('#project-controls, #toolbar, #map-controls, #context-menu')) return false;
   const menu = target.closest('.generation-param-menu, .text-node-param-menu');
   if (menu && menu.scrollHeight > menu.clientHeight) return false;
   const promptEditor = target.closest('.generation-prompt-editor, .text-node-prompt-editor');
   if (promptEditor && promptEditor.scrollHeight > promptEditor.clientHeight) return false;
-  if (target.closest('.canvas-node.text-editing .canvas-text-editor')) return false;
+  if (target.closest('.canvas-node.text-editing .canvas-text-editor') && !(event?.ctrlKey || event?.altKey || event?.metaKey)) return false;
   return !!target.closest('.canvas-node, #canvas-container canvas');
 }
 
@@ -2229,7 +2229,7 @@ function isCanvasPointerTarget(target) {
 }
 
 function handleCanvasWheel(e) {
-  if (!isCanvasWheelTarget(e.target)) return;
+  if (!isCanvasWheelTarget(e.target, e)) return;
   if (state.isKnifeCutting) {
     e.preventDefault();
     return;

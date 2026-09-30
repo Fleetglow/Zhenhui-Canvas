@@ -94,12 +94,12 @@ export class NodeRenderer {
     if (node.type === 'collection') {
       const count = Array.isArray(node.data?.memberIds) ? node.data.memberIds.length : 0;
       el.setAttribute('role', 'group');
-      el.setAttribute('aria-label', `收纳，${count} 个节点，${node.data?.collapsed ? '已折叠' : '已展开'}`);
+      el.setAttribute('aria-label', `${node.data?.label || '收纳'}，${count} 个节点，${node.data?.collapsed ? '已折叠' : '已展开'}`);
     }
     if (node.type === 'group') {
       const count = Array.isArray(node.data?.memberIds) ? node.data.memberIds.length : 0;
       el.setAttribute('role', 'group');
-      el.setAttribute('aria-label', `群组，${count} 个节点`);
+      el.setAttribute('aria-label', `${node.data?.label || '群组'}，${count} 个节点`);
     }
     this.nm.syncNodeCanvasVisibility(node, el);
     this.nm.bindEvents(el, node.id);

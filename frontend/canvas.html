@@ -2920,11 +2920,22 @@
       font-size: 13px;
       white-space: nowrap;
     }
+    .canvas-container-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .canvas-collection-content .canvas-container-title, .canvas-collection-content .canvas-container-title-input { min-width: 0; max-width: calc(100% - 62px); }
+    .preview-node-title.canvas-container-title { max-width: 180px; }
+    .canvas-collection-count, .preview-node-count { flex-shrink: 0; }
+    .canvas-container-title-input { min-width: 0; width: 100%; max-width: 180px; font: inherit; color: inherit; background: var(--Panel-solid); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: 4px; outline: none; }
+    .canvas-container-title-input:focus { border-color: var(--Text-Main); }
     .canvas-node-collection.is-collapsed .canvas-collection-content {
       height: 100%;
       justify-content: center;
       padding: 0 12px;
     }
+    .canvas-collection-toggle { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
+    .canvas-collection-toggle:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+    .canvas-collection-toggle:focus-visible { outline: 2px solid var(--Text-Main); }
+    .canvas-collection-toggle svg { width: 16px; height: 16px; }
+
     .canvas-collection-count {
       min-width: 18px;
       height: 18px;
@@ -3073,6 +3084,7 @@
         <span class="menu-icon"><span class="ui-icon" data-icon="preview" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>预览</span>
       </button>
+      <div class="menu-separator" aria-hidden="true"><span class="menu-separator-line"></span></div>
       <button class="menu-item" data-node-type="group">
         <span class="menu-icon"><span class="ui-icon" data-icon="folder" data-icon-tone="neutral" aria-hidden="true"></span></span>
         <span>群组</span>
