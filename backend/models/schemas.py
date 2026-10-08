@@ -143,6 +143,15 @@ class PlatformValidationDraft(BaseModel):
     apiKey: Optional[str] = None
 
 
+class ModelConnectionDraft(PlatformValidationDraft):
+    model: str = Field(min_length=1)
+    modelType: str = Field(pattern="^(image|text)$")
+    modelBaseURL: Optional[str] = None
+    # null 保留服务端专属密钥；空串改用平台密钥，与模型编辑/保存一致。
+    modelApiKey: Optional[str] = None
+    sourceId: Optional[str] = None
+
+
 class NodeDataModel(BaseModel):
     """[P0-3] 节点 data 的内层校验模型（**仅用于校验**，不替换原始 dict）。
 

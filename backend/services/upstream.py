@@ -24,6 +24,7 @@ from constants import (
     MULTI_IMAGE_OUTPUT_INSTRUCTION,
     POLL_INTERVAL,
     POLL_MAX_ERRORS,
+    PROBE_TIMEOUT,
 )
 from fastapi import HTTPException, UploadFile
 from models import (
@@ -31,6 +32,7 @@ from models import (
     AgentChatRequest,
     ImageGenerateRequest,
     PlatformValidationDraft,
+    ModelConnectionDraft,
     TextGenerateRequest,
 )
 from upstream.adapt import (
@@ -216,6 +218,42 @@ class UpstreamService:
             raise HTTPException(status_code=503, detail="无法连接到文本生成服务")
         result = extract_chat_content(raw)
         return result["content"] if isinstance(result, dict) else result
+
+
+    async def probe_text_model(self, base_url: str, api_key: str, model: str):
+        """单次最小请求；不重试、不返回或保存生成内容。总时限由检测入口控制。"""
+        url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
+        # 已知 OpenAI 推理系列使用包含 reasoning 的总输出预算。
+        budget_field = "max_completion_tokens" if re.match(r"^(?:gpt-5|o[134])(?:[.-]|$)", model.lower()) else "max_tokens"
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        response = await self.app.state.http_client.post(
+            url,
+            headers=headers,
+            json={"model": model, "messages": [{"role": "user", "content": "Hi"}], "stream": False, budget_field: 1},
+            timeout=PROBE_TIMEOUT,
+        )
+        if response.status_code == 401:
+            raise HTTPException(status_code=401, detail="API Key 无效或已过期")
+        if response.status_code == 403:
+            raise HTTPException(status_code=403, detail="API Key 无权访问该文本模型")
+        if response.status_code in {400, 422}:
+            raise HTTPException(status_code=502, detail=f"文本检测请求被拒绝（HTTP {response.status_code}），请检查模型 ID 或是否支持 {budget_field}=1")
+        if response.status_code >= 300:
+            raise HTTPException(status_code=502, detail=f"文本检测请求失败（HTTP {response.status_code}）")
+        raw = response.json()
+        choices = raw.get("choices") if isinstance(raw, dict) and not raw.get("error") else None
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+        message = choice.get("message") if choice else None
+        if not isinstance(message, dict) or message.get("role") != "assistant" or choice.get("finish_reason") not in {"stop", "length"}:
+            raise HTTPException(status_code=502, detail="文本检测接口返回异常响应，缺少有效的完成结果")
+        content = message.get("content")
+        if (content is None or (isinstance(content, str) and not content.strip())) and choice.get("finish_reason") == "length":
+            return {"ok": True, "type": "warning", "message": "连接正常，文本请求已被接受，但最小输出预算内未返回文本"}
+        # 复用文本解析规则，不要求回复特定单词；解析产物立即丢弃。
+        extract_chat_content(raw)
+        return {"ok": True, "type": "success", "message": "连接正常，文本请求测试通过"}
 
 
     async def request_openai_vision(self, platform, model: str, image_urls: List[str], prompt: str):
@@ -728,6 +766,32 @@ class UpstreamService:
         except (OSError, ValueError) as error:
             logger.error(f"图片转换失败: {path}, 错误: {error}")
             return ""
+
+
+    def resolve_model_validation_draft(self, platform_id: str, draft: ModelConnectionDraft):
+        settings = self.settings.load_settings(self.config.settings_file)
+        platform = settings.get("translationPlatform") if platform_id == "translation" else next(
+            (item for item in settings.get("platforms", []) if item.get("id") == platform_id), None
+        )
+        platform = platform or {}
+        saved_model = (platform.get("modelSettings") or {}).get(draft.sourceId or draft.model) or {}
+        platform_base = draft.baseURL if draft.baseURL is not None else platform.get("baseURL")
+        model_base = draft.modelBaseURL if draft.modelBaseURL is not None else saved_model.get("baseURL")
+        base_url = (str(model_base or "").strip() or str(platform_base or "").strip()).rstrip("/")
+        platform_key = str(draft.apiKey or "").strip() or str(platform.get("apiKey") or "").strip()
+        model_key = saved_model.get("apiKey") if draft.modelApiKey is None else draft.modelApiKey
+        api_key = str(model_key or "").strip() or platform_key
+        try:
+            parsed = urlparse(base_url)
+            valid = parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+            parsed.port  # 畸形端口不能进入 httpx，也不把原地址放进错误。
+        except ValueError:
+            valid = False
+        if not valid:
+            raise HTTPException(status_code=400, detail="请输入有效的模型请求地址（或平台请求地址）")
+        if api_key:
+            _ensure_key_decryptable(api_key, "该模型")
+        return base_url, api_key
 
 
     def resolve_platform_validation_draft(self, platform_id: str, draft: Optional[PlatformValidationDraft]):

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Optional
 
@@ -7,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from models import (
     ImageToTextRequest,
     PlatformValidationDraft,
+    ModelConnectionDraft,
     TextGenerateRequest,
     TranslateOptimizeRequest,
 )
@@ -160,6 +162,54 @@ def build_router(app, config, settings_service, upstream_service):
             raise HTTPException(status_code=504, detail="地址验证超时")
         except httpx.ConnectError:
             raise HTTPException(status_code=503, detail="无法连接到上游服务")
+
+
+    @router.post("/api/settings/platforms/{platform_id}/test-model-connection")
+    async def test_model_connection(platform_id: str, draft: ModelConnectionDraft):
+        try:
+            # 覆盖 DNS 校验、请求和响应读取的总时限，防止慢响应绕过 read timeout。
+            async def run_probe():
+                base_url, api_key = upstream_service.resolve_model_validation_draft(platform_id, draft)
+                if draft.modelType == "text":
+                    return await upstream_service.probe_text_model(base_url, api_key, draft.model)
+                models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+                headers = {"Accept": "application/json"}
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                response = await app.state.http_client.get(models_url, headers=headers, timeout=PROBE_TIMEOUT)
+                if response.status_code == 401:
+                    raise HTTPException(status_code=401, detail="API Key 无效或已过期")
+                if response.status_code == 403:
+                    raise HTTPException(status_code=403, detail="API Key 无权限访问模型列表")
+                if response.status_code >= 300:
+                    raise HTTPException(status_code=502, detail=f"模型列表接口不可用（HTTP {response.status_code}）")
+                data = response.json()
+                items = next((data[key] for key in ("data", "models", "list") if isinstance(data.get(key), list)), None) if isinstance(data, dict) and not data.get("error") else None
+                if items is None:
+                    raise HTTPException(status_code=502, detail="模型列表接口返回异常响应，缺少有效模型列表")
+                model_ids = set()
+                for item in items:
+                    model_id = item if isinstance(item, str) else (item.get("id") or item.get("name") or item.get("model")) if isinstance(item, dict) else None
+                    if not isinstance(model_id, str) or not model_id:
+                        raise HTTPException(status_code=502, detail="模型列表接口返回异常响应，模型条目无效")
+                    model_ids.add(model_id)
+                if draft.model not in model_ids:
+                    raise HTTPException(status_code=404, detail="连接正常，但模型列表未包含该图片模型（未测试图片生成）")
+                return {"ok": True, "type": "success", "message": "连接正常，模型已列出"}
+            return await asyncio.wait_for(run_probe(), timeout=PROBE_TIMEOUT)
+        except HTTPException:
+            raise
+        except (httpx.TimeoutException, asyncio.TimeoutError):
+            raise HTTPException(status_code=504, detail="模型连接检测超时（45 秒），请检查网络或请求地址")
+        except httpx.ConnectError:
+            raise HTTPException(status_code=503, detail="无法连接到上游服务，请检查模型或平台请求地址")
+        except ValueError:
+            raise HTTPException(status_code=502, detail="模型检测接口未返回有效 JSON 或响应格式异常")
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502, detail="模型连接检测通信异常")
+        except Exception:
+            # 不回传异常字符串/上游正文，避免泄露 URL 凭据或任意格式的密钥。
+            raise HTTPException(status_code=500, detail="模型连接检测失败，服务端处理异常")
 
 
     @router.post("/api/generate/text")

@@ -1988,15 +1988,16 @@
     .generation-panel-run:hover {
       background: var(--Colors-Neutral-Neutral-11);
     }
+    .canvas-node.generation-params-open {
+      transform: none;
+    }
     .generation-node-params-panel {
       position: absolute;
       left: 50%;
       top: calc(100% + 8px);
       width: 640px;
       height: auto;
-      background: var(--Panel-default);
-      backdrop-filter: blur(20px) saturate(120%);
-      -webkit-backdrop-filter: blur(20px) saturate(120%);
+      background: transparent;
       border-radius: var(--Radius-12);
       display: none;
       flex-direction: column;
@@ -2008,6 +2009,17 @@
       transform: translateX(-50%);
       z-index: 20;
       cursor: default;
+    }
+    .generation-node-params-panel::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      background: var(--Panel-default);
+      backdrop-filter: blur(20px) saturate(120%);
+      -webkit-backdrop-filter: blur(20px) saturate(120%);
+      pointer-events: none;
     }
     .canvas-node.params-open .generation-node-params-panel {
       display: flex;
@@ -2170,6 +2182,8 @@
     }
     .generation-param-group {
       position: relative;
+      min-width: 0;
+      max-width: 140px;
     }
     .generation-param-trigger,
     .generation-panel-run {
@@ -2188,12 +2202,22 @@
       white-space: nowrap;
       cursor: pointer;
     }
+    .generation-param-trigger {
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    .generation-param-trigger > span:last-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .generation-param-trigger:hover {
       background: var(--Colors-Neutral-Neutral-Alpha-3);
     }
     .generation-param-trigger .canvas-node-icon {
       width: 16px;
       height: 16px;
+      flex-shrink: 0;
     }
     .generation-param-icon-button {
       width: 32px;

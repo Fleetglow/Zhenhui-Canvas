@@ -2375,7 +2375,7 @@ export class NodeManager {
     const isOpen = this.openGenerationMenu === `${node.id}:${menu}`;
     return `
       <div class="generation-param-group">
-        <button class="generation-param-trigger" type="button" data-menu="${menu}" aria-expanded="${isOpen}">
+        <button class="generation-param-trigger" type="button" data-menu="${menu}" aria-expanded="${isOpen}" title="${escapeHtml(label)}">
           <span class="canvas-node-icon">${this.inlineIcon(icon)}</span><span>${escapeHtml(label)}</span>
         </button>
         ${isOpen ? `<div class="generation-param-menu generation-param-menu-${menu}">${this.renderGenerationMenu(node, menu)}</div>` : ''}
