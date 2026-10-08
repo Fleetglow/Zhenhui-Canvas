@@ -888,16 +888,7 @@ export class NodeManager {
           void this.runGeneration(nodeId);
           break;
         case 'batch-run': {
-          if (button.dataset.running === '1') break;
-          const ids = this.batchImageIds();
-          button.dataset.running = '1';
-          button.disabled = true;
-          try {
-            for (const id of ids) await this.runGeneration(id);
-          } finally {
-            delete button.dataset.running;
-            this.updateFloatingToolbar();
-          }
+          for (const id of this.batchImageIds()) void this.runGeneration(id);
           break;
         }
         case 'group-selection':
@@ -1061,12 +1052,13 @@ export class NodeManager {
       buttonType = hasResult ? 'generated' : hasImage ? 'uploaded' : 'empty';
     }
     const batchIds = this.batchImageIds(selected);
+    const showBatchRun = buttonType === 'multiple' && batchIds.some((id) => this.nodes.get(id)?.data.status !== 'generating' && !this.generationController?.timers.has(id));
     if (isCollectionNode(node)) this.floatingToolbar.querySelectorAll('.floating-color-menu-item').forEach((item) => {
       item.setAttribute('aria-checked', String(item.dataset.color === node.data.color));
     });
     this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
       const matches = button.dataset.buttonTypes.split(',').includes(buttonType);
-      const show = button.dataset.batchRun === '1' ? buttonType === 'multiple' && batchIds.length > 0 : matches;
+      const show = button.dataset.batchRun === '1' ? showBatchRun : matches;
       button.style.display = show ? '' : 'none';
       if (button.dataset.available === '0') {
         button.disabled = true;
@@ -1091,13 +1083,13 @@ export class NodeManager {
         return;
       }
       if (button.dataset.multiFixed === '1' || button.dataset.batchRun === '1') {
-        button.disabled = button.dataset.running === '1';
+        button.disabled = false;
         button.title = button.dataset.label;
       }
     });
     this.floatingToolbar.querySelectorAll('.floating-toolbar-separator').forEach((separator) => {
       const show = separator.dataset.separatorFor === 'batch-run'
-        ? buttonType === 'multiple' && batchIds.length > 0
+        ? showBatchRun
         : ['uploaded', 'generated'].includes(buttonType);
       separator.style.display = show ? '' : 'none';
     });
