@@ -560,7 +560,7 @@ export class SettingsPanel {
         const removed = platform[key];
         platform[key] = [];
         for (const name of removed) {
-          if (!platform.imageModels.includes(name) && !platform.textModels.includes(name)) delete platform.modelSettings?.[name];
+          if (!platform.imageModels?.includes(name) && !platform.textModels?.includes(name)) delete platform.modelSettings?.[name];
         }
         this.editingModels.clear();
         this.notifyApiSettingsChange(true);
@@ -580,7 +580,7 @@ export class SettingsPanel {
         const key = target.dataset.modelType === 'image' ? 'imageModels' : 'textModels';
         if (!platform) return;
         const [removed] = platform[key].splice(Number(target.dataset.modelIndex), 1);
-        if (!platform.imageModels.includes(removed) && !platform.textModels.includes(removed)) delete platform.modelSettings?.[removed];
+        if (!platform.imageModels?.includes(removed) && !platform.textModels?.includes(removed)) delete platform.modelSettings?.[removed];
         this.editingModels.clear();
         this.notifyApiSettingsChange(true);
         this.render({ preserveScroll: true });
@@ -674,7 +674,7 @@ export class SettingsPanel {
         const oldId = platform[key][index];
         const newId = event.target.value;
         platform[key][index] = newId;
-        if (oldId !== newId && platform.modelSettings?.[oldId] && !platform.imageModels.includes(oldId) && !platform.textModels.includes(oldId)) {
+        if (oldId !== newId && platform.modelSettings?.[oldId] && !platform.imageModels?.includes(oldId) && !platform.textModels?.includes(oldId)) {
           const config = platform.modelSettings[oldId];
           if (config.apiKey === null) config.sourceId ||= oldId;
           if (config.name === oldId) config.name = newId;
@@ -1177,7 +1177,7 @@ export class SettingsPanel {
     platform.modelSettings ||= {};
     for (const model of modelsToAdd) platform.modelSettings[model.name] ||= { name: model.name, baseURL: '', apiKey: '' };
     for (const name of Object.keys(platform.modelSettings)) {
-      if (!platform.imageModels.includes(name) && !platform.textModels.includes(name)) delete platform.modelSettings[name];
+      if (!platform.imageModels?.includes(name) && !platform.textModels?.includes(name)) delete platform.modelSettings[name];
     }
     this.closeModelSelector();
     this.editingModels.clear();
