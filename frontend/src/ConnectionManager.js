@@ -150,7 +150,10 @@ export class ConnectionManager {
 
   setHoveredConnection(connection) {
     if (connection === this.hoveredConnection) return;
+    const previous = this.hoveredConnection;
     this.hoveredConnection = connection;
+    if (previous) this.redrawConnection(previous);
+    if (connection) this.redrawConnection(connection);
     this.updateDisconnectButton();
   }
 
@@ -462,8 +465,11 @@ export class ConnectionManager {
     g.bezierCurveTo(from.x + dx, from.y, to.x - dx, to.y, to.x, to.y);
     const stroke = conn === this.snapConnection
       ? { color: 0x22c55e, alpha: 1 }
+      : conn === this.hoveredConnection
+      ? readTokenStroke('--Colors-Neutral-Neutral-Alpha-11', { color: 0x000000, alpha: 1 })
       : readConnectionStroke();
-    g.setStrokeStyle({ width: conn === this.snapConnection ? 3 : 2, color: stroke.color, alpha: stroke.alpha });
+    const width = conn === this.snapConnection || conn === this.hoveredConnection ? 3 : 2;
+    g.setStrokeStyle({ width, color: stroke.color, alpha: stroke.alpha });
     g.stroke();
     if (conn === this.hoveredConnection) this.updateDisconnectButton();
   }

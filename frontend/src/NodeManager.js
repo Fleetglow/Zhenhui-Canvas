@@ -749,6 +749,8 @@ export class NodeManager {
       { action: 'collection-color-menu', icon: 'color-settings', title: '颜色', types: ['collection'] },
       { action: 'dissolve-collection', icon: 'dissolve', title: '解散', types: ['collection'] },
       { action: 'dissolve-group', icon: 'dissolve', title: '解散', types: ['group'] },
+      { separatorFor: 'batch-download' },
+      { action: 'batch-download', icon: 'preview-download', title: '批量下载', types: ['multiple'], batchDownload: true },
       { separatorFor: 'batch-run' },
       { action: 'batch-run', icon: 'play', title: '批量运行', types: ['multiple'], batchRun: true },
       null,
@@ -783,6 +785,7 @@ export class NodeManager {
       if (config.minCount) button.dataset.minCount = String(config.minCount);
       if (config.available === false) button.dataset.available = '0';
       if (config.batchRun) button.dataset.batchRun = '1';
+      if (config.batchDownload) button.dataset.batchDownload = '1';
       if (action === 'edit' || action === 'collection-color-menu') {
         button.setAttribute('aria-haspopup', 'menu');
         button.setAttribute('aria-expanded', 'false');
@@ -850,6 +853,63 @@ export class NodeManager {
     });
     toolbar.appendChild(colorMenu);
 
+    let closeMenuTimer = null;
+
+    const scheduleClose = () => {
+      if (closeMenuTimer) clearTimeout(closeMenuTimer);
+      closeMenuTimer = setTimeout(() => {
+        this.closeFloatingMenus();
+        closeMenuTimer = null;
+      }, 150);
+    };
+
+    const cancelClose = () => {
+      if (closeMenuTimer) {
+        clearTimeout(closeMenuTimer);
+        closeMenuTimer = null;
+      }
+    };
+
+    // 绑定hover事件监听器用于edit按钮
+    toolbar.addEventListener('mouseenter', (e) => {
+      const button = e.target.closest('.floating-toolbar-btn');
+      if (!button) return;
+      const action = button.dataset.action;
+      
+      cancelClose();
+      
+      // 如果hover到非edit按钮，关闭edit菜单
+      if (action !== 'edit' && toolbar.classList.contains('is-edit-menu-open')) {
+        this.closeFloatingMenus();
+        return;
+      }
+      
+      if (action !== 'edit') return;
+      if (button.disabled) return;
+      
+      // hover时打开菜单（如果还没打开）
+      if (!toolbar.classList.contains('is-edit-menu-open')) {
+        this.closeFloatingMenus();
+        toolbar.classList.add('is-edit-menu-open');
+        editMenu.style.left = `${button.offsetLeft}px`;
+        button.setAttribute('aria-expanded', 'true');
+      }
+    }, true);
+
+    toolbar.addEventListener('mouseleave', (e) => {
+      if (e.relatedTarget && toolbar.contains(e.relatedTarget)) return;
+      scheduleClose();
+    });
+
+    editMenu.addEventListener('mouseenter', () => {
+      cancelClose();
+    });
+
+    editMenu.addEventListener('mouseleave', (e) => {
+      if (e.relatedTarget && toolbar.contains(e.relatedTarget)) return;
+      scheduleClose();
+    });
+
     // 绑定事件监听器
     toolbar.addEventListener('click', async (e) => {
       const menuItem = e.target.closest('.floating-edit-menu-item');
@@ -872,13 +932,19 @@ export class NodeManager {
         const menu = color ? colorMenu : editMenu;
         const className = color ? 'is-color-menu-open' : 'is-edit-menu-open';
         const wasOpen = toolbar.classList.contains(className);
+        
+        // edit按钮：已打开时点击不关闭，未打开时才打开
+        if (action === 'edit' && wasOpen) return;
+        
         this.closeFloatingMenus();
         toolbar.classList.toggle(className, !wasOpen);
         menu.style.left = `${button.offsetLeft}px`;
         button.setAttribute('aria-expanded', String(!wasOpen));
         return;
       }
-      if (action !== 'set-collection-color') this.closeFloatingMenus();
+      // edit菜单项点击后关闭菜单
+      if (menuItem && editMenu.contains(menuItem)) this.closeFloatingMenus();
+      if (action !== 'set-collection-color' && action !== 'edit') this.closeFloatingMenus();
       
       switch (action) {
         case 'send-to-agent':
@@ -887,6 +953,40 @@ export class NodeManager {
         case 'quick-run':
           void this.runGeneration(nodeId);
           break;
+        case 'batch-download': {
+          const ids = this.batchImageIds();
+          if (!ids.length) break;
+          const allUrls = [];
+          for (const id of ids) {
+            const n = this.nodes.get(id);
+            if (!n) continue;
+            const urls = n.data.results?.filter((result) => result?.status === 'success' && result?.url).map((result) => result.url) || [];
+            if (!urls.length && n.data.image) urls.push(n.data.image);
+            allUrls.push(...urls);
+          }
+          if (!allUrls.length) break;
+          const timestamp = Date.now();
+          try {
+            const files = {};
+            await Promise.all(allUrls.map(async (url, index) => {
+              const response = await fetch(url);
+              if (!response.ok) throw new Error(`下载图片失败：${response.status}`);
+              const blob = await response.blob();
+              const extension = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
+              files[`image-${index + 1}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
+            }));
+            const archive = await new Promise((resolve, reject) => zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data)));
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
+            link.download = `images-${timestamp}.zip`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+          } catch (error) {
+            console.error('批量下载失败', error);
+            errorHandler.show('批量下载失败，请检查网络或稍后重试', 6000);
+          }
+          break;
+        }
         case 'batch-run': {
           for (const id of this.batchImageIds()) void this.runGeneration(id);
           break;
@@ -1053,12 +1153,15 @@ export class NodeManager {
     }
     const batchIds = this.batchImageIds(selected);
     const showBatchRun = buttonType === 'multiple' && batchIds.some((id) => this.nodes.get(id)?.data.status !== 'generating' && !this.generationController?.timers.has(id));
+    const showBatchDownload = buttonType === 'multiple' && batchIds.length > 0;
     if (isCollectionNode(node)) this.floatingToolbar.querySelectorAll('.floating-color-menu-item').forEach((item) => {
       item.setAttribute('aria-checked', String(item.dataset.color === node.data.color));
     });
     this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
       const matches = button.dataset.buttonTypes.split(',').includes(buttonType);
-      const show = button.dataset.batchRun === '1' ? showBatchRun : matches;
+      let show = matches;
+      if (button.dataset.batchRun === '1') show = showBatchRun;
+      if (button.dataset.batchDownload === '1') show = showBatchDownload;
       button.style.display = show ? '' : 'none';
       if (button.dataset.available === '0') {
         button.disabled = true;
@@ -1082,15 +1185,15 @@ export class NodeManager {
         button.title = tooFew ? '至少选择两个节点' : button.dataset.label;
         return;
       }
-      if (button.dataset.multiFixed === '1' || button.dataset.batchRun === '1') {
+      if (button.dataset.multiFixed === '1' || button.dataset.batchRun === '1' || button.dataset.batchDownload === '1') {
         button.disabled = false;
         button.title = button.dataset.label;
       }
     });
     this.floatingToolbar.querySelectorAll('.floating-toolbar-separator').forEach((separator) => {
-      const show = separator.dataset.separatorFor === 'batch-run'
-        ? showBatchRun
-        : ['uploaded', 'generated'].includes(buttonType);
+      let show = ['uploaded', 'generated'].includes(buttonType);
+      if (separator.dataset.separatorFor === 'batch-run') show = showBatchRun;
+      if (separator.dataset.separatorFor === 'batch-download') show = showBatchDownload;
       separator.style.display = show ? '' : 'none';
     });
 
@@ -1759,9 +1862,10 @@ export class NodeManager {
     this.updateParamPanels();
   }
 
-  getIdleGenerationSize(imageWidth, imageHeight, currentWidth = NODE_W) {
+  getIdleGenerationSize(imageWidth, imageHeight, currentWidth) {
     const ratio = Math.max(1, Number(imageWidth)) / Math.max(1, Number(imageHeight));
-    const width = Math.max(this.getGenerationImageMinWidth(ratio), Number(currentWidth) || NODE_W);
+    const minWidth = this.getGenerationImageMinWidth(ratio);
+    const width = currentWidth != null ? Math.max(minWidth, Number(currentWidth) || NODE_W) : minWidth;
     return { width, height: width / ratio, ratio };
   }
 
@@ -1820,6 +1924,7 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!node || !isGenerationNode(node) || !image?.url) return false;
     const data = this.ensureGenerationData(node);
+    const hadImage = Boolean(data.image);
     if (replaceResults) {
       data.status = 'idle';
       data.results = [];
@@ -1828,7 +1933,8 @@ export class NodeManager {
       data.elapsed = 0;
     }
     data.image = image.url;
-    const size = this.getIdleGenerationSize(image.width, image.height, node.w);
+    // 新设置图片时使用最小尺寸，更新现有图片时保持宽度
+    const size = this.getIdleGenerationSize(image.width, image.height, hadImage ? node.w : undefined);
     data.idleImageRatio = size.ratio;
     data.idleImageWidth = image.width;
     data.idleImageHeight = image.height;
