@@ -737,6 +737,38 @@ export class NodeManager {
     return true;
   }
 
+  async downloadImagesAsZip(urls, filename = `images-${Date.now()}.zip`) {
+    if (!urls.length) return false;
+    if (urls.length === 1) {
+      const link = document.createElement('a');
+      link.href = urls[0];
+      link.download = `image-${Date.now()}.png`;
+      link.click();
+      return true;
+    }
+    try {
+      const files = {};
+      await Promise.all(urls.map(async (url, index) => {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`下载图片失败：${response.status}`);
+        const blob = await response.blob();
+        const extension = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
+        files[`image-${index + 1}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
+      }));
+      const archive = await new Promise((resolve, reject) => zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data)));
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      return true;
+    } catch (error) {
+      console.error('下载失败', error);
+      errorHandler.show('下载失败，请检查网络或稍后重试', 6000);
+      return false;
+    }
+  }
+
   createFloatingToolbar() {
     const toolbar = document.createElement('div');
     toolbar.className = 'floating-toolbar';
@@ -898,7 +930,8 @@ export class NodeManager {
 
     toolbar.addEventListener('mouseleave', (e) => {
       if (e.relatedTarget && toolbar.contains(e.relatedTarget)) return;
-      scheduleClose();
+      // 只在edit菜单打开时才延迟关闭，不影响颜色菜单
+      if (toolbar.classList.contains('is-edit-menu-open')) scheduleClose();
     });
 
     editMenu.addEventListener('mouseenter', () => {
@@ -907,7 +940,11 @@ export class NodeManager {
 
     editMenu.addEventListener('mouseleave', (e) => {
       if (e.relatedTarget && toolbar.contains(e.relatedTarget)) return;
-      scheduleClose();
+      if (toolbar.classList.contains('is-edit-menu-open')) scheduleClose();
+    });
+
+    colorMenu.addEventListener('mouseenter', () => {
+      cancelClose();
     });
 
     // 绑定事件监听器
@@ -942,8 +979,6 @@ export class NodeManager {
         button.setAttribute('aria-expanded', String(!wasOpen));
         return;
       }
-      // edit菜单项点击后关闭菜单
-      if (menuItem && editMenu.contains(menuItem)) this.closeFloatingMenus();
       if (action !== 'set-collection-color' && action !== 'edit') this.closeFloatingMenus();
       
       switch (action) {
@@ -955,7 +990,6 @@ export class NodeManager {
           break;
         case 'batch-download': {
           const ids = this.batchImageIds();
-          if (!ids.length) break;
           const allUrls = [];
           for (const id of ids) {
             const n = this.nodes.get(id);
@@ -964,27 +998,7 @@ export class NodeManager {
             if (!urls.length && n.data.image) urls.push(n.data.image);
             allUrls.push(...urls);
           }
-          if (!allUrls.length) break;
-          const timestamp = Date.now();
-          try {
-            const files = {};
-            await Promise.all(allUrls.map(async (url, index) => {
-              const response = await fetch(url);
-              if (!response.ok) throw new Error(`下载图片失败：${response.status}`);
-              const blob = await response.blob();
-              const extension = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
-              files[`image-${index + 1}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
-            }));
-            const archive = await new Promise((resolve, reject) => zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data)));
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
-            link.download = `images-${timestamp}.zip`;
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-          } catch (error) {
-            console.error('批量下载失败', error);
-            errorHandler.show('批量下载失败，请检查网络或稍后重试', 6000);
-          }
+          await this.downloadImagesAsZip(allUrls);
           break;
         }
         case 'batch-run': {
@@ -1054,36 +1068,7 @@ export class NodeManager {
         case 'download': {
           const urls = node.data.results?.filter((result) => result?.status === 'success' && result?.url).map((result) => result.url) || [];
           if (!urls.length && node.data.image) urls.push(node.data.image);
-          if (!urls.length) break;
-          const timestamp = Date.now();
-          if (urls.length === 1) {
-            const link = document.createElement('a');
-            link.href = urls[0];
-            link.download = `image-${timestamp}.png`;
-            link.click();
-            break;
-          }
-          try {
-            const files = {};
-            await Promise.all(urls.map(async (url, index) => {
-              const response = await fetch(url);
-              if (!response.ok) throw new Error(`下载图片失败：${response.status}`);
-              const blob = await response.blob();
-              const extension = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
-              files[`image-${index + 1}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
-            }));
-            const archive = await new Promise((resolve, reject) => zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data)));
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
-            link.download = `images-${timestamp}.zip`;
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-          } catch (error) {
-            // [M12] 此前只有 console.error：批量下载失败（任一图片 404 / 打包异常）时
-            // 用户点了按钮却什么都没发生，也没有任何提示。
-            console.error('批量下载失败', error);
-            errorHandler.show('批量下载失败，请检查网络或稍后重试', 6000);
-          }
+          await this.downloadImagesAsZip(urls);
           break;
         }
       }
@@ -1153,7 +1138,12 @@ export class NodeManager {
     }
     const batchIds = this.batchImageIds(selected);
     const showBatchRun = buttonType === 'multiple' && batchIds.some((id) => this.nodes.get(id)?.data.status !== 'generating' && !this.generationController?.timers.has(id));
-    const showBatchDownload = buttonType === 'multiple' && batchIds.length > 0;
+    const showBatchDownload = buttonType === 'multiple' && batchIds.some((id) => {
+      const n = this.nodes.get(id);
+      if (!n) return false;
+      const hasResults = n.data.results?.some((r) => r?.status === 'success' && r.url);
+      return hasResults || Boolean(n.data.image);
+    });
     if (isCollectionNode(node)) this.floatingToolbar.querySelectorAll('.floating-color-menu-item').forEach((item) => {
       item.setAttribute('aria-checked', String(item.dataset.color === node.data.color));
     });

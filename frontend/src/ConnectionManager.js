@@ -154,7 +154,6 @@ export class ConnectionManager {
     this.hoveredConnection = connection;
     if (previous) this.redrawConnection(previous);
     if (connection) this.redrawConnection(connection);
-    this.updateDisconnectButton();
   }
 
   updateDisconnectButton() {
