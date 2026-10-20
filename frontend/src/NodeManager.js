@@ -737,34 +737,90 @@ export class NodeManager {
     return true;
   }
 
-  async downloadImagesAsZip(urls, filename = `images-${Date.now()}.zip`) {
-    if (!urls.length) return false;
-    if (urls.length === 1) {
+  async downloadImagesAsZip(items, filename = `images-${Date.now()}.zip`) {
+    // items: string[] 或 {url, nodeId?, index?}[]
+    if (!items.length) return false;
+    
+    // 标准化为对象数组
+    const urlItems = items.map((item, i) => 
+      typeof item === 'string' ? { url: item, nodeId: null, index: i } : item
+    );
+    
+    // URL去重
+    const seen = new Set();
+    const uniqueItems = [];
+    for (const item of urlItems) {
+      if (!seen.has(item.url)) {
+        seen.add(item.url);
+        uniqueItems.push(item);
+      }
+    }
+    
+    if (uniqueItems.length === 0) return false;
+    
+    // 单张直接下载
+    if (uniqueItems.length === 1) {
       const link = document.createElement('a');
-      link.href = urls[0];
-      link.download = `image-${Date.now()}.png`;
+      link.href = uniqueItems[0].url;
+      const name = uniqueItems[0].nodeId 
+        ? `node-${uniqueItems[0].nodeId}-${uniqueItems[0].index || 0}.png`
+        : `image-${Date.now()}.png`;
+      link.download = name;
       link.click();
       return true;
     }
-    try {
-      const files = {};
-      await Promise.all(urls.map(async (url, index) => {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`下载图片失败：${response.status}`);
+    
+    // 并发控制
+    const concurrency = 4;
+    const files = {};
+    let successCount = 0;
+    let failCount = 0;
+    
+    const fetchImage = async (item, globalIndex) => {
+      try {
+        const response = await fetch(item.url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const blob = await response.blob();
-        const extension = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
-        files[`image-${index + 1}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
-      }));
-      const archive = await new Promise((resolve, reject) => zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data)));
+        const ext = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
+        const fileName = item.nodeId
+          ? `node-${item.nodeId}-${item.index ?? 0}.${ext}`
+          : `image-${globalIndex + 1}.${ext}`;
+        files[fileName] = new Uint8Array(await blob.arrayBuffer());
+        successCount++;
+      } catch (error) {
+        console.warn(`下载图片失败 ${item.url}:`, error.message);
+        failCount++;
+      }
+    };
+    
+    // 分批下载
+    for (let i = 0; i < uniqueItems.length; i += concurrency) {
+      const batch = uniqueItems.slice(i, i + concurrency);
+      await Promise.all(batch.map((item, j) => fetchImage(item, i + j)));
+    }
+    
+    if (successCount === 0) {
+      errorHandler.show('所有图片下载失败，请检查网络', 6000);
+      return false;
+    }
+    
+    try {
+      const archive = await new Promise((resolve, reject) => 
+        zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data))
+      );
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
       link.download = filename;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      
+      if (failCount > 0) {
+        errorHandler.show(`下载完成：${successCount}张成功，${failCount}张失败`, 6000);
+      }
       return true;
     } catch (error) {
-      console.error('下载失败', error);
-      errorHandler.show('下载失败，请检查网络或稍后重试', 6000);
+      console.error('打包失败', error);
+      errorHandler.show('打包失败，请稍后重试', 6000);
       return false;
     }
   }
@@ -990,15 +1046,24 @@ export class NodeManager {
           break;
         case 'batch-download': {
           const ids = this.batchImageIds();
-          const allUrls = [];
+          const items = [];
           for (const id of ids) {
             const n = this.nodes.get(id);
             if (!n) continue;
-            const urls = n.data.results?.filter((result) => result?.status === 'success' && result?.url).map((result) => result.url) || [];
-            if (!urls.length && n.data.image) urls.push(n.data.image);
-            allUrls.push(...urls);
+            // results数组
+            if (n.data.results) {
+              n.data.results.forEach((result, idx) => {
+                if (result?.status === 'success' && result.url) {
+                  items.push({ url: result.url, nodeId: id, index: idx });
+                }
+              });
+            }
+            // 单图
+            if (n.data.image && !items.some((item) => item.url === n.data.image)) {
+              items.push({ url: n.data.image, nodeId: id, index: 0 });
+            }
           }
-          await this.downloadImagesAsZip(allUrls);
+          await this.downloadImagesAsZip(items);
           break;
         }
         case 'batch-run': {
@@ -1066,9 +1131,18 @@ export class NodeManager {
           break;
         }
         case 'download': {
-          const urls = node.data.results?.filter((result) => result?.status === 'success' && result?.url).map((result) => result.url) || [];
-          if (!urls.length && node.data.image) urls.push(node.data.image);
-          await this.downloadImagesAsZip(urls);
+          const items = [];
+          if (node.data.results) {
+            node.data.results.forEach((result, idx) => {
+              if (result?.status === 'success' && result.url) {
+                items.push({ url: result.url, nodeId, index: idx });
+              }
+            });
+          }
+          if (node.data.image && !items.some((item) => item.url === node.data.image)) {
+            items.push({ url: node.data.image, nodeId, index: 0 });
+          }
+          await this.downloadImagesAsZip(items);
           break;
         }
       }
