@@ -2,7 +2,6 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-import httpx
 from utils import (
     IMAGE_MIME_EXTENSIONS,
     asset_file_response,
@@ -18,14 +17,6 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
         logger.info("甄绘画布后端启动")
         logger.info(f"数据目录: {config.data_dir}")
         gc_task = None
-        _app.state.http_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0),
-            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
-            # [P0-9] 不跟随重定向（默认即 False，这里显式声明，防止未来被误改）；
-            # 并对每个出站请求复检目标地址。
-            follow_redirects=False,
-            event_hooks={"request": [upstream._outbound_request_hook]},
-        )
         _app.state.generation_jobs = runtime.generation_jobs
         _app.state.generation_tasks = runtime.generation_tasks
         _app.state.generation_job_cancels = runtime.generation_job_cancels
@@ -72,9 +63,6 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
             for task in running:
                 task.cancel()
             await asyncio.gather(*(item for item in (gc_task, *running) if item), return_exceptions=True)
-            client = getattr(_app.state, "http_client", None)
-            if client:
-                await client.aclose()
             logger.info("甄绘画布后端关闭")
 
     return lifespan

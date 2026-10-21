@@ -82,6 +82,11 @@
 .settings-api-fields input:focus, .settings-api-fields select:focus { outline: 0; border-color: var(--Colors-Accent-Accent-8); box-shadow: 0 0 0 2px var(--Colors-Accent-Accent-Alpha-3); }
 .settings-verify-action-row { min-height: 36px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .settings-verify-action-row .settings-outline-button:disabled { cursor: wait; opacity: .6; }
+.settings-connection-mode { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--Text-Second); font-size: 12px; }
+.settings-connection-help { position: relative; width: 18px; height: 18px; padding: 0; border: 1px solid currentColor; border-radius: 50%; background: transparent; color: var(--Text-Second); font: 600 12px/16px var(--font); cursor: help; }
+.settings-connection-help [role="tooltip"] { position: absolute; z-index: 5; top: calc(100% + 8px); right: 0; width: min(300px, 70vw); padding: 10px 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-solid); color: var(--Text-Main); box-shadow: 0 4px 16px #0002; font: 12px/20px var(--font); text-align: left; visibility: hidden; }
+.settings-connection-help:hover [role="tooltip"], .settings-connection-help:focus-visible [role="tooltip"] { visibility: visible; }
+.settings-connection-help:focus-visible { outline: 2px solid var(--Colors-Accent-Accent-9); outline-offset: 2px; }
 .settings-protocol-selector { height: 36px; padding: 0 4px; flex: 0 0 auto; display: flex; align-items: center; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Panel-solid); }
 .settings-protocol-selector select { width: auto; min-width: 116px; height: 30px; padding: 0 26px 0 10px; border: 0; border-radius: var(--Radius-8); background: transparent; color: var(--Text-Main); font: 600 12px/16px var(--font); outline: none; cursor: pointer; }
 .settings-protocol-selector select:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }

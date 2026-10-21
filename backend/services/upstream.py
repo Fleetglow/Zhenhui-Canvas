@@ -4,8 +4,10 @@ import binascii
 import ipaddress
 import json
 import logging
+import os
 import re
 import socket
+import ssl
 import time
 import uuid
 from pathlib import Path
@@ -68,6 +70,32 @@ class UpstreamService:
         self.assets = assets
         self.config = config
         self.settings = settings
+
+    def client_for(self, connection_mode="system"):
+        # 每次出站读取当前代理；独立上下文避免切换设置时关闭在途请求。
+        try:
+            verify = True
+            if connection_mode == "direct":
+                if os.environ.get("SSL_CERT_FILE"):
+                    verify = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+                elif os.environ.get("SSL_CERT_DIR"):
+                    verify = ssl.create_default_context(capath=os.environ["SSL_CERT_DIR"])
+            return httpx.AsyncClient(
+                trust_env=connection_mode != "direct",
+                verify=verify,
+                timeout=httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0),
+                limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+                follow_redirects=False,
+                event_hooks={"request": [self._outbound_request_hook]},
+            )
+        except ImportError:
+            raise HTTPException(status_code=502, detail="系统代理缺少 SOCKS 支持组件，请调整代理配置或将此平台切换为强制直连") from None
+        except (ValueError, httpx.InvalidURL, OSError):
+            raise HTTPException(status_code=502, detail="网络连接配置无效，请检查系统或环境代理及 SSL_CERT_FILE、SSL_CERT_DIR 证书配置；若为代理问题，可尝试强制直连") from None
+
+    async def request(self, connection_mode, method, url, **kwargs):
+        async with self.client_for(connection_mode) as client:
+            return await client.request(method, url, **kwargs)
 
     async def read_upload_limited(self, file: UploadFile, limit: int = MAX_ASSET_BYTES) -> bytes:
         chunks = []
@@ -200,8 +228,8 @@ class UpstreamService:
         url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
         messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [{"role": "user", "content": prompt}]
         try:
-            response = await self.app.state.http_client.post(
-                url,
+            response = await self.request(
+                platform.get("connectionMode", "system"), "POST", url,
                 headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"},
                 json={"model": model, "messages": messages},
             )
@@ -220,7 +248,7 @@ class UpstreamService:
         return result["content"] if isinstance(result, dict) else result
 
 
-    async def probe_text_model(self, base_url: str, api_key: str, model: str):
+    async def probe_text_model(self, base_url: str, api_key: str, model: str, connection_mode="system"):
         """单次最小请求；不重试、不返回或保存生成内容。总时限由检测入口控制。"""
         url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
         # 已知 OpenAI 推理系列使用包含 reasoning 的总输出预算。
@@ -228,8 +256,8 @@ class UpstreamService:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        response = await self.app.state.http_client.post(
-            url,
+        response = await self.request(
+            connection_mode, "POST", url,
             headers=headers,
             json={"model": model, "messages": [{"role": "user", "content": "Hi"}], "stream": False, budget_field: 1},
             timeout=PROBE_TIMEOUT,
@@ -262,8 +290,8 @@ class UpstreamService:
         content = [{"type": "text", "text": f"{prompt.strip()}\n\n{MULTI_IMAGE_OUTPUT_INSTRUCTION}" if len(image_urls) > 1 else prompt}]
         content.extend({"type": "image_url", "image_url": {"url": image_url}} for image_url in image_urls)
         try:
-            response = await self.app.state.http_client.post(
-                url,
+            response = await self.request(
+                platform.get("connectionMode", "system"), "POST", url,
                 headers={
                     "Authorization": f"Bearer {platform['apiKey']}",
                     "Content-Type": "application/json",
@@ -414,7 +442,7 @@ class UpstreamService:
             content = user_text
         messages.append({"role": "user", "content": content})
         try:
-            response = await self.app.state.http_client.post(url, headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}, json={"model": request.model, "messages": messages})
+            response = await self.request(platform.get("connectionMode", "system"), "POST", url, headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}, json={"model": request.model, "messages": messages})
             if image_urls and response.status_code in {400, 404}:
                 try:
                     error_text = json.dumps(response.json(), ensure_ascii=False).lower()
@@ -493,7 +521,7 @@ class UpstreamService:
         }
     
         try:
-            response = await self.app.state.http_client.post(submit_url, headers=headers, json=body)
+            response = await self.request(platform.get("connectionMode", "system"), "POST", submit_url, headers=headers, json=body)
         except httpx.HTTPError as error:
             # [R-15b] 不能把异常原文直接抛出去：httpx 的错误串带完整 URL，而 baseURL 允许
             # 内嵌凭据（https://user:pass@host），异常会经 job["error"] 回给前端并落盘。
@@ -534,7 +562,7 @@ class UpstreamService:
         await asyncio.sleep(INITIAL_POLL_DELAY)
         while time.monotonic() < deadline:
             try:
-                response = await self.app.state.http_client.get(task_url, headers=headers)
+                response = await self.request(platform.get("connectionMode", "system"), "GET", task_url, headers=headers)
             except httpx.HTTPError as error:
                 # [R-15b] 同 submit：异常原文带 URL，可能内嵌凭据，脱敏后再记录/抛出。
                 # 瞬时网络抖动不再立刻判死：连续失败达到 POLL_MAX_ERRORS 才抛，
@@ -607,7 +635,7 @@ class UpstreamService:
                         continue
                     mime = match.group(1).lower()
                 else:
-                    downloaded = await self.app.state.http_client.get(reference)
+                    downloaded = await self.request(platform.get("connectionMode", "system"), "GET", reference)
                     raise_for_upstream(downloaded, "参考图下载失败")
                     content = downloaded.content
                     mime = downloaded.headers.get("Content-Type", "image/png").split(";", 1)[0].lower()
@@ -620,9 +648,9 @@ class UpstreamService:
             data = {"model": model, "prompt": prompt, "n": "1", "size": size or f"{width}x{height}"}
             if quality_value:
                 data["quality"] = quality_value
-            response = await self.app.state.http_client.post(edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
+            response = await self.request(platform.get("connectionMode", "system"), "POST", edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
         else:
-            response = await self.app.state.http_client.post(generation_url, headers=headers, json=body)
+            response = await self.request(platform.get("connectionMode", "system"), "POST", generation_url, headers=headers, json=body)
         raise_for_upstream(response, "OpenAI 图片生成失败")
         try:
             raw = response.json()
@@ -655,7 +683,7 @@ class UpstreamService:
         return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
 
-    async def download_image_to_output(self, url: str, width: int, height: int, project_id: Optional[str] = None):
+    async def download_image_to_output(self, url: str, width: int, height: int, project_id: Optional[str] = None, connection_mode="system"):
         """下载图片到本地 output 目录。
 
         流式读取 + 累计超限即断：上限检查发生在下载过程中而非完成后，
@@ -666,7 +694,7 @@ class UpstreamService:
         async def _download_limited():
             chunks = []
             received = 0
-            async with self.app.state.http_client.stream("GET", url) as response:
+            async with client.stream("GET", url) as response:
                 if not response.is_success:
                     await response.aread()  # 错误体体积小，读出后才能提取上游错误信息
                     raise_for_upstream(response, "生成图片下载失败")
@@ -680,7 +708,8 @@ class UpstreamService:
                     chunks.append(chunk)
             return b"".join(chunks), (response.headers.get("Content-Type") or "")
 
-        content, content_type = await _download_limited()
+        async with self.client_for(connection_mode) as client:
+            content, content_type = await _download_limited()
         if not content:
             raise too_large
         mime = sniff_image_mime(content) or sniff_image_mime(content, content_type)
@@ -791,7 +820,8 @@ class UpstreamService:
             raise HTTPException(status_code=400, detail="请输入有效的模型请求地址（或平台请求地址）")
         if api_key:
             _ensure_key_decryptable(api_key, "该模型")
-        return base_url, api_key
+        connection_mode = draft.connectionMode or platform.get("connectionMode", "system")
+        return base_url, api_key, connection_mode
 
 
     def resolve_platform_validation_draft(self, platform_id: str, draft: Optional[PlatformValidationDraft]):
@@ -810,4 +840,5 @@ class UpstreamService:
         if api_key:
             # [R-13] 本机解不开的密文不能当 Bearer 发出去。
             _ensure_key_decryptable(api_key, str((platform or {}).get("name") or "该平台"))
-        return base_url, api_key
+        connection_mode = draft.connectionMode if draft and draft.connectionMode is not None else (platform or {}).get("connectionMode", "system")
+        return base_url, api_key, connection_mode

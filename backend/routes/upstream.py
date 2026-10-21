@@ -25,7 +25,7 @@ def build_router(app, config, settings_service, upstream_service):
     @router.post("/api/settings/platforms/{platform_id}/fetch-models")
     async def fetch_platform_models(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
         """从上游 OpenAI 兼容接口拉取 /v1/models 列表"""
-        base_url, api_key = upstream_service.resolve_platform_validation_draft(platform_id, draft)
+        base_url, api_key, connection_mode = upstream_service.resolve_platform_validation_draft(platform_id, draft)
     
         # 构建 /v1/models 端点
         models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
@@ -34,8 +34,8 @@ def build_router(app, config, settings_service, upstream_service):
             headers = {"Content-Type": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
-            response = await app.state.http_client.get(
-                models_url,
+            response = await upstream_service.request(
+                connection_mode, "GET", models_url,
                 headers=headers,
                 timeout=PROBE_TIMEOUT,
             )
@@ -94,15 +94,15 @@ def build_router(app, config, settings_service, upstream_service):
 
     @router.post("/api/settings/platforms/{platform_id}/detect-protocol")
     async def detect_platform_protocol(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
-        base_url, api_key = upstream_service.resolve_platform_validation_draft(platform_id, draft)
+        base_url, api_key, connection_mode = upstream_service.resolve_platform_validation_draft(platform_id, draft)
 
         api_root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
         headers = {"Accept": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         try:
-            task_response = await app.state.http_client.get(
-                f"{api_root}/tasks/healthcheck_probe_do_not_submit",
+            task_response = await upstream_service.request(
+                connection_mode, "GET", f"{api_root}/tasks/healthcheck_probe_do_not_submit",
                 headers=headers,
                 timeout=PROBE_TIMEOUT,
             )
@@ -116,8 +116,8 @@ def build_router(app, config, settings_service, upstream_service):
                 return {"ok": True, "protocol": "apimart", "message": "已识别为 APIMart 异步协议"}
             if task_response.status_code in {401, 403}:
                 raise HTTPException(status_code=task_response.status_code, detail="API Key 无效或无权访问任务接口")
-            models_response = await app.state.http_client.get(
-                f"{api_root}/models",
+            models_response = await upstream_service.request(
+                connection_mode, "GET", f"{api_root}/models",
                 headers=headers,
                 timeout=PROBE_TIMEOUT,
             )
@@ -136,14 +136,14 @@ def build_router(app, config, settings_service, upstream_service):
 
     @router.post("/api/settings/platforms/{platform_id}/test-connection")
     async def test_platform_connection(platform_id: str, draft: Optional[PlatformValidationDraft] = None):
-        base_url, api_key = upstream_service.resolve_platform_validation_draft(platform_id, draft)
+        base_url, api_key, connection_mode = upstream_service.resolve_platform_validation_draft(platform_id, draft)
         models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
         try:
             headers = {"Accept": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
-            response = await app.state.http_client.get(
-                models_url,
+            response = await upstream_service.request(
+                connection_mode, "GET", models_url,
                 headers=headers,
                 timeout=PROBE_TIMEOUT,
             )
@@ -169,14 +169,14 @@ def build_router(app, config, settings_service, upstream_service):
         try:
             # 覆盖 DNS 校验、请求和响应读取的总时限，防止慢响应绕过 read timeout。
             async def run_probe():
-                base_url, api_key = upstream_service.resolve_model_validation_draft(platform_id, draft)
+                base_url, api_key, connection_mode = upstream_service.resolve_model_validation_draft(platform_id, draft)
                 if draft.modelType == "text":
-                    return await upstream_service.probe_text_model(base_url, api_key, draft.model)
+                    return await upstream_service.probe_text_model(base_url, api_key, draft.model, connection_mode)
                 models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
                 headers = {"Accept": "application/json"}
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
-                response = await app.state.http_client.get(models_url, headers=headers, timeout=PROBE_TIMEOUT)
+                response = await upstream_service.request(connection_mode, "GET", models_url, headers=headers, timeout=PROBE_TIMEOUT)
                 if response.status_code == 401:
                     raise HTTPException(status_code=401, detail="API Key 无效或已过期")
                 if response.status_code == 403:

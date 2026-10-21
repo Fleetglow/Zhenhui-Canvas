@@ -290,7 +290,7 @@ class JobService:
                 openai_image = await self.upstream.request_openai_image(
                     platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images, request.size
                 )
-                local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId)
+                local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId, platform.get("connectionMode", "system"))
             else:
                 apimart_size, apimart_resolution = convert_size_to_apimart(request.width, request.height)
                 task_id = (resume_tasks or {}).get(str(index)) or (resume_tasks or {}).get(index)
@@ -307,7 +307,7 @@ class JobService:
                     )
                     if on_task: await on_task(index, task_id)
                 remote_url = await self.upstream.poll_apimart_task(platform, task_id)
-                local_url = await self.upstream.download_image_to_output(remote_url, request.width, request.height, request.projectId)
+                local_url = await self.upstream.download_image_to_output(remote_url, request.width, request.height, request.projectId, platform.get("connectionMode", "system"))
 
             output_width, output_height = await self.generated_image_dimensions(local_url, request.projectId, request.width, request.height)
             result = {

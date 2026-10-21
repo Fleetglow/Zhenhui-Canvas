@@ -141,6 +141,7 @@ class PlatformValidationDraft(BaseModel):
 
     baseURL: Optional[str] = None
     apiKey: Optional[str] = None
+    connectionMode: Optional[str] = Field(default=None, pattern="^(system|direct)$")
 
 
 class ModelConnectionDraft(PlatformValidationDraft):

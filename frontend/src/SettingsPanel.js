@@ -362,6 +362,7 @@ export class SettingsPanel {
         if (payload.translationPlatform && !settings.translationPlatform) throw new Error('本地后端尚未重启，请重启服务后重新保存翻译优化配置');
         for (const platform of [...payload.platforms, ...(payload.translationPlatform ? [payload.translationPlatform] : [])]) {
           const returned = platform.id ? settings.platforms?.find((item) => item.id === platform.id) : settings.translationPlatform;
+          if ((returned?.connectionMode || 'system') !== (platform.connectionMode || 'system')) throw new Error('后端未保存连接方式，请更新并重启后端后再保存');
           if (Object.entries(platform.modelSettings || {}).some(([id, model]) => {
             const saved = returned?.modelSettings?.[id];
             return !saved || saved.name !== model.name || saved.baseURL !== model.baseURL || (model.apiKey && !saved.hasApiKey);
@@ -617,9 +618,9 @@ export class SettingsPanel {
     const platform = this.activePlatform();
     if (field && platform) {
       platform[field] = event.target.value;
-      if (field === 'protocol') {
-        this.apiVerifyResult = '';
-        this.apiVerifyType = '';
+      if (field === 'protocol' || field === 'connectionMode') {
+        this.cancelApiVerification();
+        this.render({ preserveScroll: true });
       }
       this.notifyApiSettingsChange(true);
       return;
@@ -711,7 +712,7 @@ export class SettingsPanel {
       const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/fetch-models`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '', connectionMode: platform.connectionMode || 'system' }),
       });
       const data = await response.json();
       
@@ -771,7 +772,7 @@ export class SettingsPanel {
 
   modelConnectionKey(type, model, platform = this.activePlatform()) {
     const config = platform?.modelSettings?.[model] || {};
-    return JSON.stringify([this.apiTab, platform?.id, type, model, platform?.baseURL, platform?.apiKey, config.baseURL, config.apiKey, config.hasApiKey, config.sourceId]);
+    return JSON.stringify([this.apiTab, platform?.id, type, model, platform?.baseURL, platform?.apiKey, platform?.connectionMode || 'system', config.baseURL, config.apiKey, config.hasApiKey, config.sourceId]);
   }
 
   renderModelTestButton(name, type, index, platform) {
@@ -832,7 +833,7 @@ export class SettingsPanel {
     const platformId = this.apiTab === 'translate' ? 'translation' : platform.id;
     const payload = {
       model, modelType: type,
-      baseURL: platform.baseURL, apiKey: platform.apiKey || '',
+      baseURL: platform.baseURL, apiKey: platform.apiKey || '', connectionMode: platform.connectionMode || 'system',
       modelBaseURL: config.baseURL || '', modelApiKey: config.apiKey ?? (config.hasApiKey ? null : ''),
       sourceId: config.sourceId || null,
     };
@@ -885,7 +886,7 @@ export class SettingsPanel {
       const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/test-connection`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '', connectionMode: platform.connectionMode || 'system' }),
         signal: controller.signal,
       });
       const data = await response.json();
@@ -920,7 +921,7 @@ export class SettingsPanel {
       const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/detect-protocol`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '' }),
+        body: JSON.stringify({ baseURL: platform.baseURL, apiKey: platform.apiKey || '', connectionMode: platform.connectionMode || 'system' }),
         signal: controller.signal,
       });
       const data = await response.json();
@@ -1317,6 +1318,10 @@ export class SettingsPanel {
     return `<div class="settings-model-item${editing ? ' is-editing' : ''}" ${attrs}><i class="settings-model-drag" draggable="true" ${attrs} title="拖拽排序" aria-hidden="true">${this.icon('template-sort')}</i><span class="settings-model-label">${escapeHtml(config.name || name)}</span>${translation ? `<button class="settings-model-default${index === 0 ? ' is-default' : ''}" data-action="set-default-model" data-model-index="${index}" ${index === 0 ? 'disabled' : ''}>${index === 0 ? '默认' : '设为默认'}</button>` : ''}${editing ? `<button data-action="cancel-model-edit" ${attrs}>取消</button>` : ''}${testButton}<button data-action="edit-model" ${attrs} aria-label="${editing ? '完成编辑' : '编辑模型'}">${editing ? '完成' : this.icon('template-edit')}</button><button data-action="delete-model" ${attrs} aria-label="删除模型">${this.icon('template-delete')}</button>${editing ? `<div class="settings-model-fields"><label>模型 ID<input data-model-input ${attrs} value="${escapeHtml(name)}" placeholder="输入模型 ID"></label><label>显示名称<input data-model-field="name" ${attrs} value="${escapeHtml(config.name || name)}" placeholder="输入显示名称"></label><label>请求地址<input data-model-field="baseURL" ${attrs} value="${escapeHtml(config.baseURL || '')}" placeholder="留空使用全局请求地址"></label><label>API Key<div class="settings-model-key"><input data-model-field="apiKey" ${attrs} type="password" value="${escapeHtml(config.apiKey || '')}" placeholder="${escapeHtml(config.apiKeyMask || (config.hasApiKey ? '已保存（留空保持）' : '留空使用全局 API Key'))}" autocomplete="new-password">${config.hasApiKey ? `<button type="button" data-action="clear-model-key" ${attrs} aria-label="清除专属 API Key，改用全局 Key" title="清除专属 Key，改用全局 Key">${this.icon('template-delete')}</button>` : ''}</div></label></div>` : ''}</div>`;
   }
 
+  renderConnectionMode(active) {
+    return `<div class="settings-connection-mode"><span>连接方式</span><div class="settings-protocol-selector"><select data-field="connectionMode" aria-label="连接方式"><option value="system" ${active.connectionMode !== 'direct' ? 'selected' : ''}>跟随系统</option><option value="direct" ${active.connectionMode === 'direct' ? 'selected' : ''}>强制直连</option></select></div><button type="button" class="settings-connection-help" aria-label="连接方式说明" aria-describedby="settings-connection-tooltip">?<span id="settings-connection-tooltip" role="tooltip">跟随系统：使用当前系统或环境代理。<br>强制直连：忽略系统和环境代理。<br>仅影响当前平台，包含验证、模型拉取、生成及图片下载；验证立即使用当前选项，保存后用于后续任务，无需重启后端。<br>代理软件启用 TUN 或全局接管时，仍需在代理软件中配置直连规则。</span></button></div>`;
+  }
+
   renderTranslationApi() {
     const active = this.activePlatform();
     if (!active) return `<div class="settings-api-page">${this.renderApiTabs()}<section class="settings-translation-empty settings-api-card"><strong>尚未配置翻译优化 API</strong><small>添加一个专用平台，用于翻译和优化。</small><button class="settings-primary-button" data-action="add-platform">添加平台</button></section></div>`;
@@ -1327,7 +1332,7 @@ export class SettingsPanel {
       ${this.renderApiTabs()}
       <div class="settings-translation-content">
         <section class="settings-api-card settings-api-heading"><div><h2>${escapeHtml(active.name)}</h2><p>仅用于翻译和优化，不影响画布文本节点。</p></div><div>${this.apiNotice ? `<span class="settings-api-notice is-${this.apiNoticeType || 'default'}">${escapeHtml(this.apiNotice)}</span>` : ''}<button class="settings-primary-button" data-action="save-platform">${this.icon('settings-data')}保存</button></div></section>
-        <section class="settings-api-card settings-api-fields"><label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}"></label><label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL)}"></label><label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(apiKeyPlaceholder)}" autocomplete="new-password"></label><div class="settings-verify-action-row"><button class="settings-outline-button" data-action="test-connection" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'address' ? '验证中...' : '验证地址'}</button><button class="settings-outline-button" data-action="detect-protocol" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'protocol' ? '验证中...' : '验证协议'}</button><div class="settings-protocol-selector"><select data-field="protocol" ${this.apiVerifying ? 'disabled' : ''}><option value="openai" ${(active.protocol || 'openai') === 'openai' ? 'selected' : ''}>OpenAI 直连</option><option value="apimart" ${active.protocol === 'apimart' ? 'selected' : ''}>APIMart 异步</option></select></div></div>${this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType || 'default'}">${escapeHtml(this.apiVerifyResult)}</div>` : ''}</section>
+        <section class="settings-api-card settings-api-fields"><label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}"></label><label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL)}"></label><label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(apiKeyPlaceholder)}" autocomplete="new-password"></label><div class="settings-verify-action-row"><button class="settings-outline-button" data-action="test-connection" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'address' ? '验证中...' : '验证地址'}</button><button class="settings-outline-button" data-action="detect-protocol" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'protocol' ? '验证中...' : '验证协议'}</button><div class="settings-protocol-selector"><select data-field="protocol" ${this.apiVerifying ? 'disabled' : ''}><option value="openai" ${(active.protocol || 'openai') === 'openai' ? 'selected' : ''}>OpenAI 直连</option><option value="apimart" ${active.protocol === 'apimart' ? 'selected' : ''}>APIMart 异步</option></select></div>${this.renderConnectionMode(active)}</div>${this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType || 'default'}">${escapeHtml(this.apiVerifyResult)}</div>` : ''}</section>
         <section class="settings-api-card settings-model-fetch"><div><strong>文本模型</strong><small>从上游拉取后，只显示可配置的文本模型。</small></div><button class="settings-primary-button" data-action="fetch-models">${this.icon('settings-pull-models')}拉取模型</button></section>
         <section class="settings-api-card settings-model-card"><header><span>文本模型（首项为默认）</span><div class="settings-model-actions"><button class="settings-outline-button" data-action="add-model" data-model-type="text"><b>＋</b>手动添加</button></div></header><div>${(active.textModels || []).map(model).join('')}</div>${defaultError ? `<p class="settings-translation-error">默认模型不可用，请检查翻译优化配置。</p>` : ''}</section>
       </div>
@@ -1360,7 +1365,7 @@ export class SettingsPanel {
             <label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}"></label>
             <label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL)}"></label>
             <label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(apiKeyPlaceholder)}" autocomplete="new-password"></label>
-            <div class="settings-verify-action-row"><button class="settings-outline-button" data-action="test-connection" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'address' ? '验证中...' : '验证地址'}</button><button class="settings-outline-button" data-action="detect-protocol" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'protocol' ? '验证中...' : '验证协议'}</button><div class="settings-protocol-selector"><select data-field="protocol" ${this.apiVerifying ? 'disabled' : ''}><option value="openai" ${(active.protocol || 'openai') === 'openai' ? 'selected' : ''}>OpenAI 直连</option><option value="apimart" ${active.protocol === 'apimart' ? 'selected' : ''}>APIMart 异步</option></select></div></div>
+            <div class="settings-verify-action-row"><button class="settings-outline-button" data-action="test-connection" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'address' ? '验证中...' : '验证地址'}</button><button class="settings-outline-button" data-action="detect-protocol" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'protocol' ? '验证中...' : '验证协议'}</button><div class="settings-protocol-selector"><select data-field="protocol" ${this.apiVerifying ? 'disabled' : ''}><option value="openai" ${(active.protocol || 'openai') === 'openai' ? 'selected' : ''}>OpenAI 直连</option><option value="apimart" ${active.protocol === 'apimart' ? 'selected' : ''}>APIMart 异步</option></select></div>${this.renderConnectionMode(active)}</div>
             ${this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType || 'default'}">${escapeHtml(this.apiVerifyResult)}</div>` : ''}
           </section>
           <section class="settings-api-card settings-model-fetch">

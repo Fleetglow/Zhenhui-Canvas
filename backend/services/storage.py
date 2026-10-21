@@ -234,7 +234,7 @@ class StorageService:
 
         规则：
           1. 同 id、且**本机已真正配置**（地址是合法 http(s) 且带 host，不是默认占位 `https://`）、
-             且地址不同 → 保留本机 baseURL + protocol + apiKey，差异记进提示。
+             且地址不同 → 保留本机 baseURL + protocol + connectionMode + apiKey，差异记进提示。
              「非空」不等于「已配置」：默认配置里的占位 `https://` 会把用户自己备份里的真实
              地址覆盖掉，导致恢复备份后平台直接不可用（重填密钥也修不好）。
           2. 本机没有的平台按原样导入，但逐条记入提示 —— 包内地址是不可信的。
@@ -281,15 +281,16 @@ class StorageService:
                 merged.append(item)
                 continue
             if local_base and incoming_base and local_base != incoming_base:
-                item = {**item, "baseURL": str(local_item.get("baseURL") or "").strip()}
-                # 地址与协议是一组配置：只换地址会拼出「本机地址 + 包内协议」这种从未验证过的组合
+                item = {**item, "baseURL": str(local_item.get("baseURL") or "").strip(), "connectionMode": local_item.get("connectionMode") or "system"}
+                # 地址、协议与连接方式成组保留，避免拼出未经验证的连接配置。
+                # 只换地址会拼出「本机地址 + 包内协议」这种从未验证过的组合
                 # （例：本机是 OpenAI 协议，包内同 id 平台是 APIMart 协议 → 用错协议打本机服务）。
                 local_protocol = str(local_item.get("protocol") or "").strip()
                 if local_protocol:
                     item["protocol"] = local_protocol
                 if str(local_item.get("apiKey") or "").strip():
                     item["apiKey"] = local_item["apiKey"]
-                notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址与协议")
+                notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址、协议与连接方式")
                 logger.warning("[R-07] 导入配置试图改写平台 %s 的接口地址，已保留本机值", label)
             protect_model_urls(item, local_item, label)
             merged.append(item)
@@ -315,14 +316,14 @@ class StorageService:
                     if model_base and model_base != incoming_base:
                         notices.append(f"翻译优化模型「{model_id}」接口地址来自数据包（{model_base}），请确认可信后再填写 API Key")
             if local_base and incoming_base and local_base != incoming_base:
-                translation = {**translation, "baseURL": str(local_translation.get("baseURL") or "").strip()}
+                translation = {**translation, "baseURL": str(local_translation.get("baseURL") or "").strip(), "connectionMode": local_translation.get("connectionMode") or "system"}
                 local_protocol = str(local_translation.get("protocol") or "").strip()
                 if local_protocol:
                     translation["protocol"] = local_protocol
                 if str(local_translation.get("apiKey") or "").strip():
                     translation["apiKey"] = local_translation["apiKey"]
                 imported["translationPlatform"] = translation
-                notices.append("翻译优化平台的接口地址与数据包内不一致，已保留本机地址与协议")
+                notices.append("翻译优化平台的接口地址与数据包内不一致，已保留本机地址、协议与连接方式")
                 logger.warning("[R-07] 导入配置试图改写翻译优化平台的接口地址，已保留本机值")
             protect_model_urls(translation, local_translation, "翻译优化")
         return imported, notices

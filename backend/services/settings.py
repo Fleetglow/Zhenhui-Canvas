@@ -44,6 +44,7 @@ class SettingsService:
                 "baseURL": str(item.get("baseURL") or "https://"),
                 "apiKey": str(item.get("apiKey") or ""),
                 "protocol": protocol,
+                "connectionMode": "direct" if item.get("connectionMode") == "direct" else "system",
                 "imageModels": image_models,
                 "textModels": text_models,
                 "modelSettings": self._normalize_model_settings(item, image_models + text_models),
@@ -61,6 +62,7 @@ class SettingsService:
                 "baseURL": str(translation.get("baseURL") or "https://"),
                 "apiKey": str(translation.get("apiKey") or ""),
                 "protocol": protocol if protocol in {"apimart", "openai"} else "openai",
+                "connectionMode": "direct" if translation.get("connectionMode") == "direct" else "system",
                 "textModels": text_models,
                 "modelSettings": model_settings,
             }
