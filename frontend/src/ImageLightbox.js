@@ -45,9 +45,10 @@ function themedIcon(svgText) {
 }
 
 export class ImageLightbox {
-  constructor({ icons, onAction }) {
+  constructor({ icons, onAction, state }) {
     this.icons = icons;
     this.onAction = onAction;
+    this.state = state;
     this.root = null;
     this.nodeId = null;
     this.images = [];
@@ -63,6 +64,22 @@ export class ImageLightbox {
     this.renderVersion = 0;
     this.copyNoticeTimer = null;
     this.deleteConfirmation = false;
+  }
+
+  getModelDisplayName(meta) {
+    if (!meta || !this.state?.nodeManager) return '';
+    const modelId = meta.model;
+    if (!modelId) return '';
+    
+    // 优先用 platformId（真实ID），回退用 platform（名称，需反查）
+    let platformId = meta.platformId;
+    if (!platformId && meta.platform) {
+      const platform = this.state.nodeManager.apiSettings.platforms.find((p) => p.name === meta.platform);
+      platformId = platform?.id;
+    }
+    if (!platformId) return '';
+    
+    return this.state.nodeManager.platforms.modelDisplayName(platformId, modelId) || '';
   }
 
   icon(name) {
@@ -313,13 +330,22 @@ export class ImageLightbox {
     if (this.sendButton) this.sendButton.hidden = !hasGenerationMeta;
     const params = {
       platform: meta.platform || '',
-      model: meta.model || '',
+      model: this.getModelDisplayName(meta) || meta.model || '',
       quality: meta.request?.quality || meta.quality || '',
       format: image.format || '',
     };
     Object.entries(params).forEach(([key, value]) => {
-      this.elements[key].textContent = value;
-      this.elements[key].parentElement.hidden = !value;
+      const element = this.elements[key];
+      element.textContent = value;
+      element.parentElement.hidden = !value;
+      // 平台和模型，hover 显示完整名称和真实ID
+      if ((key === 'platform' || key === 'model') && value) {
+        let title = value;
+        if (key === 'model' && meta.model) {
+          title = `${value} (${meta.model})`;
+        }
+        element.title = title;
+      }
     });
     
     // 尺寸和比例

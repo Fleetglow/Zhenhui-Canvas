@@ -136,7 +136,10 @@ export class ConnectionManager {
       event.preventDefault();
       event.stopPropagation();
       const connection = this.hoveredConnection;
-      if (connection) this.removeConnection(connection.fromNodeId, connection.toNodeId);
+      if (connection) {
+        this.removeConnection(connection.fromNodeId, connection.toNodeId);
+        this.setHoveredConnection(null);
+      }
     });
     layer.appendChild(button);
     return button;
@@ -154,6 +157,7 @@ export class ConnectionManager {
     this.hoveredConnection = connection;
     if (previous) this.redrawConnection(previous);
     if (connection) this.redrawConnection(connection);
+    this.updateDisconnectButton();
   }
 
   updateDisconnectButton() {

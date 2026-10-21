@@ -2426,7 +2426,23 @@ export class NodeManager {
   toggleTextMenu(id, menu) {
     this.openTextMenu = this.openTextMenu === `${id}:${menu}` ? null : `${id}:${menu}`;
     const node = this.nodes.get(id);
-    if (node) this.refreshNode(node);
+    if (node) {
+      this.refreshNode(node);
+      // 文本节点菜单打开后定位到当前选中项
+      if (this.openTextMenu) {
+        requestAnimationFrame(() => {
+          const menu = node.container?.querySelector('.text-node-param-menu');
+          const selected = menu?.querySelector('.is-selected');
+          if (selected && menu) {
+            const menuRect = menu.getBoundingClientRect();
+            const selectedRect = selected.getBoundingClientRect();
+            if (selectedRect.top < menuRect.top || selectedRect.bottom > menuRect.bottom) {
+              selected.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+            }
+          }
+        });
+      }
+    }
   }
 
   toggleTextParams(id) {
@@ -2855,7 +2871,21 @@ export class NodeManager {
     }
     this.openGenerationMenu = key;
     const node = this.nodes.get(id);
-    if (node) this.refreshGenerationNode(node);
+    if (node) {
+      this.refreshGenerationNode(node);
+      // 菜单打开后定位到当前选中项
+      requestAnimationFrame(() => {
+        const menu = node.container?.querySelector('.generation-param-menu');
+        const selected = menu?.querySelector('.is-selected');
+        if (selected && menu) {
+          const menuRect = menu.getBoundingClientRect();
+          const selectedRect = selected.getBoundingClientRect();
+          if (selectedRect.top < menuRect.top || selectedRect.bottom > menuRect.bottom) {
+            selected.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+          }
+        }
+      });
+    }
   }
 
   setGenerationOption(id, key, value) {

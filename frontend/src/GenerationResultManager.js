@@ -57,6 +57,7 @@ export class GenerationResultManager {
       createdAt,
       status: 'success',
       platform: platformName,
+      platformId: data.platformId || '',
       nodeType: node.type,
       model: data.model || '',
       request,

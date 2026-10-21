@@ -1261,6 +1261,7 @@ async function init() {
     onAction: (action, context) => context.image?.logId
       ? state.generationLog?.handleImageAction(action, context)
       : state.nodeManager.handlePreviewImageAction(action, context),
+    state,
   });
   state.generationLog = new GenerationLog({
     logs: state.generationLogs,
