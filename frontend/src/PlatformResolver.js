@@ -72,7 +72,7 @@ export class PlatformResolver {
 
   platformLabel(data) {
     const platform = this.platformById(data?.platformId);
-    return platform?.name || '暂无 API 平台';
+    return platform?.name || '选择平台';
   }
 
   modelDisplayName(platformId, model) {
@@ -81,7 +81,7 @@ export class PlatformResolver {
 
   modelLabel(data, kind) {
     const models = this.platformModels(data?.platformId, kind);
-    return models.includes(data?.model) ? this.modelDisplayName(data.platformId, data.model) : '暂无可用模型';
+    return models.includes(data?.model) ? this.modelDisplayName(data.platformId, data.model) : '选择模型';
   }
 
   generationConfigError(data) {

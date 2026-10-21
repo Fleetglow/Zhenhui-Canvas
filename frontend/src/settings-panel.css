@@ -203,7 +203,7 @@
 
 .translation-config-notice { position: fixed; z-index: 200; max-width: min(280px, calc(100vw - 16px)); padding: 8px 12px; border: 1px solid var(--Colors-Semantic-Error-Alpha-6); border-radius: var(--Radius-8); background: var(--Panel-solid); box-shadow: var(--panel-shadow); color: var(--Colors-Semantic-Error-11); font: 12px/18px var(--font); text-align: center; pointer-events: none; }
 
-.canvas-icon-action:disabled, .generation-param-icon-button:disabled { opacity: .45; cursor: not-allowed; }
+.canvas-icon-action:disabled, .generation-param-icon-button:disabled, .generation-run-btn:disabled { opacity: .45; cursor: not-allowed; }
 .canvas-icon-action.is-loading, .generation-param-icon-button.is-loading { position: relative; cursor: wait; opacity: 1; }
 .canvas-icon-action.is-loading > svg, .generation-param-icon-button.is-loading > svg { visibility: hidden; }
 .canvas-icon-action.is-loading::after, .generation-param-icon-button.is-loading::after { position: absolute; width: 14px; height: 14px; border: 2px solid var(--Colors-Neutral-Neutral-Alpha-6); border-top-color: var(--Colors-Accent-Accent-9); border-radius: var(--Radius-9999); content: ""; animation: translation-action-spin .7s linear infinite; }

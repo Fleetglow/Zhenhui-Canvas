@@ -501,6 +501,7 @@ export class NodeManager {
       node.w = size.width;
       node.h = size.height;
     }
+    this.clearGenerationParameters(data);
     this.refreshGenerationNode(node);
     this.scheduleHistory();
     await this.state.saveProject?.(true);
@@ -556,6 +557,7 @@ export class NodeManager {
         results: [],
         prompt: '',
       });
+      this.clearGenerationParameters(inputData);
       inputNode.w = size.width;
       inputNode.h = size.height;
       this.refreshGenerationNode(inputNode);
@@ -642,6 +644,7 @@ export class NodeManager {
         results: [],
         prompt: '',
       });
+      this.clearGenerationParameters(maskData);
       maskNode.w = sourceSize.width;
       maskNode.h = sourceSize.height;
       this.refreshGenerationNode(maskNode);
@@ -731,6 +734,7 @@ export class NodeManager {
       node.w = size.width;
       node.h = size.height;
     }
+    this.clearGenerationParameters(data);
     this.refreshGenerationNode(node);
     this.scheduleHistory();
     await this.state.saveProject?.(true);
@@ -1176,7 +1180,7 @@ export class NodeManager {
   batchImageIds(nodes = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean)) {
     const content = nodes.filter((node) => node.type !== 'junction');
     if (!content.length || content.some((node) => !isGenerationNode(node))) return [];
-    return content.map((node) => node.id);
+    return content.map((node) => node.id).filter((id) => this.hasGenerationContent(id));
   }
 
   updateFloatingToolbar() {
@@ -1224,7 +1228,13 @@ export class NodeManager {
     this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
       const matches = button.dataset.buttonTypes.split(',').includes(buttonType);
       let show = matches;
-      if (button.dataset.batchRun === '1') show = showBatchRun;
+      if (button.dataset.batchRun === '1') {
+        show = showBatchRun;
+        if (show && button.dataset.action === 'batch-run') {
+          const hasContent = selected.some((id) => this.hasGenerationContent(id));
+          button.disabled = !hasContent;
+        }
+      }
       if (button.dataset.batchDownload === '1') show = showBatchDownload;
       button.style.display = show ? '' : 'none';
       if (button.dataset.available === '0') {
@@ -1239,7 +1249,7 @@ export class NodeManager {
         return;
       }
       if (button.dataset.action === 'quick-run') {
-        button.disabled = node?.data.status === 'generating' || this.generationController?.timers.has(node?.id);
+        button.disabled = node?.data.status === 'generating' || this.generationController?.timers.has(node?.id) || !this.hasGenerationContent(node?.id);
         return;
       }
       if (buttonType === 'multiple' && button.dataset.multiFixed === '1') {
@@ -2022,6 +2032,23 @@ export class NodeManager {
     return node.data;
   }
 
+  clearGenerationParameters(data) {
+    data.prompt = '';
+    data.localReferences = [];
+    data.model = '';
+    data.platformId = '';
+  }
+
+  hasGenerationContent(nodeId) {
+    const node = this.nodes.get(nodeId);
+    if (!node || !isGenerationNode(node)) return false;
+    const prompt = this.getGenerationPrompt(node);
+    const inputs = this.getGenerationInputs(node);
+    const hasText = String(prompt).trim().length > 0;
+    const hasImage = inputs.some((input) => input.kind === 'image' && input.value);
+    return hasText || hasImage;
+  }
+
   getGenerationRatio(node) {
     const data = this.ensureGenerationData(node);
     if (data.ratio === '自动') return data.automaticRatioWidth / data.automaticRatioHeight;
@@ -2622,7 +2649,7 @@ export class NodeManager {
               <button class="generation-param-icon-button" type="button" data-action="open-prompt-library" aria-label="提示词模板库" title="提示词模板库"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('template')}</button>
               <button class="generation-param-icon-button" type="button" data-translation-action="translate" aria-label="翻译" title="翻译"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('translate')}</button>
               <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('optimize')}</button>
-              <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"${data.status === 'generating' || this.generationController?.timers.has(node.id) ? ' disabled' : ''}><span>${this.inlineIcon('play')}</span></button>
+              <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"${data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id) ? ' disabled' : ''}><span>${this.inlineIcon('play')}</span></button>
             </div>
           </div>
         </div>
@@ -3050,8 +3077,25 @@ export class NodeManager {
         node.container?.querySelectorAll('.generation-param-utilities [data-translation-action], .generation-param-utilities [data-action="open-prompt-library"]').forEach((button) => {
           button.disabled = hasConnectedText || button.classList.contains('is-loading');
         });
-      }
-      if (isTextNode) {
+        const runButton = node.container?.querySelector('.generation-panel-run');
+        if (runButton) {
+          runButton.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
+        }
+        // 提示词输入实时更新
+        const promptEditor = node.container?.querySelector('.generation-prompt-editor');
+        if (promptEditor && !promptEditor.dataset.inputSetup) {
+          promptEditor.dataset.inputSetup = '1';
+          promptEditor.addEventListener('input', () => {
+            const oldPrompt = node.data.prompt;
+            node.data.prompt = promptEditor.textContent || '';
+            const runBtn = node.container?.querySelector('.generation-panel-run');
+            if (runBtn) {
+              runBtn.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
+            }
+            // 更新浮层工具条
+            this.updateFloatingToolbar();
+          });
+        }
         const limitError = node.container?.querySelector('.text-node-image-limit-error');
         if (limitError) limitError.hidden = this.getGenerationInputs(node, incomingByNode).filter((input) => input.kind === 'image' && input.value).length <= MAX_REFERENCE_IMAGES;
       }
