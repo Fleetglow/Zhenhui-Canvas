@@ -2208,7 +2208,9 @@ function finishBoxSelect(e) {
     w: Math.abs(end.wx - start.wx),
     h: Math.abs(end.wy - start.wy),
   };
-  state.nodeManager.selectNodesInRect(rect, e?.shiftKey ?? false);
+  // 判断框选方向：从右往左（end.wx < start.wx）为 rtl，否则为 ltr
+  const direction = end.wx < start.wx ? 'rtl' : 'ltr';
+  state.nodeManager.selectNodesInRect(rect, e?.shiftKey ?? false, direction);
   return true;
 }
 

@@ -2246,7 +2246,8 @@ export class NodeManager {
 
   renderGroupBody(node) {
     const count = memberIdsOf(node.data).length;
-    const columns = Math.min(8, Math.max(2, Math.trunc(Number(node.data.columns)) || GROUP_DEFAULT_COLUMNS));
+    const minColumns = count > 0 ? 1 : 2;
+    const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(node.data.columns)) || GROUP_DEFAULT_COLUMNS));
     return `<div class="canvas-node-content canvas-preview-node-content canvas-group-content">
       <div class="preview-node-header">
         <div class="preview-node-title-group"><span class="preview-node-title canvas-container-title">${escapeHtml(node.data.label || '群组')}</span><span class="preview-node-count">${count}</span></div>
@@ -3004,13 +3005,61 @@ export class NodeManager {
     return true;
   }
 
-  selectNodesInRect(rect, additive = true) {
+  selectNodesInRect(rect, additive = true, direction = 'ltr') {
     if (!additive) this.deselectAll(false);
     let changed = false;
+    // 收集所有容器的成员ID，用于判断是否跳过
+    const containerMemberIds = new Set();
+    for (const node of this.nodes.values()) {
+      if (isContainerNode(node) && !this.isCanvasHidden(node.id)) {
+        memberIdsOf(node.data).forEach((memberId) => containerMemberIds.add(memberId));
+      }
+    }
+    
     for (const [id, node] of this.nodes) {
       if (this.isCanvasHidden(id)) continue;
       const nodeRect = { x: node.x, y: node.y, w: node.w, h: node.h };
       if (!this.rectsIntersect(rect, nodeRect)) continue;
+      
+      // 默认方向（ltr）且节点是成员：跳过，不选
+      if (direction === 'ltr' && containerMemberIds.has(id)) {
+        continue;
+      }
+      
+      // 从右往左框选（rtl）且节点是群组或收纳：尝试选内部成员，如果没有可见成员则选容器本身
+      if (direction === 'rtl' && isContainerNode(node)) {
+        const memberIds = memberIdsOf(node.data);
+        let selectedAnyMember = false;
+        memberIds.forEach((memberId) => {
+          const member = this.nodes.get(memberId);
+          if (!member || this.isCanvasHidden(memberId)) return;
+          const memberRect = { x: member.x, y: member.y, w: member.w, h: member.h };
+          if (!this.rectsIntersect(rect, memberRect)) return;
+          this.selectedIds.add(memberId);
+          this.setSelected(memberId, true);
+          this.selectedId = memberId;
+          changed = true;
+          selectedAnyMember = true;
+        });
+        // 如果没选到任何成员（空容器或成员被隐藏），回退为选中容器本身
+        if (!selectedAnyMember) {
+          this.selectedIds.add(id);
+          this.setSelected(id, true);
+          this.selectedId = id;
+          changed = true;
+        }
+        continue;
+      }
+      
+      // 默认方向（ltr）且节点是群组或收纳：只选容器本身，不选内部成员
+      if (direction === 'ltr' && isContainerNode(node)) {
+        this.selectedIds.add(id);
+        this.setSelected(id, true);
+        this.selectedId = id;
+        changed = true;
+        continue;
+      }
+      
       this.selectedIds.add(id);
       this.setSelected(id, true);
       this.selectedId = id;
@@ -3940,7 +3989,9 @@ export class NodeManager {
       const bottom = Math.max(...members.map((node) => node.y + node.h));
       container.x = left - 12;
       container.y = top - 52;
-      container.w = Math.max(cfg.w, right - left + 24);
+      // 群组节点有成员时不使用最小宽度限制，直接按成员实际布局计算
+      const minW = isGroupNode(container) ? 0 : cfg.w;
+      container.w = Math.max(minW, right - left + 24);
       container.h = Math.max(cfg.h, bottom - top + 64);
     } else {
       container.w = cfg.w;
@@ -4224,7 +4275,8 @@ export class NodeManager {
 
   groupSlots(group, excludedId = null) {
     const members = memberIdsOf(group.data).filter((id) => id !== excludedId).map((id) => this.nodes.get(id)).filter(Boolean);
-    const columns = Math.min(8, Math.max(2, Math.trunc(Number(group.data.columns)) || GROUP_DEFAULT_COLUMNS));
+    const minColumns = members.length > 0 ? 1 : 2;
+    const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(group.data.columns)) || GROUP_DEFAULT_COLUMNS));
     const slots = [];
     let y = group.y + 52;
     for (let start = 0; start < members.length; start += columns) {
@@ -4257,7 +4309,9 @@ export class NodeManager {
     const slots = this.groupSlots(group);
     if (!slots.length) return false;
     let changed = false;
-    let right = group.x + NODE_CONFIG[GROUP_TYPE].w - 12;
+    const members = memberIdsOf(group.data).map((id) => this.nodes.get(id)).filter(Boolean);
+    const minW = members.length > 0 ? 0 : NODE_CONFIG[GROUP_TYPE].w;
+    let right = group.x + minW - 12;
     let bottom = group.y + NODE_CONFIG[GROUP_TYPE].h - 12;
     slots.forEach(({ member, x, y }) => {
       right = Math.max(right, x + member.w);
@@ -4287,7 +4341,9 @@ export class NodeManager {
   setGroupColumns(id, value) {
     const group = this.nodes.get(id);
     if (!isGroupNode(group)) return;
-    const columns = Math.min(8, Math.max(2, Math.trunc(Number(value)) || GROUP_DEFAULT_COLUMNS));
+    const members = memberIdsOf(group.data);
+    const minColumns = members.length > 0 ? 1 : 2;
+    const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(value)) || GROUP_DEFAULT_COLUMNS));
     if (columns === group.data.columns) return;
     group.data.columns = columns;
     this.layoutGroupMembers(id);

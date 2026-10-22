@@ -60,6 +60,7 @@ export class ImageLightbox {
     this.split = 50;
     this.panDrag = null;
     this.sliderDrag = null;
+    this.panelResizeDrag = null;
     this.returnFocus = null;
     this.renderVersion = 0;
     this.copyNoticeTimer = null;
@@ -113,7 +114,10 @@ export class ImageLightbox {
           </div>
         </section>
         <aside class="il-panel">
-          <header class="il-panel-header"><button class="il-close" type="button" aria-label="关闭">${this.icon('template-close')}</button></header>
+          <header class="il-panel-header">
+            <button class="il-close" type="button" aria-label="关闭">${this.icon('template-close')}</button>
+          </header>
+          <div class="il-panel-resize-handle"></div>
           <div class="il-panel-body">
             <section class="il-section il-prompt-section">
               <div class="il-section-title"><span>提示词</span><button class="il-copy" type="button" aria-label="复制提示词">${this.icon('template-copy')}</button><span class="il-copy-notice" role="status"></span></div>
@@ -218,6 +222,11 @@ export class ImageLightbox {
     this.rail.addEventListener('pointermove', (event) => this.moveSlider(event));
     this.rail.addEventListener('pointerup', (event) => this.endSlider(event));
     this.rail.addEventListener('pointercancel', (event) => this.endSlider(event));
+    const resizeHandle = this.root.querySelector('.il-panel-resize-handle');
+    resizeHandle.addEventListener('pointerdown', (event) => this.startPanelResize(event));
+    document.addEventListener('pointermove', (event) => this.movePanelResize(event));
+    document.addEventListener('pointerup', (event) => this.endPanelResize(event));
+    document.addEventListener('pointercancel', (event) => this.endPanelResize(event));
     document.addEventListener('keydown', (event) => this.handleKeydown(event), true);
   }
 
@@ -569,6 +578,36 @@ export class ImageLightbox {
     if (event.pointerId !== this.sliderDrag) return;
     if (this.rail.hasPointerCapture(event.pointerId)) this.rail.releasePointerCapture(event.pointerId);
     this.sliderDrag = null;
+  }
+
+  startPanelResize(event) {
+    if (event.button !== 0) return;
+    const panel = this.root.querySelector('.il-panel');
+    if (!panel) return;
+    this.panelResizeDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: panel.offsetWidth,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  movePanelResize(event) {
+    if (!this.panelResizeDrag || event.pointerId !== this.panelResizeDrag.pointerId) return;
+    const panel = this.root.querySelector('.il-panel');
+    if (!panel) return;
+    const dx = this.panelResizeDrag.startX - event.clientX;
+    const maxWidth = Math.min(800, window.innerWidth - 240);
+    const newWidth = Math.max(240, Math.min(maxWidth, this.panelResizeDrag.startWidth + dx));
+    panel.style.flex = `0 0 ${newWidth}px`;
+    panel.style.width = `${newWidth}px`;
+  }
+
+  endPanelResize(event) {
+    if (!this.panelResizeDrag || event.pointerId !== this.panelResizeDrag.pointerId) return;
+    this.panelResizeDrag = null;
   }
 
   updateSplit(clientX) {

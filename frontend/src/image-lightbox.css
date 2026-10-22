@@ -280,13 +280,35 @@
 .il-compare-handle svg { width: 16px; height: 16px; }
 
 .il-panel {
+  position: relative;
   display: flex;
   flex: 0 0 320px;
   width: 320px;
-  min-width: 0;
+  min-width: 240px;
   flex-direction: column;
   color: var(--Text-Main);
   background: var(--Panel-solid);
+}
+
+.il-panel-resize-handle {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  z-index: 10;
+}
+
+.il-panel-resize-handle:hover::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--Colors-Neutral-Neutral-Alpha-6);
+  pointer-events: none;
 }
 
 .il-panel-header {
@@ -484,4 +506,5 @@
 @media (max-width: 760px) {
   .il-shell { flex-direction: column; }
   .il-panel { flex: 0 0 42%; width: 100%; }
+  .il-panel-resize-handle { display: none; }
 }
