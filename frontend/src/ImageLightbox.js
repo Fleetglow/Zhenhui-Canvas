@@ -71,7 +71,8 @@ export class ImageLightbox {
     const modelId = meta.model;
     if (!modelId) return '';
     
-    // 优先用 platformId（真实ID），回退用 platform（名称，需反查）
+    // 优先用 platformId（真实ID），回退用 platform（名称，兼容旧数据）
+    // 注意：按名称反查仅当存在多个同名平台时有歧义，只会取第一个匹配项
     let platformId = meta.platformId;
     if (!platformId && meta.platform) {
       const platform = this.state.nodeManager.apiSettings.platforms.find((p) => p.name === meta.platform);

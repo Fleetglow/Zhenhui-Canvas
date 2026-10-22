@@ -259,7 +259,7 @@ export class NodeManager {
     this.apiSettings = {
       activePlatformId: String(settings.activePlatformId || ''),
       platforms: (settings.platforms || []).map((platform) => ({
-        id: String(platform.id || ''),
+        id: String(platform.id || `platform-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`),
         name: String(platform.name || platform.id || '新API'),
         modelNames: platform.modelNames || {},
         imageModels: [...new Set((platform.imageModels || []).map(String).filter(Boolean))],

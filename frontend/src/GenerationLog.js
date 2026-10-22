@@ -502,6 +502,7 @@ export class GenerationLog {
         createdAt: item.createdAt,
         status: item.status,
         platform: item.platform,
+        platformId: item.platformId,
         nodeType: item.nodeType,
         model: item.model,
         request: item.request,
