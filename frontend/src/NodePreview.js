@@ -1,6 +1,7 @@
 import { PREVIEW_COLUMNS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, PREVIEW_SECTION_GAP, PREVIEW_HEADER_HEIGHT, isPreviewNode } from './constants.js';
 import { numericAttr } from './NodeSerializer.js';
 import { escapeHtml } from './utils.js';
+import { canvasImageAttributes } from './CanvasImageManager.js';
 
 export class NodePreview {
   constructor(nodeManager) {
@@ -21,9 +22,9 @@ export class NodePreview {
       const mediaWidth = numericAttr(Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE * ratio), PREVIEW_TILE_SIZE);
       const mediaHeight = numericAttr(Math.min(PREVIEW_TILE_SIZE, PREVIEW_TILE_SIZE / ratio), PREVIEW_TILE_SIZE);
       return `
-        <div class="preview-image-tile${image.loadError ? ' is-error' : ''}" draggable="true" data-image-id="${escapeHtml(image.id)}">
+        <div class="preview-image-tile" draggable="true" data-image-id="${escapeHtml(image.id)}">
           <div class="preview-image-media" style="width:${mediaWidth}px;height:${mediaHeight}px">
-            <img src="${escapeHtml(image.url)}" alt="预览图片 ${index + 1}" draggable="false" data-image-id="${escapeHtml(image.id)}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">
+            <img ${canvasImageAttributes(image.url, `preview:${image.id || image.url}`, imageWidth, imageHeight)} alt="预览图片 ${index + 1}" draggable="false" data-image-id="${escapeHtml(image.id)}" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">
           </div>
           <div class="preview-image-error"><span>${this.nm.inlineIcon('preview')}</span><span>图片加载失败</span></div>
           <span class="preview-image-elapsed">${this.nm.formatGenerationElapsed(image.elapsed)}</span>
@@ -124,7 +125,7 @@ export class NodePreview {
     const node = this.nm.nodes.get(nodeId);
     if (!isPreviewNode(node)) return false;
     const image = node.data.images?.find((item) => String(item.id) === String(imageId));
-    if (!image?.url || image.loadError) return false;
+    if (!image?.url) return false;
     this.nm.state.imageLightbox?.open({
       nodeId,
       imageId,

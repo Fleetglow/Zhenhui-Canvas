@@ -252,7 +252,8 @@ export class NodeEventHandler {
       draggingTile.dataset.dropAccepted = 'true';
     }, { signal });
 
-    container.querySelectorAll('.preview-image-media img').forEach((image) => {
+    // Managed images own display failures and metadata; an empty/derived src is not a business error.
+    container.querySelectorAll('.preview-image-media img:not([data-canvas-original])').forEach((image) => {
       const tile = image.closest('.preview-image-tile');
       const updateLoadState = (failed) => {
         const node = this.nm.getNode(id);
@@ -265,7 +266,7 @@ export class NodeEventHandler {
       if (image.complete) updateLoadState(!image.naturalWidth);
     });
 
-    container.querySelectorAll('.generation-tile-success img').forEach((image) => {
+    container.querySelectorAll('.generation-tile-success img:not([data-canvas-original])').forEach((image) => {
       const updateResolution = () => {
         if (!image.naturalWidth || !image.naturalHeight) return;
         const index = Number(image.dataset.resultIndex);

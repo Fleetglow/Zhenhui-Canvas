@@ -9,6 +9,7 @@ import { NodeSerializer, cloneSerializable, numericAttr, clampPromptHeight, PROM
 import { PlatformResolver } from './PlatformResolver.js';
 import { ClipboardController } from './ClipboardController.js';
 import { NodePreview } from './NodePreview.js';
+import { CanvasImageManager, canvasImageAttributes } from './CanvasImageManager.js';
 import { GenerationResultManager } from './GenerationResultManager.js';
 import { escapeHtml } from './utils.js';
 import { readSetting } from './settingsStore.js';
@@ -54,11 +55,6 @@ const GENERATION_INPUT_ID_PATTERN = /^local:\d+$/;
 function isSafeGenerationInputId(id) {
   if (typeof id === 'number') return Number.isFinite(id);
   return typeof id === 'string' && GENERATION_INPUT_ID_PATTERN.test(id);
-}
-
-function canvasImageSrc(url) {
-  if (!url || /^(?:data|blob):/i.test(url)) return url;
-  return `${url}${url.includes('?') ? '&' : '?'}canvas=1`;
 }
 
 function escapeHtmlWithBreaks(value) {
@@ -180,6 +176,9 @@ export class NodeManager {
     this.theme = readThemeColors();
     this.textNodeStyle = readTextNodeStyle(this.theme);
     this.layer = document.getElementById('node-layer');
+    this.canvasImages = new CanvasImageManager(this.layer, {
+      onMetadata: (image, url) => this.bindCanvasImageMetadata(image, url),
+    });
     this.layer?.addEventListener('pointerdown', (event) => {
       const handle = event.target.closest('[data-multi-selection-corner]');
       if (handle) {
@@ -1283,14 +1282,45 @@ export class NodeManager {
     });
   }
 
+  bindCanvasImageMetadata(image, url) {
+    const node = this.nodes.get(Number(image.closest('[data-node-id]')?.dataset.nodeId));
+    if (!node) return null;
+    const data = node.data;
+    const key = image.dataset.canvasKey;
+    let target, collection, widthKey = 'width', heightKey = 'height';
+    if (key?.startsWith('result:')) {
+      collection = 'results';
+      target = data.results?.find((item) => item.url === url && `result:${item.id || item.url}` === key);
+    } else if (key?.startsWith('preview:')) {
+      collection = 'images';
+      target = data.images?.find((item) => item.url === url && `preview:${item.id || item.url}` === key);
+    } else if (key === `idle:${url}` && data.image === url) {
+      target = data;
+      widthKey = 'idleImageWidth';
+      heightKey = 'idleImageHeight';
+    }
+    if (!target) return null; // Reference thumbnails have no original-size business fields.
+    return (width, height) => {
+      if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)) return;
+      if (this.nodes.get(node.id) !== node || node.data !== data || image.dataset.canvasOriginal !== url) return;
+      if (collection ? !data[collection]?.includes(target) || target.url !== url : data.image !== url) return;
+      if (target[widthKey] === width && target[heightKey] === height) return;
+      target[widthKey] = width;
+      target[heightKey] = height;
+      // saveProject defaults to debounced persistence; display metadata never enters history.
+      this.state.saveProject?.();
+    };
+  }
+
   updateTransform() {
     if (!this.layer) return;
-    const scale = Math.max(0.1, this.state.scale);
+    const scale = this.state.scale;
     this.layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${scale})`;
     this.layer.style.setProperty('--multi-selection-stroke', `${1 / scale}px`);
     this.layer.style.setProperty('--multi-selection-handle-size', `${9 / scale}px`);
     this.updateMultiSelectionBounds();
     this.updateFloatingToolbar(); // 画布变换时更新工具条位置
+    this.canvasImages?.schedule();
   }
 
   updateMultiSelectionBounds() {
@@ -2495,7 +2525,7 @@ export class NodeManager {
           ${input.kind === 'text'
             ? this.inlineIcon('textInput')
             : input.value
-              ? `<img src="${escapeHtml(input.value)}" alt="" draggable="false" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">`
+              ? `<img ${canvasImageAttributes(input.value, `reference:${input.originId ?? input.id}:${input.value}`)} alt="" draggable="false" onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">`
               : this.inlineIcon('preview')}
         </div>
         <span class="generation-input-badge">
@@ -2609,7 +2639,7 @@ export class NodeManager {
       const width = Number(result?.width) || 0;
       const height = Number(result?.height) || 0;
       const resolution = width && height ? `${width} × ${height}` : '';
-      const image = result?.url ? `<img src="${escapeHtml(canvasImageSrc(result.url))}" alt="生成结果" draggable="false" data-result-index="${index}"${width && height ? ` width="${width}" height="${height}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">` : '<span class="generation-result-placeholder"></span>';
+      const image = result?.url ? `<img ${canvasImageAttributes(result.url, `result:${result.id || result.url}`, width, height)} alt="生成结果" draggable="false" data-result-index="${index}"${width && height ? ` width="${width}" height="${height}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}">` : '<span class="generation-result-placeholder"></span>';
       return `<div class="generation-result-tile generation-tile-success${selected ? ' is-selected' : ''}" data-result-index="${index}">${image}<span class="generation-result-resolution">${resolution}</span>${badge}<button class="generation-result-delete" type="button" data-result-index="${index}" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`;
     }
       return `<div class="generation-result-tile generation-tile-error">${badge}<span class="generation-error-content"><span class="generation-error-text">${escapeHtml(result?.error || '上游生图接口错误，请重试')}</span><button class="generation-error-copy" type="button" data-error-text="${escapeHtml(result?.error || '上游生图接口错误，请重试')}" aria-label="复制失败原因" title="复制失败原因">${this.inlineIcon('template-copy')}</button></span></div>`;
@@ -2628,7 +2658,7 @@ export class NodeManager {
       const hasIdleSize = idleWidth > 0 && idleHeight > 0;
       const idleResolution = hasIdleSize ? `${idleWidth} × ${idleHeight}` : '';
       stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
-        ? `<div class="generation-idle-preview generation-tile-success"><img src="${escapeHtml(canvasImageSrc(data.image))}" alt="上传图片" draggable="false"${hasIdleSize ? ` width="${idleWidth}" height="${idleHeight}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
+        ? `<div class="generation-idle-preview generation-tile-success"><img ${canvasImageAttributes(data.image, `idle:${data.image}`, idleWidth, idleHeight)} alt="上传图片" draggable="false"${hasIdleSize ? ` width="${idleWidth}" height="${idleHeight}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
         : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
@@ -3141,6 +3171,7 @@ export class NodeManager {
           if (list.dataset.inputSignature === signature) return;
           list.dataset.inputSignature = signature;
           list.innerHTML = this.renderGenerationInputs(node);
+          this.canvasImages?.rebind(node.container);
         });
       }
       if (isImageGenerationNode) {
@@ -3283,6 +3314,7 @@ export class NodeManager {
     else this.state.connectionManager?.removeConnectionsForNode(id);
     if (this.dragging?.id === id) this.dragging = null;
     if (this.lastSelectedId === id) this.lastSelectedId = null;
+    this.canvasImages?.unbind(node.container);
     node.container?.remove();
     this.nodes.delete(id);
 
@@ -4115,6 +4147,7 @@ export class NodeManager {
     const hidden = this.isCanvasHidden(node.id);
     el.hidden = hidden;
     el.inert = hidden;
+    this.canvasImages?.schedule();
     if (hidden) el.setAttribute('aria-hidden', 'true');
     else el.removeAttribute('aria-hidden');
   }

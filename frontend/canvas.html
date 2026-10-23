@@ -1565,6 +1565,7 @@
       right: -6px;
     }
     .generation-input-preview {
+      position: relative;
       height: 34px;
       box-sizing: border-box;
       display: flex;
@@ -2740,9 +2741,14 @@
       box-shadow: 0 0 0 1px var(--Colors-Neutral-Neutral-Alpha-12);
     }
     .preview-image-media {
+      position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
+    }
+    /* Keep fixed tile geometry without issuing any placeholder/original request. */
+    img[data-canvas-original]:not([src]) {
+      opacity: 0;
     }
     .preview-image-media img {
       display: block;
@@ -2768,10 +2774,13 @@
     }
     .preview-image-tile.is-error .preview-image-media,
     .preview-image-tile.is-error .preview-image-elapsed {
-      display: none;
+      opacity: 0;
     }
     .preview-image-tile.is-error .preview-image-error {
       display: flex;
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
     }
     .preview-image-delete {
       position: absolute;

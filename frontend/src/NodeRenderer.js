@@ -103,6 +103,7 @@ export class NodeRenderer {
     }
     this.nm.syncNodeCanvasVisibility(node, el);
     this.nm.bindEvents(el, node.id);
+    this.nm.canvasImages?.rebind(el);
     return el;
   }
 

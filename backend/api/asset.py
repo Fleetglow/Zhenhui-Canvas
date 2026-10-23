@@ -53,6 +53,12 @@ async def get_asset(kind: str, filename: str, req: Request):
     # [R-10] 非图片类型强制下载（未知扩展名不再只靠 octet-stream 兜底）
     return asset_file_response(target, filename)
 
+@router.get("/assets/{kind}/{filename}/thumbnail")
+async def get_asset_thumbnail(kind: str, filename: str, req: Request, edge: int = 512):
+    target = req.app.state.asset_path(kind, filename)
+    return await req.app.state.thumbnails.response(target, edge, req.headers.get("if-none-match"))
+
+
 @router.delete("/assets/{kind}/{filename}")
 async def delete_asset(kind: str, filename: str, req: Request):
     asset_path = req.app.state.asset_path
@@ -63,5 +69,7 @@ async def delete_asset(kind: str, filename: str, req: Request):
         if active_project_id:
             target = asset_path(kind, filename, active_project_id)
     if target.is_file():
+        identity = target.resolve()
         target.unlink()
+        await req.app.state.thumbnails.invalidate(identity)
     return {"success": True}

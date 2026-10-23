@@ -45,6 +45,7 @@ export class NodeSerializer {
   }
 
   restoreNodes(savedNodes = []) {
+    this.nm.canvasImages?.reset();
     Array.from(this.nm.textGenerationTimers.values()).forEach((timer) => clearTimeout(timer));
     this.nm.textGenerationTimers.clear();
     Array.from(this.nm.textGenerationControllers.values()).forEach((controller) => controller.abort());
@@ -108,6 +109,7 @@ export class NodeSerializer {
 
     this.nm.sanitizeContainerMembers();
     this.nm.applyContainerVisibility();
+    this.nm.canvasImages?.rebind();
     this.nm.requestMinimapRender();
   }
 }

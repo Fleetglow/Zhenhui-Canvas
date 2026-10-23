@@ -96,7 +96,7 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
             raise HTTPException(status_code=400, detail="目标目录必须为空")
         try:
             target.mkdir(parents=True, exist_ok=True)
-            for item in [entry for entry in source.iterdir() if entry.resolve() != target]:
+            for item in [entry for entry in source.iterdir() if entry.resolve() != target and entry.name != "thumbnail-cache"]:
                 shutil.copytree(item, target / item.name) if item.is_dir() else shutil.copy2(item, target / item.name)
             storage_service.set_data_dir(target)
             return storage_service.storage_layout()

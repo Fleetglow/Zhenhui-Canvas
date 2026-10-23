@@ -37,6 +37,7 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
         _app.state.agent_run_lock = jobs.agent_run_lock
         _app.state.public_agent_chat_job = jobs.agent_chat_store.public
         _app.state.asset_path = assets.asset_path
+        _app.state.thumbnails = assets.thumbnails
         _app.state.atomic_write_bytes = atomic_write_bytes  # [P0-4] 供 api/asset.py 复用统一原子写
         _app.state.read_upload_limited = upstream.read_upload_limited
         _app.state.sniff_image_mime = sniff_image_mime
@@ -50,6 +51,8 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
         _app.state._require_indexed_project = index._require_indexed_project
         _app.state.request_agent_with_fallback = jobs.request_agent_with_fallback
         try:
+            # Disk-cache maintenance runs before serving, never during canvas use.
+            await assets.thumbnails.collect()
             await jobs.restore_generation_jobs()
             await jobs.restore_agent_chat_jobs()
             jobs.reindex_job_stores()
@@ -63,6 +66,7 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
             for task in running:
                 task.cancel()
             await asyncio.gather(*(item for item in (gc_task, *running) if item), return_exceptions=True)
+            await assets.thumbnails.close()
             logger.info("甄绘画布后端关闭")
 
     return lifespan

@@ -9,6 +9,7 @@ from urllib.parse import unquote
 from fastapi import HTTPException
 
 from services.common import now_iso
+from services.thumbnails import ThumbnailService
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,7 @@ class AssetService:
         self.config = config
         self.index = index
         self.templates = templates
+        self.thumbnails = ThumbnailService(config)
 
     def project_assets(self, project_id):
         self.index._project_path(project_id)
@@ -69,17 +71,21 @@ class AssetService:
 
 
     def trash_project(self, project_id, retained_assets):
+        moved = []
         stamp = f"{now_iso().replace(':', '-')}-{project_id}"
         for kind, filename in self.project_asset_refs(project_id) - retained_assets:
             source = self.config.asset_dir / kind / filename
             if source.is_file():
                 target = self.config.data_dir / "trash" / "assets" / kind / filename
                 target.parent.mkdir(parents=True, exist_ok=True)
+                identity = source.resolve()
                 shutil.move(str(source), str(target))
+                moved.append(identity)
         source = self.index._project_path(project_id)
         if source.exists():
             self.config.trash_dir.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(self.config.trash_dir / stamp))
+        return moved
 
 
     def asset_path(self, kind: str, filename: str, project_id: Optional[str] = None):

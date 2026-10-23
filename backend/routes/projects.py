@@ -68,6 +68,7 @@ def build_router(assets_service, index_service, runtime, sse_service):
         if not default: default = next((item for item in index["workspaces"] if item["id"] != workspace_id), None)
         if not default: raise HTTPException(status_code=400, detail="至少保留一个工作空间")
         project_ids = set(workspace["projectIds"])
+        moved_assets = []
         if project_ids and project_action == "delete":
             remaining = [item for item in index["projects"] if item["id"] not in project_ids]
             if not remaining:
@@ -81,7 +82,7 @@ def build_router(assets_service, index_service, runtime, sse_service):
             index["projects"] = remaining
             retained_assets = assets_service.retained_asset_refs(index)
             for project_id in project_ids:
-                assets_service.trash_project(project_id, retained_assets)
+                moved_assets.extend(assets_service.trash_project(project_id, retained_assets))
         elif project_ids:
             default["projectIds"].extend(workspace["projectIds"])
             for project in index["projects"]:
@@ -89,6 +90,8 @@ def build_router(assets_service, index_service, runtime, sse_service):
         index["workspaces"].remove(workspace)
         if not any(item["id"] == index["activeProjectId"] for item in index["projects"]): index["activeProjectId"] = index["projects"][0]["id"]
         index_service._write_index(index)
+        for source in moved_assets:
+            await assets_service.thumbnails.invalidate(source)
         return {"success": True}
 
 
@@ -150,8 +153,10 @@ def build_router(assets_service, index_service, runtime, sse_service):
         index["projects"] = [item for item in index["projects"] if item["id"] != project_id]
         for workspace in index["workspaces"]: workspace["projectIds"] = [item for item in workspace["projectIds"] if item != project_id]
         if index["activeProjectId"] == project_id: index["activeProjectId"] = index["projects"][0]["id"]
-        assets_service.trash_project(project_id, assets_service.retained_asset_refs(index))
+        moved_assets = assets_service.trash_project(project_id, assets_service.retained_asset_refs(index))
         index_service._write_index(index)
+        for source in moved_assets:
+            await assets_service.thumbnails.invalidate(source)
         return {"success": True, "activeProjectId": index["activeProjectId"]}
 
 
@@ -230,10 +235,19 @@ def build_router(assets_service, index_service, runtime, sse_service):
         return asset_file_response(target, filename)
 
 
+    @router.get("/api/projects/{project_id}/assets/{kind}/{filename}/thumbnail")
+    async def get_project_thumbnail(project_id: str, kind: str, filename: str, req: Request, edge: int = 512):
+        target = assets_service.asset_path(kind, filename, project_id)
+        return await assets_service.thumbnails.response(target, edge, req.headers.get("if-none-match"))
+
+
     @router.delete("/api/projects/{project_id}/assets/{kind}/{filename}")
     async def delete_project_asset(project_id: str, kind: str, filename: str):
         target = assets_service.asset_path(kind, filename, project_id)
-        if target.is_file(): target.unlink()
+        if target.is_file():
+            identity = target.resolve()
+            target.unlink()
+            await assets_service.thumbnails.invalidate(identity)
         return {"success": True}
 
 

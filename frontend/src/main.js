@@ -2052,6 +2052,7 @@ function resizeCanvas() {
     drawGrid();
     state.app.render();
     scheduleMinimapRender();
+    state.nodeManager?.canvasImages?.schedule();
   });
 }
 
