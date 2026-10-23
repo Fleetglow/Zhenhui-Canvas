@@ -332,7 +332,7 @@ export class GenerationLog {
       output?.id || '',
       output?.url || '',
       log.error || '',
-      log.prompt || '',
+      log.actualPrompt ?? log.prompt ?? '',
       log.platform || '',
       log.model || '',
       log.runMs || 0,
@@ -417,7 +417,7 @@ export class GenerationLog {
           <div class="gl-footer">
             <div class="gl-subline"><time>${formatDate(log.createdAt)}</time><span>输出 ${outputs.length}</span></div>
             <p class="gl-error" title="${escapeHtml(log.error || '')}"${log.error ? '' : ' hidden'}>${escapeHtml(log.error || '')}</p>
-            <p class="gl-prompt" title="${escapeHtml(log.prompt || '无提示词')}">${escapeHtml(log.prompt || '无提示词')}</p>
+            <p class="gl-prompt" title="${escapeHtml(log.actualPrompt ?? log.prompt ?? '无提示词')}">${escapeHtml(log.actualPrompt ?? log.prompt ?? '无提示词')}</p>
           </div>
         </div>
       </article>
@@ -507,6 +507,7 @@ export class GenerationLog {
         model: item.model,
         request: item.request,
         prompt: item.prompt,
+        actualPrompt: item.actualPrompt,
         refs: item.refs,
         runMs: item.runMs,
         run: item.run,

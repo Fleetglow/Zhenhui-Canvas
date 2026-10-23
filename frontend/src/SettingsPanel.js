@@ -124,12 +124,13 @@ export class SettingsPanel {
   apiSettingsSnapshot() {
     const platforms = this.apiSettings.platforms
       .filter((platform) => this.persistedPlatformIds.has(platform.id))
-      .map(({ id, name, imageModels, textModels, modelSettings, baseURL, hasApiKey }) => ({
+      .map(({ id, name, imageModels, textModels, modelSettings, baseURL, hasApiKey, imageCapabilities }) => ({
         id,
         name,
         imageModels: (imageModels || []).filter((model) => /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey)),
         textModels: (textModels || []).filter((model) => /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey)),
         modelNames: Object.fromEntries(Object.entries(modelSettings || {}).map(([model, config]) => [model, config.name || model])),
+        imageCapabilities: imageCapabilities || {},
       })).filter((platform) => platform.imageModels.length || platform.textModels.length);
     const translation = this.apiSettings.translationPlatform;
     return {

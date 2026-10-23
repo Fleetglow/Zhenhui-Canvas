@@ -2171,20 +2171,22 @@
       gap: 8px;
     }
     .generation-params-footer {
-      height: 32px;
+      align-items: flex-start;
       justify-content: space-between;
     }
     .generation-param-actions {
       min-width: 0;
-      flex: 1 1 auto;
+      flex: 1 1 0;
+      flex-wrap: wrap;
     }
     .generation-param-utilities {
       flex: 0 0 auto;
     }
     .generation-param-group {
       position: relative;
+      flex: 0 0 auto;
       min-width: 0;
-      max-width: 140px;
+      max-width: 100%;
     }
     .generation-param-trigger,
     .generation-panel-run {
@@ -2204,13 +2206,16 @@
       cursor: pointer;
     }
     .generation-param-trigger {
+      height: auto;
+      min-height: 32px;
       max-width: 100%;
       box-sizing: border-box;
+      white-space: normal;
+      text-align: left;
     }
     .generation-param-trigger > span:last-child {
       min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      overflow-wrap: anywhere;
     }
     .generation-param-trigger:hover {
       background: var(--Colors-Neutral-Neutral-Alpha-3);
@@ -2345,6 +2350,10 @@
       font-size: 13px;
       line-height: 20px;
       letter-spacing: .0031em;
+    }
+    .generation-param-menu-background {
+      width: max-content;
+      min-width: 0;
     }
     .generation-param-menu-count {
       width: 100px;

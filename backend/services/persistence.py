@@ -275,7 +275,7 @@ class JobStore:
         # 两类任务共有
         "jobId", "projectId", "status", "request", "startedAt", "completedAt", "error",
         # 图片生成任务
-        "success", "images", "upstreamTasks", "result", "count",
+        "success", "images", "upstreamTasks", "result", "count", "actualPrompt",
         # Agent 对话任务
         "reply", "operations", "model", "interruptedAt",
     })

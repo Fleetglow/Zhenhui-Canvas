@@ -37,6 +37,8 @@ class ImageGenerateRequest(BaseModel):
     width: int = Field(default=1024, ge=16, le=8192)
     height: int = Field(default=1024, ge=16, le=8192)
     quality: str = "自动"
+    background: Optional[str] = Field(default=None, pattern=r"^(opaque|transparent)$")
+    mask: Optional[str] = None
     size: Optional[str] = Field(default=None, pattern=r"^auto$")
     # R-08：限制参考图数量，避免畸形请求用超长数组拖垮处理；
     # 远程 http(s) URL 在 convert_reference_to_data_url 中直接拒绝（见 backend/main.py）。

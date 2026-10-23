@@ -51,6 +51,7 @@ export class GenerationResultManager {
     (data.localReferences || []).forEach((url, index) => addRef(url, `参考图${index + 1}`));
     inputs.filter((input) => input.kind === 'image').forEach((input) => addRef(input.value, input.label));
     const request = this.nm.getGenerationSettings(data);
+    if (data.localRedraw) request.localRedraw = { ...data.localRedraw };
     const prompt = this.nm.getGenerationPrompt(node);
     const platformName = this.nm.platformById(data.platformId)?.name || data.platform || '';
     return {
@@ -108,31 +109,46 @@ export class GenerationResultManager {
         const batchIndex = preview.data.images.findIndex((image) => image.batchId === batchId);
         const results = generationData.results
           .filter((result) => result?.status === 'generating' || (result?.status === 'success' && result.url))
-          .map((result) => ({
-            id: `${batchId}-${result.index}`,
-            batchId,
-            status: result.status,
-            url: result.url || '',
-            width: Math.max(1, Number(result.width) || resultWidth),
-            height: Math.max(1, Number(result.height) || resultHeight),
-            elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
-            sourceNodeId: node.id,
-            sourceResultId: result.id,
-            logId: result.logId,
-            logOutputId: result.logId ? result.id : undefined,
-            receivedAt: createdAt,
-            compareUrl: snapshot.refs[0]?.url || '',
-            meta: {
+          .map((result) => {
+            const meta = {
               ...snapshot,
-              request: { ...snapshot.request },
-              refs: snapshot.refs.map((ref) => ({ ...ref })),
+              ...result.meta,
+              request: result.meta?.request ?? snapshot.request,
+              refs: result.meta?.refs ?? snapshot.refs,
               run: {
                 ...snapshot.run,
-                node: { ...snapshot.run.node },
-                refs: snapshot.run.refs.map((ref) => ({ ...ref })),
+                ...result.meta?.run,
+                prompt: result.meta?.run?.prompt ?? result.meta?.prompt ?? snapshot.run.prompt,
+                node: result.meta?.run?.node ?? snapshot.run.node,
+                refs: result.meta?.run?.refs ?? result.meta?.refs ?? snapshot.run.refs,
               },
-            },
-          }));
+            };
+            return {
+              id: `${batchId}-${result.index}`,
+              batchId,
+              status: result.status,
+              url: result.url || '',
+              width: Math.max(1, Number(result.width) || resultWidth),
+              height: Math.max(1, Number(result.height) || resultHeight),
+              elapsed: Number(result.elapsed) || Number(generationData.elapsed) || 0,
+              sourceNodeId: node.id,
+              sourceResultId: result.id,
+              logId: result.logId,
+              logOutputId: result.logId ? result.id : undefined,
+              receivedAt: createdAt,
+              compareUrl: meta.refs[0]?.url || '',
+              meta: {
+                ...meta,
+                request: { ...meta.request },
+                refs: meta.refs.map((ref) => ({ ...ref })),
+                run: {
+                  ...meta.run,
+                  node: { ...meta.run.node },
+                  refs: meta.run.refs.map((ref) => ({ ...ref })),
+                },
+              },
+            };
+          });
         if (batchIndex < 0 && !results.length) return;
         preview.data.images = preview.data.images.filter((image) => image.batchId !== batchId);
         if (results.length) preview.data.images.splice(batchIndex < 0 ? preview.data.images.length : batchIndex, 0, ...results);

@@ -78,6 +78,7 @@ export const GENERATION_DEFAULTS = {
   model: '',
   count: 1,
   quality: '自动',
+  background: 'opaque',
   resolution: '1K',
   ratio: '3:4',
   fitImage: false,

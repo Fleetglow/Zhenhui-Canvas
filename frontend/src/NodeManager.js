@@ -116,13 +116,13 @@ function readTextNodeStyle(theme) {
 }
 
 
-const LOCAL_REDRAW_PROMPT = `对输入图像进行局部重绘。第一张参考图是原图，第二张参考图是黑白遮罩：白色区域需要重绘，黑色区域必须保持原图不变。
+const LOCAL_REDRAW_PROMPT = `对输入图像进行局部重绘。第一张参考图是原图，第二张参考图是白色与透明组成的遮罩：透明区域需要重绘，不透明白色区域必须保持原图不变。
 重绘时保持原图的透视、光线、材质、镜头语言和整体风格一致，不要添加边框、水印或无关文字。
 用户重绘要求：请根据遮罩区域自然补全并优化画面。`;
 
 const EXPAND_PROMPT = '保持原图内容不变，扩展并填充白色空白区域';
 
-const GENERATION_SETTING_KEYS = ['platformId', 'platform', 'model', 'count', 'quality', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'automaticRatioWidth', 'automaticRatioHeight', 'customWidth', 'customHeight', 'alignTo16'];
+const GENERATION_SETTING_KEYS = ['platformId', 'platform', 'model', 'count', 'quality', 'background', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'automaticRatioWidth', 'automaticRatioHeight', 'customWidth', 'customHeight', 'alignTo16'];
 
 const GENERATION_RATIOS = ['自动', '1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', '3:1', '1:3'];
 const GENERATION_SIZE_MAP = {
@@ -147,6 +147,7 @@ const LAYOUT_ARRANGE_ROW_GAP = 60;
 const LAYOUT_ARRANGE_GROUP_GAP = 80;
 
 const PARAM_ICONS = {
+  background: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8.40652 1.47318C8.29043 1.38235 8.14726 1.33301 7.99986 1.33301C7.85245 1.33301 7.70929 1.38235 7.59319 1.47318C6.32653 2.43985 2.58653 5.59318 2.60653 9.26651C2.60653 12.2398 5.02653 14.6665 8.00653 14.6665C10.9865 14.6665 13.4065 12.2465 13.4065 9.27318C13.4132 5.65318 9.66652 2.44651 8.40652 1.47318Z" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round" stroke="#1C2024"/><path d="M10.9839 9.31348C10.9176 9.94354 10.6536 10.5365 10.2297 11.0073C9.8058 11.4781 9.24372 11.8026 8.62402 11.9343" stroke-linecap="round" stroke="#1C2024"/></svg>`,
   aiEdit: `<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M27.2733 23.3909L31.5733 25.3336L27.2733 27.2749L25.3333 31.5736L23.392 27.2763L19.0933 25.3336L23.392 23.3923L25.3333 19.0936L27.2733 23.3909ZM29.8867 8.66694L11.0587 27.4936C10.6873 27.8655 10.2462 28.1605 9.76076 28.3618C9.27529 28.5631 8.7549 28.6668 8.22933 28.6669H2L2.00133 22.4376C2.00121 21.377 2.42229 20.3598 3.172 19.6096L22 0.780273L29.8867 8.66694ZM8.10267 3.89361L10.992 5.33361L8.10267 6.77094L6.66667 9.65894L5.22933 6.77094L2.34133 5.33361L5.22933 3.89361L6.66667 1.00827L8.10267 3.89361ZM4.66667 26.0003H8.22933C8.40451 26.0001 8.57792 25.9653 8.73967 25.8981C8.90142 25.8308 9.04833 25.7323 9.172 25.6083L11.448 23.3336L7.33333 19.2189L5.05867 21.4936C4.8086 21.7436 4.66808 22.0827 4.668 22.4363L4.66667 26.0003Z" fill="var(--Colors-Neutral-Neutral-Alpha-4)" fill-opacity="1"/></svg>`,
   platform: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.20443 6.84028C4.60149 6.83402 4.90959 7.00855 5.14096 7.1938C5.35155 7.36242 5.56751 7.60143 5.71517 7.74946L6.7806 8.81392L7.43978 9.48188C7.65394 9.69629 7.85804 9.89905 8.03939 10.0786C8.21439 10.2518 8.37491 10.4094 8.50228 10.5366L8.76791 10.811L8.76889 10.812C9.01198 11.09 9.18248 11.4475 9.15658 11.8588C9.13097 12.2635 8.92002 12.6292 8.58627 12.9438L8.58724 12.9448C8.44281 13.0898 8.22928 13.3351 7.79037 13.6909C6.92222 14.3937 4.86332 15.0795 3.03549 13.6713L1.68685 15.02C1.49162 15.215 1.17503 15.215 0.979823 15.02C0.784679 14.8247 0.784762 14.5082 0.979823 14.3129L2.33041 12.9624C1.72061 12.162 1.29555 11.0389 1.64486 9.56587C1.78976 8.93999 2.18401 8.28357 2.69467 7.7729C2.86985 7.59772 3.08607 7.36202 3.30013 7.19185C3.52518 7.01297 3.81887 6.84412 4.19174 6.84028H4.20443ZM4.20443 7.84028C4.14483 7.84034 4.06409 7.86308 3.92318 7.97505C3.76846 8.09803 3.62581 8.25582 3.4017 8.47993C2.99606 8.88559 2.71294 9.38306 2.61849 9.79341L2.61752 9.79634C2.30765 11.1031 2.77575 12.0114 3.36361 12.6381C4.7989 13.9951 6.49334 13.4535 7.16049 12.9135L7.41049 12.7016C7.62573 12.5091 7.74763 12.3709 7.87826 12.2397L7.8851 12.2319L7.89291 12.226C8.10848 12.0259 8.15327 11.8783 8.15853 11.7963C8.16366 11.7154 8.13538 11.6067 8.01596 11.4702C7.95547 11.402 7.70859 11.1571 7.33627 10.7885C6.97456 10.4305 6.51733 9.97665 6.06869 9.51606L5.014 8.46333C4.79715 8.24687 4.6731 8.0999 4.51596 7.97407C4.37931 7.86469 4.29275 7.83839 4.21713 7.84028H4.20443ZM14.3128 0.979931C14.508 0.784599 14.8245 0.784769 15.0199 0.979931C15.2151 1.17505 15.2158 1.49161 15.0208 1.68696L13.6693 3.03853C14.2802 3.84035 14.7106 4.97119 14.3626 6.44478L14.3636 6.44575C14.2187 7.07214 13.8242 7.73048 13.3128 8.24263C13.1379 8.41753 12.9206 8.65342 12.7064 8.82368C12.4812 9.00265 12.1872 9.17076 11.8138 9.17427L11.8148 9.17524C11.8116 9.17532 11.8082 9.17421 11.805 9.17427L11.8021 9.17524C11.4241 9.18154 11.136 9.0414 10.9056 8.86177C10.8375 8.80869 10.7695 8.74556 10.7025 8.6811L10.0169 9.35103C9.81931 9.54351 9.50267 9.53968 9.3099 9.34224C9.11711 9.14468 9.12124 8.82809 9.31869 8.6352L9.9974 7.97114L9.22592 7.19966C8.81161 6.77377 8.38783 6.3541 8.03842 6.00825L7.36264 6.68892C7.16804 6.88464 6.85146 6.88624 6.6556 6.69185C6.45977 6.49715 6.45896 6.17967 6.65365 5.98384L7.33334 5.29927C7.29255 5.25724 7.25726 5.2255 7.23568 5.20063C6.99313 4.92293 6.82324 4.56523 6.84896 4.15474C6.8748 3.74407 7.08995 3.37207 7.43197 3.05415C7.57547 2.90895 7.78937 2.66733 8.21615 2.32173C9.08137 1.62001 11.135 0.920103 12.9642 2.32856L14.3128 0.979931ZM12.637 3.36372C11.2028 2.00658 9.51485 2.55567 8.84603 3.0981C8.45975 3.41088 8.30255 3.59761 8.12631 3.77388L8.11947 3.78071L8.11264 3.78657C7.89668 3.98731 7.85119 4.13524 7.84603 4.21724C7.84224 4.2779 7.85818 4.35385 7.91635 4.44575L7.98959 4.54341L7.99154 4.54536C8.02807 4.58744 8.16153 4.71996 8.38998 4.9477C8.77461 5.32836 9.36362 5.90739 9.93783 6.49751L11.056 7.61567L11.4271 7.97407L11.4173 7.98286C11.4513 8.01492 11.4847 8.04454 11.5208 8.0727C11.6231 8.15243 11.6948 8.1776 11.7894 8.17524H11.8021C11.8616 8.17522 11.943 8.15285 12.0843 8.04048C12.2391 7.91742 12.3811 7.75931 12.6048 7.5356C13.0105 7.12927 13.2939 6.63183 13.389 6.22114V6.21821C13.6987 4.91123 13.2255 3.99129 12.637 3.36372Z" fill="#1C2024"/></svg>`,
   model: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 0.832031C8.27216 0.832096 8.53672 0.927675 8.74609 1.10156C8.95508 1.27541 9.09749 1.51695 9.14746 1.78418L9.84766 5.48828C9.87886 5.65264 9.95885 5.80553 10.0771 5.92383C10.1956 6.04205 10.3473 6.12226 10.5117 6.15332L14.2168 6.85352C14.4843 6.90356 14.7255 7.04552 14.8994 7.25488C15.0731 7.4642 15.1689 7.72797 15.1689 8C15.1689 8.27216 15.0733 8.53672 14.8994 8.74609C14.7255 8.95534 14.4833 9.09746 14.2158 9.14746L14.2148 9.14648L10.5117 9.84766C10.3471 9.87877 10.1956 9.95868 10.0771 10.0771C9.95868 10.1956 9.87877 10.3471 9.84766 10.5117L9.14648 14.2148L9.14746 14.2158C9.09746 14.4833 8.95534 14.7255 8.74609 14.8994C8.53672 15.0733 8.27216 15.1689 8 15.1689C7.72797 15.1689 7.4642 15.0731 7.25488 14.8994C7.0457 14.7257 6.90367 14.484 6.85352 14.2168L6.15332 10.5117C6.12226 10.3473 6.04205 10.1956 5.92383 10.0771C5.80553 9.95885 5.65361 9.87886 5.48926 9.84766L1.78418 9.14648C1.51702 9.09648 1.27537 8.95503 1.10156 8.74609C0.927675 8.53672 0.832096 8.27216 0.832031 8C0.8321 7.72786 0.927694 7.46425 1.10156 7.25488C1.27522 7.04587 1.51616 6.9037 1.7832 6.85352L5.48828 6.15332C5.6527 6.12214 5.80549 6.04217 5.92383 5.92383C6.04217 5.80549 6.12214 5.65368 6.15332 5.48926L6.85352 1.7832C6.9037 1.51616 7.04587 1.27522 7.25488 1.10156C7.46425 0.927694 7.72786 0.8321 8 0.832031ZM8 1.83203C7.96124 1.8321 7.92339 1.84536 7.89355 1.87012C7.86374 1.89488 7.84412 1.9297 7.83691 1.96777L7.83594 1.96875L7.13574 5.6748C7.06724 6.03681 6.89139 6.37033 6.63086 6.63086C6.37033 6.89139 6.03681 7.06724 5.6748 7.13574L1.96875 7.83594L1.96777 7.83691C1.9297 7.84412 1.89488 7.86374 1.87012 7.89355C1.84536 7.92339 1.8321 7.96124 1.83203 8C1.83209 8.03863 1.84552 8.07666 1.87012 8.10645C1.89488 8.13612 1.9298 8.15689 1.96777 8.16406L5.6748 8.86523C6.03675 8.93376 6.37037 9.10963 6.63086 9.37012C6.89126 9.6307 7.06736 9.96417 7.13574 10.3262L7.83594 14.0312L7.83691 14.0322C7.84408 14.0702 7.86386 14.1051 7.89355 14.1299C7.92335 14.1545 7.96134 14.1689 8 14.1689C8.03876 14.1689 8.07661 14.1546 8.10645 14.1299C8.1363 14.1051 8.15689 14.0704 8.16406 14.0322L8.86523 10.3262C8.93366 9.96396 9.10947 9.63077 9.37012 9.37012C9.63077 9.10947 9.96396 8.93366 10.3262 8.86523L14.0312 8.16406C14.0694 8.15689 14.1051 8.1363 14.1299 8.10645C14.1546 8.07661 14.1689 8.03876 14.1689 8C14.1689 7.96134 14.1545 7.92335 14.1299 7.89355C14.1051 7.86386 14.0702 7.84408 14.0322 7.83691L14.0312 7.83594L10.3262 7.13574C9.96417 7.06736 9.6307 6.89126 9.37012 6.63086C9.10963 6.37037 8.93376 6.03675 8.86523 5.6748L8.16406 1.96875C8.15689 1.93077 8.13612 1.89488 8.10645 1.87012C8.07666 1.84552 8.03863 1.83209 8 1.83203Z" fill="#1C2024"/><path fill-rule="evenodd" clip-rule="evenodd" d="M2.66602 11.5C3.67843 11.5 4.49982 12.3206 4.5 13.333C4.5 14.3455 3.67854 15.167 2.66602 15.167C1.6538 15.1666 0.833008 14.3453 0.833008 13.333C0.833184 12.3209 1.65391 11.5004 2.66602 11.5ZM2.66602 12.5C2.20619 12.5004 1.83318 12.8731 1.83301 13.333C1.83301 13.793 2.20608 14.1666 2.66602 14.167C3.12625 14.167 3.5 13.7932 3.5 13.333C3.49982 12.8729 3.12614 12.5 2.66602 12.5Z" fill="#1C2024"/><path d="M13.333 0.833008C13.609 0.833008 13.8328 1.05702 13.833 1.33301V2.16699H14.667C14.943 2.16717 15.167 2.39096 15.167 2.66699C15.1668 2.94287 14.9429 3.16682 14.667 3.16699H13.833V4C13.8328 4.27599 13.609 4.5 13.333 4.5C13.0571 4.49982 12.8332 4.27588 12.833 4V3.16699H12C11.724 3.16699 11.5002 2.94298 11.5 2.66699C11.5 2.39085 11.7239 2.16699 12 2.16699H12.833V1.33301C12.8332 1.05713 13.0571 0.833189 13.333 0.833008Z" fill="#1C2024"/></svg>`,
@@ -261,6 +262,7 @@ export class NodeManager {
         id: String(platform.id || `platform-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`),
         name: String(platform.name || platform.id || '新API'),
         modelNames: platform.modelNames || {},
+        imageCapabilities: platform.imageCapabilities || {},
         imageModels: [...new Set((platform.imageModels || []).map(String).filter(Boolean))],
         textModels: [...new Set((platform.textModels || []).map(String).filter(Boolean))],
       })).filter((platform) => platform.id),
@@ -651,14 +653,10 @@ export class NodeManager {
       const targetId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x + sourceNode.w + 80, sourceNode.y);
       const target = this.nodes.get(targetId);
       const targetData = this.ensureGenerationData(target);
-      const sourceMeta = source.result?.meta?.request;
-      Object.assign(targetData, this.getGenerationSettings({
-        ...GENERATION_DEFAULTS,
-        ...(sourceMeta || this.getGenerationSettings(this.ensureGenerationData(sourceNode))),
-      }));
       const ratio = this.ratioPartsFromDimensions(width, height);
       targetData.count = 1;
       targetData.prompt = LOCAL_REDRAW_PROMPT;
+      targetData.localRedraw = { sourceUrl: source.url, maskUrl };
       targetData.fitImage = true;
       targetData.ratio = '自定义';
       targetData.customRatioWidth = ratio.width;
@@ -1562,7 +1560,7 @@ export class NodeManager {
       data: {
         text: '', prompt: '', promptHeight: isGeneration ? 120 : 116,
         ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
-        ...(isGeneration ? { count: 1 } : {}),
+        ...(isGeneration ? { count: 1, background: 'opaque' } : {}),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
         ...(type === COLLECTION_TYPE ? { memberIds: [], collapsed: false, color: 'neutral', label: '收纳' } : {}),
         ...(type === GROUP_TYPE ? { memberIds: [], columns: GROUP_DEFAULT_COLUMNS, label: '群组' } : {}),
@@ -1852,6 +1850,7 @@ export class NodeManager {
         this.reconcilePlatformData(data, 'image');
         data.prompt = meta.prompt || '';
         data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
+        data.localRedraw = meta.request?.localRedraw ? { ...meta.request.localRedraw } : null;
       } else {
         data.image = image.url;
         data.idleImageWidth = imageWidth;
@@ -2065,6 +2064,7 @@ export class NodeManager {
   clearGenerationParameters(data) {
     data.prompt = '';
     data.localReferences = [];
+    data.localRedraw = null;
     data.model = '';
     data.platformId = '';
   }
@@ -2511,9 +2511,19 @@ export class NodeManager {
     return Object.fromEntries(GENERATION_SETTING_KEYS.map((key) => [key, data[key]]));
   }
 
+  nativeRedrawPrompt(prompt) {
+    const header = LOCAL_REDRAW_PROMPT.split('\n')[0];
+    return prompt.startsWith(header)
+      ? `对输入图像进行局部重绘。第一张参考图是原图，独立蒙版中的透明区域需要重绘，不透明区域保持原图不变。${prompt.slice(header.length)}`
+      : prompt;
+  }
+
   renderGenerationInputs(node) {
     const inputs = this.getGenerationInputs(node);
-    const notice = this.emptyGroupInputNotice(node);
+    const notice = [
+      this.emptyGroupInputNotice(node),
+      node.data.backgroundNotice,
+    ].filter(Boolean).join('；');
     if (!inputs.length) {
       return notice
         ? `<span class="generation-group-empty">${escapeHtml(notice)}</span>`
@@ -2561,6 +2571,11 @@ export class NodeManager {
       return models.length
         ? models.map((value) => option('model', value, this.platforms.modelDisplayName(data.platformId, value))).join('')
         : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无生图模型</span></button>';
+    }
+    if (menu === 'background') {
+      return option('background', 'opaque', '不透明') + (this.platforms.imageCapabilities(data).background
+        ? option('background', 'transparent', '透明')
+        : '<button class="generation-param-option" type="button" disabled title="当前模型或接口未确认支持透明背景"><span class="generation-option-label">透明（当前模型未确认支持）</span></button>');
     }
     if (menu === 'count') return [1, 2, 4].map((value) => option('count', value, `${value}张`)).join('');
     if (menu !== 'resolution') return '';
@@ -2690,6 +2705,7 @@ export class NodeManager {
               ${this.renderGenerationParamGroup(node, 'platform', 'platform', this.platformLabel(data))}
               ${this.renderGenerationParamGroup(node, 'model', 'model', this.modelLabel(data, 'image'))}
               ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${ratioLabel}`)}
+              ${this.renderGenerationParamGroup(node, 'background', 'background', data.background === 'transparent' ? '透明' : '不透明')}
               ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
             </div>
             <div class="generation-param-utilities">
@@ -2746,6 +2762,7 @@ export class NodeManager {
       data.selectedResultIndex = -1;
       data.error = '';
       data.localReferences = []; // 清空本地引用（上传的图片）
+      data.localRedraw = null;
       data.inputOrder = []; // 清空输入顺序
       node.w = NODE_W;
       node.h = data.idleImageRatio ? NODE_W / data.idleImageRatio : NODE_H;
@@ -2937,6 +2954,11 @@ export class NodeManager {
       if (value === 'true' || value === 'false') value = value === 'true';
       if (['customWidth', 'customHeight'].includes(key) && data.alignTo16) value = alignGenerationDimension(value);
       data[key] = value;
+    }
+    if (['background', 'platformId', 'model'].includes(key)) data.backgroundNotice = '';
+    if (['platformId', 'model'].includes(key) && data.background === 'transparent' && !this.platforms.imageCapabilities(data).background) {
+      data.background = 'opaque';
+      data.backgroundNotice = '当前模型未确认支持透明背景，已恢复不透明';
     }
     if (key === 'alignTo16' && value) {
       data.customWidth = alignGenerationDimension(data.customWidth);
@@ -3167,6 +3189,7 @@ export class NodeManager {
           const signature = JSON.stringify({
             inputs: this.getGenerationInputs(node, incomingByNode),
             notice: this.emptyGroupInputNotice(node, incomingByNode),
+            backgroundNotice: node.data.backgroundNotice,
           });
           if (list.dataset.inputSignature === signature) return;
           list.dataset.inputSignature = signature;

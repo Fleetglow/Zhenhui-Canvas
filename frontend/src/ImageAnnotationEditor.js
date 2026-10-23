@@ -1092,7 +1092,7 @@ export class ImageAnnotationEditor {
       canvas.height = this.baseCanvas.height;
       const context = canvas.getContext('2d', { alpha: true });
       if (this.mode === 'local-redraw') {
-        context.fillStyle = '#000000';
+        context.fillStyle = '#ffffff';
         context.fillRect(0, 0, canvas.width, canvas.height);
         const mask = document.createElement('canvas');
         mask.width = canvas.width;
@@ -1101,7 +1101,9 @@ export class ImageAnnotationEditor {
         this.operations.forEach((operation) => this.drawAction(maskContext, operation.type === 'eraser'
           ? operation
           : { ...operation, color: '#ffffff' }));
+        context.globalCompositeOperation = 'destination-out';
         context.drawImage(mask, 0, 0);
+        context.globalCompositeOperation = 'source-over';
       } else if (this.mode === 'expand') {
         const expand = this.clampCropRect(this.cropRect);
         const x = Math.round(expand.x);

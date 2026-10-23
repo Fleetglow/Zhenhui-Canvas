@@ -56,6 +56,7 @@ export class GenerationController {
     data.error = message;
     data.generationJobId = '';
     data.generationStartedAt = 0;
+    const snapshot = data.generationSnapshot || this.nodeManager.getGenerationSnapshot(node, data, createdAt);
     data.generationRequest = null;
     data.generationSnapshot = null;
     const resultCount = data.results.length || Math.max(1, Number(data.count) || 1);
@@ -69,7 +70,6 @@ export class GenerationController {
         error: message,
       };
     });
-    const snapshot = this.nodeManager.getGenerationSnapshot(node, data, createdAt);
     this.state.generationLog?.add({
       ...snapshot,
       batchId,
@@ -120,6 +120,11 @@ export class GenerationController {
         throw new Error('生成任务不存在，请手动重试');
       }
       const payload = await response.json().catch(() => ({}));
+      // Backend owns final prompt composition; never feed this field into replay inputs.
+      if (typeof payload.actualPrompt === 'string') {
+        snapshot.actualPrompt = payload.actualPrompt;
+        data.generationSnapshot = snapshot;
+      }
       if (Array.isArray(payload.images) && payload.images.length) {
         await this.applyGenerationProgress(id, controller, payload.images, batchId, previewIds, snapshot);
       }
@@ -384,8 +389,26 @@ export class GenerationController {
         data.automaticRatioHeight = automaticRatio.height;
         this.nodeManager.calculateGenerationSize(node);
       }
+      if (data.localRedraw) {
+        const { sourceUrl, maskUrl } = data.localRedraw;
+        const currentReferences = [data.image, ...(data.localReferences || []),
+          ...this.nodeManager.getGenerationInputs(node).filter((input) => input.kind === 'image').map((input) => input.value)];
+        if (!sourceUrl || !maskUrl || sourceUrl === maskUrl || !currentReferences.includes(sourceUrl) || !currentReferences.includes(maskUrl)) {
+          data.localRedraw = null;
+        }
+      }
       const snapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
-      if (snapshot.refs.length > MAX_REFERENCE_IMAGES) throw new Error(`参考图最多支持 ${MAX_REFERENCE_IMAGES} 张，当前 ${snapshot.refs.length} 张，请先移除多余图片`);
+      const capabilities = this.nodeManager.platforms.imageCapabilities(data);
+      if (data.background === 'transparent' && !capabilities.background) throw new Error('当前模型或接口未确认支持透明背景，请重新选择模型');
+      let references = snapshot.refs.map((ref) => ref.url);
+      let mask;
+      if (data.localRedraw) {
+        const { sourceUrl, maskUrl } = data.localRedraw;
+        const extraReferences = references.filter((url) => url !== maskUrl && url !== sourceUrl);
+        references = capabilities.mask ? [sourceUrl, ...extraReferences] : [sourceUrl, maskUrl, ...extraReferences];
+        if (capabilities.mask) mask = maskUrl;
+      }
+      if (references.length > MAX_REFERENCE_IMAGES) throw new Error(`参考图最多支持 ${MAX_REFERENCE_IMAGES} 张，当前 ${references.length} 张，请先移除多余图片`);
       if (snapshot.prompt.length > 20000) throw new Error('提示词最多支持 20000 字，请先缩短内容');
       previewIds = this.nodeManager.prepareGenerationPreviewTargets(node);
       const previousSuccessResults = (data.results || []).filter((result) => result?.status === 'success' && result.url && !result.logId);
@@ -393,7 +416,7 @@ export class GenerationController {
         const oldSnapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
         previousSuccessResults.forEach((result) => {
           const log = this.state.generationLog?.add({
-            ...oldSnapshot,
+            ...(result.meta || oldSnapshot),
             batchId: data.generationBatchId || `${id}-${Date.now()}`,
             resultIndex: result.index,
             resultCount: data.results.length,
@@ -409,13 +432,15 @@ export class GenerationController {
         projectId: this.state.projectId,
         platformId: data.platformId,
         model: data.model,
-        prompt: snapshot.prompt,
+        prompt: mask ? this.nodeManager.nativeRedrawPrompt(snapshot.prompt) : snapshot.prompt,
         count: Number(data.count),
         width: Number(data.customWidth),
         height: Number(data.customHeight),
         quality: data.quality,
+        background: capabilities.background && data.background === 'transparent' ? 'transparent' : undefined,
+        mask,
         size: data.ratio === '自动' && !automaticRatio ? 'auto' : undefined,
-        referenceImages: snapshot.refs.map((ref) => ref.url),
+        referenceImages: references,
       };
       data.generationJobId = globalThis.crypto?.randomUUID?.() || `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       data.generationStartedAt = startedAt;

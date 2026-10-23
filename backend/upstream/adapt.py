@@ -21,6 +21,13 @@ from utils import is_encrypted
 MAX_ASSET_BYTES = 50 * 1024 * 1024
 
 
+def image_model_capabilities(platform, model: str):
+    # 背景设置只按协议适配，由上游判断支持情况；蒙版保留现有模型限制。
+    protocol = platform.get("protocol", "openai")
+    supported = "gpt-image-2.5" in model.lower()
+    return {"background": protocol in {"openai", "apimart"}, "mask": supported and protocol in {"openai", "apimart"}}
+
+
 def _ensure_key_decryptable(api_key: str, label: str):
     """[R-13] 密文不是密钥。
 

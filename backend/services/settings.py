@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 from models import ApiSettingsModel
+from upstream.adapt import image_model_capabilities
 from utils import (
     atomic_write_text,
     decrypt_api_key,
@@ -257,6 +258,7 @@ class SettingsService:
         for item in settings.get("platforms", []):
             platform = {key: value for key, value in item.items() if key not in {"apiKey", "modelSettings"}}
             platform["modelSettings"] = self._public_model_settings(item)
+            platform["imageCapabilities"] = {model: image_model_capabilities(item, model) for model in item.get("imageModels", [])}
             api_key = item.get("apiKey", "")
             usable = bool(api_key) and not is_encrypted(api_key)
             platform["hasApiKey"] = usable

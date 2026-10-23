@@ -17,7 +17,7 @@ from constants import (
 )
 from fastapi import HTTPException
 from models import AgentChatRequest, ImageGenerateRequest, TextGenerateRequest
-from upstream.adapt import convert_size_to_apimart
+from upstream.adapt import convert_size_to_apimart, image_model_capabilities
 
 from services.common import _job_error_text, _snapshot_job, job_expired, number_or_none
 from services.agent_runtime import MAX_AGENT_ROUNDS, READ_ONLY_TOOLS, WRITE_TOOLS, prepare_canvas_commands
@@ -269,17 +269,37 @@ class JobService:
             return width, height
 
 
-    async def generate_image_result(self, request: ImageGenerateRequest, on_image=None, on_task=None, resume_tasks=None, completed_images=None):
+    async def generate_image_result(self, request: ImageGenerateRequest, on_image=None, on_task=None, resume_tasks=None, completed_images=None, on_prompt=None):
         platform = self.upstream.resolve_image_platform(request, self.settings.load_settings(self.config.settings_file))
         protocol = platform.get("protocol", "openai")
+        capabilities = image_model_capabilities(platform, request.model)
+        if request.background is not None and not capabilities["background"]:
+            raise HTTPException(status_code=400, detail="当前模型或接口未确认支持原生背景设置")
+        if request.mask and (not capabilities["mask"] or not request.referenceImages):
+            raise HTTPException(status_code=400, detail="原生蒙版需要支持的模型及原图")
 
         reference_images = []
         for ref_url in request.referenceImages:
             # [R-08] 安全拒绝（远程地址 / 非法内联图 / 地址无效）会抛 400，不再静默丢弃；
             # 只有「本地文件已不存在」仍返回空串并跳过（历史数据漂移，不该让任务直接失败）。
-            data_url = await self.upstream.convert_reference_to_data_url(ref_url, project_id=request.projectId)
+            data_url = await self.upstream.convert_reference_to_data_url(
+                ref_url, max_size=None if request.mask else 1536, project_id=request.projectId
+            )
+            if request.mask and not data_url:
+                raise HTTPException(status_code=400, detail="局部重绘的原图或参考图已失效，请重新连接")
             if data_url:
                 reference_images.append(data_url)
+        mask = None
+        if request.mask:
+            mask = await self.upstream.convert_reference_to_data_url(request.mask, max_size=None, project_id=request.projectId)
+            if not mask:
+                raise HTTPException(status_code=400, detail="局部重绘蒙版已失效，请重新创建")
+            reference_images[0], mask = await asyncio.to_thread(self.upstream.prepare_masked_images, reference_images[0], mask)
+
+        prompt = f"{request.prompt}\n透明背景" if request.background == "transparent" else request.prompt
+        # Record the very value sent upstream, without mutating the replay request.
+        if on_prompt:
+            await on_prompt(prompt)
 
         async def generate_one(index):
             existing = (completed_images or {}).get(index)
@@ -288,7 +308,8 @@ class JobService:
             started_at = time.monotonic()
             if protocol == "openai":
                 openai_image = await self.upstream.request_openai_image(
-                    platform, request.model, request.prompt, request.width, request.height, request.quality, reference_images, request.size
+                    platform, request.model, prompt, request.width, request.height, request.quality, reference_images, request.size,
+                    background=request.background, mask=mask,
                 )
                 local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId, platform.get("connectionMode", "system"))
             else:
@@ -298,12 +319,13 @@ class JobService:
                     task_id = await self.upstream.submit_apimart_task(
                         platform,
                         request.model,
-                        request.prompt,
+                        prompt,
                         request.width,
                         request.height,
                         apimart_resolution,
                         reference_images,
                         request.size or apimart_size,
+                        background=request.background, mask=mask,
                     )
                     if on_task: await on_task(index, task_id)
                 remote_url = await self.upstream.poll_apimart_task(platform, task_id)
@@ -334,7 +356,7 @@ class JobService:
         if failed and not results:
             first_error = next((item for item in completed if isinstance(item, Exception)), None)
             raise first_error if first_error is not None else HTTPException(status_code=502, detail="图片生成失败")
-        return {"success": True, "images": sorted(results, key=lambda image: image["index"]), "failed": failed}
+        return {"success": True, "images": sorted(results, key=lambda image: image["index"]), "failed": failed, "actualPrompt": prompt}
 
 
     async def persist_generation_job(self, job_id: str):
@@ -453,6 +475,10 @@ class JobService:
 
     async def run_generation_job(self, job_id: str, request: ImageGenerateRequest, resume_tasks=None):
         try:
+            async def record_prompt(prompt):
+                self.runtime.generation_jobs[job_id]["actualPrompt"] = prompt
+                await self.persist_generation_job(job_id)
+
             async def add_task(index, task_id):
                 self.runtime.generation_jobs[job_id].setdefault("upstreamTasks", {})[str(index)] = task_id
                 try:
@@ -471,7 +497,7 @@ class JobService:
                     logger.error(f"图片写盘失败 job={job_id} image_index={image.get('index')}: {write_error}")
 
             existing = {int(image["index"]): image for image in self.runtime.generation_jobs[job_id].get("images", []) if isinstance(image, dict) and str(image.get("index", "")).isdigit()}
-            result = await self.generate_image_result(request, add_image, add_task, resume_tasks, existing)
+            result = await self.generate_image_result(request, add_image, add_task, resume_tasks, existing, on_prompt=record_prompt)
             self.runtime.generation_jobs[job_id].update(result)
             self.runtime.generation_jobs[job_id]["status"] = "success"
         except asyncio.CancelledError:

@@ -41,6 +41,7 @@ from upstream.adapt import (
     MAX_ASSET_BYTES,
     _ensure_key_decryptable,
     extract_chat_content,
+    image_model_capabilities,
     normalize_image_url,
 )
 from services.agent_runtime import AgentToolDispatcher, READ_ONLY_TOOLS
@@ -492,7 +493,7 @@ class UpstreamService:
             raise HTTPException(status_code=502, detail="Agent 服务响应无效")
 
 
-    async def submit_apimart_task(self, platform, model: str, prompt: str, width: int, height: int, resolution: str, reference_images: List[str], size: Optional[str] = None):
+    async def submit_apimart_task(self, platform, model: str, prompt: str, width: int, height: int, resolution: str, reference_images: List[str], size: Optional[str] = None, *, background: Optional[str] = None, mask: Optional[str] = None):
         """提交 APIMart 异步生成任务"""
         base_url = platform["baseURL"].rstrip("/")
         api_key = platform["apiKey"]
@@ -512,8 +513,17 @@ class UpstreamService:
             "official_fallback": False,
         }
     
+        if mask and (not image_model_capabilities(platform, model)["mask"] or not reference_images):
+            raise HTTPException(status_code=400, detail="原生蒙版需要支持的模型及原图")
         if reference_images:
+            # shortcut: 暂沿用 Data URL，若平台拒绝则接入上传接口获取公网 URL。
             body["image_urls"] = reference_images
+        if mask:
+            body["mask_url"] = mask
+        if background is not None:
+            body["background"] = background
+            if background == "transparent":
+                body["output_format"] = "png"
     
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -599,7 +609,7 @@ class UpstreamService:
         raise HTTPException(status_code=504, detail=f"生成超时（已等待 {GENERATION_TIMEOUT} 秒），task_id={task_id}")
 
 
-    async def request_openai_image(self, platform, model: str, prompt: str, width: int, height: int, quality: str, reference_images: List[str], size: Optional[str] = None):
+    async def request_openai_image(self, platform, model: str, prompt: str, width: int, height: int, quality: str, reference_images: List[str], size: Optional[str] = None, background: Optional[str] = None, mask: Optional[str] = None):
         base_url = platform["baseURL"].rstrip("/")
         generation_url = f"{base_url}/images/generations" if base_url.endswith("/v1") else f"{base_url}/v1/images/generations"
         edit_url = f"{base_url}/images/edits" if base_url.endswith("/v1") else f"{base_url}/v1/images/edits"
@@ -609,6 +619,13 @@ class UpstreamService:
             "n": 1,
             "size": size or f"{width}x{height}",
         }
+        capabilities = image_model_capabilities(platform, model)
+        if background is not None:
+            if not capabilities["background"]:
+                raise HTTPException(status_code=400, detail="当前模型或接口未确认支持原生背景设置")
+            body.update(background=background, output_format="png")
+        if mask and (not capabilities["mask"] or not reference_images):
+            raise HTTPException(status_code=400, detail="原生蒙版需要支持的模型及原图")
         if "gpt-image-2" not in model.lower():
             body["response_format"] = "url"
         quality_value = {"低": "low", "中": "medium", "高": "high"}.get(quality)
@@ -648,6 +665,11 @@ class UpstreamService:
             data = {"model": model, "prompt": prompt, "n": "1", "size": size or f"{width}x{height}"}
             if quality_value:
                 data["quality"] = quality_value
+            if background is not None:
+                data.update(background=background, output_format="png")
+            if mask:
+                mask_content = base64.b64decode(mask.split(",", 1)[1], validate=True)
+                files.append(("mask", ("mask.png", mask_content, "image/png")))
             response = await self.request(platform.get("connectionMode", "system"), "POST", edit_url, headers={"Authorization": f"Bearer {platform['apiKey']}"}, data=data, files=files)
         else:
             response = await self.request(platform.get("connectionMode", "system"), "POST", generation_url, headers=headers, json=body)
@@ -722,7 +744,37 @@ class UpstreamService:
         return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
 
 
-    def _encode_reference_image(self, path: Path, max_size: int) -> str:
+    def prepare_masked_images(self, reference: str, mask: str):
+        """原图不缩小；蒙版透明区域重绘，尺寸不一致直接报错。在线程中调用。"""
+        from io import BytesIO
+        from PIL import Image, ImageOps
+
+        try:
+            image_content = base64.b64decode(reference.split(",", 1)[1], validate=True)
+            mask_content = base64.b64decode(mask.split(",", 1)[1], validate=True)
+            with Image.open(BytesIO(image_content)) as image, Image.open(BytesIO(mask_content)) as mask_image:
+                image = ImageOps.exif_transpose(image).convert("RGBA")
+                if mask_image.format != "PNG" or not ("A" in mask_image.getbands() or "transparency" in mask_image.info):
+                    raise HTTPException(status_code=400, detail="蒙版必须是含透明通道的 PNG 图片")
+                if image.size != mask_image.size:
+                    raise HTTPException(status_code=400, detail="蒙版尺寸必须与原图一致，请重新创建局部重绘")
+                mask_image = mask_image.convert("RGBA")
+                if mask_image.getchannel("A").getextrema()[0] != 0:
+                    raise HTTPException(status_code=400, detail="蒙版没有透明的重绘区域，请重新涂抹")
+                encoded = []
+                for item, limit in ((image, MAX_ASSET_BYTES), (mask_image, 4 * 1024 * 1024)):
+                    buffer = BytesIO()
+                    item.save(buffer, format="PNG")
+                    content = buffer.getvalue()
+                    if len(content) >= limit:
+                        raise HTTPException(status_code=400, detail="原图超过 50MB 或蒙版达到 4MB，请减小图片后重试")
+                    encoded.append(f"data:image/png;base64,{base64.b64encode(content).decode('ascii')}")
+                return encoded
+        except (OSError, ValueError, IndexError, binascii.Error) as error:
+            raise HTTPException(status_code=400, detail="原图或蒙版无法解码，请重新创建局部重绘") from error
+
+
+    def _encode_reference_image(self, path: Path, max_size: Optional[int]) -> str:
         """同步的「解码 → 重采样 → 编码 base64」——**必须**经 `asyncio.to_thread` 调用。
 
         [C-01] 这段原本直接写在 `convert_reference_to_data_url`（async）里，一次请求最多
@@ -734,21 +786,23 @@ class UpstreamService:
         """
         from io import BytesIO
 
-        from PIL import Image
+        from PIL import Image, ImageOps
         with Image.open(path) as img:
             img.load()
-            if max(img.size) > max_size:
+            if max_size is None:
+                img = ImageOps.exif_transpose(img)
+            elif max(img.size) > max_size:
                 img.thumbnail((max_size, max_size), Image.LANCZOS)
             if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGB")
+                img = img.convert("RGBA" if "A" in img.getbands() or "transparency" in img.info else "RGB")
             buffer = BytesIO()
-            format_name = "PNG" if img.mode == "RGBA" else "JPEG"
+            format_name = "PNG" if max_size is None or img.mode == "RGBA" else "JPEG"
             img.save(buffer, format=format_name, quality=88 if format_name == "JPEG" else None)
             mime = "image/png" if format_name == "PNG" else "image/jpeg"
             return f"data:{mime};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
 
 
-    async def convert_reference_to_data_url(self, ref_url: str, max_size: int = 1536, project_id: Optional[str] = None):
+    async def convert_reference_to_data_url(self, ref_url: str, max_size: Optional[int] = 1536, project_id: Optional[str] = None):
         """将本地参考图转换为 data URL。
 
         R-08 安全约束：只接受本机资源（/api/... 路径）与已内联的 ``data:`` URL。

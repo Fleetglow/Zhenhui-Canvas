@@ -84,6 +84,10 @@ export class PlatformResolver {
     return models.includes(data?.model) ? this.modelDisplayName(data.platformId, data.model) : '选择模型';
   }
 
+  imageCapabilities(data) {
+    return this.platformById(data?.platformId)?.imageCapabilities?.[data?.model] || {};
+  }
+
   generationConfigError(data) {
     const platform = this.platformById(data.platformId);
     if (!platform) return '平台配置已失效，请重新选择';
