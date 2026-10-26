@@ -215,6 +215,7 @@ export class NodeManager {
     this.openTextParamsNodeId = null;
     this.apiSettings = { activePlatformId: '', platforms: [] };
     this.translationConfigured = false;
+    this.optimizationStates = new WeakMap();
     this.translationNotice = null;
     this.translationNoticeTimer = null;
     this.inputTextPreview = null;
@@ -336,50 +337,124 @@ export class NodeManager {
     this.inputTextPreview = null;
   }
 
+  getOptimizationState(node) {
+    const text = String((node.type === 'text' ? node.data.text : node.data.prompt) ?? '');
+    let state = this.optimizationStates.get(node);
+    if (!state || state.text !== text) {
+      if (state?.request) {
+        clearTimeout(state.request.timer);
+        state.request.controller.abort();
+        state.request = null;
+      }
+      state = { text, original: null, request: null };
+      this.optimizationStates.set(node, state);
+    }
+    return state;
+  }
+
+  renderOptimizationButton(node, className, disabled = false) {
+    const state = this.getOptimizationState(node);
+    const loading = Boolean(state.request);
+    const stopReady = loading && Date.now() >= state.request.stopAt;
+    const returning = state.original !== null;
+    const label = loading ? '正在优化' : returning ? '恢复原文' : '优化';
+    return `<button class="${className}${loading ? ' is-loading' : ''}" type="button" data-translation-action="optimize" aria-label="${label}" title="${label}"${stopReady ? ' data-stop-ready="true"' : ''}${disabled || (loading && !stopReady) ? ' disabled' : ''}>${this.inlineIcon(returning ? 'undo' : 'optimize')}</button>`;
+  }
+
+  syncOptimizationButton(node, hovered) {
+    const state = this.getOptimizationState(node);
+    const loading = Boolean(state.request);
+    const stopReady = loading && Date.now() >= state.request.stopAt;
+    const returning = state.original !== null;
+    const blocked = isGenerationNode(node) && this.hasConnectedTextInput(node);
+    this.getGenerationPanelRoot(node)?.querySelectorAll('[data-translation-action]').forEach((button) => {
+      const action = button.dataset.translationAction;
+      const active = loading && state.request.action === action;
+      const showStop = active && stopReady && !blocked && (hovered ?? button.matches(':hover'));
+      const label = showStop ? '停止' : active ? '正在优化' : action === 'optimize' ? returning ? '恢复原文' : '优化' : '翻译';
+      button.classList.toggle('is-loading', active);
+      button.classList.toggle('is-stop', showStop);
+      button.toggleAttribute('data-stop-ready', active && stopReady);
+      button.disabled = blocked || (loading && !(active && stopReady));
+      if (button.getAttribute('aria-label') === label) return;
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      button.innerHTML = this.inlineIcon(showStop ? 'stop' : action === 'optimize' && returning ? 'undo' : action);
+    });
+  }
+
   async runTranslationOptimization(button) {
     const owner = button.closest('[data-generation-node-id], .canvas-node');
     const id = Number(owner?.dataset.generationNodeId ?? owner?.dataset.nodeId);
     const node = this.nodes.get(id);
     const action = button.dataset.translationAction;
-    const configError = this.translationConfigError();
     if (!node || !['translate', 'optimize'].includes(action)) return;
+    if (isGenerationNode(node) && this.hasConnectedTextInput(node)) return;
+    const optimization = this.getOptimizationState(node);
+    if (optimization.request) {
+      const request = optimization.request;
+      if (request.action !== action || Date.now() < request.stopAt) return;
+      clearTimeout(request.timer);
+      optimization.request = null;
+      request.controller.abort();
+      this.syncOptimizationButton(node);
+      return;
+    }
+    if (action === 'optimize' && optimization.original !== null) {
+      if (node.type === 'text') this.setNodeText(id, optimization.original);
+      else this.setNodePrompt(id, optimization.original);
+      optimization.original = null;
+      this.syncOptimizationButton(node);
+      return;
+    }
+    const configError = this.translationConfigError();
     if (configError) return this.showTranslationConfigNotice(button, configError);
-    const text = node.type === 'text'
-      ? String(node.data.text || '').trim()
-      : String(this.ensureGenerationData(node).prompt || '').trim();
+    const text = optimization.text.trim();
     if (!text) return this.showTranslationConfigNotice(button, node.type === 'text' ? '请输入要优化的文本' : '请输入要优化的提示词');
-    const actionButtons = [...button.closest(".canvas-text-tools, .generation-prompt-tools").querySelectorAll("[data-translation-action]")];
-    actionButtons.forEach((item) => { item.disabled = true; });
-    button.classList.add("is-loading");
+    const request = { controller: new AbortController(), stopAt: Date.now() + 15000, action, timer: null };
+    optimization.request = request;
+    request.timer = setTimeout(() => {
+      if (this.nodes.get(id) === node && this.getOptimizationState(node).request === request) {
+        this.syncOptimizationButton(node);
+      }
+    }, 15000);
+    this.syncOptimizationButton(node);
     try {
       const response = await fetch('/api/translate-optimize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, text }),
+        signal: request.controller.signal,
       });
       if (!response.ok) throw new Error(await responseErrorMessage(response, '优化请求失败'));
       const payload = await response.json().catch(() => ({}));
       if (typeof payload.text !== 'string') throw new Error('优化响应无效');
-      if (this.nodes.get(id) !== node) return;
-      if (node.type === 'text') this.setNodeText(id, payload.text);
-      else this.setNodePrompt(id, payload.text);
+      if (request.controller.signal.aborted || this.nodes.get(id) !== node || this.getOptimizationState(node).request !== request
+        || (isGenerationNode(node) && this.hasConnectedTextInput(node))) return;
+      clearTimeout(request.timer);
+      optimization.request = null;
+      const applied = node.type === 'text'
+        ? this.setNodeText(id, payload.text)
+        : this.setNodePrompt(id, payload.text);
+      if (!applied) return;
+      if (action === 'optimize') this.getOptimizationState(node).original = optimization.text;
+      this.syncOptimizationButton(node);
       
       // 触发成功音效
       if (typeof window.playSuccessSound === 'function') {
         window.playSuccessSound();
       }
     } catch (error) {
-      if (this.nodes.get(id) === node) {
+      if (!request.controller.signal.aborted && this.nodes.get(id) === node
+        && this.getOptimizationState(node).request === request) {
         const currentButton = this.getGenerationPanelRoot(node)?.querySelector(`[data-translation-action="${action}"]`);
         if (currentButton?.isConnected) this.showTranslationConfigNotice(currentButton, error?.message || '优化请求失败');
       }
     } finally {
-      if (this.nodes.get(id) === node) {
-        const root = this.getGenerationPanelRoot(node);
-        root?.querySelectorAll('[data-translation-action]').forEach((item) => {
-          item.classList.remove('is-loading');
-          item.disabled = isGenerationNode(node) && this.hasConnectedTextInput(node);
-        });
+      clearTimeout(request.timer);
+      if (this.nodes.get(id) === node && this.getOptimizationState(node).request === request) {
+        optimization.request = null;
+        this.syncOptimizationButton(node);
       }
     }
   }
@@ -1684,7 +1759,7 @@ export class NodeManager {
               <span class="canvas-node-icon">${this.inlineIcon('template')}</span>
             </button>
             <div class="canvas-text-tools">
-              <button class="canvas-icon-action" type="button" data-translation-action="optimize" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
+              ${this.renderOptimizationButton(node, 'canvas-icon-action')}
             </div>
             <span class="canvas-text-toolbar-divider" aria-hidden="true"></span>
             <button class="canvas-text-llm-toggle" type="button" aria-expanded="false" aria-label="LLM 参数设置"><span class="canvas-node-icon">${this.inlineIcon('model')}</span>LLM</button>
@@ -2718,7 +2793,7 @@ export class NodeManager {
             <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtmlWithBreaks(data.prompt)}</div>
             <div class="generation-prompt-tools">
               <button class="generation-param-icon-button" type="button" data-action="open-prompt-library" aria-label="提示词模板库" title="提示词模板库"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('template')}</button>
-              <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('optimize')}</button>
+              ${this.renderOptimizationButton(node, 'generation-param-icon-button', hasConnectedText)}
             </div>
             <button class="generation-prompt-resize" type="button" aria-label="调整提示词高度"></button>
           </div>
@@ -3314,8 +3389,9 @@ export class NodeManager {
         editor?.setAttribute('contenteditable', String(!hasConnectedText));
         editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');
         panelRoot?.querySelectorAll('.generation-prompt-tools [data-translation-action], .generation-prompt-tools [data-action="open-prompt-library"]').forEach((button) => {
-          button.disabled = hasConnectedText || button.classList.contains('is-loading');
+          if (!button.hasAttribute('data-translation-action')) button.disabled = hasConnectedText;
         });
+        this.syncOptimizationButton(node);
         const runButton = panelRoot?.querySelector('.generation-panel-run');
         if (runButton) {
           runButton.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
@@ -3967,6 +4043,7 @@ export class NodeManager {
       const editor = node.container.querySelector('.canvas-text-editor');
       if (editor) {
         node.data.text = textEditorValue(editor);
+        this.syncOptimizationButton(node);
         editor.contentEditable = 'false';
         editor.innerHTML = renderTextTokens(node.data.text);
         editor.classList.toggle('is-empty', !editor.textContent.trim());
@@ -4035,11 +4112,13 @@ export class NodeManager {
       selection.addRange(range);
       if (!document.execCommand('insertHTML', false, renderTextTokens(text))) return false;
       node.data.text = textEditorValue(editor);
+      this.syncOptimizationButton(node);
       editor.classList.toggle('is-empty', !editor.textContent.trim());
       this.scheduleHistory();
       return true;
     }
     node.data.text = text;
+    this.syncOptimizationButton(node);
     if (editor) {
       editor.innerHTML = renderTextTokens(text);
       editor.classList.toggle('is-empty', !text.trim());
@@ -4070,12 +4149,14 @@ export class NodeManager {
       selection.addRange(range);
       if (!document.execCommand('insertHTML', false, escapeHtmlWithBreaks(prompt))) return false;
       node.data.prompt = editor.innerText || editor.textContent || '';
+      this.syncOptimizationButton(node);
       editor.classList.toggle('is-empty', !node.data.prompt.trim());
       if (isGenerationNode(node)) this.updateParamPanels();
       this.scheduleHistory();
       return true;
     }
     node.data.prompt = prompt;
+    this.syncOptimizationButton(node);
     if (editor) {
       editor.innerHTML = escapeHtmlWithBreaks(prompt);
       editor.classList.toggle('is-empty', !prompt.trim());

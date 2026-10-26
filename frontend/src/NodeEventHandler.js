@@ -129,7 +129,10 @@ export class NodeEventHandler {
       if (!text) return;
       document.execCommand('insertHTML', false, renderTextTokens(text));
       const node = this.nm.getNode(id);
-      if (node) node.data.text = textEditorValue(textEditor);
+      if (node) {
+        node.data.text = textEditorValue(textEditor);
+        this.nm.syncOptimizationButton(node);
+      }
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.nm.scheduleHistory(400);
     }, { signal });
@@ -324,7 +327,10 @@ export class NodeEventHandler {
       selection.removeAllRanges();
       selection.addRange(range);
       const node = this.nm.getNode(id);
-      if (node) node.data.text = textEditorValue(textEditor);
+      if (node) {
+        node.data.text = textEditorValue(textEditor);
+        this.nm.syncOptimizationButton(node);
+      }
       this.nm.scheduleHistory(400);
     }, { signal });
 
@@ -332,6 +338,7 @@ export class NodeEventHandler {
       const node = this.nm.getNode(id);
       if (node) {
         node.data.text = textEditorValue(textEditor);
+        this.nm.syncOptimizationButton(node);
       }
       textEditor.classList.toggle('is-empty', !textEditor.textContent.trim());
       this.nm.scheduleHistory(400);
@@ -339,7 +346,10 @@ export class NodeEventHandler {
 
     promptEditor?.addEventListener('input', () => {
       const node = this.nm.getNode(id);
-      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
+      if (node) {
+        node.data.prompt = promptEditor.innerText || promptEditor.textContent;
+        this.nm.syncOptimizationButton(node);
+      }
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
     }, { signal });
@@ -363,7 +373,10 @@ export class NodeEventHandler {
         selection.addRange(range);
       }
       const node = this.nm.getNode(id);
-      if (node) node.data.prompt = promptEditor.innerText || promptEditor.textContent;
+      if (node) {
+        node.data.prompt = promptEditor.innerText || promptEditor.textContent;
+        this.nm.syncOptimizationButton(node);
+      }
       promptEditor.classList.toggle('is-empty', !promptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
     }, { signal });
@@ -387,7 +400,10 @@ export class NodeEventHandler {
         selection.addRange(range);
       }
       const node = this.nm.getNode(id);
-      if (node) node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
+      if (node) {
+        node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
+        this.nm.syncOptimizationButton(node);
+      }
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
     }, { signal });
@@ -404,6 +420,7 @@ export class NodeEventHandler {
       } else if (node) {
         node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
       }
+      if (node) this.nm.syncOptimizationButton(node);
       generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
       this.nm.scheduleHistory(400);
     }, { signal });
@@ -607,6 +624,17 @@ export class NodeEventHandler {
       }, { signal });
     });
 
+    container.querySelectorAll('[data-translation-action]').forEach((button) => {
+      button.addEventListener('mouseenter', () => {
+        const node = this.nm.getNode(id);
+        if (node) this.nm.syncOptimizationButton(node, true);
+      }, { signal });
+      button.addEventListener('mouseleave', () => {
+        const node = this.nm.getNode(id);
+        if (node) this.nm.syncOptimizationButton(node, false);
+      }, { signal });
+    });
+
     container.querySelector('.text-node-run-btn')?.addEventListener('mouseenter', (event) => {
       const button = event.currentTarget;
       if (!button.classList.contains('is-loading') || !button.hasAttribute('data-stop-ready') || !this.nm.hasTextGeneration(id)) return;
@@ -634,6 +662,7 @@ export class NodeEventHandler {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (this.nm.generationFullscreen?.node.id === id) this.nm.closeGenerationFullscreen(false);
         this.nm.runGeneration(id);
       }, { signal });
     });

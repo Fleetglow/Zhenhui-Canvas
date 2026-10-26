@@ -207,6 +207,9 @@
 .canvas-icon-action.is-loading, .generation-param-icon-button.is-loading { position: relative; cursor: wait; opacity: 1; }
 .canvas-icon-action.is-loading > svg, .generation-param-icon-button.is-loading > svg { visibility: hidden; }
 .canvas-icon-action.is-loading::after, .generation-param-icon-button.is-loading::after { position: absolute; width: 14px; height: 14px; border: 2px solid var(--Colors-Neutral-Neutral-Alpha-6); border-top-color: var(--Colors-Accent-Accent-9); border-radius: var(--Radius-9999); content: ""; animation: translation-action-spin .7s linear infinite; }
+.canvas-icon-action.is-loading.is-stop, .generation-param-icon-button.is-loading.is-stop { cursor: pointer; }
+.canvas-icon-action.is-loading.is-stop > svg, .generation-param-icon-button.is-loading.is-stop > svg { visibility: visible; }
+.canvas-icon-action.is-loading.is-stop::after, .generation-param-icon-button.is-loading.is-stop::after { display: none; }
 @keyframes translation-action-spin { to { transform: rotate(360deg); } }
 
 /* [7.6 / WCAG 2.4.7 AA] 以下两处此前 `outline: none` 且无替代

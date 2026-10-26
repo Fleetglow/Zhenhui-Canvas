@@ -2348,19 +2348,19 @@
       padding: 0;
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
       border-radius: var(--Radius-8);
-      background: transparent;
+      background: var(--Panel-solid);
       color: var(--Text-Main);
       cursor: pointer;
     }
     .generation-param-icon-button:hover {
-      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      background: linear-gradient(var(--Colors-Neutral-Neutral-Alpha-3), var(--Colors-Neutral-Neutral-Alpha-3)), var(--Panel-solid);
     }
     .generation-param-icon-button:disabled {
       color: var(--Text-Disable);
       cursor: not-allowed;
     }
     .generation-param-icon-button:disabled:hover {
-      background: transparent;
+      background: var(--Panel-solid);
     }
     .generation-param-icon-button svg {
       width: 16px;

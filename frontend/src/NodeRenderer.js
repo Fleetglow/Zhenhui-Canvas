@@ -130,11 +130,6 @@ export class NodeRenderer {
       ? active.matches('.generation-panel-expand') ? '.generation-panel-expand'
         : active.matches('.generation-param-input') ? `.generation-param-input[data-key="${active.dataset.key}"]` : null
       : null;
-    const transientButtons = [...oldPanelRoot.querySelectorAll('[data-translation-action]')].map((button) => ({
-      action: button.dataset.translationAction,
-      loading: button.classList.contains('is-loading'),
-      disabled: button.disabled,
-    }));
     const oldTextRunButton = oldContainer.querySelector('.text-node-run-btn');
     const textRunState = oldTextRunButton && {
       loading: oldTextRunButton.classList.contains('is-loading'),
@@ -146,12 +141,6 @@ export class NodeRenderer {
     const fresh = this.paintNodeElement(oldContainer, node);
     fresh.classList.toggle('selected', selected);
     fresh.classList.toggle('params-open', selected && this.nm.getSelectedIds().size === 1);
-    transientButtons.forEach(({ action, loading, disabled }) => {
-      const button = fresh.querySelector(`[data-translation-action="${action}"]`);
-      if (!button) return;
-      button.classList.toggle('is-loading', loading);
-      button.disabled = disabled;
-    });
     const textRunButton = fresh.querySelector('.text-node-run-btn');
     if (textRunButton && textRunState?.loading && this.nm.hasTextGeneration(node.id)) {
       const showStop = textRunState.stopReady && fresh.matches(':hover');
@@ -166,6 +155,7 @@ export class NodeRenderer {
       textRunButton.setAttribute('aria-label', showStop ? '停止' : textRunState.loading ? '取消' : '运行');
     }
     this.nm.portalGenerationPanel(node);
+    this.nm.syncOptimizationButton(node);
     this.nm.updateParamPanels();
     const panelRoot = this.nm.getGenerationPanelRoot(node);
     if (focusedEditor) {
