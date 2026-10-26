@@ -111,7 +111,26 @@ export class NodeRenderer {
     if (!node?.container) return;
     const selected = this.nm.isSelected(node.id);
     const oldContainer = node.container;
-    const transientButtons = [...oldContainer.querySelectorAll('[data-translation-action]')].map((button) => ({
+    const oldPanelRoot = this.nm.getGenerationPanelRoot(node);
+    const active = document.activeElement;
+    const focusedEditor = this.nm.generationFullscreen?.node === node
+      && oldPanelRoot?.contains(active) && active.matches('.generation-prompt-editor');
+    let editorSelection = null;
+    if (focusedEditor) {
+      const selection = window.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (range && active.contains(range.commonAncestorContainer)) {
+        const prefix = range.cloneRange();
+        prefix.selectNodeContents(active);
+        prefix.setEnd(range.startContainer, range.startOffset);
+        editorSelection = { start: prefix.toString().length, length: range.toString().length };
+      }
+    }
+    const focusedControl = oldPanelRoot?.contains(active)
+      ? active.matches('.generation-panel-expand') ? '.generation-panel-expand'
+        : active.matches('.generation-param-input') ? `.generation-param-input[data-key="${active.dataset.key}"]` : null
+      : null;
+    const transientButtons = [...oldPanelRoot.querySelectorAll('[data-translation-action]')].map((button) => ({
       action: button.dataset.translationAction,
       loading: button.classList.contains('is-loading'),
       disabled: button.disabled,
@@ -123,6 +142,7 @@ export class NodeRenderer {
       busy: oldTextRunButton.getAttribute('aria-busy'),
       label: oldTextRunButton.getAttribute('aria-label'),
     };
+    this.nm.restoreGenerationPanelForRender(node);
     const fresh = this.paintNodeElement(oldContainer, node);
     fresh.classList.toggle('selected', selected);
     fresh.classList.toggle('params-open', selected && this.nm.getSelectedIds().size === 1);
@@ -145,7 +165,36 @@ export class NodeRenderer {
       if (textRunState.busy) textRunButton.setAttribute('aria-busy', textRunState.busy);
       textRunButton.setAttribute('aria-label', showStop ? '停止' : textRunState.loading ? '取消' : '运行');
     }
+    this.nm.portalGenerationPanel(node);
     this.nm.updateParamPanels();
+    const panelRoot = this.nm.getGenerationPanelRoot(node);
+    if (focusedEditor) {
+      const editor = panelRoot?.querySelector('.generation-prompt-editor');
+      editor?.focus({ preventScroll: true });
+      if (editor) {
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        if (editorSelection) {
+          const positionAt = (offset) => {
+            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+            let text;
+            while ((text = walker.nextNode())) {
+              if (offset <= text.length) return [text, offset];
+              offset -= text.length;
+            }
+            return [editor, editor.childNodes.length];
+          };
+          range.setStart(...positionAt(editorSelection.start));
+          range.setEnd(...positionAt(editorSelection.start + editorSelection.length));
+        }
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+    } else if (focusedControl) {
+      panelRoot?.querySelector(focusedControl)?.focus({ preventScroll: true });
+    }
     this.nm.state.connectionManager?.redraw();
     this.nm.requestMinimapRender();
   }

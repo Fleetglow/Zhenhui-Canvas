@@ -59,6 +59,20 @@ export class NodeEventHandler {
     const idleShell = container.querySelector('.generation-idle-shell');
     const idleFileInput = container.querySelector('.generation-idle-file-input');
 
+    [textEditor, promptEditor, generationPromptEditor].forEach((editor) => {
+      editor?.addEventListener('input', (event) => {
+        if (event.inputType !== 'historyUndo') return;
+        // 原生撤销会恢复模板替换前的全选，等编辑事务结束后收起选区。
+        queueMicrotask(() => {
+          const selection = window.getSelection();
+          if (document.activeElement === editor && selection && !selection.isCollapsed
+            && editor.contains(selection.anchorNode) && editor.contains(selection.focusNode)) {
+            selection.collapseToEnd();
+          }
+        });
+      }, { signal });
+    });
+
     inputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const node = this.nm.getNode(id);
@@ -403,6 +417,11 @@ export class NodeEventHandler {
       this.nm.removeGenerationInput(id, button.dataset.inputKey);
       this.disconnectGenerationInput(button, id);
     }, { signal });
+    generationPanel?.querySelector('.generation-panel-expand')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.nm.toggleGenerationFullscreen(id);
+    }, { signal });
     generationPanel?.addEventListener('pointerdown', (e) => e.stopPropagation(), { signal });
     generationPanel?.addEventListener('click', (event) => {
       const button = event.target.closest('.generation-input-remove');
@@ -496,7 +515,7 @@ export class NodeEventHandler {
               // [§5.2] 若拖拽过程中触发了 refreshNode（如用户在拖拽时点击其他按钮导致节点重建），
               // 闭包捕获的 `list` 已脱离文档。必须重新查询当前节点容器内的 list（含 item）。
               const node = this.nm.getNode(id);
-              const currentList = node?.container?.querySelector('.generation-input-list');
+              const currentList = this.nm.getGenerationPanelRoot(node)?.querySelector('.generation-input-list');
               if (currentList) {
                 this.nm.commitGenerationInputOrder(id, currentList);
               }
@@ -648,7 +667,7 @@ export class NodeEventHandler {
         event.preventDefault();
         event.stopPropagation();
         this.nm.setGenerationOption(id, input.dataset.key, input.value);
-        this.nm.getNode(id)?.container?.querySelector(`.generation-param-input[data-key="${nextKey}"]`)?.focus();
+        this.nm.getGenerationPanelRoot(this.nm.getNode(id))?.querySelector(`.generation-param-input[data-key="${nextKey}"]`)?.focus();
       }, { signal });
       input.addEventListener('change', (event) => {
         event.stopPropagation();

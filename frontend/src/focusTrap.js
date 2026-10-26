@@ -21,6 +21,7 @@ const FOCUSABLE_SELECTOR = [
   'input:not([disabled])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  '[contenteditable="true"]',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
@@ -64,7 +65,8 @@ export function trapFocus(container, options = {}) {
 
   // 2) Tab 循环兜底
   const onKeydown = (event) => {
-    if (event.key !== 'Tab') return;
+    // 模板库叠在全屏参数面板上时，下层陷阱不能抢走上层的 Tab。
+    if (event.key !== 'Tab' || container.closest('[inert]')) return;
     const focusables = focusableIn(container);
     if (!focusables.length) {
       event.preventDefault();

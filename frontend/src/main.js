@@ -1280,10 +1280,10 @@ async function init() {
       if (!node) return false;
       if (node.type === 'image-generation') {
         const current = state.nodeManager.getNodePrompt(nodeId);
-        return state.nodeManager.setNodePrompt(nodeId, mergePrompt(current, content, mode));
+        return state.nodeManager.setNodePrompt(nodeId, mergePrompt(current, content, mode), { undoable: true });
       } else {
         const current = state.nodeManager.getNodeText(nodeId);
-        return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode));
+        return state.nodeManager.setNodeText(nodeId, mergePrompt(current, content, mode), { undoable: true });
       }
     },
   });

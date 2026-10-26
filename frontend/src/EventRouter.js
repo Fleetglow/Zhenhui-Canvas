@@ -314,6 +314,7 @@ export class EventRouter {
   bindKeyboardShortcuts() {
     // Ctrl+\ 切换 UI
     this.on(document, 'keydown', (e) => {
+      if (this.state.nodeManager?.generationFullscreen) return;
       if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'Backslash') {
         e.preventDefault();
         this.callbacks.toggleCanvasUi();
@@ -322,7 +323,7 @@ export class EventRouter {
 
     // 主快捷键：撤销/重做/全选/删除/空格/模式切换
     this.on(document, 'keydown', (e) => {
-      if (this.state.isKnifeCutting) return;
+      if (this.state.nodeManager?.generationFullscreen || this.state.isKnifeCutting) return;
       if (this.callbacks.isTextEditingTarget(e.target) || this.callbacks.isTextEditingTarget(document.activeElement)) return;
 
       const modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
@@ -410,6 +411,7 @@ export class EventRouter {
 
     // Alt+AWSDQHV 对齐/分布
     this.on(document, 'keydown', (e) => {
+      if (this.state.nodeManager?.generationFullscreen) return;
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
       if (this.callbacks.isTextEditingTarget(e.target) || this.callbacks.isTextEditingTarget(document.activeElement)) return;
       const action = {
@@ -428,6 +430,7 @@ export class EventRouter {
 
     // F 聚焦
     this.on(document, 'keydown', (e) => {
+      if (this.state.nodeManager?.generationFullscreen) return;
       if (e.key === 'Escape') {
         this.state.connectionManager?.cancelDrawConnection();
         this.callbacks.closeContextMenu();
@@ -489,7 +492,8 @@ export class EventRouter {
       if (!templateButton || templateButton.disabled) return;
       e.preventDefault();
       e.stopPropagation();
-      const nodeId = Number(templateButton.closest('.canvas-node')?.dataset.nodeId);
+      const owner = templateButton.closest('[data-generation-node-id], .canvas-node');
+      const nodeId = Number(owner?.dataset.generationNodeId ?? owner?.dataset.nodeId);
       if (Number.isFinite(nodeId)) {
         this.state.promptTemplateLibrary.open({ target: { nodeId }, trigger: templateButton });
       }

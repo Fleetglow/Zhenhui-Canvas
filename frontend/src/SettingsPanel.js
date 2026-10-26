@@ -360,7 +360,7 @@ export class SettingsPanel {
           throw error;
         }
         const settings = await response.json();
-        if (payload.translationPlatform && !settings.translationPlatform) throw new Error('本地后端尚未重启，请重启服务后重新保存翻译优化配置');
+        if (payload.translationPlatform && !settings.translationPlatform) throw new Error('本地后端尚未重启，请重启服务后重新保存优化配置');
         for (const platform of [...payload.platforms, ...(payload.translationPlatform ? [payload.translationPlatform] : [])]) {
           const returned = platform.id ? settings.platforms?.find((item) => item.id === platform.id) : settings.translationPlatform;
           if ((returned?.connectionMode || 'system') !== (platform.connectionMode || 'system')) throw new Error('后端未保存连接方式，请更新并重启后端后再保存');
@@ -484,7 +484,7 @@ export class SettingsPanel {
         this.cancelApiVerification();
         this.cancelModelEdits();
         if (this.apiTab === 'translate') {
-          this.apiSettings.translationPlatform ||= { name: '翻译优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
+          this.apiSettings.translationPlatform ||= { name: '优化', baseURL: 'https://', apiKey: "", protocol: 'openai', textModels: [] };
           this.notifyApiSettingsChange(true);
           this.render({ preserveScroll: true });
           this.root.querySelector('[data-field="name"]')?.select();
@@ -1308,7 +1308,7 @@ export class SettingsPanel {
   }
 
   renderApiTabs() {
-    return `<div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">翻译优化</button></div>`;
+    return `<div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">优化</button></div>`;
   }
 
   renderModelRow(name, type, index, active, translation = false) {
@@ -1325,17 +1325,17 @@ export class SettingsPanel {
 
   renderTranslationApi() {
     const active = this.activePlatform();
-    if (!active) return `<div class="settings-api-page">${this.renderApiTabs()}<section class="settings-translation-empty settings-api-card"><strong>尚未配置翻译优化 API</strong><small>添加一个专用平台，用于翻译和优化。</small><button class="settings-primary-button" data-action="add-platform">添加平台</button></section></div>`;
+    if (!active) return `<div class="settings-api-page">${this.renderApiTabs()}<section class="settings-translation-empty settings-api-card"><strong>尚未配置优化 API</strong><small>添加一个专用平台，用于优化图片节点的提示词和文本节点的内容。</small><button class="settings-primary-button" data-action="add-platform">添加平台</button></section></div>`;
     const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '可不填写');
     const defaultError = !active.textModels?.[0]?.trim();
     const model = (name, index) => this.renderModelRow(name, 'text', index, active, true);
     return `<div class="settings-api-page">
       ${this.renderApiTabs()}
       <div class="settings-translation-content">
-        <section class="settings-api-card settings-api-heading"><div><h2>${escapeHtml(active.name)}</h2><p>仅用于翻译和优化，不影响画布文本节点。</p></div><div>${this.apiNotice ? `<span class="settings-api-notice is-${this.apiNoticeType || 'default'}">${escapeHtml(this.apiNotice)}</span>` : ''}<button class="settings-primary-button" data-action="save-platform">${this.icon('settings-data')}保存</button></div></section>
+        <section class="settings-api-card settings-api-heading"><div><h2>${escapeHtml(active.name)}</h2><p>用于优化图片节点的提示词和文本节点的内容，不影响文本生成的模型配置。</p></div><div>${this.apiNotice ? `<span class="settings-api-notice is-${this.apiNoticeType || 'default'}">${escapeHtml(this.apiNotice)}</span>` : ''}<button class="settings-primary-button" data-action="save-platform">${this.icon('settings-data')}保存</button></div></section>
         <section class="settings-api-card settings-api-fields"><label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}"></label><label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL)}"></label><label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(apiKeyPlaceholder)}" autocomplete="new-password"></label><div class="settings-verify-action-row"><button class="settings-outline-button" data-action="test-connection" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'address' ? '验证中...' : '验证地址'}</button><button class="settings-outline-button" data-action="detect-protocol" ${this.apiVerifying ? 'disabled' : ''}>${this.apiVerifying === 'protocol' ? '验证中...' : '验证协议'}</button><div class="settings-protocol-selector"><select data-field="protocol" ${this.apiVerifying ? 'disabled' : ''}><option value="openai" ${(active.protocol || 'openai') === 'openai' ? 'selected' : ''}>OpenAI 直连</option><option value="apimart" ${active.protocol === 'apimart' ? 'selected' : ''}>APIMart 异步</option></select></div>${this.renderConnectionMode(active)}</div>${this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType || 'default'}">${escapeHtml(this.apiVerifyResult)}</div>` : ''}</section>
         <section class="settings-api-card settings-model-fetch"><div><strong>文本模型</strong><small>从上游拉取后，只显示可配置的文本模型。</small></div><button class="settings-primary-button" data-action="fetch-models">${this.icon('settings-pull-models')}拉取模型</button></section>
-        <section class="settings-api-card settings-model-card"><header><span>文本模型（首项为默认）</span><div class="settings-model-actions"><button class="settings-outline-button" data-action="add-model" data-model-type="text"><b>＋</b>手动添加</button></div></header><div>${(active.textModels || []).map(model).join('')}</div>${defaultError ? `<p class="settings-translation-error">默认模型不可用，请检查翻译优化配置。</p>` : ''}</section>
+        <section class="settings-api-card settings-model-card"><header><span>文本模型（首项为默认）</span><div class="settings-model-actions"><button class="settings-outline-button" data-action="add-model" data-model-type="text"><b>＋</b>手动添加</button></div></header><div>${(active.textModels || []).map(model).join('')}</div>${defaultError ? `<p class="settings-translation-error">默认模型不可用，请检查优化配置。</p>` : ''}</section>
       </div>
     </div>`;
   }
@@ -1351,7 +1351,7 @@ export class SettingsPanel {
     };
     const apiKeyPlaceholder = active.apiKeyMask || (active.hasApiKey ? '已保存' : '可不填写');
     return `<div class="settings-api-page">
-      <div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">翻译优化</button></div>
+      <div class="settings-tabs"><button class="${this.apiTab === 'generate' ? 'is-active' : ''}" data-action="api-tab" data-tab="generate">生成</button><button class="${this.apiTab === 'translate' ? 'is-active' : ''}" data-action="api-tab" data-tab="translate">优化</button></div>
       <div class="settings-api-body">
         <aside class="settings-platforms">
           <header><span>平台列表</span><button data-action="add-platform" aria-label="新增平台">＋</button></header>

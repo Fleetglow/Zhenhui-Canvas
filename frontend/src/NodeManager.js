@@ -13,6 +13,7 @@ import { CanvasImageManager, canvasImageAttributes } from './CanvasImageManager.
 import { GenerationResultManager } from './GenerationResultManager.js';
 import { escapeHtml } from './utils.js';
 import { readSetting } from './settingsStore.js';
+import { trapFocus } from './focusTrap.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { zip } from 'fflate';
@@ -207,6 +208,7 @@ export class NodeManager {
     this.textGenerationControllers = new Map();
     this.textGenerationTimers = new Map();
     this.openGenerationMenu = null;
+    this.generationFullscreen = null;
     this.openGenerationParamsNodeId = null;
     this.forceOpenGenerationParams = false;
     this.openTextMenu = null;
@@ -229,6 +231,13 @@ export class NodeManager {
       const clickedToolbarOrTile = event.target.closest('.generation-result-tile.generation-tile-success, .floating-toolbar');
       if (!clickedToolbarOrTile) this.clearGenerationResultSelection();
       // 必须使用捕获阶段：节点内 pointerdown 处理器普遍调用 stopPropagation，冒泡阶段会被拦截
+    }, true);
+    document.addEventListener('keydown', (event) => {
+      if (!this.generationFullscreen || event.key !== 'Escape') return;
+      if (this.state.promptTemplateLibrary?.root?.classList.contains('is-open') || this.generationFullscreen.overlay.closest('[inert]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.closeGenerationFullscreen();
     }, true);
     this.floatingToolbar = this.createFloatingToolbar();
     this.imageAnnotationEditor = new ImageAnnotationEditor({ icon: (name) => this.inlineIcon(name) });
@@ -278,7 +287,7 @@ export class NodeManager {
   }
 
   translationConfigError() {
-    return this.translationConfigured ? '' : '请先在 API 配置的“翻译优化”中配置可用的默认模型';
+    return this.translationConfigured ? '' : '请先在 API 配置的“优化”中配置可用的默认模型';
   }
 
   showTranslationConfigNotice(trigger, message = this.translationConfigError()) {
@@ -328,7 +337,8 @@ export class NodeManager {
   }
 
   async runTranslationOptimization(button) {
-    const id = Number(button.closest('.canvas-node')?.dataset.nodeId);
+    const owner = button.closest('[data-generation-node-id], .canvas-node');
+    const id = Number(owner?.dataset.generationNodeId ?? owner?.dataset.nodeId);
     const node = this.nodes.get(id);
     const action = button.dataset.translationAction;
     const configError = this.translationConfigError();
@@ -337,8 +347,8 @@ export class NodeManager {
     const text = node.type === 'text'
       ? String(node.data.text || '').trim()
       : String(this.ensureGenerationData(node).prompt || '').trim();
-    if (!text) return this.showTranslationConfigNotice(button, node.type === 'text' ? '请输入要翻译或优化的文本' : '请输入要翻译或优化的提示词');
-    const actionButtons = [...button.closest(".canvas-text-tools, .generation-param-utilities").querySelectorAll("[data-translation-action]")];
+    if (!text) return this.showTranslationConfigNotice(button, node.type === 'text' ? '请输入要优化的文本' : '请输入要优化的提示词');
+    const actionButtons = [...button.closest(".canvas-text-tools, .generation-prompt-tools").querySelectorAll("[data-translation-action]")];
     actionButtons.forEach((item) => { item.disabled = true; });
     button.classList.add("is-loading");
     try {
@@ -347,9 +357,10 @@ export class NodeManager {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, text }),
       });
-      if (!response.ok) throw new Error(await responseErrorMessage(response, '翻译优化请求失败'));
+      if (!response.ok) throw new Error(await responseErrorMessage(response, '优化请求失败'));
       const payload = await response.json().catch(() => ({}));
-      if (typeof payload.text !== 'string') throw new Error('翻译优化响应无效');
+      if (typeof payload.text !== 'string') throw new Error('优化响应无效');
+      if (this.nodes.get(id) !== node) return;
       if (node.type === 'text') this.setNodeText(id, payload.text);
       else this.setNodePrompt(id, payload.text);
       
@@ -358,14 +369,18 @@ export class NodeManager {
         window.playSuccessSound();
       }
     } catch (error) {
-      this.showTranslationConfigNotice(button, error?.message || '翻译优化请求失败');
+      if (this.nodes.get(id) === node) {
+        const currentButton = this.getGenerationPanelRoot(node)?.querySelector(`[data-translation-action="${action}"]`);
+        if (currentButton?.isConnected) this.showTranslationConfigNotice(currentButton, error?.message || '优化请求失败');
+      }
     } finally {
-      const currentNode = this.nodes.get(id);
-      const currentActionButtons = currentNode?.container
-        ? [...currentNode.container.querySelectorAll(`[data-translation-action]`)]
-        : [];
-      currentActionButtons.forEach((item) => { item.disabled = false; });
-      currentNode?.container?.querySelector(`[data-translation-action="${action}"]`)?.classList.remove('is-loading');
+      if (this.nodes.get(id) === node) {
+        const root = this.getGenerationPanelRoot(node);
+        root?.querySelectorAll('[data-translation-action]').forEach((item) => {
+          item.classList.remove('is-loading');
+          item.disabled = isGenerationNode(node) && this.hasConnectedTextInput(node);
+        });
+      }
     }
   }
 
@@ -1541,6 +1556,7 @@ export class NodeManager {
   }
 
   restoreNodes(savedNodes = []) {
+    this.closeGenerationFullscreen(false);
     this.serializer.restoreNodes(savedNodes);
   }
 
@@ -1668,7 +1684,6 @@ export class NodeManager {
               <span class="canvas-node-icon">${this.inlineIcon('template')}</span>
             </button>
             <div class="canvas-text-tools">
-              <button class="canvas-icon-action" type="button" data-translation-action="translate" aria-label="翻译" title="翻译">${this.inlineIcon('translate')}</button>
               <button class="canvas-icon-action" type="button" data-translation-action="optimize" aria-label="优化" title="优化">${this.inlineIcon('optimize')}</button>
             </div>
             <span class="canvas-text-toolbar-divider" aria-hidden="true"></span>
@@ -2694,10 +2709,17 @@ export class NodeManager {
     return `
       <div class="canvas-node-content canvas-gen-node-content">
         ${stage}
-        <div class="generation-node-params-panel">
+        <div class="generation-node-params-panel" data-generation-node-id="${node.id}">
+          <div class="generation-panel-top-actions">
+            <button class="generation-panel-expand" type="button" aria-label="展开参数面板" title="展开参数面板" aria-expanded="false"><span aria-hidden="true"></span></button>
+          </div>
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
           <div class="generation-prompt-box" style="height:${Number(data.promptHeight) || 120}px">
             <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtmlWithBreaks(data.prompt)}</div>
+            <div class="generation-prompt-tools">
+              <button class="generation-param-icon-button" type="button" data-action="open-prompt-library" aria-label="提示词模板库" title="提示词模板库"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('template')}</button>
+              <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('optimize')}</button>
+            </div>
             <button class="generation-prompt-resize" type="button" aria-label="调整提示词高度"></button>
           </div>
           <div class="generation-params-footer">
@@ -2709,9 +2731,6 @@ export class NodeManager {
               ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
             </div>
             <div class="generation-param-utilities">
-              <button class="generation-param-icon-button" type="button" data-action="open-prompt-library" aria-label="提示词模板库" title="提示词模板库"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('template')}</button>
-              <button class="generation-param-icon-button" type="button" data-translation-action="translate" aria-label="翻译" title="翻译"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('translate')}</button>
-              <button class="generation-param-icon-button" type="button" data-translation-action="optimize" aria-label="优化" title="优化"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('optimize')}</button>
               <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"${data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id) ? ' disabled' : ''}><span>${this.inlineIcon('play')}</span></button>
             </div>
           </div>
@@ -2903,11 +2922,93 @@ export class NodeManager {
 
 
 
+  getGenerationPanelRoot(node) {
+    return node && this.generationFullscreen?.node === node ? this.generationFullscreen.overlay : node?.container;
+  }
+
+  restoreGenerationPanelForRender(node) {
+    if (this.generationFullscreen?.node !== node) return;
+    const panel = this.generationFullscreen.overlay.querySelector('.generation-node-params-panel');
+    if (panel) node.container?.querySelector('.canvas-gen-node-content')?.appendChild(panel);
+  }
+
+  portalGenerationPanel(node) {
+    if (this.generationFullscreen?.node !== node) return;
+    const panel = node.container?.querySelector('.generation-node-params-panel');
+    if (!panel) return;
+    this.generationFullscreen.overlay.replaceChildren(panel);
+    const button = panel.querySelector('.generation-panel-expand');
+    button?.setAttribute('aria-label', '还原参数面板');
+    button?.setAttribute('title', '还原参数面板');
+    button?.setAttribute('aria-expanded', 'true');
+    const menu = panel.querySelector('.generation-param-menu');
+    if (menu) {
+      const rect = menu.getBoundingClientRect();
+      const shift = Math.max(16 - rect.left, Math.min(0, window.innerWidth - 16 - rect.right));
+      menu.style.transform = `translateX(${shift}px)`;
+    }
+  }
+
+  toggleGenerationFullscreen(id) {
+    const node = this.nodes.get(id);
+    if (!isGenerationNode(node)) return;
+    if (this.generationFullscreen?.node === node) return this.closeGenerationFullscreen();
+    this.closeGenerationFullscreen(false);
+    this.closeGenerationMenu();
+    this.hideInputTextPreview();
+    this.endPromptResize();
+    const overlay = document.createElement('div');
+    overlay.className = 'generation-fullscreen-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', '图片生成参数');
+    document.body.appendChild(overlay);
+    this.generationFullscreen = { node, overlay, focusTrap: null };
+    // 优化原来由画布层捕获委托；portal 后保留相同入口。
+    overlay.addEventListener('pointerdown', (event) => {
+      const button = event.target.closest('[data-translation-action]');
+      if (!button || button.disabled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.runTranslationOptimization(button);
+    }, true);
+    overlay.addEventListener('pointerdown', (event) => {
+      if (event.target === overlay) this.closeGenerationFullscreen();
+    });
+    this.portalGenerationPanel(node);
+    this.generationFullscreen.focusTrap = trapFocus(overlay, { restoreFocus: false });
+  }
+
+  closeGenerationFullscreen(restoreFocus = true) {
+    const fullscreen = this.generationFullscreen;
+    if (!fullscreen) return;
+    // 嵌套模板库先释放自己的 inert，再释放面板的背景锁。
+    if (this.state.promptTemplateLibrary?.root?.classList.contains('is-open')) this.state.promptTemplateLibrary.close();
+    this.closeGenerationMenu();
+    this.hideInputTextPreview();
+    this.restoreGenerationPanelForRender(fullscreen.node);
+    fullscreen.focusTrap?.release();
+    fullscreen.overlay.remove();
+    this.generationFullscreen = null;
+    const button = fullscreen.node.container?.querySelector('.generation-panel-expand');
+    button?.setAttribute('aria-label', '展开参数面板');
+    button?.setAttribute('title', '展开参数面板');
+    button?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && this.nodes.get(fullscreen.node.id) === fullscreen.node) {
+      this.openGenerationParamsNodeId = fullscreen.node.id;
+      this.forceOpenGenerationParams = true;
+      this.updateParamPanels();
+      button?.focus();
+    }
+  }
+
   closeGenerationMenu() {
     if (!this.openGenerationMenu) return;
     this.openGenerationMenu = null;
-    this.layer?.querySelectorAll('.generation-param-menu').forEach((menu) => menu.remove());
-    this.layer?.querySelectorAll('.generation-param-trigger[aria-expanded="true"]').forEach((trigger) => trigger.setAttribute('aria-expanded', 'false'));
+    for (const root of [this.layer, this.generationFullscreen?.overlay]) {
+      root?.querySelectorAll('.generation-param-menu').forEach((menu) => menu.remove());
+      root?.querySelectorAll('.generation-param-trigger[aria-expanded="true"]').forEach((trigger) => trigger.setAttribute('aria-expanded', 'false'));
+    }
     this.updateFloatingToolbar();
   }
 
@@ -2923,7 +3024,7 @@ export class NodeManager {
       this.refreshGenerationNode(node);
       // 菜单打开后定位到当前选中项
       requestAnimationFrame(() => {
-        const menu = node.container?.querySelector('.generation-param-menu');
+        const menu = this.getGenerationPanelRoot(node)?.querySelector('.generation-param-menu');
         const selected = menu?.querySelector('.is-selected');
         if (selected && menu) {
           const menuRect = menu.getBoundingClientRect();
@@ -2998,6 +3099,10 @@ export class NodeManager {
 
   refreshAllNodeVisuals() {
     for (const [, node] of this.nodes) {
+      if (this.generationFullscreen?.node === node) {
+        this.renderer.refreshNode(node);
+        continue;
+      }
       const selected = this.selectedIds.has(node.id);
       const fresh = this.createNodeElement(node);
       fresh.classList.toggle('selected', selected);
@@ -3178,12 +3283,13 @@ export class NodeManager {
       const hasSuccessfulResult = node.data.results?.some((result) => result?.status === 'success' && result.url);
       const generationParamsOpen = isImageGenerationNode && node.id === this.openGenerationParamsNodeId && (node.data.status !== 'generating' || hasSuccessfulResult) && (this.forceOpenGenerationParams || shouldShowByDefault);
       
+      const panelRoot = this.getGenerationPanelRoot(node);
       node.container?.classList.toggle('params-open', Boolean(node.id === activeId && (textParamsOpen || generationParamsOpen)));
       node.container?.classList.toggle('generation-params-open', generationParamsOpen);
       node.container?.classList.toggle('text-params-open', textParamsOpen);
       node.container?.querySelector('.canvas-text-llm-toggle')?.setAttribute('aria-expanded', String(textParamsOpen));
       if (isImageGenerationNode || isTextNode) {
-        node.container?.querySelectorAll('.generation-input-list').forEach((list) => {
+        panelRoot?.querySelectorAll('.generation-input-list').forEach((list) => {
           // [R30] 输入签名缓存：进度 tick 高频调用本方法，输入未变时跳过 innerHTML
           // 重建（重建会导致图片重新加载闪烁）。签名挂在 dataset 上，DOM 销毁即清理。
           const signature = JSON.stringify({
@@ -3194,12 +3300,12 @@ export class NodeManager {
           if (list.dataset.inputSignature === signature) return;
           list.dataset.inputSignature = signature;
           list.innerHTML = this.renderGenerationInputs(node);
-          this.canvasImages?.rebind(node.container);
+          this.canvasImages?.rebind(panelRoot);
         });
       }
       if (isImageGenerationNode) {
         const hasConnectedText = this.hasConnectedTextInput(node, incomingByNode);
-        const editor = node.container?.querySelector('.generation-prompt-editor');
+        const editor = panelRoot?.querySelector('.generation-prompt-editor');
         editor?.classList.toggle('is-empty', hasConnectedText || !node.data.prompt?.trim());
         // 有上游文本时只清空编辑器**显示**，刻意保留 node.data.prompt：
         // 生成取值 getGenerationPrompt 优先连接文本，断开后旧 prompt 可恢复显示并继续生效；
@@ -3207,21 +3313,19 @@ export class NodeManager {
         if (hasConnectedText && editor) editor.innerHTML = '';
         editor?.setAttribute('contenteditable', String(!hasConnectedText));
         editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');
-        node.container?.querySelectorAll('.generation-param-utilities [data-translation-action], .generation-param-utilities [data-action="open-prompt-library"]').forEach((button) => {
+        panelRoot?.querySelectorAll('.generation-prompt-tools [data-translation-action], .generation-prompt-tools [data-action="open-prompt-library"]').forEach((button) => {
           button.disabled = hasConnectedText || button.classList.contains('is-loading');
         });
-        const runButton = node.container?.querySelector('.generation-panel-run');
+        const runButton = panelRoot?.querySelector('.generation-panel-run');
         if (runButton) {
           runButton.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
         }
         // 提示词输入实时更新
-        const promptEditor = node.container?.querySelector('.generation-prompt-editor');
+        const promptEditor = panelRoot?.querySelector('.generation-prompt-editor');
         if (promptEditor && !promptEditor.dataset.inputSetup) {
           promptEditor.dataset.inputSetup = '1';
           promptEditor.addEventListener('input', () => {
-            const oldPrompt = node.data.prompt;
-            node.data.prompt = promptEditor.textContent || '';
-            const runBtn = node.container?.querySelector('.generation-panel-run');
+            const runBtn = this.getGenerationPanelRoot(node)?.querySelector('.generation-panel-run');
             if (runBtn) {
               runBtn.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
             }
@@ -3229,7 +3333,7 @@ export class NodeManager {
             this.updateFloatingToolbar();
           });
         }
-        const limitError = node.container?.querySelector('.text-node-image-limit-error');
+        const limitError = panelRoot?.querySelector('.text-node-image-limit-error');
         if (limitError) limitError.hidden = this.getGenerationInputs(node, incomingByNode).filter((input) => input.kind === 'image' && input.value).length <= MAX_REFERENCE_IMAGES;
       }
     }
@@ -3329,6 +3433,7 @@ export class NodeManager {
   }
 
   removeNodeRecord(node, refresh = true) {
+    if (this.generationFullscreen?.node === node) this.closeGenerationFullscreen(false);
     const id = node.id;
     const parents = this.detachMember(id);
     this.generationController?.clearGenerationTimer(id);
@@ -3659,7 +3764,7 @@ export class NodeManager {
 
   startPromptResize(id, promptBox, pointerY) {
     const node = this.nodes.get(id);
-    if (!node || !promptBox) return;
+    if (!node || !promptBox || this.generationFullscreen?.node === node) return;
     this.promptResizing = {
       id,
       promptBox,
@@ -3913,12 +4018,28 @@ export class NodeManager {
     return this.nodes.get(Number(id))?.data.text ?? '';
   }
 
-  setNodeText(id, value) {
+  setNodeText(id, value, { undoable = false } = {}) {
     const node = this.nodes.get(Number(id));
     if (!node?.container) return false;
     const text = String(value ?? '');
-    node.data.text = text;
     const editor = node.container.querySelector('.canvas-text-editor');
+    if (undoable) {
+      const selection = window.getSelection();
+      if (node.type !== 'text' || !node.container.isConnected || !editor?.isConnected || !selection) return false;
+      this.startTextEditing(node.id);
+      if (!editor.isConnected || !editor.isContentEditable || document.activeElement !== editor) return false;
+      if (textEditorValue(editor) === text) return true;
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (!document.execCommand('insertHTML', false, renderTextTokens(text))) return false;
+      node.data.text = textEditorValue(editor);
+      editor.classList.toggle('is-empty', !editor.textContent.trim());
+      this.scheduleHistory();
+      return true;
+    }
+    node.data.text = text;
     if (editor) {
       editor.innerHTML = renderTextTokens(text);
       editor.classList.toggle('is-empty', !text.trim());
@@ -3931,16 +4052,35 @@ export class NodeManager {
     return this.nodes.get(Number(id))?.data.prompt ?? '';
   }
 
-  setNodePrompt(id, value) {
+  setNodePrompt(id, value, { undoable = false } = {}) {
     const node = this.nodes.get(Number(id));
     if (!node?.container) return false;
     const prompt = String(value ?? '');
+    const editor = this.getGenerationPanelRoot(node)?.querySelector('.text-node-prompt-editor, .generation-prompt-editor');
+    if (undoable) {
+      const selection = window.getSelection();
+      if (!node.container.isConnected || !editor?.isConnected || !selection
+        || !editor.isContentEditable || this.hasConnectedTextInput(node)) return false;
+      editor.focus();
+      if (document.activeElement !== editor) return false;
+      if ((editor.innerText || editor.textContent || '') === prompt) return true;
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (!document.execCommand('insertHTML', false, escapeHtmlWithBreaks(prompt))) return false;
+      node.data.prompt = editor.innerText || editor.textContent || '';
+      editor.classList.toggle('is-empty', !node.data.prompt.trim());
+      if (isGenerationNode(node)) this.updateParamPanels();
+      this.scheduleHistory();
+      return true;
+    }
     node.data.prompt = prompt;
-    const editor = node.container.querySelector('.text-node-prompt-editor, .generation-prompt-editor');
     if (editor) {
       editor.innerHTML = escapeHtmlWithBreaks(prompt);
       editor.classList.toggle('is-empty', !prompt.trim());
     }
+    if (isGenerationNode(node)) this.updateParamPanels();
     this.scheduleHistory();
     return true;
   }

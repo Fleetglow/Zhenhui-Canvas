@@ -223,7 +223,7 @@ export class PromptTemplateLibrary {
     requestAnimationFrame(() => this.root.querySelector('[data-autofocus]')?.focus());
   }
 
-  close() {
+  close({ restoreFocus = true } = {}) {
     clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
     this.ui.imageViewerOpen = false;
@@ -233,7 +233,7 @@ export class PromptTemplateLibrary {
     this.focusTrap = null;
     this.root.replaceChildren();
     this.target = null;
-    this.returnFocus?.focus();
+    if (restoreFocus) this.returnFocus?.focus();
     this.returnFocus = null;
   }
 
@@ -1017,11 +1017,25 @@ export class PromptTemplateLibrary {
   applyTemplate(mode, templateId = this.ui.selectedTemplateId) {
     const template = this.state.templates.find((item) => item.id === templateId);
     const nodeId = this.target?.nodeId;
-    if (!template || nodeId == null || this.onApplyPrompt({ nodeId, content: template.content, mode }) === false) {
+    if (!template || nodeId == null) {
       this.showNotice('目标文本节点不存在');
       return;
     }
-    this.close();
+    // 先解除模板库自身的 inert，目标编辑器才能接收原生编辑事务。
+    this.focusTrap?.release();
+    this.focusTrap = null;
+    let applied = false;
+    try {
+      applied = this.onApplyPrompt({ nodeId, content: template.content, mode }) !== false;
+    } catch (error) {
+      console.warn('模板应用失败：', error);
+    } finally {
+      if (!applied) {
+        this.showNotice('目标文本节点不存在');
+        this.focusTrap = trapFocus(this.root, { restoreFocus: false });
+      }
+    }
+    if (applied) this.close({ restoreFocus: false });
   }
 
   requestDeleteTemplate(templateId, trigger) {
