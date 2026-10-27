@@ -107,8 +107,105 @@ export class NodeRenderer {
     return el;
   }
 
+  refreshTextFullscreen(node) {
+    const container = node.container;
+    const root = this.nm.getGenerationPanelRoot(node);
+    const candidate = document.createElement('template');
+    candidate.innerHTML = this.nm.renderNodeBody(node);
+    // 编辑器及祖先必须持续挂载；搬回画布再 portal 也会清掉原生 undo。
+    for (const selector of ['.canvas-text-toolbar', '.text-node-param-actions', '.text-node-image-limit-error']) {
+      const current = root.querySelector(selector);
+      const next = candidate.content.querySelector(selector);
+      if (current && next) current.replaceWith(next);
+    }
+    const errorSelector = '.text-node-run-error:not(.text-node-image-limit-error)';
+    const currentError = root.querySelector(errorSelector);
+    const nextError = candidate.content.querySelector(errorSelector);
+    if (currentError) {
+      if (nextError) currentError.replaceWith(nextError);
+      else currentError.remove();
+    } else if (nextError) {
+      root.querySelector('.text-node-params-footer')?.before(nextError);
+    }
+    const promptBox = root.querySelector('.text-node-prompt-box');
+    if (promptBox) promptBox.style.height = `${Number(node.data.promptHeight) || 116}px`;
+    container.style.left = `${node.x}px`;
+    container.style.top = `${node.y}px`;
+    container.style.width = `${node.w}px`;
+    container.style.height = `${node.h}px`;
+    container.classList.toggle('selected', this.nm.isSelected(node.id));
+    container.classList.toggle('text-editing', this.nm.editingTextNodeId === node.id);
+    this.nm.syncNodeCanvasVisibility(node);
+    this.nm.bindEvents(container, node.id, root);
+    this.nm.syncOptimizationButton(node);
+    this.nm.updateParamPanels();
+    this.nm.state.connectionManager?.redraw();
+    this.nm.requestMinimapRender();
+  }
+
+  refreshImageFullscreen(node) {
+    const container = node.container;
+    const root = this.nm.getGenerationPanelRoot(node);
+    const active = document.activeElement;
+    const focusedControl = root.contains(active) && active.matches('.generation-param-input')
+      ? `.generation-param-input[data-key="${active.dataset.key}"]` : null;
+    const candidate = document.createElement('template');
+    candidate.innerHTML = this.nm.renderNodeBody(node);
+    // 只替换编辑器旁的区域；panel、prompt-box 和 editor 始终留在文档中。
+    for (const selector of ['.generation-input-list', '.generation-params-footer', '.generation-prompt-tools']) {
+      const current = root.querySelector(selector);
+      const next = candidate.content.querySelector(selector);
+      if (current && next) current.replaceWith(next);
+    }
+    const editor = root.querySelector('.generation-prompt-editor');
+    const prompt = node.data.prompt || '';
+    if (editor && !this.nm.hasConnectedTextInput(node)
+      && (editor.innerText || editor.textContent || '') !== prompt) {
+      // 仅外部正文变化才同步，菜单刷新不得重写原生编辑事务。
+      editor.textContent = prompt;
+    }
+    const promptBox = root.querySelector('.generation-prompt-box');
+    if (promptBox) promptBox.style.height = `${Number(node.data.promptHeight) || 120}px`;
+    const content = container.querySelector('.canvas-gen-node-content');
+    const nextContent = candidate.content.querySelector('.canvas-gen-node-content');
+    if (content && nextContent) {
+      nextContent.querySelector('.generation-node-params-panel')?.remove();
+      content.replaceChildren(...nextContent.childNodes);
+    }
+    container.classList.toggle('has-image-data', Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
+    container.classList.toggle('has-multiple-images', node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
+    container.classList.toggle('selected', this.nm.isSelected(node.id));
+    container.style.left = `${node.x}px`;
+    container.style.top = `${node.y}px`;
+    container.style.width = `${node.w}px`;
+    container.style.height = `${node.h}px`;
+    this.nm.syncNodeCanvasVisibility(node);
+    this.nm.bindEvents(container, node.id, root);
+    this.nm.canvasImages?.rebind(container);
+    this.nm.canvasImages?.rebind(root);
+    this.nm.syncOptimizationButton(node);
+    this.nm.updateParamPanels();
+    if (focusedControl) root.querySelector(focusedControl)?.focus({ preventScroll: true });
+    const menu = root.querySelector('.generation-param-menu');
+    if (menu) {
+      const rect = menu.getBoundingClientRect();
+      const shift = Math.max(16 - rect.left, Math.min(0, window.innerWidth - 16 - rect.right));
+      menu.style.transform = `translateX(${shift}px)`;
+    }
+    this.nm.state.connectionManager?.redraw();
+    this.nm.requestMinimapRender();
+  }
+
   refreshNode(node) {
     if (!node?.container) return;
+    if (isGenerationNode(node) && this.nm.generationFullscreen?.node === node) {
+      this.refreshImageFullscreen(node);
+      return;
+    }
+    if (node.type === 'text' && this.nm.generationFullscreen?.node === node) {
+      this.refreshTextFullscreen(node);
+      return;
+    }
     const selected = this.nm.isSelected(node.id);
     const oldContainer = node.container;
     const oldPanelRoot = this.nm.getGenerationPanelRoot(node);
@@ -130,7 +227,7 @@ export class NodeRenderer {
       ? active.matches('.generation-panel-expand') ? '.generation-panel-expand'
         : active.matches('.generation-param-input') ? `.generation-param-input[data-key="${active.dataset.key}"]` : null
       : null;
-    const oldTextRunButton = oldContainer.querySelector('.text-node-run-btn');
+    const oldTextRunButton = oldPanelRoot?.querySelector('.text-node-run-btn');
     const textRunState = oldTextRunButton && {
       loading: oldTextRunButton.classList.contains('is-loading'),
       stopReady: oldTextRunButton.hasAttribute('data-stop-ready'),

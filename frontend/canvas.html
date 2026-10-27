@@ -749,6 +749,9 @@
       -webkit-mask: var(--edit-menu-icon) center / contain no-repeat;
       mask: var(--edit-menu-icon) center / contain no-repeat;
     }
+    .floating-toolbar-btn[data-action="text-fullscreen"] {
+      --edit-menu-icon: url('/edit-menu-icons/expand.svg');
+    }
     .canvas-node.selected {
       z-index: 16;
     }
@@ -2081,13 +2084,68 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr) 32px;
       grid-template-rows: auto minmax(0, 1fr) auto;
-      width: 1000px;
+      width: 1200px;
       max-width: 100%;
       height: 80vh;
       max-height: calc(100dvh - 32px);
       padding: 16px;
       isolation: isolate;
       background: var(--Panel-solid);
+    }
+    .text-fullscreen-overlay > .canvas-text-node-content {
+      width: 1200px;
+      max-width: 100%;
+      height: 80vh;
+      max-height: calc(100dvh - 32px);
+      padding: 16px;
+      box-sizing: border-box;
+      border-radius: 12px;
+      background: var(--Panel-solid);
+      isolation: isolate;
+    }
+    .text-fullscreen-overlay .canvas-text-wrapper {
+      height: auto;
+      padding: 0;
+    }
+    .text-fullscreen-overlay .canvas-text-editor {
+      width: 100%;
+      overflow-y: auto;
+      user-select: text;
+      cursor: text;
+    }
+    .text-fullscreen-overlay .canvas-text-toolbar {
+      padding: 12px 0 0;
+      align-items: center;
+    }
+    .text-fullscreen-overlay .text-node-params-panel {
+      position: relative;
+      inset: auto;
+      transform: none;
+      width: 100%;
+      min-height: 0;
+      max-height: 50%;
+      flex: 0 1 auto;
+      padding: 12px 0 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    .text-fullscreen-overlay.text-params-open .text-node-params-panel {
+      display: flex;
+    }
+    .text-fullscreen-overlay .text-node-prompt-box {
+      min-height: 48px;
+      flex-shrink: 1;
+    }
+    .text-fullscreen-overlay .text-node-prompt-resize {
+      display: none;
+    }
+    .text-fullscreen-overlay .text-node-param-menu {
+      max-width: calc(100vw - 64px);
+      max-height: min(400px, 45vh);
+      overflow: auto;
     }
     .generation-fullscreen-overlay > .generation-node-params-panel::before {
       content: none;

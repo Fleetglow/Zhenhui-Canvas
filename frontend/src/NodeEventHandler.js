@@ -26,15 +26,15 @@ export class NodeEventHandler {
     this.lastContainerTitlePointerDown = null;
   }
 
-  bindEvents(container, id) {
+  bindEvents(container, id, contentRoot = container) {
     this.bindings.get(container)?.abort();
     const controller = new AbortController();
     this.bindings.set(container, controller);
     // document 上的拖拽/排序监听不加 signal，刷新不能拆掉进行中的手势。
-    this.attachNodeEvents(container, id, controller.signal);
+    this.attachNodeEvents(container, id, controller.signal, contentRoot);
   }
 
-  attachNodeEvents(container, id, signal) {
+  attachNodeEvents(container, id, signal, contentRoot = container) {
     container.addEventListener('contextmenu', (event) => {
       const node = this.nm.getNode(id);
       const data = node && isGenerationNode(node) ? this.nm.ensureGenerationData(node) : null;
@@ -45,15 +45,15 @@ export class NodeEventHandler {
       this.nm.showGenerationResultMenu(event.clientX, event.clientY, id, Number(tile.dataset.resultIndex));
     }, { capture: true, signal });
     const resizeHandle = container.querySelector('.canvas-node-resize-handle');
-    const textEditor = container.querySelector('.canvas-text-editor');
-    const paramsPanel = container.querySelector('.text-node-params-panel');
-    const promptEditor = container.querySelector('.text-node-prompt-editor');
-    const promptBox = container.querySelector('.text-node-prompt-box');
-    const promptResize = container.querySelector('.text-node-prompt-resize');
-    const generationPanel = container.querySelector('.generation-node-params-panel');
-    const generationPromptEditor = container.querySelector('.generation-prompt-editor');
-    const generationPromptBox = container.querySelector('.generation-prompt-box');
-    const generationPromptResize = container.querySelector('.generation-prompt-resize');
+    const textEditor = contentRoot.querySelector('.canvas-text-editor');
+    const paramsPanel = contentRoot.querySelector('.text-node-params-panel');
+    const promptEditor = contentRoot.querySelector('.text-node-prompt-editor');
+    const promptBox = contentRoot.querySelector('.text-node-prompt-box');
+    const promptResize = contentRoot.querySelector('.text-node-prompt-resize');
+    const generationPanel = contentRoot.querySelector('.generation-node-params-panel');
+    const generationPromptEditor = contentRoot.querySelector('.generation-prompt-editor');
+    const generationPromptBox = contentRoot.querySelector('.generation-prompt-box');
+    const generationPromptResize = contentRoot.querySelector('.generation-prompt-resize');
     const inputPort = container.querySelector('.canvas-node-port-in');
     const outputPort = container.querySelector('.canvas-node-port-out');
     const idleShell = container.querySelector('.generation-idle-shell');
@@ -594,7 +594,7 @@ export class NodeEventHandler {
       generationPromptResize.addEventListener('pointercancel', done);
     }, { signal });
 
-    container.querySelector('.canvas-text-llm-toggle')?.addEventListener('click', (event) => {
+    contentRoot.querySelector('.canvas-text-llm-toggle')?.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       this.nm.toggleTextParams(id);
@@ -608,7 +608,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelectorAll('.text-node-param-btn').forEach((button) => {
+    contentRoot.querySelectorAll('.text-node-param-btn').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -616,7 +616,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelectorAll('.text-node-param-option').forEach((button) => {
+    contentRoot.querySelectorAll('.text-node-param-option').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -624,7 +624,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelectorAll('[data-translation-action]').forEach((button) => {
+    contentRoot.querySelectorAll('[data-translation-action]').forEach((button) => {
       button.addEventListener('mouseenter', () => {
         const node = this.nm.getNode(id);
         if (node) this.nm.syncOptimizationButton(node, true);
@@ -635,7 +635,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelector('.text-node-run-btn')?.addEventListener('mouseenter', (event) => {
+    contentRoot.querySelector('.text-node-run-btn')?.addEventListener('mouseenter', (event) => {
       const button = event.currentTarget;
       if (!button.classList.contains('is-loading') || !button.hasAttribute('data-stop-ready') || !this.nm.hasTextGeneration(id)) return;
       button.classList.add('is-stop');
@@ -643,7 +643,7 @@ export class NodeEventHandler {
       button.setAttribute('aria-label', '停止');
     }, { signal });
 
-    container.querySelector('.text-node-run-btn')?.addEventListener('mouseleave', (event) => {
+    contentRoot.querySelector('.text-node-run-btn')?.addEventListener('mouseleave', (event) => {
       const button = event.currentTarget;
       if (!button.classList.contains('is-loading') || !button.classList.contains('is-stop')) return;
       button.classList.remove('is-stop');
@@ -651,14 +651,14 @@ export class NodeEventHandler {
       button.setAttribute('aria-label', '取消');
     }, { signal });
 
-    container.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
+    contentRoot.querySelector('.text-node-run-btn')?.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       if (this.nm.hasTextGeneration(id)) this.nm.clearTextGeneration(id);
       else this.nm.runTextGeneration(id);
     }, { signal });
 
-    container.querySelectorAll('.generation-run-btn').forEach((button) => {
+    contentRoot.querySelectorAll('.generation-run-btn').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -667,7 +667,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelectorAll('.generation-param-trigger').forEach((button) => {
+    contentRoot.querySelectorAll('.generation-param-trigger').forEach((button) => {
       button.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
       button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -676,7 +676,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelectorAll('.generation-param-option, .generation-param-toggle').forEach((button) => {
+    contentRoot.querySelectorAll('.generation-param-option, .generation-param-toggle').forEach((button) => {
       button.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
       button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -685,7 +685,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelectorAll('.generation-param-input').forEach((input) => {
+    contentRoot.querySelectorAll('.generation-param-input').forEach((input) => {
       input.addEventListener('keydown', (event) => {
         if (event.key !== 'Tab') return;
         const menu = input.closest('.generation-param-menu');
@@ -704,7 +704,7 @@ export class NodeEventHandler {
       }, { signal });
     });
 
-    container.querySelector('.generation-fit-image')?.addEventListener('click', (event) => {
+    contentRoot.querySelector('.generation-fit-image')?.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       this.nm.fitGenerationRatioToFirstImage(id);
