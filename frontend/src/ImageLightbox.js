@@ -1,6 +1,7 @@
 import { escapeHtml } from './utils.js';
 import { errorHandler } from './ErrorHandler.js';
 import { trapFocus } from './focusTrap.js';
+import { imageDownloadExtension } from './imageDownload.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -684,12 +685,16 @@ export class ImageLightbox {
       const response = await fetch(image.url);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();
-      const format = image.format || normalizeFormat(blob.type) || 'png';
+      const format = await imageDownloadExtension(blob, image.url);
       const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = `image-${Date.now()}.${format}`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        link.href = objectUrl;
+        link.download = `image-${Date.now()}${format ? `.${format}` : ''}`;
+        link.click();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      }
     } catch (error) {
       console.error('下载图片失败', error);
       errorHandler.show('图片下载失败，请检查网络后重试', 6000);

@@ -17,6 +17,7 @@ import { trapFocus } from './focusTrap.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { zip } from 'fflate';
+import { imageDownloadExtension } from './imageDownload.js';
 import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
 function hexToNum(hex) {
@@ -849,16 +850,33 @@ export class NodeManager {
     
     if (uniqueItems.length === 0) return false;
     
-    // 单张直接下载
+    // 单张下载原始 Blob，按实际格式命名
     if (uniqueItems.length === 1) {
-      const link = document.createElement('a');
-      link.href = uniqueItems[0].url;
-      const name = uniqueItems[0].nodeId 
-        ? `node-${uniqueItems[0].nodeId}-${uniqueItems[0].index || 0}.png`
-        : `image-${Date.now()}.png`;
-      link.download = name;
-      link.click();
-      return true;
+      const item = uniqueItems[0];
+      try {
+        const response = await fetch(item.url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        const ext = await imageDownloadExtension(blob, item.url);
+        const suffix = ext ? `.${ext}` : '';
+        const name = item.nodeId
+          ? `node-${item.nodeId}-${item.index || 0}${suffix}`
+          : `image-${Date.now()}${suffix}`;
+        const link = document.createElement('a');
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          link.href = objectUrl;
+          link.download = name;
+          link.click();
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        }
+        return true;
+      } catch (error) {
+        console.error('下载图片失败', error);
+        errorHandler.show('图片下载失败，请检查网络后重试', 6000);
+        return false;
+      }
     }
     
     // 并发控制
@@ -872,10 +890,11 @@ export class NodeManager {
         const response = await fetch(item.url);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const blob = await response.blob();
-        const ext = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
+        const ext = await imageDownloadExtension(blob, item.url);
+        const suffix = ext ? `.${ext}` : '';
         const fileName = item.nodeId
-          ? `node-${item.nodeId}-${item.index ?? 0}.${ext}`
-          : `image-${globalIndex + 1}.${ext}`;
+          ? `node-${item.nodeId}-${item.index ?? 0}${suffix}`
+          : `image-${globalIndex + 1}${suffix}`;
         files[fileName] = new Uint8Array(await blob.arrayBuffer());
         successCount++;
       } catch (error) {

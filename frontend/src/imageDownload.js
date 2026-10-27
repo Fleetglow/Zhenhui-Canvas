@@ -1,0 +1,18 @@
+// 只读取文件头判定格式；下载仍使用原始 Blob，不转码。
+export async function imageDownloadExtension(blob, url) {
+  const bytes = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const header = String.fromCharCode(...bytes);
+  if (header.startsWith('\x89PNG\r\n\x1a\n')) return 'png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
+  if (header.startsWith('GIF87a') || header.startsWith('GIF89a')) return 'gif';
+  if (header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP') return 'webp';
+  if (header.startsWith('BM')) return 'bmp';
+  if (header.slice(4, 8) === 'ftyp' && ['avif', 'avis'].includes(header.slice(8, 12))) return 'avif';
+
+  const mime = blob.type.split(';')[0].trim().toLowerCase();
+  const mimeMatch = mime.match(/^image\/(png|jpeg|jpg|gif|webp|bmp|avif|svg\+xml)$/);
+  if (mimeMatch) return mimeMatch[1].replace('jpeg', 'jpg').replace('svg+xml', 'svg');
+
+  const urlMatch = String(url || '').split(/[?#]/)[0].match(/\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i);
+  return urlMatch ? urlMatch[1].toLowerCase().replace('jpeg', 'jpg') : '';
+}
