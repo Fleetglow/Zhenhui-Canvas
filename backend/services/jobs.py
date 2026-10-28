@@ -50,7 +50,7 @@ class JobService:
             persistence=self.persistence,
             filename=AGENT_CHAT_STORE_NAME,
             ttl=AGENT_CHAT_JOB_TTL,
-            public_exclude=frozenset({"request", "currentRequest", "projectId", "pendingOperations"}),
+            public_exclude=frozenset({"request", "currentRequest", "projectId", "pendingOperations", "confirmedReceipts"}),
             cache=self.runtime.agent_chat_jobs,
             job_to_project=self.runtime.agent_chat_job_projects,
             project_to_jobs=self.runtime.agent_chat_job_index,

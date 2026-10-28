@@ -639,7 +639,7 @@ function serializeProject() {
   }
 }
 
-async function saveProject(force = false, spinAttempt = 0) {
+async function saveProject(force = false, options = {}, spinAttempt = 0) {
   if (!projectReady || projectRetryAt === Infinity) return false;
   if (!force && projectSaveBusy) {
     // 在途保存期间的编辑不能静默丢弃：请求返回后成功分支会用「已发送快照」的哈希做比对，
@@ -666,7 +666,7 @@ async function saveProject(force = false, spinAttempt = 0) {
       return false;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return saveProject(force, spinAttempt + 1);
+    return saveProject(force, options, spinAttempt + 1);
   }
   // 序列化必须显式接住：它发生在 fetch 之前，抛错会让本函数返回 rejected promise，
   // 而从排程器/防抖定时器里调用时没人接这个拒绝 —— 重试链会在这里静默断掉。
@@ -724,7 +724,19 @@ async function saveProject(force = false, spinAttempt = 0) {
       return false;
     }
     if (response.status === 409) {
-      await loadProject({ recoverPending: false });
+      const unconfirmedAgent = state.agentSessions?.some((session) => session.messages?.some(
+        (message) => message.executingOperation || message.pendingSync?.length,
+      ));
+      if (options.preserveOnConflict || unconfirmedAgent) {
+        // 未确认的执行结果不能被远端快照覆盖，也不能提升 revision 后强行覆盖远端。
+        projectRetryAt = Infinity;
+        clearProjectRetry();
+        setProjectSaveStatus(false);
+        const stashed = stashPendingProject(serializeProject().serialized || serialized);
+        errorHandler.show(`项目版本冲突，已暂停自动保存并保留当前画布；${stashed ? '本地草稿已保存' : '本地草稿缓存失败，请勿关闭页面'}。请先导出项目并核对远端版本，不要重新执行 Agent 操作`, 15000);
+      } else {
+        await loadProject({ recoverPending: false });
+      }
       return false;
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -785,7 +797,9 @@ function scheduleProjectRetry() {
 function handleSyncedProjectMessage(event) {
   try {
     const project = JSON.parse(event.data);
-    if (projectDataHash() !== lastSavedDataHash) return;
+    if (projectDataHash() !== lastSavedDataHash || state.agentSessions?.some((session) => session.messages?.some(
+      (message) => message.executingOperation || message.pendingSync?.length,
+    ))) return;
 
     // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
     const oldNodes = state.nodeManager?.nodes;

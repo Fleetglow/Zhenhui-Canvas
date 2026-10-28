@@ -277,7 +277,7 @@ class JobStore:
         # 图片生成任务
         "success", "images", "upstreamTasks", "result", "count", "actualPrompt",
         # Agent 对话任务
-        "reply", "operations", "model", "interruptedAt",
+        "reply", "operations", "model", "interruptedAt", "confirmedReceipts",
     })
 
     def public(self, job: Dict[str, Any]) -> Dict[str, Any]:

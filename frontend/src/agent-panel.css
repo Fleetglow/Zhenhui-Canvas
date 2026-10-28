@@ -1,6 +1,20 @@
 html {
   --agent-panel-space: 0px;
 }
+.agent-execution-records, .agent-execution-steps { display: grid; gap: 6px; margin: 0; min-width: 0; }
+.agent-execution-step, .agent-execution-history { padding: 0; color: var(--Text-Second); font-size: 12px; }
+:is(.agent-execution-step, .agent-execution-history) > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; line-height: 20px; list-style: none; }
+:is(.agent-execution-step, .agent-execution-history) > summary::-webkit-details-marker { display: none; }
+:is(.agent-execution-step, .agent-execution-history) > summary::before { content: ""; order: -2; flex: 0 0 auto; width: 5px; height: 5px; margin: 0 5px 0 2px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); }
+:is(.agent-execution-step, .agent-execution-history)[open] > summary::before { transform: rotate(45deg); }
+.agent-execution-history > .agent-execution-records { margin: 6px 0 0 16px; }
+.agent-execution-tool-icon { order: -1; display: inline-flex; flex: 0 0 14px; width: 14px; height: 14px; }
+.agent-execution-tool-icon svg { width: 100%; height: 100%; }
+.agent-execution-step pre { margin: 6px 0 0 32px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.agent-sync-notice, .agent-answer-summary { margin: 0; padding: 0; color: var(--Text-Second); font-size: 12px; overflow-wrap: anywhere; }
+.agent-sync-notice p { margin: 0 0 6px; }
+.agent-sync-notice button { font: inherit; cursor: pointer; }
+.agent-sync-notice button:disabled { cursor: wait; opacity: .6; }
 #agent-panel {
   position: relative;
   z-index: 48;
@@ -278,6 +292,7 @@ html {
   font-weight: 500;
 }
 .agent-message {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -285,6 +300,9 @@ html {
   width: 100%;
   font-size: 13px;
   line-height: 20px;
+}
+.agent-message-assistant {
+  gap: 6px;
 }
 .agent-message-user {
   align-self: flex-end;
@@ -336,23 +354,18 @@ html {
   gap: 8px;
 }
 .agent-message-thinking-content {
-  margin-bottom: 8px;
-  padding: 8px 12px;
-  border-radius: var(--Radius-6);
-  background: var(--Colors-Neutral-Neutral-Alpha-3);
-  font-size: 13px;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
 }
 .agent-message-thinking-content summary {
   cursor: pointer;
   color: var(--Text-Second);
-  font-weight: 500;
+  font-weight: 400;
   user-select: none;
 }
-.agent-message-thinking-content summary:hover {
-  color: var(--Text-Main);
-}
 .agent-message-thinking-content ol {
-  margin: 8px 0 0;
+  margin: 6px 0 0 32px;
   padding-left: 18px;
   color: var(--Text-Second);
   line-height: 1.6;
@@ -508,6 +521,11 @@ html {
 .agent-run-plan li.is-running { color: var(--Colors-Accent-Accent-11); }
 .agent-run-plan li.is-cancelled { color: var(--Colors-Semantic-Error-11); }
 .agent-question {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   display: grid;
   gap: 8px;
   width: 100%;
@@ -523,7 +541,18 @@ html {
   line-height: 20px;
   letter-spacing: var(--Typography-Letter-spacing-2, 0);
 }
-.agent-question-options { display: grid; gap: 8px; }
+.agent-question-options { display: grid; gap: 8px; min-width: 0; }
+.agent-question-context, .agent-question-answer { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-question-label { font-size: 12px; color: var(--Text-Second); }
+.agent-question.is-answered { display: block; }
+.agent-question.is-answered > summary { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; list-style: none; }
+.agent-question.is-answered > summary::-webkit-details-marker { display: none; }
+.agent-question.is-answered > summary strong { flex: 1; min-width: 0; }
+.agent-question-label.is-answered { flex: 0 0 auto; padding: 0 6px; border-radius: 4px; color: var(--Colors-Semantic-Success-11, #278438); background: var(--Colors-Semantic-Success-3, #edf9ef); font-size: 11px; line-height: 20px; white-space: nowrap; }
+.agent-question-chevron { flex: 0 0 auto; width: 6px; height: 6px; margin: 6px 2px 0 0; border-right: 1px solid var(--Text-Second); border-bottom: 1px solid var(--Text-Second); transform: rotate(-45deg); }
+.agent-question.is-answered[open] > summary .agent-question-chevron { transform: rotate(45deg); }
+.agent-question-body { display: grid; gap: 8px; min-width: 0; margin-top: 8px; }
+.agent-question-options button { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .agent-question-form { display: flex; gap: 9px; }
 .agent-question button,
 .agent-question-form input {

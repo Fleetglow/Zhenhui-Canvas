@@ -1,6 +1,7 @@
 import { STORAGE_KEYS } from './storageKeys.js';
 import { resolveAutomaticRatio } from "./generationRatioResolver.js";
 import { MAX_REFERENCE_IMAGES } from "./constants.js";
+import { icons as sharedIcons } from "./icons.js";
 
 const MAX_OPERATIONS = 60;
 const MAX_AGENT_TOOL_ROUNDS = 4;
@@ -463,9 +464,14 @@ export class AgentPanel {
     let changed = false;
     for (const session of this.state.agentSessions || []) {
       for (const message of session.messages || []) {
+        if (message.syncStopped) continue;
         if (message.generatingImages && (message.status !== "executing" || message.executingOperation)) {
           delete message.generatingImages;
           changed = true;
+        }
+        if (message.pendingSync?.length && this.hasCompletePendingSync(message) && message.status !== "stopped") {
+          if (!this.resumingMessages.has(message.id)) void this.retryOperationSync(session, message);
+          continue;
         }
         if (message.agentRequest?.protocolVersion === 3 && message.executingOperation) {
           message.status = "error";
@@ -639,7 +645,9 @@ export class AgentPanel {
   }
 
   async resumeAgentChatTask(session, message) {
+    if (this.resumingMessages.has(message.id) || message.pendingSync?.length || message.syncStopped) return;
     this.resumingMessages.add(message.id);
+    if (message.status === "synced") message.status = "thinking";
     this.setBusy(session.id, true);
     const controller = new AbortController();
     this.controllers.set(session.id, controller);
@@ -1286,7 +1294,7 @@ export class AgentPanel {
         });
       }
     } finally {
-      if (assistant && !["waiting_user", "pending"].includes(assistant.status)) delete assistant.agentRequest;
+      if (assistant && !["waiting_user", "pending", "sync_pending"].includes(assistant.status)) delete assistant.agentRequest;
       this.controllers.delete(session.id);
       this.setBusy(session.id, false);
       session.updatedAt = Date.now();
@@ -1317,17 +1325,24 @@ export class AgentPanel {
       try {
         let createJob = create;
         while (!controller.signal.aborted) {
+          if (assistant.pendingSync?.length) break;
           const payload = await this.pollAgentJob(assistant, controller, createJob);
           createJob = false;
           if (payload.step === assistant.appliedStep) {
             if (payload.jobStatus === "success") { assistant.status = "complete"; break; }
+            const confirmed = (payload.operations || []).length && payload.operations.every((operation) =>
+              operation.operationId && assistant.results?.some((result) => result.operationId === operation.operationId));
+            if (!assistant.executingOperation && confirmed) {
+              await this.waitForNextPoll(POLL_BACKOFF_INITIAL, controller);
+              continue;
+            }
             throw new Error("当前轮画布命令执行状态未确认，请检查画布，勿重复执行");
           } else {
             assistant.appliedStep = payload.step;
             this.persist();
             await this.applyAgentPayload(session, assistant, payload, controller.signal);
           }
-          if (payload.jobStatus === "success" || ["pending", "waiting_user", "stopped", "error"].includes(assistant.status)) break;
+          if (payload.jobStatus === "success" || ["pending", "waiting_user", "stopped", "error", "sync_pending"].includes(assistant.status)) break;
           this.setBusy(session.id, true);
           assistant.status = "thinking";
           this.render();
@@ -1357,6 +1372,12 @@ export class AgentPanel {
       ...message.agentRequest,
       message: `${message.agentRequest.message}\n\n用户回答 Agent 追问：${answer}`,
     };
+    this.ensureExecutionTimeline(message);
+    const questionRecord = message.executionTimeline.find((entry) => entry.id === message.activeQuestionId);
+    if (questionRecord) {
+      questionRecord.answer = answer;
+      questionRecord.answerStatus = "submitted";
+    }
     message.question = null;
     message.userAnswer = answer;
     request.canvasContext = this.agentCanvasContext(request.canvasContext?.readAll || requestsCanvasRead(answer));
@@ -1377,15 +1398,18 @@ export class AgentPanel {
           signal: controller.signal,
         });
         if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || "回答未送达服务端");
+        if (questionRecord) questionRecord.answerStatus = "answered";
+        this.persist();
       }
       if (controller.signal.aborted) throw new DOMException("已停止", "AbortError");
       await this.runAgentLoop(session, message, request, controller, request.protocolVersion !== 3);
     } catch (error) {
       const stopped = error?.name === "AbortError";
+      if (questionRecord?.answerStatus === "submitted") questionRecord.answerStatus = "unconfirmed";
       message.status = stopped ? "stopped" : "error";
       message.content += `${message.content ? "\n\n" : ""}${stopped ? "用户已停止当前任务。" : error?.message || "Agent 请求失败"}`;
     } finally {
-      if (!["waiting_user", "cancelled"].includes(message.status)) delete message.agentRequest;
+      if (!["waiting_user", "cancelled", "sync_pending", "pending"].includes(message.status)) delete message.agentRequest;
       this.controllers.delete(session.id);
       this.setBusy(session.id, false);
       session.updatedAt = Date.now();
@@ -1449,6 +1473,13 @@ export class AgentPanel {
           payload.detail || `Agent 任务请求失败（HTTP ${response.status}）`,
         );
       }
+      if (message.agentRequest?.protocolVersion !== 3) {
+        const questionRecord = message.executionTimeline?.find((entry) => entry.id === message.activeQuestionId);
+        if (questionRecord?.answerStatus === "submitted") {
+          questionRecord.answerStatus = "answered";
+          this.persist();
+        }
+      }
       if (Array.isArray(payload.events)) {
         const events = payload.events.map((event) => ({ ...event, jobId: message.agentJobId }));
         const previous = (message.activity || []).filter((event) => event.jobId === message.agentJobId);
@@ -1472,15 +1503,14 @@ export class AgentPanel {
   }
 
   async applyAgentPayload(session, assistant, payload, signal) {
+    this.ensureExecutionTimeline(assistant);
     const operations = Array.isArray(payload.operations)
       ? payload.operations.slice(0, MAX_OPERATIONS)
       : [];
-    assistant.thinkingMs = Math.max(
-      0,
-      Date.now() - Number(assistant.createdAt || Date.now()),
-    );
+    delete assistant.thinkingMs;
     assistant.usedModel = payload.model || null;
-    assistant.thinking = payload.thinking || null;
+    // 只展示真实执行事件，不展示模型内部思维链。
+    delete assistant.thinking;
     // 检查是否使用了备用模型
     if (this.settings.autoModel && payload.model) {
       const preferred = {
@@ -1505,7 +1535,7 @@ export class AgentPanel {
     );
     const rewritten = assistant.agentRequest?.protocolVersion === 3
       ? operations : this.rewriteImageOperations(operations, session);
-    assistant.operations = [...(assistant.operations || []), ...rewritten];
+    this.appendOperations(assistant, rewritten);
     assistant.status = rewritten.length ? "planned" : "complete";
     if (!rewritten.length) {
       const requestText = assistant.agentRequest?.message || "";
@@ -1520,16 +1550,18 @@ export class AgentPanel {
     const risky = assistant.agentRequest?.protocolVersion === 3 && firstRisky >= 0
       ? rewritten.slice(firstRisky)
       : rewritten.filter((operation) => this.requiresConfirmation(operation));
-    if (safe.length) await this.execute(assistant, safe, session.id);
-    if (["stopped", "waiting_user", "error"].includes(assistant.status)) return;
     if (risky.length) {
-      delete assistant.completion;
       assistant.baselines ||= {};
       const snapshots = this.state.nodeManager.serializeNodes();
       const ids = new Set(risky.flatMap((operation) => this.operationNodeIds(operation, assistant.refs || {})));
       snapshots.filter((node) => ids.has(node.id)).forEach((node) => {
         assistant.baselines[node.id] ||= JSON.stringify(node);
       });
+    }
+    if (safe.length) await this.execute(assistant, safe, session.id, false, risky);
+    if (["stopped", "waiting_user", "error", "sync_pending"].includes(assistant.status)) return;
+    if (risky.length) {
+      delete assistant.completion;
       assistant.pendingOperations = risky;
       assistant.status = "pending";
       return false;
@@ -1716,12 +1748,126 @@ export class AgentPanel {
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || "操作结果未送达服务端，请检查画布，勿重复执行");
   }
 
+  ensureExecutionTimeline(message) {
+    if (Array.isArray(message.executionTimeline)) return;
+    // 旧记录只保留原顺序，不推算时间；未执行的待办不混入已发生记录。
+    message.executionTimeline = (message.operations || []).flatMap((operation, operationIndex) => {
+      const matches = (item) => operation.operationId
+        ? item?.operationId === operation.operationId : !!item && JSON.stringify(item) === JSON.stringify(operation);
+      const occurred = (message.results || []).some((result) => operation.operationId
+        ? result.operationId === operation.operationId : !result.operationId && result.tool === operation.tool
+          && message.operations.filter((item) => !item.operationId && item.tool === operation.tool).length === 1)
+        || (message.pendingSync || []).some((entry) => matches(entry.operation));
+      const pending = (message.pendingOperations || []).some(matches);
+      return !occurred && pending ? [] : [{ type: "operation", operationId: operation.operationId, operationIndex, legacy: true }];
+    });
+    if (message.userAnswer) message.executionTimeline.push({ type: "legacy_answer", answer: message.userAnswer });
+    if (message.question && ["waiting_user", "cancelled"].includes(message.status)) {
+      const record = { type: "question", id: uid("question"), content: clone(message.content || ""), question: clone(message.question), legacy: true };
+      message.executionTimeline.push(record);
+      message.activeQuestionId = record.id;
+    }
+  }
+
+  recordOperationStart(message, operation) {
+    this.ensureExecutionTimeline(message);
+    const operationIndex = operation.operationId
+      ? message.operations.findIndex((item) => item.operationId === operation.operationId)
+      : message.operations.indexOf(operation);
+    const exists = message.executionTimeline.some((entry) => entry.type === "operation" && (operation.operationId
+      ? entry.operationId === operation.operationId : entry.operationIndex === operationIndex));
+    if (!exists) message.executionTimeline.push({ type: "operation", operationId: operation.operationId, operationIndex });
+    this.persist();
+  }
+
+  appendOperations(message, operations) {
+    const known = new Set((message.operations || []).map((operation) => operation.operationId).filter(Boolean));
+    message.operations ||= [];
+    for (const operation of operations) {
+      if (operation.operationId ? known.has(operation.operationId) : message.operations.includes(operation)) continue;
+      message.operations.push(operation);
+      if (operation.operationId) known.add(operation.operationId);
+    }
+  }
+
+  queueOperationResult(message, operation, executionId, success, result) {
+    (message.pendingSync ||= []).push({ operation: clone(operation), executionId, success, result: clone(result), phase: "save" });
+    delete message.completion;
+    message.status = message.syncStopped ? "stopped" : "sync_pending";
+    // 图片日志也必须先落盘，再向服务端确认。
+    for (const image of message.images || []) {
+      if (image.logId || !this.state.generationLogs) continue;
+      image.logId = uid("agent");
+      this.state.generationLogs.unshift({ id: image.logId, createdAt: image.receivedAt || Date.now(), status: "success", outputs: [{ ...image }], ...(image.meta || {}) });
+    }
+    this.persist();
+  }
+
+  hasCompletePendingSync(message) {
+    const entries = message.pendingSync || [];
+    if (!entries.length || !entries.every((entry) => entry.operation?.operationId && entry.executionId && typeof entry.success === "boolean" && entry.result && ["save", "receipt"].includes(entry.phase))) return false;
+    const markers = Array.isArray(message.executingOperation) ? message.executingOperation : [message.executingOperation];
+    return markers.filter(Boolean).every((marker) => entries.some((entry) => entry.executionId === marker.executionId));
+  }
+
+  async syncOperationResults(message) {
+    if (!this.hasCompletePendingSync(message)) return false;
+    const canSync = () => !message.syncStopped && this.state.projectId === message.agentRequest?.projectId;
+    if (!canSync()) return false;
+    try {
+      if (message.pendingSync?.some((entry) => entry.phase === "save")) {
+        if (await this.state.saveProject?.(true, { preserveOnConflict: true }) !== true)
+          throw new Error("项目尚未保存，结果已保留，请勿重复执行。网络恢复后可重试同步；若提示版本冲突，请先导出草稿并人工核对远端。");
+        if (!canSync()) return false;
+        message.pendingSync.forEach((entry) => { entry.phase = "receipt"; });
+      }
+      while (message.pendingSync?.length) {
+        if (!canSync()) return false;
+        const entry = message.pendingSync[0];
+        await this.reportAgentOperation(message, entry.operation, entry.executionId, entry.success, entry.result);
+        message.pendingSync.shift();
+        const markers = Array.isArray(message.executingOperation) ? message.executingOperation : [message.executingOperation];
+        const remaining = markers.filter((marker) => marker && marker.executionId !== entry.executionId);
+        if (remaining.length) message.executingOperation = remaining;
+        else delete message.executingOperation;
+        this.persist();
+      }
+      delete message.operationError;
+      if (!message.syncStopped) message.status = "executing";
+      return canSync();
+    } catch (error) {
+      if (!message.syncStopped) message.status = "sync_pending";
+      message.operationError = error?.message || "结果回执未确认，请重试同步";
+      this.persist();
+      this.render();
+      return false;
+    }
+  }
+
+  async retryOperationSync(session, message) {
+    if (this.resumingMessages.has(message.id) || message.syncStopped || this.state.projectId !== message.agentRequest?.projectId) return;
+    this.resumingMessages.add(message.id);
+    this.setBusy(session.id, true);
+    try {
+      if (await this.syncOperationResults(message)) {
+        // 同步入口不执行工具，也不启动新模型轮次；由用户明确继续。
+        message.status = message.pendingOperations?.length ? "pending" : "synced";
+        message.executionEndedAt = Date.now();
+      }
+    } finally {
+      this.resumingMessages.delete(message.id);
+      this.setBusy(session.id, false);
+      this.persist();
+      this.render();
+    }
+  }
+
   async executeImageBatch(message, batch, session, allowed, start, total, approved, batchModel) {
     const issued = [];
     if (!batchModel) throw new Error("请先选择可用的图片模型");
     let executionStarted = false;
     const activities = batch.map((operation, index) => ({
-      type: "operation",
+      type: "operation", operationId: operation.operationId, tool: operation.tool,
       label: `正在执行 ${start + index + 1}/${total} · ${OPERATION_LABELS[operation.tool]}`,
       at: Date.now(),
     }));
@@ -1739,11 +1885,14 @@ export class AgentPanel {
         message.executingOperation = issued.map((item, index) => ({ operationId: batch[index].operationId, executionId: item.executionId }));
         this.persist();
       }
-      const started = performance.now();
       executionStarted = true;
-      const outcomes = await Promise.allSettled(batch.map((operation, index) =>
-        this.executeOperation(issued[index].operation, message.refs, allowed, session, batchModel),
-      ));
+      const elapsed = [];
+      const outcomes = await Promise.allSettled(batch.map(async (operation, index) => {
+        const operationStarted = performance.now();
+        this.recordOperationStart(message, operation);
+        try { return await this.executeOperation(issued[index].operation, message.refs, allowed, session, batchModel); }
+        finally { elapsed[index] = Math.round(performance.now() - operationStarted); }
+      }));
       let batchError = "";
       for (const [index, outcome] of outcomes.entries()) {
         const operation = batch[index];
@@ -1752,16 +1901,14 @@ export class AgentPanel {
         const errorMessage = result.failed?.length
           ? result.failed.map((item) => item.reason).join("；") : result.error;
         const success = outcome.status === "fulfilled" && !errorMessage;
-        await this.reportAgentOperation(message, operation, issued[index].executionId, success, result || {});
-        message.executingOperation = message.executingOperation.filter((item) => item.operationId !== operation.operationId);
-        if (!message.executingOperation.length) delete message.executingOperation;
-        this.persist();
         message.results.push(success ? {
+          operationId: operation.operationId, executionId: issued[index].executionId,
           tool: operation.tool, ok: true, success: true, changed: false,
-          affectedNodeIds: [], elapsedMs: Math.round(performance.now() - started), ...result,
+          affectedNodeIds: [], elapsedMs: elapsed[index], ...result,
         } : {
+          ...result, operationId: operation.operationId, executionId: issued[index].executionId,
           tool: operation.tool, ok: false, success: false, changed: false,
-          affectedNodeIds: [], elapsedMs: Math.round(performance.now() - started),
+          affectedNodeIds: [], elapsedMs: elapsed[index],
           error: { code: "tool_execution_failed", message: errorMessage }, errorMessage,
           failed: result.failed || [],
         });
@@ -1769,27 +1916,38 @@ export class AgentPanel {
           for (const image of result.images)
             if (!message.images.some((item) => item.id === image.id)) message.images.push(image);
         }
+        this.queueOperationResult(message, operation, issued[index].executionId, success, result || {});
+        activities[index].elapsedMs = elapsed[index];
+        activities[index].success = success;
         if (!success) batchError ||= errorMessage || "图片生成失败";
         activities[index].label = `${success ? "已完成" : "执行失败"} · ${OPERATION_LABELS[operation.tool]}${success ? "" : `：${errorMessage}`}`;
         this.render();
       }
-      if (batchError) throw new Error(batchError);
+      if (!await this.syncOperationResults(message)) return;
+      if (batchError) {
+        message.operationError = `图片生成失败：${batchError}`;
+        // 工具失败已回执，交给服务端决定后续，不取消可恢复任务。
+        message.status = "executing";
+      }
     } catch (error) {
       const detail = error?.message || "图片生成失败";
       message.operationError = `图片生成失败：${detail}`;
       if (!executionStarted) {
         for (const [index, permit] of issued.entries()) {
           try {
-            await this.reportAgentOperation(message, batch[index], permit.executionId, false, { error: detail });
-            message.executingOperation = (message.executingOperation || []).filter((item) => item.operationId !== batch[index].operationId);
+            message.results.push({ operationId: batch[index].operationId, tool: batch[index].tool, success: false, errorMessage: detail, elapsedMs: 0 });
+            this.queueOperationResult(message, batch[index], permit.executionId, false, { error: detail });
           } catch {
             // 服务端回执失败时保留执行标记，阻止刷新后重复执行。
           }
         }
+        if (message.pendingSync?.length) {
+          await this.syncOperationResults(message);
+          return;
+        }
         if (!message.executingOperation?.length) delete message.executingOperation;
       }
       message.status = "error";
-      void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
       throw new Error(message.operationError);
     }
   }
@@ -1799,21 +1957,25 @@ export class AgentPanel {
     operations,
     sessionId = this.state.activeAgentSessionId,
     approved = false,
+    trailingOperations = [],
   ) {
     const session = this.state.agentSessions.find(
       (item) => item.id === sessionId,
     );
-    if (!session || !operations.length) return;
+    if (!session || !operations.length || message.pendingSync?.length || message.executingOperation) return;
+    this.ensureExecutionTimeline(message);
     message.pendingOperations = [];
     message.status = "executing";
     message.executionStartedAt ||= Date.now();
     message.results ||= [];
+    message.images ||= [];
     message.refs ||= {};
+    message.baselines ||= {};
     this.setBusy(session.id, true);
     operations = message.agentRequest?.protocolVersion === 3 ? operations : this.rewriteImageOperations(operations, session);
     const imageOperations = operations.filter((item) => ["generate_images", "run_image_generation", "retry_generation"].includes(item.tool));
     const batchImageModel = imageOperations.length > 1 ? this.orderedModels("image")[0] : null;
-    message.operations = [...(message.operations || []), ...operations];
+    this.appendOperations(message, operations);
     if (!operations.length) {
       message.status = "complete";
       this.stopExecutionClock();
@@ -1849,9 +2011,14 @@ export class AgentPanel {
           let end = index + 1;
           while (operations[end]?.tool === "generate_images") end++;
           if (end > index + 1) {
+            message.pendingOperations = [...operations.slice(end), ...trailingOperations];
             await this.executeImageBatch(message, operations.slice(index, end), session, allowed, index, operations.length, approved, batchImageModel);
             index = end - 1;
             operationIndex = end;
+            if (message.pendingSync?.length) {
+              message.pendingOperations = [...operations.slice(end), ...trailingOperations];
+              break;
+            }
             continue;
           }
         }
@@ -1860,7 +2027,7 @@ export class AgentPanel {
         message.currentOperationIndex = operationIndex;
         message.currentOperationTotal = operations.length;
         const operationStartedAt = performance.now();
-        const activity = { type: "operation", label: `正在执行 ${operationIndex}/${operations.length} · ${OPERATION_LABELS[operation.tool] || operation.tool}`, at: Date.now() };
+        const activity = { type: "operation", operationId: operation.operationId, tool: operation.tool, label: `正在执行 · ${OPERATION_LABELS[operation.tool] || operation.tool}`, at: Date.now() };
         (message.activity ||= []).push(activity);
         this.render();
         let issued = null;
@@ -1881,15 +2048,14 @@ export class AgentPanel {
             if (this.state.projectId !== message.agentRequest.projectId) throw new Error("项目已切换，画布命令已停止");
             this.assertFresh(operation, message.baselines || {}, message.refs);
           }
+          this.recordOperationStart(message, operation);
           const result = await this.executeOperation(issued?.operation || operation, message.refs, allowed, session, batchImageModel);
           executed = true;
           const imageError = ["generate_images", "run_image_generation", "retry_generation"].includes(operation.tool) && result?.failed?.length
             ? result.failed.map((item) => item.reason).join("；") : "";
-          if (issued) {
-            await this.reportAgentOperation(message, operation, issued.executionId, !imageError, imageError ? { ...result, error: imageError } : result || {});
-            delete message.executingOperation;
-          }
           message.results.push({
+            operationId: operation.operationId,
+            executionId: issued?.executionId,
             tool: operation.tool,
             ok: !imageError,
             success: !imageError,
@@ -1921,44 +2087,49 @@ export class AgentPanel {
             for (const image of result.images)
               if (!message.images.some((item) => item.id === image.id)) message.images.push(image);
           }
+          activity.elapsedMs = Math.round(performance.now() - operationStartedAt);
+          activity.success = !imageError;
+          if (issued) {
+            message.pendingOperations = [...operations.slice(operationIndex), ...trailingOperations];
+            this.queueOperationResult(message, operation, issued.executionId, !imageError, imageError ? { ...result, error: imageError } : result || {});
+            if (!await this.syncOperationResults(message)) break;
+          }
           if (imageError) {
             message.operationError = `图片生成失败：${imageError}`;
             message.content += `\n\n${message.operationError}`;
-            message.status = "error";
-            if (message.agentJobId)
-              void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
-            break;
+            if (!issued) { message.status = "error"; break; }
           }
           if (operation.tool === "plan_update") message.plan = result.plan;
           if (operation.tool === "ask_user") {
             message.question = result;
+            const record = {
+              type: "question", id: uid("question"), operationId: operation.operationId,
+              content: clone(message.content || ""), question: clone(result),
+              fullQuestion: clone(operation.args || {}),
+            };
+            message.executionTimeline.push(record);
+            message.activeQuestionId = record.id;
             message.status = "waiting_user";
-            message.pendingOperations = operations.slice(operationIndex);
+            message.pendingOperations = [...operations.slice(operationIndex), ...trailingOperations];
+            this.persist();
             break;
           }
         } catch (error) {
-          if (issued && !executed) {
-            try {
-              await this.reportAgentOperation(message, operation, issued.executionId, false, { error: error?.message || "操作失败" });
-              delete message.executingOperation;
-            } catch {
-              message.operationError = `${OPERATION_LABELS[operation.tool] || operation.tool}失败：操作结果未送达服务端；请勿重复执行，先检查画布状态`;
-              message.status = "error";
-              void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
-              throw new Error(message.operationError);
-            }
-          } else if (issued && executed) {
-            message.operationError = `${OPERATION_LABELS[operation.tool] || operation.tool}失败：画布已执行，但结果回执未送达服务端；请检查画布，勿重复执行`;
+          if (issued && executed) {
+            // 动作完成后的本地处理异常不能重放；保留授权标记供人工核对。
             message.status = "error";
-            void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
-            throw new Error(message.operationError);
-          } else if (message.agentRequest?.protocolVersion === 3 && !READ_ONLY_AGENT_TOOLS.has(operation.tool) && !AGENT_CONTROL_TOOLS.has(operation.tool)) {
+            message.operationError = error?.message || "操作结果未确认，请检查画布";
+            break;
+          } else if (!issued && message.agentRequest?.protocolVersion === 3 && !READ_ONLY_AGENT_TOOLS.has(operation.tool) && !AGENT_CONTROL_TOOLS.has(operation.tool)) {
             message.status = "error";
             void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
             throw error;
           }
           activity.label = `执行失败 · ${OPERATION_LABELS[operation.tool] || operation.tool}：${error?.message || "操作失败"}`;
+          activity.elapsedMs = Math.round(performance.now() - operationStartedAt);
+          activity.success = false;
           message.results.push({
+            operationId: operation.operationId, executionId: issued?.executionId,
             tool: operation.tool,
             ok: false,
             success: false,
@@ -1968,13 +2139,15 @@ export class AgentPanel {
             error: { code: "tool_execution_failed", message: error?.message || "操作失败" },
             errorMessage: error?.message || "操作失败",
           });
+          if (issued) {
+            message.pendingOperations = [...operations.slice(operationIndex), ...trailingOperations];
+            this.queueOperationResult(message, operation, issued.executionId, false, { error: error?.message || "操作失败" });
+            if (!await this.syncOperationResults(message)) break;
+          }
           if (["generate_images", "run_image_generation", "retry_generation"].includes(operation.tool)) {
             message.operationError = `图片生成失败：${error?.message || "操作失败"}`;
             message.content += `\n\n${message.operationError}`;
-            message.status = "error";
-            if (message.agentJobId)
-              void this.cancelJobRequest(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}`, "对话任务");
-            break;
+            if (!issued) { message.status = "error"; break; }
           }
         }
         this.render();
@@ -1988,7 +2161,7 @@ export class AgentPanel {
       const failed = (message.results || []).filter(
         (item) => !item.success,
       ).length;
-      const waitingUser = message.status === "waiting_user";
+      const waitingUser = message.status === "waiting_user" || message.status === "sync_pending";
       const stopped = !waitingUser && !this.busySessions.has(session.id);
       if (!waitingUser) {
         message.completion = {
@@ -2036,7 +2209,7 @@ export class AgentPanel {
       this.stopExecutionClock();
       this.setBusy(session.id, false);
       session.updatedAt = Date.now();
-      await this.state.saveProject?.(true);
+      await this.state.saveProject?.(true, { preserveOnConflict: true });
       this.persist();
       this.render();
     }
@@ -2762,11 +2935,14 @@ export class AgentPanel {
     const active = [...(session.messages || [])]
       .reverse()
       .find((message) =>
-        ["thinking", "responding", "executing", "waiting_user"].includes(message.status),
+        ["thinking", "responding", "executing", "waiting_user", "sync_pending", "synced"].includes(message.status),
       );
     if (active) {
       const waitingUser = active.status === "waiting_user";
-      if (!waitingUser) active.status = "stopping";
+      if (active.pendingSync?.length || active.status === "synced" || (active.status === "executing" && active.agentRequest?.protocolVersion === 3)) {
+        active.syncStopped = true;
+        active.status = "stopped";
+      } else if (!waitingUser) active.status = "stopping";
       // [已闭合 · independent-review-High] 第三方审查（2026-09-21）报「thinking 阶段点停止
       // 不会取消后端任务」——结论成立，但机理描述有误，且本文件此前的注释也是错的（写过
       // 「需要后端在受理时返回 jobId」）。更正与现状：
@@ -2858,7 +3034,7 @@ export class AgentPanel {
 
   hasPendingPlan() {
     return Boolean(
-      this.session()?.messages?.some((message) => message.status === "pending"),
+      this.session()?.messages?.some((message) => ["pending", "sync_pending", "synced"].includes(message.status)),
     );
   }
 
@@ -2954,6 +3130,16 @@ export class AgentPanel {
         if (!id) return;
         this.draftAttachments = this.draftAttachments.filter((item) => String(item.nodeId) !== id);
         this.renderAttachments();
+      },
+      'retry-sync': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const message = this.session()?.messages.find((item) => item.id === id);
+        if (message?.status === "sync_pending") void this.retryOperationSync(this.session(), message);
+      },
+      'continue-agent': () => {
+        const id = getDataset(event, "[data-message-id]")?.messageId;
+        const message = this.session()?.messages.find((item) => item.id === id);
+        if (message?.status === "synced") void this.resumeAgentChatTask(this.session(), message);
       },
       'execute-plan': () => {
         const id = getDataset(event, "[data-message-id]")?.messageId;
@@ -3141,51 +3327,89 @@ export class AgentPanel {
           indicator.querySelector("span").textContent = status;
           item.appendChild(indicator);
         }
+        const modelRequests = (message.activity || []).filter((event) =>
+          ["model_selected", "model_failed"].includes(event.type)
+          && Number.isFinite(event.elapsedMs) && event.elapsedMs >= 0);
         if (
-          message.thinkingMs &&
+          modelRequests.length &&
           !["thinking", "responding"].includes(message.status)
         ) {
+          const elapsedMs = modelRequests.reduce((total, event) => total + event.elapsedMs, 0);
           const thought = document.createElement("span");
           thought.className = "agent-thinking-complete";
-          thought.textContent = `思考完成 · ${(message.thinkingMs / 1000).toFixed(1)}s${message.usedModel?.model ? ` · ${this.platformName(message.usedModel.platformId)} / ${message.usedModel.model}` : ""}`;
+          thought.textContent = `模型请求累计耗时 · ${(elapsedMs / 1000).toFixed(1)}s`;
           item.appendChild(thought);
         }
-        if (message.activity?.length) {
+        const records = document.createElement("div");
+        records.className = "agent-execution-records";
+        if (message.activity?.some((event) => ["model_attempt", "model_switch", "model_selected", "model_failed"].includes(event.type))) {
           const progress = document.createElement("details");
-          progress.className = "agent-message-thinking-content";
-          progress.open = ["thinking", "executing"].includes(message.status);
+          progress.className = "agent-message-thinking-content agent-execution-step";
+          progress.open = message.status === "thinking";
           const summary = document.createElement("summary");
-          summary.textContent = "Agent 执行过程";
+          summary.textContent = "模型请求记录";
+          const icon = document.createElement("span");
+          icon.className = "agent-execution-tool-icon";
+          icon.innerHTML = sharedIcons["agent-tool"];
+          summary.appendChild(icon);
           const list = document.createElement("ol");
-          for (const event of message.activity) {
+          for (const event of message.activity.filter((event) => ["model_attempt", "model_switch", "model_selected", "model_failed"].includes(event.type))) {
             const row = document.createElement("li");
             const name = `${this.platformName(event.platformId)} / ${event.model || ""}`;
             row.textContent = event.type === "model_attempt" ? `正在调用模型：${name}`
               : event.type === "model_switch" ? `正在切换备用模型：${name}`
                 : event.type === "model_failed" ? `模型调用失败：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""} · ${event.reason || "请求失败"}`
-                : event.type === "model_selected" ? `模型响应成功：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""}`
-                  : event.type === "agent_step" ? `服务端完成第 ${event.step} 步 · 校验 ${event.toolCount} 项`
-                    : event.type === "tool_authorized" ? `服务端授权：${OPERATION_LABELS[event.tool] || event.tool}`
-                      : event.type === "tool_completed" ? `服务端确认完成：${OPERATION_LABELS[event.tool] || event.tool}`
-                        : event.type === "tool_failed" ? `服务端记录失败：${OPERATION_LABELS[event.tool] || event.tool}`
-                          : event.type === "user_answer" ? "用户已回答，继续处理" : `${event.label || "正在执行操作"}`;
+                : `模型响应成功：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""}`;
             list.appendChild(row);
           }
           progress.append(summary, list);
-          item.appendChild(progress);
+          records.appendChild(progress);
         }
-        if (message.thinking) {
-          const thinkingEl = document.createElement("details");
-          thinkingEl.className = "agent-message-thinking-content";
-          const summary = document.createElement("summary");
-          summary.textContent = "思考过程";
-          const content = document.createElement("div");
-          content.className = "agent-thinking-text";
-          content.textContent = message.thinking;
-          thinkingEl.append(summary, content);
-          item.appendChild(thinkingEl);
+        const steps = this.renderExecutionSteps(message);
+        if (steps?.childElementCount) records.appendChild(steps);
+        if (records.childElementCount) {
+          const finished = message.status === "complete" && !message.pendingSync?.length
+            && !message.executingOperation && (message.results || []).every((result) => result.success === true)
+            && !Array.from(steps?.children || []).some((step) =>
+              (step.classList.contains("agent-execution-step") && step.open) || step.dataset.unconfirmed === "1");
+          if (finished) {
+            const history = document.createElement("details");
+            history.className = "agent-execution-history";
+            const summary = document.createElement("summary");
+            const counts = [];
+            const requests = (message.activity || []).filter((event) => event.type === "model_attempt").length;
+            if (requests) counts.push(`${requests} 次模型请求`);
+            const toolCount = steps?.querySelectorAll(":scope > .agent-execution-step").length || 0;
+            if (toolCount) counts.push(`${toolCount} 次工具调用`);
+            if (!counts.length) counts.push("执行记录");
+            if (message.executionStartedAt && message.executionEndedAt) {
+              counts.push(`执行耗时 ${((message.executionEndedAt - message.executionStartedAt) / 1000).toFixed(1)}s`);
+            }
+            summary.textContent = counts.join(" · ");
+            history.append(summary, records);
+            item.appendChild(history);
+          } else {
+            item.appendChild(records);
+          }
         }
-        if (message.content) {
+        if (["sync_pending", "synced"].includes(message.status)) {
+          const sync = document.createElement("div");
+          sync.className = "agent-sync-notice";
+          const detail = document.createElement("p");
+          detail.textContent = message.operationError || "结果已同步。继续后才会请求后续步骤。";
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.dataset.agentAction = message.status === "sync_pending" ? "retry-sync" : "continue-agent";
+          retry.textContent = message.status === "sync_pending" ? "仅重试保存 / 回执" : "继续任务";
+          retry.disabled = this.busySessions.has(session.id);
+          sync.append(detail, retry);
+          item.appendChild(sync);
+        }
+        const questionContents = message.executionTimeline?.filter((entry) => entry.type === "question") || [];
+        const questionContent = questionContents.some((entry) => entry.content === message.content
+          || entry.question?.question === message.content || entry.fullQuestion?.question === message.content)
+          || (message.question && ["waiting_user", "cancelled"].includes(message.status));
+        if (message.content && !questionContent) {
           const content = document.createElement("div");
           content.className = "agent-message-content";
           content.textContent = message.content;
@@ -3220,10 +3444,7 @@ export class AgentPanel {
           item.appendChild(attachments);
         }
         if (message.plan?.length) item.appendChild(this.renderAgentPlan(message));
-        if (this.hasCanvasOperations(message) || message.status === "pending")
-          item.appendChild(this.renderPlan(message));
-        if (["waiting_user", "cancelled"].includes(message.status) && message.question)
-          item.appendChild(this.renderQuestion(message));
+        if (message.status === "pending") item.appendChild(this.renderPlan(message));
         const resultImages = [
           ...(message.images || []),
           ...(message.generatingImages || []),
@@ -3357,6 +3578,69 @@ export class AgentPanel {
     }
   }
 
+  renderExecutionSteps(message) {
+    const list = document.createElement("div");
+    list.className = "agent-execution-steps";
+    const seen = new Set();
+    const legacyQuestion = message.question && ["waiting_user", "cancelled"].includes(message.status)
+      ? { type: "question", content: message.content, question: message.question } : null;
+    const questionIndex = (message.operations || []).reduce((found, operation, index) =>
+      operation.tool === "ask_user" && operation.args?.question === message.question?.question ? index : found, -1);
+    const entries = message.executionTimeline || [
+      ...(message.operations || []).flatMap((operation, operationIndex) => [
+        { type: "operation", operationIndex },
+        ...(legacyQuestion && operationIndex === questionIndex ? [legacyQuestion] : []),
+      ]),
+      ...(message.userAnswer ? [{ type: "legacy_answer", answer: message.userAnswer }] : []),
+      ...(legacyQuestion && questionIndex < 0 ? [legacyQuestion] : []),
+    ];
+    for (const entry of entries) {
+      if (entry.type === "question") {
+        list.appendChild(this.renderQuestion(message, entry));
+        continue;
+      }
+      if (entry.type === "legacy_answer") {
+        const answer = document.createElement("div");
+        answer.className = "agent-question agent-answer-summary";
+        answer.textContent = `旧回答（所属轮次 / 时间未知）：\n${entry.answer}`;
+        list.appendChild(answer);
+        continue;
+      }
+      const operation = entry.operationId
+        ? message.operations?.find((item) => item.operationId === entry.operationId)
+        : message.operations?.[entry.operationIndex];
+      if (!operation) continue;
+      if (operation.operationId && seen.has(operation.operationId)) continue;
+      if (operation.operationId) seen.add(operation.operationId);
+      // 旧记录只按同工具匹配，重复同工具无法可靠关联时明确未知，绝不按列表下标猜测。
+      const candidates = (message.results || []).filter((result) => operation.operationId
+        ? result.operationId === operation.operationId : !result.operationId && result.tool === operation.tool);
+      const uniqueOperation = operation.operationId || message.operations.filter((item) => !item.operationId && item.tool === operation.tool).length === 1;
+      const result = uniqueOperation && candidates.length === 1 ? candidates[0] : null;
+      const pending = operation.operationId && message.pendingSync?.find((entry) => entry.operation?.operationId === operation.operationId);
+      const activity = (message.activity || []).find((event) => event.type === "operation" && event.operationId && event.operationId === operation.operationId);
+      const running = !result && activity && message.status === "executing";
+      const status = pending ? pending.phase === "save" ? "待保存" : "待回执"
+        : result ? result.success === true ? "已完成" : result.success === false ? "失败" : "结果未确认"
+          : running ? "执行中" : "结果未确认";
+      const step = document.createElement("details");
+      step.className = `agent-execution-step${pending || result?.success === false ? " is-unconfirmed" : ""}`;
+      step.open = !!pending || result?.success !== true;
+      const summary = document.createElement("summary");
+      const elapsed = result?.elapsedMs ?? (running ? Date.now() - activity.at : null);
+      summary.textContent = `${OPERATION_LABELS[operation.tool] || operation.tool} · ${status}${elapsed != null ? ` · ${(elapsed / 1000).toFixed(1)}s` : ""}`;
+      const icon = document.createElement("span");
+      icon.className = "agent-execution-tool-icon";
+      icon.innerHTML = sharedIcons["agent-tool"];
+      summary.appendChild(icon);
+      const detail = document.createElement("pre");
+      detail.textContent = `${operation.tool}\n参数：${JSON.stringify(operation.args || {}, null, 2)}\n结果：${result ? JSON.stringify(result, null, 2) : "未确认"}`;
+      step.append(summary, detail);
+      list.appendChild(step);
+    }
+    return list;
+  }
+
   executionElapsed(message) {
     const started = Number(message.executionStartedAt);
     if (!started) return "";
@@ -3393,6 +3677,8 @@ export class AgentPanel {
         ? `正在调用 ${this.platformName(latest.platformId)} / ${latest.model} · 已等待 ${Math.max(0, Math.floor((Date.now() - latest.at * 1000) / 1000))}s`
         : latest?.type === "model_failed" ? "正在准备备用模型" : latest ? "正在处理模型结果" : "正在准备模型请求";
     }
+    if (message.status === "sync_pending") return message.pendingSync?.some((entry) => entry.phase === "save") ? "结果待保存 · 不会重复执行" : "结果待回执 · 不会重复执行";
+    if (message.status === "synced") return "结果已同步 · 等待继续";
     if (message.status === "responding") return "正在组织回复";
     if (message.status === "executing")
       return `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}${this.executionElapsed(message)}`;
@@ -3450,12 +3736,78 @@ export class AgentPanel {
     return plan;
   }
 
-  renderQuestion(message) {
-    const question = document.createElement("div");
-    question.className = "agent-question";
+  renderQuestion(message, record = null) {
+    const snapshot = record?.question || message.question;
+    const full = record?.fullQuestion || snapshot;
+    const active = (!record?.id || record.id === message.activeQuestionId)
+      && !record?.answerStatus && !!message.question && ["waiting_user", "cancelled"].includes(message.status);
+    const answered = record?.answerStatus === "answered";
+    const question = document.createElement(answered ? "details" : "div");
+    question.className = `agent-question${answered ? " is-answered" : ""}`;
+    const header = answered ? document.createElement("summary") : question;
+    const body = answered ? document.createElement("div") : question;
+    if (answered) {
+      body.className = "agent-question-body";
+      question.open = !record.collapsed;
+      question.addEventListener("toggle", () => {
+        if (Boolean(record.collapsed) === !question.open) return;
+        record.collapsed = !question.open;
+        this.persist();
+      });
+      question.appendChild(header);
+    }
+    if (record?.content && record.content !== (full.question || snapshot.question)) {
+      const context = document.createElement("div");
+      context.className = "agent-question-context";
+      context.textContent = record.content;
+      body.appendChild(context);
+    }
     const title = document.createElement("strong");
-    title.textContent = message.status === "cancelled" ? `已取消：${message.question.question}` : message.question.question;
-    question.appendChild(title);
+    title.textContent = active && message.status === "cancelled" ? `已取消：${full.question || snapshot.question}` : full.question || snapshot.question;
+    header.appendChild(title);
+    if (record?.answerStatus || !active) {
+      const label = document.createElement("span");
+      label.className = `agent-question-label${answered ? " is-answered" : ""}`;
+      label.textContent = record?.answerStatus === "answered" ? "已回答"
+        : record?.answerStatus === "submitted" ? "已提交 · 等待确认"
+          : record?.answerStatus === "unconfirmed" ? "回答未确认 · 请核对服务端状态" : "历史问题";
+      header.appendChild(label);
+      if (answered) {
+        const arrow = document.createElement("span");
+        arrow.className = "agent-question-chevron";
+        arrow.setAttribute("aria-hidden", "true");
+        header.appendChild(arrow);
+      }
+      if (record?.answerStatus && record.answerStatus !== "answered") question.dataset.unconfirmed = "1";
+    }
+    const options = document.createElement("div");
+    options.className = "agent-question-options";
+    const fullOptions = Array.isArray(full.options) ? full.options : snapshot.options || [];
+    fullOptions.forEach((option, index) => {
+      const answer = questionOptionText(option);
+      const selectable = active && message.status !== "cancelled" && !!answer
+        && (snapshot.options || []).some((value) => questionOptionText(value) === answer);
+      const row = document.createElement(selectable ? "button" : "div");
+      if (selectable) {
+        row.type = "button";
+        row.dataset.agentAction = "answer-question";
+        row.dataset.messageId = message.id;
+        row.dataset.answer = answer;
+      }
+      row.textContent = `${index + 1}. ${typeof option === "object" && option !== null ? JSON.stringify(option, null, 2) : String(option ?? "")}`;
+      options.appendChild(row);
+    });
+    body.appendChild(options);
+    if (!active) {
+      if (record && Object.hasOwn(record, "answer")) {
+        const answer = document.createElement("div");
+        answer.className = "agent-question-answer";
+        answer.textContent = `提交回答：\n${record.answer}`;
+        body.appendChild(answer);
+      }
+      if (answered) question.appendChild(body);
+      return question;
+    }
     if (message.status === "cancelled") {
       const resume = document.createElement("button");
       resume.type = "button";
@@ -3465,19 +3817,7 @@ export class AgentPanel {
       question.appendChild(resume);
       return question;
     }
-    const options = document.createElement("div");
-    options.className = "agent-question-options";
-    (message.question.options || []).map(questionOptionText).filter(Boolean).forEach((answer) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.agentAction = "answer-question";
-      button.dataset.messageId = message.id;
-      button.dataset.answer = answer;
-      button.textContent = `${options.childElementCount + 1}. ${answer}`;
-      options.appendChild(button);
-    });
-    question.appendChild(options);
-    if (message.question.allowFreeform) {
+    if (snapshot.allowFreeform) {
       const form = document.createElement("form");
       form.className = "agent-question-form";
       const input = document.createElement("input");
@@ -3526,7 +3866,7 @@ export class AgentPanel {
       : message.operations
     ).forEach((operation, index) => {
       const row = document.createElement("li");
-      const result = message.results?.[index];
+      const result = operation.operationId ? message.results?.find((item) => item.operationId === operation.operationId) : null;
       const model = result?.model?.model ? ` · ${result.model.model}` : "";
       const elapsed = Number.isFinite(result?.elapsedMs)
         ? ` · ${(result.elapsedMs / 1000).toFixed(1)}s`

@@ -1,6 +1,8 @@
 """Agent 对话路由"""
 
 import asyncio
+import hashlib
+from copy import deepcopy
 import secrets
 import time
 from typing import Any, Dict
@@ -93,35 +95,73 @@ async def report_agent_operation(job_id: str, request: AgentOperationResult, req
         job = req.app.state.load_agent_chat_job(job_id)
         if not job or job.get("request", {}).get("protocolVersion") != 3 or request.canvasContext.get("projectId") != job.get("projectId"):
             raise HTTPException(status_code=404, detail="Agent 任务不存在")
+        # 独立于 pendingOperations：下一轮会替换操作列表，但已落盘的回执仍可只读确认。
+        # 内部确认记录只保留 executionId 摘要，不保存原授权令牌。
+        execution_hash = hashlib.sha256(request.executionId.encode()).hexdigest()
+        receipts = job.get("confirmedReceipts", [])
+        receipt = next((item for item in receipts if item["operationId"] == request.operationId), None)
+        if receipt is not None:
+            if receipt["projectId"] != job["projectId"] or receipt["jobId"] != job_id or receipt["executionHash"] != execution_hash:
+                raise HTTPException(status_code=409, detail="操作结果与授权不匹配")
+            if receipt["success"] != request.success or receipt["result"] != request.result:
+                raise HTTPException(status_code=409, detail="操作结果与已回报结果冲突")
+            return {"ok": True, "status": job["status"]}
         pending = next((item for item in job.get("pendingOperations", []) if item["operationId"] == request.operationId), None)
         if not pending or pending.get("executionId") != request.executionId:
             raise HTTPException(status_code=409, detail="操作结果与授权不匹配")
         if pending["status"] == "reported":
-            return {"ok": True, "status": job["status"]}
-        if job.get("status") != "waiting_client":
-            raise HTTPException(status_code=409, detail="Agent 任务状态已变化，请刷新会话")
-        if pending["status"] != "executing":
-            raise HTTPException(status_code=409, detail="操作未获授权")
-        pending.update(status="reported", success=request.success, result=request.result)
-        job.setdefault("toolHistory", []).append({"step": job["step"], "tool": pending["tool"], "args": pending["args"], "ok": request.success, "result": request.result, "at": time.time()})
-        job["toolHistory"] = job["toolHistory"][-240:]
-        job.setdefault("events", []).append({"type": "tool_completed" if request.success else "tool_failed", "tool": pending["tool"], "at": time.time()})
-        job["events"] = job["events"][-240:]
-        if all(item["status"] == "reported" for item in job["pendingOperations"]):
-            if any(not item.get("success") and item["tool"] in {"generate_images", "run_image_generation", "retry_generation"} for item in job["pendingOperations"]):
+            if pending.get("success") != request.success or pending.get("result") != request.result:
+                raise HTTPException(status_code=409, detail="操作结果与已回报结果冲突")
+            if job.get("status") not in {"waiting_client", "generating", "success", "error"}:
+                raise HTTPException(status_code=409, detail="Agent 任务状态已变化，请刷新会话")
+        else:
+            if job.get("status") != "waiting_client":
+                raise HTTPException(status_code=409, detail="Agent 任务状态已变化，请刷新会话")
+            if pending["status"] != "executing":
+                raise HTTPException(status_code=409, detail="操作未获授权")
+            pending.update(status="reported", success=request.success, result=request.result)
+            job.setdefault("toolHistory", []).append({"step": job["step"], "tool": pending["tool"], "args": pending["args"], "ok": request.success, "result": request.result, "at": time.time()})
+            job["toolHistory"] = job["toolHistory"][-240:]
+            job.setdefault("events", []).append({"type": "tool_completed" if request.success else "tool_failed", "tool": pending["tool"], "at": time.time()})
+            job["events"] = job["events"][-240:]
+        operations = job["pendingOperations"]
+        next_request = None
+        if job.get("status") == "waiting_client" and all(item["status"] == "reported" for item in operations):
+            if any(not item.get("success") and item["tool"] in {"generate_images", "run_image_generation", "retry_generation"} for item in operations):
                 job.update(status="error", error="图片生成失败，请手动重试", completedAt=time.time())
-                await req.app.state.persist_agent_chat_job(job_id)
             elif job.get("round", 0) < MAX_AGENT_ROUNDS:
                 next_request = req.app.state.next_agent_request(job, request.canvasContext)
                 job["status"] = "generating"
-                await req.app.state.persist_agent_chat_job(job_id)
-                req.app.state.agent_chat_tasks[job_id] = asyncio.create_task(req.app.state.run_agent_chat_job(job_id, next_request))
             else:
                 job["status"] = "success"
                 job["completedAt"] = time.time()
-                await req.app.state.persist_agent_chat_job(job_id)
-        else:
+        if job.get("status") == "generating" and all(item["status"] == "reported" for item in operations):
+            task = req.app.state.agent_chat_tasks.get(job_id)
+            # 旧轮任务可能仍在 finally 写盘，不能把它当成本轮已安排的续跑。
+            if task is not None and not task.done() and getattr(task, "_agent_receipt_operations", None) is operations:
+                next_request = None
+            elif next_request is None:
+                next_request = req.app.state.next_agent_request(job, request.canvasContext)
+        # reported 也必须补落盘；上次写盘失败不能被一次空成功掩盖。
+        # Copy-on-write：旧快照可被写盘线程安全消费，确认记录随 job 一起持久化。
+        # 失败时撤回确认记录；pending 的 reported 状态仍走上面的补落盘/续跑恢复。
+        job["confirmedReceipts"] = [*receipts, {
+            "projectId": job["projectId"], "jobId": job_id,
+            "operationId": request.operationId, "executionHash": execution_hash,
+            "success": request.success, "result": deepcopy(request.result),
+        }]
+        try:
             await req.app.state.persist_agent_chat_job(job_id)
+        except (Exception, asyncio.CancelledError):
+            if receipts:
+                job["confirmedReceipts"] = receipts
+            else:
+                job.pop("confirmedReceipts", None)
+            raise
+        if next_request is not None and job.get("status") == "generating":
+            task = asyncio.create_task(req.app.state.run_agent_chat_job(job_id, next_request))
+            task._agent_receipt_operations = operations
+            req.app.state.agent_chat_tasks[job_id] = task
         return {"ok": True, "status": job["status"]}
 
 
