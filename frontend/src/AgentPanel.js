@@ -70,6 +70,14 @@ const questionOptionText = (value) => {
 const getDataset = (event, sel) => event.target.closest(sel)?.dataset;
 const requestsCanvasRead = (value) => !/(?:不要|别|禁止|无需|不必).{0,6}(?:读取|查看|看看|查询|检查|分析|扫描).{0,12}(?:画布|节点|连线)/.test(value)
   && /(?:读取|查看|看看|列出|查询|检查|分析|总结|获取|扫描|搜索|找).{0,12}(?:画布|节点|连线)|(?:画布|节点|连线).{0,12}(?:有哪些|有什么|有没有|是什么|读取|查看|列出|查询|分析|总结)/.test(value);
+const READ_SCOPE_LABELS = { attachments: "附加节点", selection: "当前选区", viewport: "当前视口", all: "整张画布" };
+// 历史仅去除图片二进制冗余；不截断文本或工具结果。
+const historyValue = (value) => {
+  if (typeof value === "string" && /^data:image\//i.test(value)) return "[图片数据已省略]";
+  if (Array.isArray(value)) return value.map(historyValue);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, historyValue(item)]));
+  return value;
+};
 
 const READ_ONLY_AGENT_TOOLS = new Set([
   "canvas_get_state",
@@ -1184,6 +1192,7 @@ export class AgentPanel {
     const contextAttachments = [...new Map([...this.activeAttachments(), ...attachments].map((attachment) => [
       attachment.nodeId, attachment,
     ])).values()];
+    const readScope = this.freezeReadScope(contextAttachments, content);
     const imageCount = contextAttachments.reduce((total, attachment) => total + (attachment.imageUrls?.length || 0), 0);
     if (imageCount > MAX_REFERENCE_IMAGES) {
       this.uploadNotice = `对话参考图最多支持 ${MAX_REFERENCE_IMAGES} 张，当前 ${imageCount} 张，请移除本轮多余图片或新建对话`;
@@ -1215,21 +1224,7 @@ export class AgentPanel {
     this.controllers.set(session.id, controller);
     let assistant = null;
     try {
-      const history = session.messages
-        .slice(0, -1)
-        .slice(-24)
-        .map(
-          ({
-            role,
-            content: messageContent,
-            operations: priorOperations,
-            results,
-            images,
-          }) => ({
-            role,
-            content: `${messageContent || ""}${priorOperations?.length ? `\n\n画布操作：${priorOperations.map((item) => item.tool).join("、")}` : ""}${results?.some((item) => !item.success) ? "\n部分操作失败。" : ""}${images?.length ? `\n\n本轮生成图片：${images.slice(0, 4).map((image) => `参考图标记 agent-image:${image.id}；原提示词：${text(image.meta?.prompt || image.meta?.run?.prompt || "").slice(0, 2000)}`).join("；")}` : ""}`,
-          }),
-        );
+      const history = this.buildAgentHistory(session.messages.slice(0, -1));
       const currentIds = new Set(attachments.map((attachment) => attachment.nodeId));
       contextAttachments.sort((a, b) => Number(currentIds.has(b.nodeId)) - Number(currentIds.has(a.nodeId)));
       const agentRequest = {
@@ -1246,7 +1241,8 @@ export class AgentPanel {
         ),
         message: content,
         history,
-        canvasContext: this.agentCanvasContext(requestsCanvasRead(content)),
+        readScope,
+        canvasContext: this.agentCanvasContext(readScope),
         attachments: contextAttachments.map((attachment) =>
           Object.fromEntries(
             Object.entries(attachment).filter(([key]) => key !== "snapshot"),
@@ -1380,7 +1376,7 @@ export class AgentPanel {
     }
     message.question = null;
     message.userAnswer = answer;
-    request.canvasContext = this.agentCanvasContext(request.canvasContext?.readAll || requestsCanvasRead(answer));
+    request.canvasContext = this.agentCanvasContext(this.requestReadScope(message));
     message.agentRequest = request;
     if (request.protocolVersion !== 3) message.agentJobId = uid("agent-job");
     message.toolRound = (message.toolRound || 0) + 1;
@@ -1394,7 +1390,7 @@ export class AgentPanel {
         const response = await fetch(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}/answer`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ answer, canvasContext: this.agentCanvasContext(request.canvasContext?.readAll || requestsCanvasRead(answer)) }),
+          body: JSON.stringify({ answer, canvasContext: this.agentCanvasContext(this.requestReadScope(message)) }),
           signal: controller.signal,
         });
         if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || "回答未送达服务端");
@@ -1463,6 +1459,7 @@ export class AgentPanel {
         },
       );
       const payload = await response.json().catch(() => ({}));
+      this.receiveContextMeta(message, payload);
       if (!response.ok) {
         if (!createJob && response.status === 404 && message.agentRequest?.protocolVersion !== 3 && message.agentRequest) {
           createJob = true;
@@ -1503,6 +1500,7 @@ export class AgentPanel {
   }
 
   async applyAgentPayload(session, assistant, payload, signal) {
+    this.receiveContextMeta(assistant, payload);
     this.ensureExecutionTimeline(assistant);
     const operations = Array.isArray(payload.operations)
       ? payload.operations.slice(0, MAX_OPERATIONS)
@@ -1525,11 +1523,13 @@ export class AgentPanel {
         };
       }
     }
+    assistant.replyHistory ||= assistant.content ? [assistant.content] : [];
+    assistant.replyHistory.push(String(payload.reply || ""));
     assistant.status = "responding";
     this.render();
     await this.revealMessage(
       assistant,
-      text(payload.reply),
+      String(payload.reply || ""),
       session.id,
       signal,
     );
@@ -1729,7 +1729,7 @@ export class AgentPanel {
     const response = await fetch(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}/operations`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ operationId: operation.operationId, approved, canvasContext: this.agentCanvasContext(message.agentRequest?.canvasContext?.readAll) }),
+      body: JSON.stringify({ operationId: operation.operationId, approved, canvasContext: this.agentCanvasContext(this.requestReadScope(message)) }),
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || payload.ok !== true) {
@@ -1740,10 +1740,23 @@ export class AgentPanel {
   }
 
   async reportAgentOperation(message, operation, executionId, success, result) {
+    const scope = this.requestReadScope(message);
+    const producedIds = success && ["create_node", "duplicate_nodes", "send_images_to_canvas"].includes(operation.tool)
+      ? [...new Set([].concat(result?.nodeIds || [], result?.nodeId).filter(Number.isFinite))] : [];
+    // 只在回执快照携带真实产物，服务端确认前不扩展任务读取许可。
+    const canvasContext = this.agentCanvasContext({ ...scope, allowedNodeIds: [...new Set([...scope.allowedNodeIds, ...producedIds])] });
+    const missing = producedIds.filter((id) => !canvasContext.includedNodeIds.includes(id))
+      .map((id) => this.agentNodeSummary(this.state.nodeManager.nodes.get(id))).filter(Boolean);
+    if (missing.length) {
+      canvasContext.nodes = [...missing, ...canvasContext.nodes].slice(0, 100);
+      canvasContext.includedNodeIds = canvasContext.nodes.map((node) => node.id);
+      canvasContext.omittedNodeCount = canvasContext.nodeCount - canvasContext.nodes.length;
+      canvasContext.truncated = canvasContext.omittedNodeCount > 0 || canvasContext.omittedConnectionCount > 0;
+    }
     const response = await fetch(`/api/agent/chat/jobs/${encodeURIComponent(message.agentJobId)}/operations/result`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ operationId: operation.operationId, executionId, success, result, canvasContext: this.agentCanvasContext(message.agentRequest?.canvasContext?.readAll) }),
+      body: JSON.stringify({ operationId: operation.operationId, executionId, success, result, canvasContext }),
     });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || "操作结果未送达服务端，请检查画布，勿重复执行");
   }
@@ -1825,6 +1838,11 @@ export class AgentPanel {
         if (!canSync()) return false;
         const entry = message.pendingSync[0];
         await this.reportAgentOperation(message, entry.operation, entry.executionId, entry.success, entry.result);
+        if (entry.success && ["create_node", "duplicate_nodes", "send_images_to_canvas"].includes(entry.operation.tool)) {
+          const scope = this.requestReadScope(message);
+          scope.allowedNodeIds = [...new Set([...scope.allowedNodeIds, ...(entry.result.nodeIds || []), entry.result.nodeId].filter(Number.isFinite))];
+          message.readScope = clone(scope);
+        }
         message.pendingSync.shift();
         const markers = Array.isArray(message.executingOperation) ? message.executingOperation : [message.executingOperation];
         const remaining = markers.filter((marker) => marker && marker.executionId !== entry.executionId);
@@ -2613,27 +2631,96 @@ export class AgentPanel {
     };
   }
 
-  agentCanvasContext(readAll = false) {
-    const nodes = this.state.nodeManager;
-    const selected = nodes.selectedIds;
-    const readAllowed = readAll || selected.size > 0;
-    const all = readAllowed ? [...nodes.nodes.values()].filter((node) => readAll || selected.has(node.id)) : [];
+  freezeReadScope(attachments = [], content = '') {
+    const manager = this.state.nodeManager;
+    const mode = requestsCanvasRead(content) ? "all" : manager.selectedIds.size ? "selection" : "attachments";
+    const ids = new Set(attachments.map((item) => Number(item.nodeId)).filter((id) => Number.isFinite(id) && manager.nodes.has(id)));
+    for (const node of manager.nodes.values()) {
+      if (mode === "all" || (mode === "selection" && manager.selectedIds.has(node.id))) ids.add(node.id);
+    }
+    return { mode, allowedNodeIds: [...ids] };
+  }
+
+  requestReadScope(message) {
+    const request = message?.agentRequest;
+    if (request?.readScope) return request.readScope;
+    if (message?.readScope) return message.readScope;
+    // 旧记录不能以 readAll 或当前选区恢复许可；只使用曾发送的明确 IDs。
+    const context = request?.canvasContext || {};
+    const scope = { mode: "attachments", allowedNodeIds: [...new Set([
+      ...(context.allowedNodeIds || context.nodes?.map((node) => node.id) || []),
+      ...(request?.attachments || []).map((item) => item.nodeId),
+    ].filter((id) => id !== null && id !== "").map(Number).filter(Number.isFinite))] };
+    if (request) request.readScope = scope;
+    if (message) message.readScope = scope;
+    return scope;
+  }
+
+  agentCanvasContext(scope) {
+    const manager = this.state.nodeManager;
+    const allowed = new Set((scope?.allowedNodeIds || []).filter(Number.isFinite));
+    const all = [...(manager.nodes?.values() || [])].filter((node) => allowed.has(node.id));
+    const links = (this.state.connectionManager?.serializeConnections() || [])
+      .filter((link) => allowed.has(link.fromNodeId) && allowed.has(link.toNodeId));
+    const included = all.slice(0, 100);
+    const omittedNodeCount = all.length - included.length;
+    const omittedConnectionCount = Math.max(0, links.length - 200);
     return {
       projectId: this.state.projectId,
-      readAllowed,
-      readAll,
+      readAllowed: allowed.size > 0,
+      readAll: scope?.mode === "all",
+      allowedNodeIds: [...allowed],
+      includedNodeIds: included.map((node) => node.id),
       nodeCount: all.length,
-      selectedNodeIds: readAllowed ? [...selected] : [],
-      viewport: readAllowed ? {
-        x: this.state.position?.x || 0,
-        y: this.state.position?.y || 0,
-        scale: this.state.scale || 1,
-      } : {},
-      nodes: all.slice(0, 100).map((node) => this.agentNodeSummary(node)),
-      connections: readAllowed ? this.state.connectionManager.serializeConnections()
-        .filter((link) => readAll || (selected.has(link.fromNodeId) && selected.has(link.toNodeId))).slice(0, 200) : [],
-      truncated: all.length > 100,
+      selectedNodeIds: [...(manager.selectedIds || [])].filter((id) => allowed.has(id)),
+      viewport: allowed.size ? { x: this.state.position?.x || 0, y: this.state.position?.y || 0, scale: this.state.scale || 1 } : {},
+      nodes: included.map((node) => this.agentNodeSummary(node)),
+      connections: links.slice(0, 200),
+      omittedNodeCount,
+      omittedConnectionCount,
+      truncated: omittedNodeCount > 0 || omittedConnectionCount > 0,
     };
+  }
+
+  buildAgentHistory(messages) {
+    return messages.filter((message) => ["user", "assistant"].includes(message.role)).map((message) => {
+      const replies = message.role === "assistant" ? [...(message.replyHistory || [])] : [];
+      if (message.content && message.content !== replies.at(-1)) replies.push(message.content);
+      const entry = { role: message.role, content: replies.length ? replies.join("\n\n") : message.content || "" };
+      for (const key of ["operations", "results"]) if (message[key]?.length) entry[key] = historyValue(message[key]);
+      const questions = (message.executionTimeline || []).filter((record) => record.type === "question" && record.answerStatus === "answered")
+        .map(({ content, question, fullQuestion, answer }) => ({ content, question: fullQuestion || question, answer }));
+      if (message.questionHistory?.length) questions.push(...message.questionHistory.map(({ content, question, answer }) => ({ content, question, answer })));
+      if (!questions.length && message.userAnswer) questions.push({ question: message.question || null, answer: message.userAnswer });
+      if (questions.length) entry.questionHistory = historyValue(questions);
+      if (message.images?.length) entry.images = message.images.map((image) => ({ marker: `agent-image:${image.id}`, prompt: image.meta?.prompt || image.meta?.run?.prompt || "" }));
+      return entry;
+    });
+  }
+
+  contextMetaLabel(meta) {
+    const estimate = Number(meta.estimate?.inputTokens);
+    const capacity = meta.capacity?.contextWindow;
+    const known = meta.capacity?.source === "configured" && Number.isFinite(capacity) && capacity > 0;
+    const parts = [`上次请求上下文估算 ${Number.isFinite(estimate) ? estimate : "未知"} tokens（非精确计量）`,
+      known ? `模型容量 ${capacity}${Number.isFinite(estimate) ? ` · 约 ${(estimate / capacity * 100).toFixed(1)}%` : ""}` : "模型容量未知"];
+    const model = meta.model;
+    if (model) parts.push(`上次模型 ${model.platformId || ""} / ${model.model || "未知"}${model.platformId !== this.settings.textPlatformId || model.model !== this.settings.textModel ? "（与当前模型不同）" : ""}`);
+    if (meta.scope) parts.push(`范围 ${READ_SCOPE_LABELS[meta.scope.mode] || meta.scope.mode} · 允许 ${meta.scope.allowedNodeCount} / 纳入 ${meta.scope.includedNodeCount} · 遗漏 ${meta.scope.omittedNodeCount || 0} 节点`);
+    if (meta.history?.omittedTurns) parts.push(`历史裁剪 ${meta.history.omittedTurns} 轮`);
+    if (meta.history?.legacyIncomplete) parts.push("旧历史信息不完整");
+    if (meta.estimate?.imageEstimateUncertain) parts.push("图片 token 估算不确定");
+    for (const warning of meta.warnings || []) parts.push(warning.message || warning.code);
+    return parts.join("；");
+  }
+
+  receiveContextMeta(message, payload) {
+    const meta = payload?.contextMeta || payload?.result?.contextMeta || payload?.detail?.contextMeta;
+    if (meta && meta.version === 1) {
+      message.contextMeta = clone(meta);
+      this.persist();
+      this.render();
+    }
   }
 
   readCanvasNodeIds(value) {
@@ -2648,8 +2735,19 @@ export class AgentPanel {
 
   async executeOperation(operation, refs, allowed, session, modelOverride = null) {
     const args = operation.args || {};
-    const nodes = this.state.nodeManager;
-    const connections = this.state.connectionManager;
+    const manager = this.state.nodeManager;
+    const connectionManager = this.state.connectionManager;
+    // 读取许可与 allowed（写授权）完全分开；无请求时安全地读取空集合。
+    const active = READ_ONLY_AGENT_TOOLS.has(operation.tool)
+      ? [...(session?.messages || [])].reverse().find((item) => item.role === "assistant" && item.status === "executing") : null;
+    const scope = READ_ONLY_AGENT_TOOLS.has(operation.tool) ? this.requestReadScope(active) : null;
+    const ids = new Set(scope?.allowedNodeIds || []);
+    const nodes = scope ? {
+      nodes: new Map([...(manager.nodes?.entries() || [])].filter(([id]) => ids.has(id))),
+      selectedIds: new Set([...(manager.selectedIds || [])].filter((id) => ids.has(id))),
+    } : manager;
+    const connections = scope ? { serializeConnections: () => connectionManager.serializeConnections()
+      .filter((link) => ids.has(link.fromNodeId) && ids.has(link.toNodeId)) } : connectionManager;
     switch (operation.tool) {
       case "plan_update": {
         const items = (Array.isArray(args.items) ? args.items : [])
@@ -2680,6 +2778,7 @@ export class AgentPanel {
       case "canvas_get_state": {
         const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 100);
         const all = [...nodes.nodes.values()];
+        const links = connections.serializeConnections();
         return {
           projectId: this.state.projectId,
           nodeCount: all.length,
@@ -2690,8 +2789,10 @@ export class AgentPanel {
             scale: this.state.scale || 1,
           },
           nodes: all.slice(0, limit).map((node) => this.agentNodeSummary(node)),
-          connections: connections.serializeConnections().slice(0, 200),
-          truncated: all.length > limit,
+          connections: links.slice(0, 200),
+          omittedNodeCount: Math.max(0, all.length - limit),
+          omittedConnectionCount: Math.max(0, links.length - 200),
+          truncated: all.length > limit || links.length > 200,
         };
       }
       case "canvas_list_nodes": {
@@ -2714,33 +2815,33 @@ export class AgentPanel {
           limit,
           total: filtered.length,
           hasMore: offset + limit < filtered.length,
+          omittedNodeCount: filtered.length - filtered.slice(offset, offset + limit).length,
+          truncated: offset > 0 || offset + limit < filtered.length,
         };
       }
       case "canvas_get_node": {
         const id = Number(String(args.nodeId ?? "").replace(/^\$/, ""));
         const node = nodes.nodes.get(id);
-        if (!node) throw new Error("目标节点不存在");
+        if (!node) throw new Error("目标节点不存在或不在本轮读取范围");
         const related = connections.serializeConnections().filter(
           (item) => item.fromNodeId === id || item.toNodeId === id,
         );
-        return { node: this.agentNodeSummary(node), connections: related };
+        return { node: this.agentNodeSummary(node), connections: related.slice(0, 200), omittedConnectionCount: Math.max(0, related.length - 200), truncated: related.length > 200 };
       }
       case "canvas_read_connections": {
         const ids = this.readCanvasNodeIds(args.nodeIds);
-        const all = connections.serializeConnections();
+        const all = connections.serializeConnections().filter((item) => !ids.size || ids.has(item.fromNodeId) || ids.has(item.toNodeId));
+        return { connections: all.slice(0, 200), omittedConnectionCount: Math.max(0, all.length - 200), truncated: all.length > 200 };
+      }
+      case "canvas_read_selection": {
+        const selected = [...nodes.selectedIds].map((id) => nodes.nodes.get(id)).filter(Boolean);
         return {
-          connections: ids.size
-            ? all.filter((item) => ids.has(item.fromNodeId) || ids.has(item.toNodeId))
-            : all,
+          selectedNodeIds: selected.map((node) => node.id),
+          nodes: selected.slice(0, 100).map((node) => this.agentNodeSummary(node)),
+          omittedNodeCount: Math.max(0, selected.length - 100),
+          truncated: selected.length > 100,
         };
       }
-      case "canvas_read_selection":
-        return {
-          selectedNodeIds: [...nodes.selectedIds],
-          nodes: [...nodes.selectedIds]
-            .map((id) => this.agentNodeSummary(nodes.nodes.get(id)))
-            .filter(Boolean),
-        };
       case "canvas_list_node_types": {
         const counts = {};
         for (const node of nodes.nodes.values()) counts[node.type] = (counts[node.type] || 0) + 1;

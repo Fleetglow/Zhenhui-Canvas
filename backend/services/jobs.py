@@ -20,7 +20,7 @@ from models import AgentChatRequest, ImageGenerateRequest, TextGenerateRequest
 from upstream.adapt import convert_size_to_apimart, image_model_capabilities
 
 from services.common import _job_error_text, _snapshot_job, job_expired, number_or_none
-from services.agent_runtime import MAX_AGENT_ROUNDS, READ_ONLY_TOOLS, WRITE_TOOLS, prepare_canvas_commands
+from services.agent_runtime import MAX_AGENT_ROUNDS, READ_ONLY_TOOLS, WRITE_TOOLS, prepare_canvas_commands, scope_agent_request
 from services.persistence import JobStore
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ class JobService:
             persistence=self.persistence,
             filename=AGENT_CHAT_STORE_NAME,
             ttl=AGENT_CHAT_JOB_TTL,
-            public_exclude=frozenset({"request", "currentRequest", "projectId", "pendingOperations", "confirmedReceipts"}),
+            public_exclude=frozenset({"request", "currentRequest", "projectId", "pendingOperations", "confirmedReceipts", "readScope", "toolContext"}),
             cache=self.runtime.agent_chat_jobs,
             job_to_project=self.runtime.agent_chat_job_projects,
             project_to_jobs=self.runtime.agent_chat_job_index,
@@ -88,7 +88,20 @@ class JobService:
             for index, operation in enumerate(result["operations"]):
                 operation["operationId"] = f"{step}-{index}"
             result["protocolVersion"] = 3
-        checks = result.get("toolChecks") if isinstance(result.get("toolChecks"), list) else []
+        checks = [dict(check) for check in result.get("toolChecks", []) if isinstance(check, dict)]
+        result["toolChecks"] = checks
+        for index, check in enumerate(checks):
+            check["operationId"] = f"{step}-read-{index}" if check.get("tool") in READ_ONLY_TOOLS else f"{step}-{index}"
+            if isinstance(check.get("operation"), dict):
+                # Bind original read before failed operations are removed; positional
+                # matching against validated_operations would shift subsequent IDs.
+                if check.get("tool") in READ_ONLY_TOOLS:
+                    check["operation"]["operationId"] = check["operationId"]
+                check["operation"] = {**check["operation"], "operationId": check["operationId"]}
+        read_checks = [check for check in checks if check.get("tool") in READ_ONLY_TOOLS]
+        for index, check in enumerate(result.get("toolResults", [])):
+            check["operationId"] = read_checks[index]["operationId"] if index < len(read_checks) else f"{step}-read-{index}"
+        job["contextMeta"] = result.get("contextMeta")
         history = job.setdefault("toolHistory", [])
         for index, check in enumerate(checks[:60]):
             if not isinstance(check, dict):
@@ -107,9 +120,18 @@ class JobService:
         job["step"] = step
         job["lastStep"] = step
         job["lastToolResults"] = checks[-60:]
+        job["toolContext"] = [*job.get("toolContext", []), {
+            "step": step, "reply": result.get("reply", ""),
+            "operations": result.get("operations", []), "toolResults": result.get("toolResults", []),
+        }]
         job.setdefault("events", []).append({
             "type": "agent_step",
             "step": step,
+            "model": (result.get("model") or {}).get("model"),
+            "platformId": (result.get("model") or {}).get("platformId"),
+            "usage": (result.get("contextMeta") or {}).get("usage", {
+                "source": "unknown", "inputTokens": None, "outputTokens": None, "totalTokens": None,
+            }),
             "toolCount": len(checks),
             "at": time.time(),
         })
@@ -118,6 +140,7 @@ class JobService:
 
 
     async def request_agent_with_fallback(self, request: AgentChatRequest, job_id: Optional[str] = None):
+        request = scope_agent_request(request)
         candidates = [{"platformId": request.platformId, "model": request.model}]
         if request.autoModel:
             candidates.extend(request.fallbackTextModels)
@@ -147,7 +170,9 @@ class JobService:
             except HTTPException as error:
                 last_error = error
                 if job_id:
-                    self.runtime.agent_chat_jobs[job_id]["events"].append({"type": "model_failed", "platformId": platform_id, "model": model, "reason": _job_error_text(error), "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
+                    self.runtime.agent_chat_jobs[job_id]["events"].append({"type": "model_failed", "platformId": platform_id, "model": model, "reason": _job_error_text(error), "usage": getattr(error, "agent_usage", {
+                        "source": "unknown", "inputTokens": None, "outputTokens": None, "totalTokens": None,
+                    }), "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
                     await self.persist_agent_chat_job(job_id)
         if last_error:
             raise last_error
@@ -156,23 +181,39 @@ class JobService:
 
     def next_agent_request(self, job: dict, canvas_context: dict, answer: str | None = None) -> AgentChatRequest:
         previous = job["result"]
-        checks = list(previous.get("toolResults", []))
-        reports = [item for item in job.get("pendingOperations", []) if item.get("status") == "reported"]
-        checks += [{"tool": item["tool"], "success": item["success"], "result": item.get("result", {})} for item in reports]
-        message = job["request"]["message"]
+        step = int(job.get("step") or 0)
+        ledger = list(job.get("toolContext", job.get("currentRequest", {}).get("toolContext", [])))
+        checks = []
+        seen = set()
+        reports = [{"operationId": item["operationId"], "tool": item["tool"],
+                    "success": item["success"], "result": item.get("result", {})}
+                   for item in job.get("pendingOperations", []) if item.get("status") == "reported"]
+        for index, item in enumerate([*previous.get("toolResults", []), *reports]):
+            item = {**item, "operationId": item.get("operationId") or f"{step}-read-{index}"}
+            if item["operationId"] not in seen:
+                checks.append(item)
+                seen.add(item["operationId"])
+        old = next((entry for entry in ledger if entry.get("step") == step), {})
+        entry = {**old, "step": step, "reply": previous.get("reply", ""),
+                 "operations": previous.get("operations", []), "toolResults": checks}
         if answer is not None:
-            question = next((item.get("args", {}).get("question", "") for item in previous.get("operations", []) if item.get("tool") == "ask_user"), "")
-            message += f"\n\n上一轮 Agent 回复：{previous.get('reply', '')}\n上一轮追问：{question}\n用户回答 Agent 追问：{answer}"
-        else:
-            message += (f"\n\n上一轮 Agent 回复：{previous.get('reply', '')}"
-                        f"\n\n上一轮工具结果：{json.dumps(checks, ensure_ascii=False)[:10000]}"
-                        "\n\n请根据真实工具结果继续原任务；如果已完成，返回空 operations。"
-                        "视觉设计、海报、图片成品有明确方案时调用 generate_images，只有缺少关键选择才 ask_user。")
-        payload = {**job["request"], "message": message[:20000], "canvasContext": canvas_context}
-        return AgentChatRequest.model_validate(payload)
+            entry["question"] = next((item.get("args", {}) for item in previous.get("operations", []) if item.get("tool") == "ask_user"), {})
+            entry["answer"] = answer
+        ledger = [entry if item.get("step") == step else item for item in ledger] if old else [*ledger, entry]
+        payload = {**job["request"], "canvasContext": canvas_context, "toolContext": ledger}
+        if job.get("readScope") is not None:
+            payload["readScope"] = job["readScope"]
+        result = scope_agent_request(AgentChatRequest.model_validate(payload))
+        job["readScope"] = result.readScope.model_dump()
+        job["toolContext"] = ledger
+        return result
 
     async def run_agent_chat_job(self, job_id: str, request: AgentChatRequest):
         job = self.runtime.agent_chat_jobs[job_id]
+        request = scope_agent_request(request)
+        if job.get("readScope") is not None:
+            request = scope_agent_request(AgentChatRequest.model_validate({**request.model_dump(), "readScope": job["readScope"]}))
+        job["readScope"] = request.readScope.model_dump()
         try:
             if request.protocolVersion < 3:
                 job["result"] = await self.request_agent_with_fallback(request, job_id)

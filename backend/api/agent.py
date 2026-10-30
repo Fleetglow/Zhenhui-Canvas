@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from api.job_routes import JobRouteSpec, create_job_routes
 from models import AgentChatRequest, AgentOperationRequest, AgentOperationResult, AgentQuestionAnswer
-from services.agent_runtime import AgentToolDispatcher, MAX_AGENT_ROUNDS
+from services.agent_runtime import AgentToolDispatcher, MAX_AGENT_ROUNDS, scope_agent_request
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -124,7 +124,30 @@ async def report_agent_operation(job_id: str, request: AgentOperationResult, req
             job["toolHistory"] = job["toolHistory"][-240:]
             job.setdefault("events", []).append({"type": "tool_completed" if request.success else "tool_failed", "tool": pending["tool"], "at": time.time()})
             job["events"] = job["events"][-240:]
+        # Only successful, authorized creation receipts may extend frozen read IDs.
+        scope = job.get("readScope") or job.get("request", {}).get("readScope")
+        if scope and request.success and pending["tool"] in {"create_node", "duplicate_nodes", "send_images_to_canvas"}:
+            values = request.result.get("nodeIds", [])
+            values = values if isinstance(values, list) else []
+            if request.result.get("nodeId") is not None:
+                values = [*values, request.result["nodeId"]]
+            present = {node.get("id") for node in request.canvasContext.get("nodes", []) if isinstance(node, dict)}
+            added = [value for value in values if isinstance(value, int) and not isinstance(value, bool) and value in present]
+            job["readScope"] = {**scope, "allowedNodeIds": list(dict.fromkeys([*scope["allowedNodeIds"], *added]))}
         operations = job["pendingOperations"]
+        # Record each real receipt even when this is the terminal round (no continuation).
+        ledger = list(job.get("toolContext", []))
+        entry = next((item for item in ledger if item.get("step") == job["step"]), None)
+        if entry is None:
+            previous = job.get("result", {})
+            entry = {"step": job["step"], "reply": previous.get("reply", ""),
+                     "operations": previous.get("operations", []), "toolResults": previous.get("toolResults", [])}
+            ledger.append(entry)
+        receipt_result = {"operationId": request.operationId, "tool": pending["tool"],
+                          "success": request.success, "result": deepcopy(request.result)}
+        updated = {**entry, "toolResults": [*[item for item in entry.get("toolResults", [])
+                    if item.get("operationId") != request.operationId], receipt_result]}
+        job["toolContext"] = [updated if item.get("step") == job["step"] else item for item in ledger]
         next_request = None
         if job.get("status") == "waiting_client" and all(item["status"] == "reported" for item in operations):
             if any(not item.get("success") and item["tool"] in {"generate_images", "run_image_generation", "retry_generation"} for item in operations):
@@ -170,7 +193,6 @@ async def answer_agent_question(job_id: str, request: AgentQuestionAnswer, req: 
     async with req.app.state.agent_run_lock(job_id):
         job = _agent_job(job_id, request.canvasContext, req, "waiting_user")
         next_request = req.app.state.next_agent_request(job, request.canvasContext, request.answer)
-        job["request"]["message"] = next_request.message
         job["round"] = 0
         job["status"] = "generating"
         job.setdefault("events", []).append({"type": "user_answer", "at": time.time()})
@@ -183,6 +205,7 @@ async def answer_agent_question(job_id: str, request: AgentQuestionAnswer, req: 
 # Agent 任务的初始字段比生成任务少（没有 success / images / upstreamTasks），
 # 取消时也不置 success —— 这些差异就集中在这两个函数里。
 def _build_agent_job(job_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    payload = scope_agent_request(AgentChatRequest.model_validate(payload)).model_dump()
     return {
         "jobId": job_id,
         "runId": job_id,
@@ -195,6 +218,8 @@ def _build_agent_job(job_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         "toolHistory": [],
         "pendingOperations": [],
         "request": payload,
+        "readScope": payload["readScope"],
+        "toolContext": payload["toolContext"],
         "startedAt": time.time(),
     }
 

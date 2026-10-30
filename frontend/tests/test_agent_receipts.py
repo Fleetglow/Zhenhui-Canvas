@@ -73,6 +73,30 @@ class AgentReceiptTests(unittest.IsolatedAsyncioTestCase):
             await self.report(**kwargs)
         self.assertEqual(caught.exception.status_code, 409)
 
+    async def test_creation_receipt_extends_only_returned_ids_and_terminal_ledger(self):
+        self.job.update(readScope={'mode': 'selection', 'allowedNodeIds': [1]},
+            round=MAX_AGENT_ROUNDS, toolContext=[{'step': 1, 'reply': 'create', 'operations': [], 'toolResults': []}])
+        payload = AgentOperationResult(operationId='op', executionId='exec-op', success=True,
+            result={'nodeId': 3}, canvasContext={'projectId': 'project', 'nodes': [{'id': 1}, {'id': 2}, {'id': 3}]})
+        await report_agent_operation('job', payload, self.req)
+        self.assertEqual(self.job['readScope']['allowedNodeIds'], [1, 3])
+        results = self.job['toolContext'][0]['toolResults']
+        self.assertEqual(results, [{'operationId': 'op', 'tool': 'create_node', 'success': True, 'result': {'nodeId': 3}}])
+        before = deepcopy(self.job)
+        await report_agent_operation('job', payload, self.req)
+        self.assertEqual(self.job, before)
+
+    async def test_failed_or_noncreation_receipt_never_expands_scope(self):
+        self.job.update(readScope={'mode': 'selection', 'allowedNodeIds': [1]}, round=MAX_AGENT_ROUNDS)
+        self.job['pendingOperations'][0]['tool'] = 'update_node'
+        payload = AgentOperationResult(operationId='op', executionId='exec-op', success=True,
+            result={'nodeId': 2}, canvasContext={'projectId': 'project', 'nodes': [{'id': 1}, {'id': 2}]})
+        await report_agent_operation('job', payload, self.req)
+        self.assertEqual(self.job['readScope']['allowedNodeIds'], [1])
+        self.job.update(status='waiting_client', pendingOperations=[self.operation('failed')])
+        await self.report('failed', success=False, result={'nodeId': 2})
+        self.assertEqual(self.job['readScope']['allowedNodeIds'], [1])
+
     async def test_last_receipt_retries_failed_persist_and_schedules_once(self):
         self.fail_writes = 1
         with self.assertRaisesRegex(OSError, 'offline disk failure'):
@@ -265,9 +289,11 @@ class AgentReceiptTests(unittest.IsolatedAsyncioTestCase):
         store = service.agent_chat_store
         self.assertIn('confirmedReceipts', store.KNOWN_FIELDS)
         self.assertEqual(store.public({
-            'status': 'waiting_client',
+            'status': 'waiting_client', 'readScope': {'allowedNodeIds': [1]},
+            'toolContext': [{'step': 1}], 'currentRequest': {'toolContext': []},
+            'contextMeta': {'version': 1},
             'confirmedReceipts': [{'executionHash': 'internal', 'result': {'nodeId': 'node'}}],
-        }), {'status': 'waiting_client'})
+        }), {'status': 'waiting_client', 'contextMeta': {'version': 1}})
 
     async def test_new_receipt_requires_waiting_client_and_executing(self):
         self.job['status'] = 'generating'

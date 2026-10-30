@@ -27,46 +27,9 @@ def build_router(app, config, settings_service, upstream_service):
         """从上游 OpenAI 兼容接口拉取 /v1/models 列表"""
         base_url, api_key, connection_mode = upstream_service.resolve_platform_validation_draft(platform_id, draft)
     
-        # 构建 /v1/models 端点
-        models_url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
-    
         try:
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            response = await upstream_service.request(
-                connection_mode, "GET", models_url,
-                headers=headers,
-                timeout=PROBE_TIMEOUT,
-            )
-            if response.status_code == 401:
-                raise HTTPException(status_code=401, detail="API Key 无效或已过期")
-            if response.status_code == 403:
-                raise HTTPException(status_code=403, detail="API Key 无权限访问模型列表")
-            if response.status_code >= 400:
-                # [P0-9] 上游响应正文只写日志（可能含内网信息），不回带调用方
-                logger.error("[P0-9] 拉取模型列表失败 status=%s body=%s", response.status_code, mask_secrets(response.text)[:500])
-                raise HTTPException(
-                    status_code=response.status_code,
-                    detail=f"上游服务返回错误（HTTP {response.status_code}）"
-                )
-            data = response.json()
-            items = data.get("data") if isinstance(data, dict) else None
-            if not items and isinstance(data, dict):
-                items = data.get("models") or data.get("list") or []
-            if not isinstance(items, list):
-                items = []
-            models = []
-            for item in items:
-                if isinstance(item, str):
-                    model_id = item
-                elif isinstance(item, dict):
-                    model_id = item.get("id") or item.get("name") or item.get("model")
-                else:
-                    model_id = None
-                if model_id:
-                    models.append(str(model_id))
-            models = sorted(set(models))
+            listing = await upstream_service.fetch_model_list(base_url, api_key, connection_mode)
+            models = listing["models"]
             grouped = {"image": [], "text": [], "video": []}
             for model_id in models:
                 grouped[classify_upstream_model(model_id)].append(model_id)

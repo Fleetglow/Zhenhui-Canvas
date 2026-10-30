@@ -278,6 +278,8 @@ class JobStore:
         "success", "images", "upstreamTasks", "result", "count", "actualPrompt",
         # Agent 对话任务
         "reply", "operations", "model", "interruptedAt", "confirmedReceipts",
+        "readScope", "toolContext", "contextMeta", "currentRequest", "sessionId", "runId",
+        "step", "lastStep", "events", "toolHistory", "pendingOperations", "round", "lastToolResults",
     })
 
     def public(self, job: Dict[str, Any]) -> Dict[str, Any]:

@@ -1,7 +1,8 @@
 """Pydantic 数据模型"""
 import math
+import json
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Any, Dict, Optional, List, Union
 
 # 与 frontend/src/constants.js 保持一致；超限由入口明确报错，不静默截断。
@@ -73,6 +74,13 @@ class ImageToTextRequest(BaseModel):
     prompt: str = Field(default="你必须用中文回答。请按图片顺序分别描述每张图片,详细描述图片的主体、风格、构图、色彩、光影和氛围,生成适合 AI 生图的提示词。每张图片单独输出一段,段落之间空一行;不要把多张图片合并成一段,不要输出共同总结。只输出中文段落,不加标题、编号或解释。", max_length=MAX_PROMPT_LENGTH)
 
 
+class AgentReadScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str = Field(pattern="^(attachments|selection|viewport|all)$")
+    allowedNodeIds: List[int] = Field(default_factory=list, max_length=10000)
+
+
 class AgentChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -86,10 +94,18 @@ class AgentChatRequest(BaseModel):
     autoModel: bool = True
     fallbackTextModels: List[Dict[str, str]] = Field(default_factory=list, max_length=32)
     message: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
-    history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
+    history: List[Dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    readScope: Optional[AgentReadScope] = None
+    toolContext: List[Dict[str, Any]] = Field(default_factory=list, max_length=2048)
     attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
     # Agent Runtime 的只读画布快照；缺省时保留旧版前端执行协议。
     canvasContext: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def context_size_limit(self):
+        if len(json.dumps(self.model_dump(), ensure_ascii=False).encode("utf-8")) > 16 * 1024 * 1024:
+            raise ValueError("Agent 请求超过 16 MiB 安全上限，请减少历史或附件")
+        return self
 
 
 class AgentOperationRequest(BaseModel):

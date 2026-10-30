@@ -40,6 +40,45 @@ def _ensure_key_decryptable(api_key: str, label: str):
         raise HTTPException(status_code=400, detail=f"{label}的 API Key 无法在本机解密，请在设置中重新填写")
 
 
+def normalize_model_list(raw):
+    """Keep legacy IDs, but capacity metadata only from an exact string id."""
+    items = raw.get("data") if isinstance(raw, dict) else None
+    if not items and isinstance(raw, dict):
+        items = raw.get("models") or raw.get("list") or []
+    models, metadata = [], {}
+    for item in items if isinstance(items, list) else []:
+        model_id = item if isinstance(item, str) else (item.get("id") or item.get("name") or item.get("model")) if isinstance(item, dict) else None
+        if model_id:
+            models.append(str(model_id))
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        top = item.get("top_provider")
+        top = top if isinstance(top, dict) else {}
+        windows = [value for value in (item.get("context_length"), item.get("context_window"), top.get("context_length"))
+                   if type(value) is int and value > 0]
+        outputs = [value for value in (item.get("max_output_tokens"), top.get("max_output_tokens"), top.get("max_completion_tokens"))
+                   if type(value) is int and value > 0]
+        if windows or outputs:
+            previous = metadata.get(item["id"], {})
+            windows += [previous["contextWindow"]] if previous.get("contextWindow") else []
+            outputs += [previous["maxOutputTokens"]] if previous.get("maxOutputTokens") else []
+            metadata[item["id"]] = {"contextWindow": min(windows) if windows else None,
+                                    "maxOutputTokens": min(outputs) if outputs else None}
+    return {"models": sorted(set(models)), "metadata": metadata}
+
+
+def normalize_chat_usage(raw):
+    usage = raw.get("usage") if isinstance(raw, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    result = {}
+    for target, fields in (("inputTokens", ("prompt_tokens", "input_tokens")),
+                           ("outputTokens", ("completion_tokens", "output_tokens")),
+                           ("totalTokens", ("total_tokens",))):
+        result[target] = next((usage[field] for field in fields
+                               if type(usage.get(field)) is int and usage[field] >= 0), None)
+    return {"source": "upstream" if any(value is not None for value in result.values()) else "unknown", **result}
+
+
 def extract_chat_content(raw):
     choices = raw.get("choices") if isinstance(raw, dict) else None
     message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None

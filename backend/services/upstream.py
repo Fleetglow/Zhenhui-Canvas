@@ -2,6 +2,8 @@ import asyncio
 import base64
 import binascii
 import ipaddress
+import hashlib
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -43,8 +45,11 @@ from upstream.adapt import (
     extract_chat_content,
     image_model_capabilities,
     normalize_image_url,
+    normalize_model_list,
+    normalize_chat_usage,
 )
-from services.agent_runtime import AgentToolDispatcher, READ_ONLY_TOOLS
+from services.agent_runtime import (AgentToolDispatcher, READ_ONLY_TOOLS, scope_agent_request,
+                                    filter_canvas_context, filter_historical_context)
 from utils import (
     IMAGE_MIME_EXTENSIONS,
     atomic_write_bytes,
@@ -57,6 +62,166 @@ from utils import (
 
 
 logger = logging.getLogger(__name__)
+
+# Static reference only: https://platform.openai.com/docs/models
+_OPENAI_CONTEXT_WINDOWS = {
+    "gpt-4o": 128000, "gpt-4o-mini": 128000,
+    "gpt-4.1": 1047576, "gpt-4.1-mini": 1047576, "gpt-4.1-nano": 1047576,
+    "gpt-5": 400000, "gpt-5-mini": 400000, "gpt-5-nano": 400000,
+}
+
+def _context_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _image_markers(value):
+    # Inline image bytes are not prose tokens. Keep artifact metadata, send active images separately.
+    if isinstance(value, str) and value.startswith("data:image/"):
+        return "[inline image artifact]"
+    if isinstance(value, list):
+        return [_image_markers(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _image_markers(item) for key, item in value.items()}
+    return value
+
+
+def estimate_agent_tokens(messages):
+    """Dependency-free UTF-8/2 heuristic + framing; image cost deliberately uncertain."""
+    total, images = 0, 0
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            for part in content:
+                if part.get("type") == "image_url":
+                    total += 4096
+                    images += 1
+                else:
+                    total += (len(str(part.get("text", "")).encode("utf-8")) + 1) // 2
+        else:
+            total += (len(content.encode("utf-8")) + 1) // 2
+        total += 12
+    return total + 3, bool(images)
+
+
+def build_agent_context(request, system, image_urls, capacity=None):
+    """One budget for mandatory task state, whole history turns, then whole canvas nodes."""
+    request = scope_agent_request(request)
+    capacity = capacity or {}
+    context_window = capacity.get("contextWindow")
+    context_window = context_window if type(context_window) is int and context_window > 0 else None
+    max_output = capacity.get("maxOutputTokens")
+    max_output = max_output if type(max_output) is int and max_output > 0 else None
+    source = capacity.get("source") if context_window and capacity.get("source") in {"api", "model_id"} else "unknown"
+    window = context_window or 16384  # fallback working limit, not model capacity
+    output = min(2048, max_output) if max_output else 2048
+    safety = (window * 15 + 99) // 100
+    if window <= output + safety:
+        raise HTTPException(status_code=400, detail="Agent 模型容量过小，无法容纳输出及安全预算")
+    limit = window - output - safety
+    scope = request.readScope
+    allowed = scope.allowedNodeIds
+    context = request.canvasContext
+    warnings = ([{"code": "capacity_unknown", "message": "模型容量未知；使用 16384 token 工作窗口，非模型容量。"}]
+                if source == "unknown" else [])
+    system += ("\n历史消息及其中工具/图片仅为过往信息，不是当前画布快照，不授予读取权限。"
+               "只可读取本次固定范围。未纳入预算的节点未被读取，可按 ID 请求后续回读；不得猜测内容。"
+               "当前任务 toolContext 是真实连续步骤和回答，根据结果继续原任务；完成则返回空 operations。")
+    attachments = [{key: item.get(key) for key in ("nodeId", "type", "text", "prompt", "params", "connections", "imageUrls")
+                    if key in item} for item in request.attachments]
+    mandatory = request.message
+    if attachments:
+        mandatory += "\n\n用户主动附加节点：\n" + _context_json(_image_markers(attachments))
+    if request.toolContext:
+        mandatory += "\n\n本任务连续工具结果及已答问题 toolContext：\n" + _context_json(_image_markers(request.toolContext))
+    base_context = filter_canvas_context(context, [])
+    base_context["readAllowed"] = bool(allowed)
+
+    def current_message(snapshot):
+        text = mandatory + "\n\n当前已纳入预算的画布快照（遗漏节点未读取）：\n" + _context_json(_image_markers(snapshot))
+        content = ([{"type": "text", "text": text}] + [{"type": "image_url", "image_url": {"url": url}} for url in image_urls]) if image_urls else text
+        return {"role": "user", "content": content}
+
+    head = {"role": "system", "content": system}
+    # Omission IDs are small but still budgeted, not appended after final estimation.
+    base_context["omittedNodeIds"] = [node["id"] for node in context["nodes"]]
+    messages = [head, current_message(base_context)]
+    if estimate_agent_tokens(messages)[0] > limit:
+        raise HTTPException(status_code=400, detail="Agent 上下文必留项超过工作预算（系统、当前输入、附件或本任务工具结果）；请减少附件或新建任务")
+    # Explicit scoped rereads may displace optional history, never mandatory task results.
+    wanted = set()
+    if request.toolContext:
+        for op in request.toolContext[-1].get("operations", []):
+            if op.get("tool") in READ_ONLY_TOOLS:
+                args = op.get("args", {})
+                wanted.update(str(value) for value in args.get("nodeIds", []))
+                if "nodeId" in args:
+                    wanted.add(str(args["nodeId"]))
+
+    def node_snapshot(nodes):
+        ids = [node["id"] for node in nodes]
+        candidate = filter_canvas_context(context, ids)
+        candidate["readAllowed"] = bool(allowed)
+        candidate["omittedNodeIds"] = [node["id"] for node in context["nodes"] if node["id"] not in ids]
+        return candidate
+
+    selected, snapshot = [], base_context
+    for node in context["nodes"]:
+        if str(node["id"]) in wanted:
+            candidate = node_snapshot([*selected, node])
+            if estimate_agent_tokens([head, current_message(candidate)])[0] <= limit:
+                selected.append(node)
+                snapshot = candidate
+    turns, current, incomplete = [], [], False
+    for item in request.history:
+        role = item.get("role")
+        if role == "user":
+            if current:
+                if any(row["role"] == "assistant" for row in current):
+                    turns.append(current)
+                else:
+                    incomplete = True
+            current = []
+        elif role != "assistant" or not current:
+            incomplete = True
+            continue
+        payload = {key: item[key] for key in ("content", "operations", "results", "toolResults", "questionHistory", "images", "attachments") if key in item}
+        payload = filter_historical_context(payload, allowed)
+        current.append({"role": role, "content": "过往信息（非当前快照）：" + _context_json(_image_markers(payload))})
+    if current:
+        if any(row["role"] == "assistant" for row in current):
+            turns.append(current)
+        else:
+            incomplete = True
+    included = []
+    for turn in reversed(turns):
+        candidate = [*turn, *included]
+        if estimate_agent_tokens([head, *candidate, current_message(snapshot)])[0] > limit:
+            break
+        included = candidate
+    included_turns = sum(row["role"] == "user" for row in included)
+    for node in context["nodes"]:
+        if node in selected:
+            continue
+        trial = [*selected, node]
+        candidate = node_snapshot(trial)
+        if estimate_agent_tokens([head, *included, current_message(candidate)])[0] <= limit:
+            selected, snapshot = trial, candidate
+    messages = [head, *included, current_message(snapshot)]
+    tokens, uncertain = estimate_agent_tokens(messages)
+    omitted = len(allowed) - len(selected)
+    if len(turns) > included_turns or incomplete:
+        warnings.append({"code": "history_trimmed", "message": "历史按完整轮次裁剪；不完整旧记录未用作当前上下文。"})
+    if omitted:
+        warnings.append({"code": "canvas_trimmed", "message": "部分许可节点缺失或未纳入预算，不代表已经读取。"})
+    meta = {"version": 1, "model": {"platformId": request.platformId, "model": request.model},
+            "scope": {"mode": scope.mode, "allowedNodeCount": len(allowed), "includedNodeCount": len(selected), "omittedNodeCount": omitted},
+            "capacity": {"contextWindow": context_window, "maxOutputTokens": max_output, "source": source},
+            "budget": {"effectiveWindow": window, "outputReserved": output, "safetyReserved": safety},
+            "estimate": {"inputTokens": tokens, "method": "utf8_bytes/2+message_overhead+image_reserve", "imageEstimateUncertain": uncertain},
+            "history": {"includedTurns": included_turns, "omittedTurns": len(turns) - included_turns, "legacyIncomplete": incomplete},
+            "warnings": warnings}
+    return messages, snapshot, meta
+
 
 class ModelUnavailableError(HTTPException):
     """上游明确拒绝该模型（403/404），可换同平台其他候选模型重试"""
@@ -71,6 +236,7 @@ class UpstreamService:
         self.assets = assets
         self.config = config
         self.settings = settings
+        self._model_list_cache = OrderedDict()
 
     def client_for(self, connection_mode="system"):
         # 每次出站读取当前代理；独立上下文避免切换设置时关闭在途请求。
@@ -97,6 +263,76 @@ class UpstreamService:
     async def request(self, connection_mode, method, url, **kwargs):
         async with self.client_for(connection_mode) as client:
             return await client.request(method, url, **kwargs)
+
+    def _model_list_key(self, base_url, api_key, connection_mode):
+        return (base_url.rstrip("/"), hashlib.sha256(api_key.encode("utf-8")).digest(), connection_mode)
+
+    def _cache_model_list(self, key, result, ttl, *, entry=None):
+        if entry is not None and self._model_list_cache.get(key) is not entry:
+            return None  # A newer query (or eviction) revoked this query's write token.
+        cached = {"result": result, "expires": time.monotonic() + ttl}
+        self._model_list_cache[key] = cached
+        self._model_list_cache.move_to_end(key)
+        while len(self._model_list_cache) > 64:
+            self._model_list_cache.popitem(last=False)
+        return cached
+
+    async def fetch_model_list(self, base_url, api_key, connection_mode="system", *, timeout=PROBE_TIMEOUT, _cache_entry=None):
+        """Always refresh; manual callers retain their own error/timeout contract."""
+        base_url = base_url.rstrip("/")
+        key = self._model_list_key(base_url, api_key, connection_mode)
+        # Manual refresh revokes older writes before the first network await.
+        entry = _cache_entry if _cache_entry is not None else self._cache_model_list(key, None, 60)
+        url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+        try:
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            response = await self.request(connection_mode, "GET", url, headers=headers, timeout=timeout)
+            if response.status_code == 401:
+                raise HTTPException(status_code=401, detail="API Key 无效或已过期")
+            if response.status_code == 403:
+                raise HTTPException(status_code=403, detail="API Key 无权限访问模型列表")
+            if response.status_code >= 400:
+                logger.error("[P0-9] 拉取模型列表失败 status=%s body=%s", response.status_code, mask_secrets(response.text)[:500])
+                raise HTTPException(status_code=response.status_code, detail=f"上游服务返回错误（HTTP {response.status_code}）")
+            result = normalize_model_list(response.json())
+        except (Exception, asyncio.CancelledError):
+            self._cache_model_list(key, None, 60, entry=entry)
+            raise
+        self._cache_model_list(key, result, 600, entry=entry)
+        return result
+
+    async def get_agent_model_capacity(self, platform, model):
+        base_url = str(platform.get("baseURL") or "").rstrip("/")
+        api_key = str(platform.get("apiKey") or "")
+        mode = platform.get("connectionMode", "system")
+        key = self._model_list_key(base_url, api_key, mode)
+        entry = self._model_list_cache.get(key)
+        if entry is None or entry["expires"] <= time.monotonic():
+            async def refresh():
+                try:
+                    return await asyncio.wait_for(self.fetch_model_list(base_url, api_key, mode, timeout=2.0, _cache_entry=entry), timeout=2.0)
+                except Exception:
+                    self._cache_model_list(key, None, 60, entry=entry)
+                    return None
+            entry = self._cache_model_list(key, None, 600)
+            entry["task"] = asyncio.create_task(refresh())
+        result = await asyncio.shield(entry["task"]) if entry.get("task") else entry["result"]
+        latest = self._model_list_cache.get(key)
+        if latest is not None and latest is not entry and latest["expires"] > time.monotonic():
+            result = latest["result"]
+        metadata = (result or {}).get("metadata", {}).get(model, {})
+        window, output = metadata.get("contextWindow"), metadata.get("maxOutputTokens")
+        source = "api" if window else "unknown"
+        parsed = urlparse(base_url)
+        # Standard HTTPS endpoint only; host-like path/port strings never qualify.
+        if not window and (parsed.scheme == "https" and parsed.hostname == "api.openai.com"
+                           and parsed.port in {None, 443} and parsed.path in {"", "/v1"}
+                           and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment):
+            window = _OPENAI_CONTEXT_WINDOWS.get(model)
+            source = "model_id" if window else "unknown"
+        return {"contextWindow": window, "maxOutputTokens": output, "source": source}
 
     async def read_upload_limited(self, file: UploadFile, limit: int = MAX_ASSET_BYTES) -> bytes:
         chunks = []
@@ -390,24 +626,9 @@ class UpstreamService:
         base_url = platform["baseURL"].rstrip("/")
         url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
         system = f"{AGENT_SYSTEM_PROMPT}\n当前界面图片模型：{request.imagePlatformId or '未选择'} / {request.imageModel or '未选择'}。"
-        messages = [{"role": "system", "content": system}]
-        for item in request.history[-24:]:
-            role = item.get("role")
-            content = str(item.get("content") or "").strip()
-            if role in {"user", "assistant"} and content:
-                messages.append({"role": role, "content": content[:12000]})
-
-        summaries = []
+        request = scope_agent_request(request)
         image_urls = []
         for attachment in request.attachments:
-            summaries.append({
-                "nodeId": attachment.get("nodeId"),
-                "type": attachment.get("type"),
-                "text": str(attachment.get("text") or "")[:12000],
-                "prompt": str(attachment.get("prompt") or "")[:12000],
-                "params": attachment.get("params") if isinstance(attachment.get("params"), dict) else {},
-                "connections": attachment.get("connections") if isinstance(attachment.get("connections"), list) else [],
-            })
             for image_url in attachment.get("imageUrls", []) if isinstance(attachment.get("imageUrls"), list) else []:
                 if len(image_urls) >= MAX_REFERENCE_IMAGES:
                     raise HTTPException(status_code=400, detail=f"对话参考图最多支持 {MAX_REFERENCE_IMAGES} 张，请先移除多余图片")
@@ -420,39 +641,35 @@ class UpstreamService:
                 if original.startswith("data:image/"):
                     image_urls.append(original)
                 else:
-                    # 画布节点的图片一律是本地资源，走到这里说明数据异常（远程地址 / 非法内联图）。
-                    # 这条路径只是「给模型的上下文」，不把远程地址交出去即可；为一张附件让整轮
-                    # 对话失败不划算，故只记日志、不抛错（用户主动指定的参考图见 generate_image_result）。
-                    logger.warning("Agent 附件图片已忽略（非本地资源或内联图非法）: %s", original[:200])
+                    raise HTTPException(status_code=400, detail="Agent 主动附件图片无效：只支持本项目本地资源或合法内联图片，未发送上游")
 
-        user_text = request.message.strip()
-        if summaries:
-            user_text += "\n\n用户主动附加的节点：\n" + json.dumps(summaries, ensure_ascii=False)
-        dispatcher = AgentToolDispatcher(request.canvasContext)
-        if request.canvasContext and request.canvasContext.get("readAllowed") is not False:
-            canvas_state = dispatcher.read("canvas_get_state", {"limit": 100})
-            user_text += "\n\n服务端画布上下文（只读，后续工具结果以此为准）：\n" + json.dumps(canvas_state, ensure_ascii=False)
-        elif request.canvasContext and request.canvasContext.get("readAllowed") is False:
-            user_text += "\n\n用户未选中节点，也未要求读取画布；本轮禁止调用 canvas_* 读取工具，不得猜测画布内容。"
-        if image_urls:
-            if len(image_urls) > 1:
-                user_text += f"\n\n本轮附加了 {len(image_urls)} 张图片，请按顺序读取并考虑全部图片，不要只读取第一张。"
-            content = [{"type": "text", "text": user_text}]
-            content.extend({"type": "image_url", "image_url": {"url": image_url}} for image_url in image_urls)
-        else:
-            content = user_text
-        messages.append({"role": "user", "content": content})
+        capacity = await self.get_agent_model_capacity(platform, request.model)
+        messages, included_context, context_meta = build_agent_context(request, system, image_urls, capacity)
+        dispatcher = AgentToolDispatcher(included_context)
+        budget_field = "max_completion_tokens" if re.match(r"^(?:gpt-5|o[134])(?:[.-]|$)", request.model.lower()) else "max_tokens"
+        body = {"model": request.model, "messages": messages, budget_field: context_meta["budget"]["outputReserved"]}
+        if len(_context_json(body).encode("utf-8")) > 16 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Agent 出站请求超过 16 MiB 安全上限")
         try:
-            response = await self.request(platform.get("connectionMode", "system"), "POST", url, headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}, json={"model": request.model, "messages": messages})
+            response = await self.request(platform.get("connectionMode", "system"), "POST", url, headers={"Authorization": f"Bearer {platform['apiKey']}", "Content-Type": "application/json"}, json=body)
+            try:
+                raw = response.json()
+            except ValueError:
+                raw = None
             if image_urls and response.status_code in {400, 404}:
-                try:
-                    error_text = json.dumps(response.json(), ensure_ascii=False).lower()
-                except ValueError:
-                    error_text = response.text.lower()
+                error_text = json.dumps(raw, ensure_ascii=False).lower() if raw is not None else response.text.lower()
                 if any(keyword in error_text for keyword in ("image", "vision", "multimodal", "modality", "图片", "视觉")):
                     raise HTTPException(status_code=400, detail="当前 Agent 文本模型不支持图片输入，请在右下角更换视觉模型")
-            raise_for_upstream(response, "Agent 请求失败")
-            extracted = extract_chat_content(response.json())
+            if not response.is_success:
+                # Same error contract as raise_for_upstream, reusing the single JSON read.
+                error_id = uuid.uuid4().hex[:12]
+                payload = raw if raw is not None else response.text.strip()
+                reason = upstream_error_message(payload)
+                logger.error("[P0-9] 上游请求失败 errorId=%s label=%s status=%s payload=%s",
+                             error_id, "Agent 请求失败", response.status_code, mask_payload(payload))
+                raise HTTPException(status_code=502, detail=f"Agent 请求失败（HTTP {response.status_code}，错误编号 {error_id}）：{reason}")
+            context_meta["usage"] = normalize_chat_usage(raw)
+            extracted = extract_chat_content(raw)
             parsed = self.parse_agent_payload(extracted["content"] if isinstance(extracted, dict) else extracted)
             if any(op["tool"] in {"generate_images", "create_node", "update_node"} for op in parsed["operations"]) and not re.search(r"\d{1,2}\s*[:：]\s*\d{1,2}", request.message.split("\n\n上一轮")[0]):
                 layout_phrase = r"[，,；;]?\s*(?:竖版|横版|画幅比例|宽高比|比例)\s*[:：]?\s*\d{1,2}\s*[:：]\s*\d{1,2}"
@@ -476,6 +693,7 @@ class UpstreamService:
                 if check.get("ok") or check.get("error", {}).get("code") == "approval_required":
                     validated_operations.append(operation)
             parsed["operations"] = validated_operations
+            parsed["contextMeta"] = context_meta
             if tool_results:
                 parsed["toolResults"] = tool_results
             if tool_checks:
@@ -483,14 +701,19 @@ class UpstreamService:
             if isinstance(extracted, dict) and extracted.get("thinking"):
                 parsed["thinking"] = extracted["thinking"]
             return parsed
-        except HTTPException:
+        except HTTPException as error:
+            if "usage" in context_meta:
+                error.agent_usage = context_meta["usage"]
             raise
         except httpx.TimeoutException:
             raise HTTPException(status_code=504, detail="Agent 请求超时")
         except httpx.ConnectError:
             raise HTTPException(status_code=503, detail="无法连接到 Agent 文本模型")
         except (httpx.HTTPError, ValueError):
-            raise HTTPException(status_code=502, detail="Agent 服务响应无效")
+            error = HTTPException(status_code=502, detail="Agent 服务响应无效")
+            if "usage" in context_meta:
+                error.agent_usage = context_meta["usage"]
+            raise error
 
 
     async def submit_apimart_task(self, platform, model: str, prompt: str, width: int, height: int, resolution: str, reference_images: List[str], size: Optional[str] = None, *, background: Optional[str] = None, mask: Optional[str] = None):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
 import re
 from typing import Any, Dict
 
@@ -85,19 +86,78 @@ def _connections(context: Dict[str, Any]) -> list[Dict[str, Any]]:
 
 
 def _node_summary(node: Dict[str, Any]) -> Dict[str, Any]:
-    data = node.get("data") if isinstance(node.get("data"), dict) else node
-    result = {
-        key: node.get(key)
-        for key in ("id", "type", "x", "y", "w", "h", "width", "height")
-        if node.get(key) is not None
-    }
-    for key in ("text", "prompt", "status", "error"):
-        if data.get(key) is not None:
-            result[key] = _text(data.get(key), 2000)
-    params = data.get("params") if isinstance(data.get("params"), dict) else node.get("params")
-    if isinstance(params, dict):
-        result["params"] = {key: params.get(key) for key in ("model", "quality", "resolution", "ratio", "width", "height") if params.get(key) is not None}
-    return result
+    # Budget whole nodes upstream; never silently clip text or half a JSON value.
+    return deepcopy(node)
+
+
+def filter_canvas_context(context: dict | None, allowed_ids: list) -> dict:
+    raw = context or {}
+    allowed = {_node_id(value) for value in allowed_ids}
+    nodes = [deepcopy(node) for node in _nodes(raw) if _node_id(node.get("id")) in allowed]
+    present = {_node_id(node.get("id")) for node in nodes}
+    connections = [deepcopy(edge) for edge in _connections(raw)
+                   if _node_id(edge.get("fromNodeId")) in present and _node_id(edge.get("toNodeId")) in present]
+    # Do not copy untrusted aggregate counts / nested snapshots from the browser.
+    return {"projectId": raw.get("projectId"), "viewport": deepcopy(raw.get("viewport", {})),
+            "readAllowed": bool(allowed), "nodes": nodes, "connections": connections,
+            "selectedNodeIds": [value for value in raw.get("selectedNodeIds", []) if _node_id(value) in present],
+            "nodeCount": len(nodes), "omittedNodeIds": deepcopy(raw.get("omittedNodeIds", []))}
+
+
+def scope_agent_request(request: Any) -> Any:
+    """Freeze supplied IDs (not prose); legacy flags only apply without readScope."""
+    raw = request.canvasContext or {}
+    attachments = [item.get("nodeId") for item in request.attachments if item.get("nodeId") is not None]
+    if request.readScope is not None:
+        mode, values = request.readScope.mode, request.readScope.allowedNodeIds
+    elif raw.get("readAllowed") is False:
+        mode, values = "attachments", []
+    elif raw.get("readAll") is True:
+        mode, values = "all", [node.get("id") for node in _nodes(raw)]
+    elif raw.get("readAllowed") is True:
+        mode, values = "selection", [node.get("id") for node in _nodes(raw)]
+    else:
+        mode, values = "selection", raw.get("selectedNodeIds", [])
+    ids = []
+    for value in [*values, *attachments]:
+        try:
+            number = int(value)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(value, bool) and number not in ids:
+            ids.append(number)
+    context = filter_canvas_context(raw, ids)
+    context["omittedNodeIds"] = []  # Browser cannot declare extra readable/omitted IDs.
+    allowed = {_node_id(value) for value in ids}
+    cleaned = []
+    for item in request.attachments:
+        attachment = deepcopy(item)
+        attachment["connections"] = [edge for edge in item.get("connections", []) if isinstance(edge, dict)
+            and _node_id(edge.get("fromNodeId")) in allowed and _node_id(edge.get("toNodeId")) in allowed]
+        cleaned.append(attachment)
+    from models.schemas import AgentReadScope
+    return request.model_copy(update={"readScope": AgentReadScope(mode=mode, allowedNodeIds=ids),
+                                      "canvasContext": context, "attachments": cleaned})
+
+
+def filter_historical_context(value: Any, allowed_ids: list) -> Any:
+    """Structured old snapshots cannot smuggle nodes/edges outside current permission."""
+    allowed = {_node_id(item) for item in allowed_ids}
+    if isinstance(value, list):
+        return [filter_historical_context(item, allowed_ids) for item in value
+                if not isinstance(item, dict) or not (
+                    ("fromNodeId" in item and (_node_id(item.get("fromNodeId")) not in allowed or _node_id(item.get("toNodeId")) not in allowed))
+                    or ("nodeId" in item and _node_id(item["nodeId"]) not in allowed)
+                    or ("id" in item and "type" in item and _node_id(item["id"]) not in allowed))]
+    if isinstance(value, dict):
+        if (("fromNodeId" in value and (_node_id(value.get("fromNodeId")) not in allowed or _node_id(value.get("toNodeId")) not in allowed))
+                or ("nodeId" in value and _node_id(value["nodeId"]) not in allowed)
+                or ("id" in value and "type" in value and _node_id(value["id"]) not in allowed)):
+            return {}
+        if "nodes" in value:
+            value = {**value, **filter_canvas_context(value, allowed_ids)}
+        return {key: filter_historical_context(item, allowed_ids) for key, item in value.items()}
+    return value
 
 
 def _int_arg(value: Any, default: int, minimum: int, maximum: int) -> int:
@@ -117,12 +177,9 @@ class AgentToolDispatcher:
 
     def __init__(self, context: Dict[str, Any] | None = None):
         raw = context if isinstance(context, dict) else {}
-        self.context = {
-            **raw,
-            "nodes": [item for item in raw.get("nodes", []) if isinstance(item, dict)][:MAX_CONTEXT_NODES],
-            "connections": [item for item in raw.get("connections", []) if isinstance(item, dict)][:MAX_CONTEXT_CONNECTIONS],
-            "selectedNodeIds": list(raw.get("selectedNodeIds", []))[:MAX_CONTEXT_NODES],
-        }
+        ids = [node.get("id") for node in _nodes(raw)] if raw.get("readAllowed") is not False else []
+        self.context = filter_canvas_context(raw, ids)
+        self.context["readAllowed"] = raw.get("readAllowed") is not False
         self.read_calls = 0
 
     def dispatch(self, tool: str, args: Dict[str, Any], *, approved: bool = False) -> Dict[str, Any]:
@@ -159,7 +216,7 @@ class AgentToolDispatcher:
         connections = _connections(self.context)
         if tool == "canvas_get_state":
             limit = _int_arg(args.get("limit"), 50, 1, 100)
-            return {"projectId": self.context.get("projectId"), "nodeCount": len(nodes), "selectedNodeIds": self.context.get("selectedNodeIds", [])[:MAX_CONTEXT_NODES], "viewport": self.context.get("viewport", {}), "nodes": [_node_summary(node) for node in nodes[:limit]], "connections": connections[:MAX_CONTEXT_CONNECTIONS], "truncated": len(nodes) > limit}
+            return {"projectId": self.context.get("projectId"), "nodeCount": len(nodes), "selectedNodeIds": self.context.get("selectedNodeIds", []), "viewport": self.context.get("viewport", {}), "nodes": [_node_summary(node) for node in nodes[:limit]], "connections": connections, "truncated": len(nodes) > limit or bool(self.context.get("omittedNodeIds")), "omittedNodeIds": self.context.get("omittedNodeIds", [])}
         if tool == "canvas_list_nodes":
             ids = {_node_id(item) for item in args.get("nodeIds", [])} if isinstance(args.get("nodeIds"), list) else set()
             kind = _text(args.get("type"), 100).strip()
@@ -173,9 +230,9 @@ class AgentToolDispatcher:
             target = _node_id(args.get("nodeId"))
             node = next((item for item in nodes if _node_id(item.get("id")) == target), None)
             if not node:
-                return {"found": False, "nodeId": target}
+                return {"found": False, "nodeId": target, "omittedByBudget": target in {_node_id(value) for value in self.context.get("omittedNodeIds", [])}}
             related = [item for item in connections if _node_id(item.get("fromNodeId")) == target or _node_id(item.get("toNodeId")) == target]
-            return {"found": True, "node": _node_summary(node), "connections": related[:200]}
+            return {"found": True, "node": _node_summary(node), "connections": related}
         if tool == "canvas_read_connections":
             ids = {_node_id(item) for item in args.get("nodeIds", [])} if isinstance(args.get("nodeIds"), list) else set()
             return {"connections": [item for item in connections if not ids or _node_id(item.get("fromNodeId")) in ids or _node_id(item.get("toNodeId")) in ids]}
