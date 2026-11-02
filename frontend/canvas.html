@@ -2075,7 +2075,9 @@
       justify-content: center;
       padding: 16px;
       box-sizing: border-box;
-      background: var(--Colors-Neutral-Neutral-Alpha-8);
+      background: var(--modal-backdrop);
+      -webkit-backdrop-filter: var(--modal-backdrop-blur);
+      backdrop-filter: var(--modal-backdrop-blur);
     }
     .generation-fullscreen-overlay > .generation-node-params-panel {
       position: relative;
@@ -2500,6 +2502,10 @@
       padding: 12px;
       border-radius: var(--Radius-12);
     }
+    .generation-fullscreen-overlay .generation-param-menu-resolution {
+      max-height: none;
+      overflow: visible;
+    }
     .generation-param-menu-platform,
     .generation-param-menu-model {
       width: max-content;
@@ -2522,23 +2528,23 @@
       line-height: 20px;
       letter-spacing: .0031em;
     }
-    .generation-param-menu-background {
-      width: max-content;
-      min-width: 0;
-    }
     .generation-param-menu-count {
-      width: 100px;
-      min-width: 100px;
+      width: 200px;
+      min-width: 200px;
+      padding: 12px;
+      border-radius: var(--Radius-12);
     }
-    .generation-param-menu-count .generation-param-option {
-      border-radius: var(--Radius-8);
-      font-size: 13px;
-      line-height: 20px;
-      letter-spacing: .0031em;
+    .generation-param-menu-count .generation-menu-segment {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .generation-param-menu-count .generation-menu-section:last-child {
+      margin-bottom: 0;
+    }
+    .generation-param-menu-count .generation-menu-section:last-child .generation-menu-segment {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .generation-param-menu-platform .generation-param-option.is-selected,
-    .generation-param-menu-model .generation-param-option.is-selected,
-    .generation-param-menu-count .generation-param-option.is-selected {
+    .generation-param-menu-model .generation-param-option.is-selected {
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
       font-weight: 600;
     }
@@ -2596,7 +2602,8 @@
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 8px;
     }
-    .generation-param-menu-resolution .generation-menu-segment .generation-param-option {
+    .generation-param-menu-resolution .generation-menu-segment .generation-param-option,
+    .generation-param-menu-count .generation-menu-segment .generation-param-option {
       height: 32px;
       min-height: 32px;
       padding: 0 8px;

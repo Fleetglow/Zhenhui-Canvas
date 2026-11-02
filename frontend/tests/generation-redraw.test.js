@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { GenerationController } from '../src/GenerationController.js';
 import { GenerationResultManager } from '../src/GenerationResultManager.js';
 import { NodeManager } from '../src/NodeManager.js';
+import { PlatformResolver } from '../src/PlatformResolver.js';
 import { GenerationLog } from '../src/GenerationLog.js';
 import { IMAGE_GENERATION_TYPE } from '../src/constants.js';
 
@@ -199,4 +200,135 @@ test('poll error retains server actualPrompt in failure log', async () => {
   assert.equal(f.logs[0].actualPrompt, '实际请求\n透明背景');
   assert.equal(f.logs[0].run.prompt, input);
   assert.equal(f.logs[0].status, 'failed');
+});
+
+
+// In-memory platform/settings dependencies; methods under test remain real.
+function transparencyFixture() {
+  const f = fixture();
+  f.node.data.localRedraw = null;
+  f.node.data.prompt = 'offline image';
+  Object.assign(f.nm, {
+    apiSettings: { platforms: [
+      { id: 'first', name: 'First', imageModels: ['native', 'unsupported', 'unadvertised'],
+        imageCapabilities: { native: { background: true, mask: true }, unsupported: { background: false, mask: false } } },
+      { id: 'second', name: 'Second', imageModels: ['other'] },
+    ] },
+    selectedIds: new Set([1]),
+    ensureGenerationData: NodeManager.prototype.ensureGenerationData,
+    getGenerationSettings: NodeManager.prototype.getGenerationSettings,
+    setGenerationOption: NodeManager.prototype.setGenerationOption,
+    renderGenerationMenu: NodeManager.prototype.renderGenerationMenu,
+  });
+  f.nm.platforms = new PlatformResolver(f.nm);
+  for (const method of ['platformById', 'platformModels', 'generationConfigError']) {
+    f.nm[method] = f.nm.platforms[method].bind(f.nm.platforms);
+  }
+  Object.assign(f.node.data, { platformId: 'first', model: 'native' });
+  f.nm.ensureGenerationData(f.node);
+  f.saved = [];
+  f.nm.state.saveProject = async () => { f.saved.push(structuredClone(f.node.data)); };
+  return f;
+}
+
+test('count/background selections stay open, retain each other and save settings', () => {
+  const f = transparencyFixture();
+  for (const background of ['opaque', 'transparent']) {
+    f.nm.setGenerationOption(1, 'background', background);
+    for (const count of ['1', '2', '4']) {
+      f.nm.setGenerationOption(1, 'count', count);
+      assert.equal(f.node.data.count, Number(count));
+      assert.equal(f.node.data.background, background);
+      assert.equal(f.nm.openGenerationMenu, '1:count');
+      assert.equal(f.nm.lastGenerationSettings.background, background);
+      assert.equal(f.saved.at(-1).background, background);
+      const menu = f.nm.renderGenerationMenu(f.node, 'count');
+      assert.match(menu, new RegExp(`is-selected[^>]*data-key="count" data-value="${count}"`));
+      assert.match(menu, new RegExp(`is-selected[^>]*data-key="background" data-value="${background}"`));
+    }
+    f.nm.setGenerationOption(1, 'background', background === 'opaque' ? 'transparent' : 'opaque');
+    assert.equal(f.node.data.count, 4);
+    assert.equal(f.nm.openGenerationMenu, '1:count');
+  }
+});
+
+test('model/platform switches retain transparency through reconciliation and saved data', () => {
+  const f = transparencyFixture();
+  for (const [key, value] of [['model', 'unsupported'], ['model', 'unadvertised'], ['platformId', 'second']]) {
+    f.node.data.backgroundNotice = 'stale notice';
+    f.nm.setGenerationOption(1, key, value);
+    assert.equal(f.node.data.background, 'transparent');
+    assert.equal(f.node.data.backgroundNotice, '');
+    assert.equal(f.nm.lastGenerationSettings.background, 'transparent');
+    const saved = f.saved.at(-1);
+    assert.equal(saved.background, 'transparent');
+    // Saved-value roundtrip only: no real project reload or serializer integration.
+    const restored = { id: 1, type: IMAGE_GENERATION_TYPE, data: JSON.parse(JSON.stringify(saved)) };
+    f.nm.platforms.reconcileNodePlatform(restored);
+    f.nm.ensureGenerationData(restored);
+    assert.equal(restored.data.background, 'transparent');
+    assert.equal(restored.data.model, value === 'second' ? 'other' : value);
+  }
+});
+
+
+for (const model of ['unsupported', 'unadvertised']) {
+  for (const background of ['opaque', 'transparent']) {
+    test(`${model} serializes ${background} POST without capability blocking`, async () => {
+      const f = transparencyFixture();
+      f.nm.setGenerationOption(1, 'model', model);
+      f.nm.setGenerationOption(1, 'background', background);
+      assert.notEqual(f.nm.platforms.imageCapabilities(f.node.data).background, true);
+      const menu = f.nm.renderGenerationMenu(f.node, 'count');
+      assert.equal((menu.match(/data-key="count"/g) || []).length, 3);
+      assert.equal((menu.match(/data-key="background"/g) || []).length, 2);
+      assert.doesNotMatch(menu, /\bdisabled\b/);
+      assert.equal(f.nm.renderGenerationMenu(f.node, 'background'), '');
+      const calls = [];
+      const savedFetch = globalThis.fetch;
+      const savedWindow = globalThis.window;
+      globalThis.window = {};
+      globalThis.fetch = async (url, init) => {
+        calls.push({ url, method: init.method, body: JSON.parse(init.body) });
+        return { ok: true, status: 200, json: async () => ({ status: 'success',
+          images: [{ index: 0, url: '/opaque-output.png', width: 512, height: 512 }] }) };
+      };
+      f.controller.pollGenerationJob = GenerationController.prototype.pollGenerationJob;
+      try { await f.controller.runGeneration(1); }
+      finally { globalThis.fetch = savedFetch; globalThis.window = savedWindow; }
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].method, 'POST');
+      assert.match(calls[0].url, /^\/api\/generate\/image\/jobs\//);
+      assert.equal(calls[0].body.model, model);
+      assert.equal(calls[0].body.background, background === 'transparent' ? 'transparent' : undefined);
+      assert.equal(Object.hasOwn(calls[0].body, 'background'), background === 'transparent');
+      assert.equal(f.node.data.status, 'success');
+      assert.equal(f.node.data.results[0].url, '/opaque-output.png');
+      assert.equal(f.node.data.background, background);
+      assert.equal(f.saved.at(-1).generationRequest.background, background === 'transparent' ? 'transparent' : undefined);
+    });
+  }
+}
+
+test('upstream text hides fullscreen action; disconnect restores action and editing', () => {
+  const f = transparencyFixture();
+  f.nm.setGenerationOption(1, 'count', 4);
+  let inputs = [];
+  f.nm.getGenerationInputs = () => inputs;
+  Object.assign(f.nm, {
+    hasConnectedTextInput: NodeManager.prototype.hasConnectedTextInput,
+    renderGenerationBody: NodeManager.prototype.renderGenerationBody,
+    renderGenerationParamGroup: NodeManager.prototype.renderGenerationParamGroup,
+    renderGenerationInputs: () => '', inlineIcon: () => '', renderOptimizationButton: () => '',
+    platformLabel: () => 'First', modelLabel: () => 'native', hasGenerationContent: () => true,
+  });
+  for (const connected of [false, true, false]) {
+    inputs = connected ? [{ kind: 'text', value: 'upstream text' }] : [];
+    const html = f.nm.renderGenerationBody(f.node);
+    const expand = html.match(/<button class="generation-panel-expand"[^>]*>/)[0];
+    assert.equal(expand.includes('style="display:none"'), connected);
+    assert.ok(html.includes(`contenteditable="${!connected}"`));
+    assert.match(html, /4张·透明/);
+    assert.doesNotMatch(html, /data-menu="background"/);
+  }
 });

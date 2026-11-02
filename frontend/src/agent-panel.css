@@ -1007,22 +1007,43 @@ html {
   grid-template-columns: 1fr 1fr;
   gap: 4px;
 }
-.agent-model-group select {
-  width: 100%;
+.agent-model-select {
+  position: relative;
   min-width: 0;
+}
+.agent-model-select > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
   height: 32px;
   padding: 0 9px;
   border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
   border-radius: var(--Radius-8);
   color: var(--Text-Main);
   background: var(--Colors-Neutral-Neutral-2);
-  outline: none;
-  font: inherit;
   font-size: 12px;
+  list-style: none;
+  cursor: pointer;
 }
-.agent-model-group select:focus {
-  border-color: var(--Colors-Accent-Accent-9);
+.agent-model-select > summary::-webkit-details-marker { display: none; }
+.agent-model-select > summary > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.agent-model-select > summary > i {
+  flex: 0 0 5px;
+  height: 5px;
+  border-right: 1px solid var(--Text-Second);
+  border-bottom: 1px solid var(--Text-Second);
+  transform: translateY(-2px) rotate(45deg);
+}
+.agent-model-select[open] > summary { border-color: var(--Colors-Accent-Accent-9); }
+.agent-model-select > .agent-model-options { min-width: 100%; }
+.agent-model-select:last-child > .agent-model-options { left: auto; right: 0; }
 .agent-page-toast {
   position: fixed;
   z-index: 80;
@@ -1102,7 +1123,8 @@ html {
 .agent-session-name-input:focus-visible,
 .agent-results > button:focus-visible,
 .agent-input:focus-visible,
-.agent-model-group select:focus-visible {
+.agent-model-select > summary:focus-visible,
+.agent-model-options > button:focus-visible {
   outline: 2px solid var(--Colors-Accent-Accent-9);
   outline-offset: 1px;
 }

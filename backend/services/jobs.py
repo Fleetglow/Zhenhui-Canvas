@@ -430,8 +430,7 @@ class JobService:
         platform = self.upstream.resolve_image_platform(request, self.settings.load_settings(self.config.settings_file))
         protocol = platform.get("protocol", "openai")
         capabilities = image_model_capabilities(platform, request.model)
-        if request.background is not None and not capabilities["background"]:
-            raise HTTPException(status_code=400, detail="当前模型或接口未确认支持原生背景设置")
+        background = request.background if capabilities["background"] else None
         if request.mask and (not capabilities["mask"] or not request.referenceImages):
             raise HTTPException(status_code=400, detail="原生蒙版需要支持的模型及原图")
 
@@ -466,7 +465,7 @@ class JobService:
             if protocol == "openai":
                 openai_image = await self.upstream.request_openai_image(
                     platform, request.model, prompt, request.width, request.height, request.quality, reference_images, request.size,
-                    background=request.background, mask=mask,
+                    background=background, mask=mask,
                 )
                 local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId, platform.get("connectionMode", "system"))
             else:
@@ -482,7 +481,7 @@ class JobService:
                         apimart_resolution,
                         reference_images,
                         request.size or apimart_size,
-                        background=request.background, mask=mask,
+                        background=background, mask=mask,
                     )
                     if on_task: await on_task(index, task_id)
                 remote_url = await self.upstream.poll_apimart_task(platform, task_id)

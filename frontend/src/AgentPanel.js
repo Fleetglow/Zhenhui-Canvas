@@ -238,7 +238,7 @@ export class AgentPanel {
         </div></div>
       </section>
       <section class="agent-model-popover" aria-label="模型偏好" hidden>
-        <header><strong>模型偏好</strong><label><span>自动</span><input class="agent-auto-model" type="checkbox" role="switch"><i></i></label></header>
+        <header><strong>模型偏好</strong><label><span>自动重试</span><input class="agent-auto-model" type="checkbox" role="switch"><i></i></label></header>
         <div class="agent-model-group"><span>文本</span><div><select class="agent-text-platform" aria-label="Agent 文本平台"></select><select class="agent-text-model" aria-label="Agent 文本模型"></select></div></div>
         <div class="agent-model-group"><span>图片</span><div><select class="agent-image-platform" aria-label="Agent 图片平台"></select><select class="agent-image-model" aria-label="Agent 图片模型"></select></div></div>
       </section>`;
@@ -286,6 +286,14 @@ export class AgentPanel {
       buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
     });
     this.root.addEventListener("keydown", (event) => {
+      const modelSelect = event.target.closest(".agent-model-select[open]");
+      if (event.key === "Escape" && modelSelect) {
+        event.preventDefault();
+        event.stopPropagation();
+        modelSelect.open = false;
+        modelSelect.querySelector("summary").focus();
+        return;
+      }
       if (event.key !== "Escape" || !this.skillsMenuOpen) return;
       event.preventDefault();
       event.stopPropagation();
@@ -293,6 +301,9 @@ export class AgentPanel {
     });
     this.root.addEventListener("pointerdown", (event) => {
       event.stopPropagation();
+      this.modelPopover.querySelectorAll(".agent-model-select[open]").forEach((menu) => {
+        if (!menu.contains(event.target)) menu.open = false;
+      });
       if (this.skillsMenuOpen && !event.target.closest(".agent-skill-popover, .agent-skill-button")) {
         this.closeSkillsMenu();
       }
@@ -305,6 +316,10 @@ export class AgentPanel {
         this.closeSessionMenu();
       if (this.ratioMenuOpen && !event.target.closest(".agent-ratio-popover, .agent-ratio-button")) {
         this.ratioMenuOpen = false;
+        this.renderMenus();
+      }
+      if (this.modelMenuOpen && !event.target.closest(".agent-model-popover, .agent-preferences-button")) {
+        this.modelMenuOpen = false;
         this.renderMenus();
       }
     });
@@ -381,6 +396,25 @@ export class AgentPanel {
       ["text", this.textPlatformSelect, this.textModelSelect],
       ["image", this.imagePlatformSelect, this.imageModelSelect],
     ]) {
+      for (const select of [platformSelect, modelSelect]) {
+        const dropdown = document.createElement("details");
+        dropdown.className = "agent-model-select";
+        dropdown.innerHTML = '<summary><span></span><i></i></summary><div class="generation-param-menu generation-param-menu-model agent-model-options"></div>';
+        dropdown.querySelector("summary").setAttribute("aria-label", select.getAttribute("aria-label"));
+        select.before(dropdown);
+        select.hidden = true;
+        dropdown.appendChild(select);
+        dropdown.querySelector(".agent-model-options").addEventListener("click", (event) => {
+          const option = event.target.closest("button[data-value]");
+          if (!option || option.disabled) return;
+          event.preventDefault();
+          event.stopPropagation();
+          dropdown.open = false;
+          select.value = option.dataset.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          dropdown.querySelector("summary").focus();
+        });
+      }
       platformSelect.addEventListener("change", () => {
         this.settings[`${kind}PlatformId`] = platformSelect.value;
         this.settings[`${kind}Model`] =
@@ -390,6 +424,7 @@ export class AgentPanel {
       });
       modelSelect.addEventListener("change", () => {
         this.settings[`${kind}Model`] = modelSelect.value;
+        this.renderModels();
         void this.saveSettings();
       });
     }
@@ -1086,6 +1121,23 @@ export class AgentPanel {
       select.appendChild(option);
     }
     select.title = select.selectedOptions[0]?.textContent || "";
+    const dropdown = select.closest(".agent-model-select");
+    dropdown.querySelector("summary span").textContent = select.title;
+    dropdown.querySelector("summary").title = select.title;
+    dropdown.querySelector(".agent-model-options").replaceChildren(
+      ...Array.from(select.options, (option) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `generation-param-option${option.selected ? " is-selected" : ""}`;
+        button.dataset.value = option.value;
+        button.disabled = !option.value;
+        button.title = option.textContent;
+        button.setAttribute("aria-pressed", String(option.selected));
+        button.innerHTML = `<span class="generation-option-label"></span><span class="generation-option-dot${option.selected ? " is-visible" : ""}"></span>`;
+        button.firstElementChild.textContent = option.textContent;
+        return button;
+      }),
+    );
   }
 
   renderModels() {
@@ -1137,6 +1189,9 @@ export class AgentPanel {
       button.setAttribute("aria-pressed", String(selected));
     }
     this.modelPopover.hidden = !this.modelMenuOpen;
+    if (!this.modelMenuOpen) {
+      this.modelPopover.querySelectorAll(".agent-model-select[open]").forEach((menu) => { menu.open = false; });
+    }
     this.sessionMenu.hidden = !this.sessionMenuOpen;
     this.root.querySelector(".agent-ratio-button").setAttribute("aria-expanded", String(this.ratioMenuOpen));
     this.root

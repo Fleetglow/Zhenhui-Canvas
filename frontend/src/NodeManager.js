@@ -2689,12 +2689,18 @@ export class NodeManager {
         ? models.map((value) => option('model', value, this.platforms.modelDisplayName(data.platformId, value))).join('')
         : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无生图模型</span></button>';
     }
-    if (menu === 'background') {
-      return option('background', 'opaque', '不透明') + (this.platforms.imageCapabilities(data).background
-        ? option('background', 'transparent', '透明')
-        : '<button class="generation-param-option" type="button" disabled title="当前模型或接口未确认支持透明背景"><span class="generation-option-label">透明（当前模型未确认支持）</span></button>');
+    if (menu === 'count') {
+      return `
+        <div class="generation-menu-section">
+          <span class="generation-menu-title">生成数量</span>
+          <div class="generation-menu-segment">${[1, 2, 4].map((value) => option('count', value)).join('')}</div>
+        </div>
+        <div class="generation-menu-section">
+          <span class="generation-menu-title">透明背景</span>
+          <div class="generation-menu-segment">${option('background', 'opaque', '默认')}${option('background', 'transparent', '透明')}</div>
+        </div>
+      `;
     }
-    if (menu === 'count') return [1, 2, 4].map((value) => option('count', value, `${value}张`)).join('');
     if (menu !== 'resolution') return '';
 
     const ratioOption = (value) => {
@@ -2813,7 +2819,7 @@ export class NodeManager {
         ${stage}
         <div class="generation-node-params-panel" data-generation-node-id="${node.id}">
           <div class="generation-panel-top-actions">
-            <button class="generation-panel-expand" type="button" aria-label="展开参数面板" title="展开参数面板" aria-expanded="false"><span aria-hidden="true"></span></button>
+            <button class="generation-panel-expand" type="button" aria-label="展开参数面板" title="展开参数面板" aria-expanded="false"${hasConnectedText ? ' style="display:none"' : ''}><span aria-hidden="true"></span></button>
           </div>
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
           <div class="generation-prompt-box" style="height:${Number(data.promptHeight) || 120}px">
@@ -2829,8 +2835,7 @@ export class NodeManager {
               ${this.renderGenerationParamGroup(node, 'platform', 'platform', this.platformLabel(data))}
               ${this.renderGenerationParamGroup(node, 'model', 'model', this.modelLabel(data, 'image'))}
               ${this.renderGenerationParamGroup(node, 'resolution', 'resolution', `${data.quality}·${data.resolution}·${ratioLabel}`)}
-              ${this.renderGenerationParamGroup(node, 'background', 'background', data.background === 'transparent' ? '透明' : '不透明')}
-              ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张`)}
+              ${this.renderGenerationParamGroup(node, 'count', 'count', `${data.count}张·${data.background === 'transparent' ? '透明' : '默认'}`)}
             </div>
             <div class="generation-param-utilities">
               <button class="generation-run-btn generation-panel-run primary-bubble-effect" type="button" aria-label="生成"${data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id) ? ' disabled' : ''}><span>${this.inlineIcon('play')}</span></button>
@@ -3198,10 +3203,6 @@ export class NodeManager {
       data[key] = value;
     }
     if (['background', 'platformId', 'model'].includes(key)) data.backgroundNotice = '';
-    if (['platformId', 'model'].includes(key) && data.background === 'transparent' && !this.platforms.imageCapabilities(data).background) {
-      data.background = 'opaque';
-      data.backgroundNotice = '当前模型未确认支持透明背景，已恢复不透明';
-    }
     if (key === 'alignTo16' && value) {
       data.customWidth = alignGenerationDimension(data.customWidth);
       data.customHeight = alignGenerationDimension(data.customHeight);
@@ -3232,7 +3233,7 @@ export class NodeManager {
     }
     this.lastGenerationSettings = this.getGenerationSettings(data);
     const keepOpen = ['quality', 'resolution', 'ratio', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'alignTo16'].includes(key);
-    this.openGenerationMenu = keepOpen ? `${id}:resolution` : null;
+    this.openGenerationMenu = keepOpen ? `${id}:resolution` : ['count', 'background'].includes(key) ? `${id}:count` : null;
     this.refreshGenerationNode(node);
     this.scheduleHistory();
     void this.state.saveProject?.(true);
@@ -3460,6 +3461,8 @@ export class NodeManager {
           editor.textContent = node.data.prompt || '';
         }
         editor?.setAttribute('contenteditable', String(!hasConnectedText));
+        const expandButton = panelRoot?.querySelector('.generation-panel-expand');
+        if (expandButton) expandButton.style.display = hasConnectedText ? 'none' : '';
         editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');
         panelRoot?.querySelectorAll('.generation-prompt-tools [data-translation-action], .generation-prompt-tools [data-action="open-prompt-library"]').forEach((button) => {
           if (!button.hasAttribute('data-translation-action')) button.disabled = hasConnectedText;

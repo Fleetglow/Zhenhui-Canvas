@@ -399,7 +399,6 @@ export class GenerationController {
       }
       const snapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
       const capabilities = this.nodeManager.platforms.imageCapabilities(data);
-      if (data.background === 'transparent' && !capabilities.background) throw new Error('当前模型或接口未确认支持透明背景，请重新选择模型');
       let references = snapshot.refs.map((ref) => ref.url);
       let mask;
       if (data.localRedraw) {
@@ -437,7 +436,7 @@ export class GenerationController {
         width: Number(data.customWidth),
         height: Number(data.customHeight),
         quality: data.quality,
-        background: capabilities.background && data.background === 'transparent' ? 'transparent' : undefined,
+        background: data.background === 'transparent' ? 'transparent' : undefined,
         mask,
         size: data.ratio === '自动' && !automaticRatio ? 'auto' : undefined,
         referenceImages: references,
