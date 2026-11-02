@@ -2,6 +2,8 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
+from services.agent_skills import AgentSkills
+
 from utils import (
     IMAGE_MIME_EXTENSIONS,
     asset_file_response,
@@ -49,6 +51,7 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
         _app.state._read_index = index._read_index
         _app.state._write_index = index._write_index
         _app.state._require_indexed_project = index._require_indexed_project
+        _app.state.list_agent_skills = AgentSkills(config).list_skills
         _app.state.request_agent_with_fallback = jobs.request_agent_with_fallback
         try:
             # Disk-cache maintenance runs before serving, never during canvas use.

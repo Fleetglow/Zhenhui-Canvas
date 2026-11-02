@@ -13,6 +13,7 @@ R-29：从 ``main.py`` 搬入的无状态纯函数。搬移原则是**零行为�
 
 import logging
 import os
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,20 @@ from pathlib import Path
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
+
+
+def is_safe_basename(value: str) -> bool:
+    """Accept one portable filename component, without normalization or size caps."""
+    if (not isinstance(value, str) or not value or value in {'.', '..'}
+            or value.endswith(('.', ' '))
+            or any(char in '/\\:<>"|?*' or ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)):
+        return False
+    try:
+        value.encode('utf-8')
+    except UnicodeError:
+        return False
+    return not re.fullmatch(r'(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])',
+                            value.split('.')[0].rstrip(' '), re.I)
 
 
 def zip_member_path(name: str, base: Path):

@@ -5,11 +5,11 @@
 #   本机环境并非纯净虚拟环境，`pip freeze` 会带出与运行时无关的包
 #   （pywebview / python-pptx / pythonnet / bottle / lxml / ruff / coverage / pytest 等）。
 #   把这些写进 lock 会污染依赖清单、误导后来者以为它们是后端运行必需。
-#   因此这里只登记 backend/requirements.txt 中的 6 个直接依赖并钉死精确版本。
+#   因此这里只登记 backend/requirements.txt 中的直接依赖并钉死精确版本。
 #   传递依赖（starlette / anyio / h11 / httpcore / pydantic_core / certifi / idna 等）
 #   由这些直接依赖的元数据自动求解，无需在此重复登记。
 #
-# 生成命令：python -m pip freeze | grep -iE '^(fastapi|uvicorn|pydantic|httpx|pillow|python-multipart)=='
+# 生成命令：python -m pip freeze | grep -iE '^(fastapi|uvicorn|pydantic|httpx|pillow|python-multipart|pyyaml)=='
 # 更新方式：升级前先在干净虚拟环境执行同一命令，评审差异后再更新本文件。
 #
 # 已知局限：只锁直接依赖，传递依赖仍由解析器自由求解；
@@ -20,3 +20,4 @@ pydantic==2.13.5
 httpx==0.28.1
 Pillow==12.3.0
 python-multipart==0.0.32
+PyYAML==6.0.3

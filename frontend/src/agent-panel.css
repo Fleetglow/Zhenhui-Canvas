@@ -154,7 +154,8 @@ html {
 .agent-svg-icon svg { width: 100%; height: 100%; }
 .agent-session-menu,
 .agent-ratio-popover,
-.agent-model-popover {
+.agent-model-popover,
+.agent-skill-popover {
   position: absolute;
   z-index: 8;
   color: var(--Text-Main);
@@ -165,7 +166,10 @@ html {
 }
 .agent-session-menu[hidden],
 .agent-ratio-popover[hidden],
-.agent-model-popover[hidden] {
+.agent-model-popover[hidden],
+.agent-skill-popover[hidden],
+.agent-skill-chip[hidden],
+.agent-skill-status[hidden] {
   display: none;
 }
 .agent-session-menu {
@@ -679,6 +683,86 @@ html {
   flex: 0 0 auto;
   padding: 8px;
 }
+.agent-skill-icon { display: inline-flex; width: 14px; height: 14px; flex: 0 0 14px; }
+.agent-skill-icon svg { width: 100%; height: 100%; }
+.agent-skill-chip {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 8px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--Colors-Neutral-Neutral-1);
+  background: var(--Colors-Neutral-Neutral-12);
+  font-size: 12px;
+}
+.agent-message-skill { margin: 0 6px 0 0; padding: 2px 8px; vertical-align: middle; line-height: 20px; }
+.agent-skill-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-skill-chip button {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.agent-skill-popover {
+  left: 8px;
+  bottom: 48px;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  max-width: calc(100% - 16px);
+  max-height: min(360px, calc(100dvh - 180px));
+  padding: 8px;
+  font-size: 12px;
+}
+.agent-skill-search-box {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  color: var(--Text-Second);
+  background: var(--Colors-Neutral-Neutral-Alpha-3);
+}
+.agent-skill-search { min-width: 0; width: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--Text-Main); font: inherit; }
+.agent-skill-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.agent-skill-heading { margin: 10px 6px 6px; color: var(--Text-Second); }
+.agent-skill-status { margin: 6px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--Text-Second); }
+.agent-skill-list { display: grid; gap: 4px; }
+.agent-skill-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--Text-Main);
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.agent-skill-option:hover { background: var(--Colors-Neutral-Neutral-Alpha-2); }
+.agent-skill-option[aria-pressed="true"] { background: var(--Colors-Neutral-Neutral-Alpha-3); border-color: var(--Colors-Neutral-Neutral-Alpha-4); }
+.agent-skill-copy { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.agent-skill-name, .agent-skill-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-skill-summary { color: var(--Text-Second); font-size: 11px; }
+.agent-skill-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; visibility: hidden; }
+.agent-skill-option[aria-pressed="true"] .agent-skill-dot { visibility: visible; }
+.agent-skill-option:focus-visible, .agent-skill-chip button:focus-visible, .agent-skill-search-box:focus-within { outline: 2px solid var(--Colors-Accent-Accent-9); outline-offset: 1px; }
+.agent-skill-event > summary { overflow-wrap: anywhere; min-width: 0; }
 .agent-compose-box {
   min-height: 152px;
   position: relative;
@@ -725,10 +809,12 @@ html {
   color: var(--Text-Disable);
 }
 .agent-compose-notice {
-  margin-top: 4px;
+  margin-top: 6px;
   color: var(--Colors-Semantic-Error-11);
   font-size: 11px;
+  overflow-wrap: anywhere;
 }
+.agent-task-skill-notice { color: var(--Text-Second); }
 .agent-footer {
   min-height: 30px;
   display: flex;
@@ -759,8 +845,13 @@ html {
   background: var(--Colors-Neutral-Neutral-Alpha-3);
   color: var(--Text-Main);
 }
+.agent-footer-left { min-width: 0; flex: 1; }
+.agent-footer-right, .agent-skill-button, .agent-upload { flex-shrink: 0; }
+.agent-preferences-button { white-space: nowrap; }
+.agent-ratio-button { min-width: 0; }
 .agent-ratio-button svg { width: 16px; height: 16px; flex: 0 0 auto; }
-.agent-ratio-label { white-space: nowrap; }
+.agent-ratio-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-skill-button i { width: 5px; height: 5px; flex: 0 0 5px; margin: -3px 2px 0; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(45deg); }
 .agent-upload {
   width: 24px;
   justify-content: center;

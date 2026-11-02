@@ -4,6 +4,7 @@ import { MAX_REFERENCE_IMAGES } from "./constants.js";
 import { icons as sharedIcons } from "./icons.js";
 import { agentCanvasMethods, MAX_CREATED_NODES } from "./AgentCanvasOperations.js";
 
+const SKILL_BOOK_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M8 4L8 13.3333" stroke-linecap="round" stroke="currentColor"/><path d="M7.99967 4.01086C7.54175 3.50154 6.21418 2.6144 3.98671 2.19029C2.85827 1.97544 2.29405 1.86801 1.81353 2.27976C1.33301 2.69152 1.33301 3.36015 1.33301 4.69741V9.50331C1.33301 10.726 1.33301 11.3374 1.64141 11.7191C1.9498 12.1008 2.62877 12.2301 3.98671 12.4886C5.19723 12.7191 6.14197 13.0864 6.8258 13.4554C7.49859 13.8185 7.83501 14 7.99967 14C8.16434 14 8.50075 13.8185 9.17355 13.4554C9.85738 13.0864 10.8021 12.7191 12.0126 12.4886C13.3706 12.2301 14.0495 12.1008 14.3579 11.7191C14.6663 11.3374 14.6663 10.726 14.6663 9.50331V4.69741C14.6663 3.36015 14.6663 2.69152 14.1858 2.27976C13.7053 1.86801 13.1411 1.97544 12.0126 2.19029C9.78517 2.6144 8.4576 3.50154 7.99967 4.01086Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/></svg>';
 const MAX_OPERATIONS = 60;
 const MAX_AGENT_TOOL_ROUNDS = 4;
 const POLL_BACKOFF_INITIAL = 1000;
@@ -51,6 +52,8 @@ const clone = (value) => {
 const uid = (prefix) =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 const text = (value, limit = 20000) => String(value ?? "").slice(0, limit);
+// 目录诊断只展示有界文本，不向界面暴露本机绝对路径。
+const skillNoticeText = (value) => text(String(value ?? "").replace(/(?:[A-Za-z]:[\\/]|\\\\|\/(?:[^/\s]+\/))[^\r\n]*/g, "[路径已隐藏]"), 240);
 const questionOptionText = (value) => {
   if (!value || typeof value !== "object") return text(value, 200).trim();
   return text(value.label ?? value.text ?? value.title ?? value.name ?? value.style ?? value.value ?? "", 200).trim();
@@ -67,7 +70,7 @@ const historyValue = (value) => {
   return value;
 };
 
-const READ_ONLY_AGENT_TOOLS = new Set([
+const CANVAS_READ_AGENT_TOOLS = new Set([
   "canvas_get_state",
   "canvas_list_nodes",
   "canvas_get_node",
@@ -75,11 +78,13 @@ const READ_ONLY_AGENT_TOOLS = new Set([
   "canvas_read_selection",
   "canvas_list_node_types",
 ]);
+const READ_ONLY_AGENT_TOOLS = new Set([...CANVAS_READ_AGENT_TOOLS, "skill_read_file"]);
 const AGENT_CONTROL_TOOLS = new Set(["plan_update", "ask_user"]);
 
 const OPERATION_LABELS = {
   plan_update: "更新计划",
   ask_user: "等待用户回答",
+  skill_read_file: "读取技能资料",
   canvas_get_state: "读取画布摘要",
   canvas_list_nodes: "查询画布节点",
   canvas_get_node: "读取画布节点",
@@ -121,6 +126,13 @@ export class AgentPanel {
       imageModel: "",
       autoModel: true,
     };
+    this.selectedSkillId = "";
+    this.skills = [];
+    this.skillsError = "";
+    this.skillsWarnings = [];
+    this.skillsLoadId = 0;
+    this.skillsLoading = false;
+    this.skillsMenuOpen = false;
     this.draftAttachments = [];
     this.busySessions = new Set();
     this.controllers = new Map();
@@ -190,6 +202,7 @@ export class AgentPanel {
       <main class="agent-messages" aria-live="polite"></main>
       <form class="agent-compose">
         <div class="agent-compose-box">
+          <div class="agent-skill-chip" hidden><span class="agent-skill-icon">${SKILL_BOOK_ICON}</span><span class="agent-skill-chip-name"></span><button type="button" data-agent-action="remove-skill" aria-label="移除所选技能">×</button></div>
           <div class="agent-attachments"></div>
           <textarea class="agent-input" rows="3" maxlength="20000" placeholder="开始你的创作" aria-label="发送给 Agent"></textarea>
           <p class="agent-compose-notice" hidden></p>
@@ -197,12 +210,17 @@ export class AgentPanel {
             <div class="agent-footer-left">
               <button class="agent-compact-button agent-upload" type="button" data-agent-action="upload" aria-label="上传本地图片" title="上传本地图片">＋</button>
               <button class="agent-compact-button agent-ratio-button" type="button" data-agent-action="ratio-menu" aria-haspopup="dialog" aria-expanded="false">${this.state.nodeManager.inlineIcon('resolution')}<span class="agent-ratio-label"></span><i></i></button>
+              <button class="agent-compact-button agent-skill-button" type="button" data-agent-action="skills-menu" aria-haspopup="dialog" aria-controls="agent-skill-popover" aria-expanded="false"><span class="agent-skill-icon">${SKILL_BOOK_ICON}</span><span>技能</span><i></i></button>
             </div>
             <div class="agent-footer-right">
               <button class="agent-compact-button agent-preferences-button" type="button" data-agent-action="preferences" aria-haspopup="dialog" aria-expanded="false"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-preferences')}</span><span>模型偏好</span></button>
               <button class="agent-send" type="submit" aria-label="发送"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-send')}</span></button>
             </div>
           </footer>
+          <section id="agent-skill-popover" class="agent-skill-popover" role="dialog" aria-label="选择技能" hidden>
+            <label class="agent-skill-search-box"><span class="agent-skill-icon">${sharedIcons['template-search']}</span><input class="agent-skill-search" type="search" placeholder="搜索技能" aria-label="搜索技能" autocomplete="off"></label>
+            <div class="agent-skill-scroll"><p class="agent-skill-heading">技能</p><p class="agent-skill-status" role="status" aria-live="polite" hidden></p><div class="agent-skill-list" role="group" aria-label="可用技能"></div></div>
+          </section>
           <input class="agent-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" multiple hidden>
         </div>
       </form>
@@ -241,11 +259,43 @@ export class AgentPanel {
     this.imageModelSelect = root.querySelector(".agent-image-model");
     this.fileInput = root.querySelector(".agent-file-input");
     this.composeNotice = root.querySelector(".agent-compose-notice");
+    this.skillButton = root.querySelector(".agent-skill-button");
+    this.skillChip = root.querySelector(".agent-skill-chip");
+    this.skillPopover = root.querySelector(".agent-skill-popover");
+    this.skillSearch = root.querySelector(".agent-skill-search");
+    this.skillList = root.querySelector(".agent-skill-list");
+    this.skillStatus = root.querySelector(".agent-skill-status");
+    this.renderSkills();
   }
 
   bind() {
+    this.skillSearch.addEventListener("input", () => this.renderSkills());
+    this.skillSearch.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") event.preventDefault();
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        this.skillList.querySelector("button")?.focus();
+      }
+    });
+    this.skillList.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const buttons = [...this.skillList.querySelectorAll("button")];
+      const index = buttons.indexOf(event.target.closest("button"));
+      if (index < 0) return;
+      event.preventDefault();
+      buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    });
+    this.root.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !this.skillsMenuOpen) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeSkillsMenu(true);
+    });
     this.root.addEventListener("pointerdown", (event) => {
       event.stopPropagation();
+      if (this.skillsMenuOpen && !event.target.closest(".agent-skill-popover, .agent-skill-button")) {
+        this.closeSkillsMenu();
+      }
       if (
         this.sessionMenuOpen &&
         !event.target.closest(
@@ -370,6 +420,7 @@ export class AgentPanel {
         if (this.root.hidden || this.root.contains(event.target)) return;
         this.closeSessionMenu();
         this.ratioMenuOpen = this.modelMenuOpen = false;
+        this.closeSkillsMenu();
         this.renderMenus();
       },
       true,
@@ -379,8 +430,100 @@ export class AgentPanel {
       ?.addEventListener("click", () => this.toggle());
   }
 
+  async loadSkills() {
+    const loadId = this.skillsLoadId = (this.skillsLoadId || 0) + 1;
+    this.skillsLoading = true;
+    this.renderSkills();
+    try {
+      const response = await fetch("/api/agent/skills");
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json();
+      if (!Array.isArray(payload.skills) || payload.skills.some((skill) =>
+        !skill || typeof skill.id !== "string" || !skill.id
+        || typeof skill.name !== "string" || typeof skill.description !== "string")) {
+        throw new Error("技能目录不可读");
+      }
+      if (loadId !== this.skillsLoadId) return;
+      this.skills = payload.skills;
+      this.skillsWarnings = Array.isArray(payload.warnings) ? payload.warnings : [];
+      this.skillsError = "";
+    } catch (error) {
+      if (loadId !== this.skillsLoadId) return;
+      this.skillsError = `技能列表加载失败：${skillNoticeText(error?.message || "请求失败")}`;
+    } finally {
+      if (loadId === this.skillsLoadId) {
+        this.skillsLoading = false;
+        this.renderSkills();
+      }
+    }
+  }
+
+  renderSkills() {
+    const skills = this.skills || [];
+    const selected = skills.find((skill) => skill.id === this.selectedSkillId);
+    this.skillChip.hidden = !this.selectedSkillId;
+    const chipName = selected?.name || (this.selectedSkillId ? `${this.selectedSkillId}（不可用）` : "");
+    const chipLabel = this.skillChip.querySelector(".agent-skill-chip-name");
+    chipLabel.textContent = chipName;
+    chipLabel.setAttribute("title", chipName);
+    const query = this.skillSearch.value.trim().toLocaleLowerCase();
+    const matches = skills.filter((skill) => `${skill.name}\n${skill.description}`.toLocaleLowerCase().includes(query));
+    this.skillList.replaceChildren(...matches.map((skill) => {
+      const button = document.createElement("button");
+      button.className = "agent-skill-option";
+      button.setAttribute("type", "button");
+      button.setAttribute("data-agent-action", "select-skill");
+      button.setAttribute("data-skill-id", skill.id);
+      button.setAttribute("aria-pressed", String(skill.id === this.selectedSkillId));
+      button.innerHTML = `<span class="agent-skill-icon">${SKILL_BOOK_ICON}</span><span class="agent-skill-copy"><span class="agent-skill-name"></span><span class="agent-skill-summary"></span></span><span class="agent-skill-dot" aria-hidden="true"></span>`;
+      button.querySelector(".agent-skill-name").textContent = skill.name;
+      button.querySelector(".agent-skill-name").setAttribute("title", skill.name);
+      button.querySelector(".agent-skill-summary").textContent = skill.description;
+      button.querySelector(".agent-skill-summary").setAttribute("title", skill.description);
+      return button;
+    }));
+    const description = this.selectedSkillId && !selected
+      ? "所选技能不可用；保留选择，请选择其他技能或移除。" : "";
+    const empty = !skills.length ? "暂无可用技能，仍可普通对话。" : !matches.length ? "无匹配技能。" : "";
+    const warnings = (this.skillsWarnings || []).slice(0, 5).map((warning) =>
+      `技能目录警告：${skillNoticeText(warning?.entryName || warning?.skillId || "目录")} · ${skillNoticeText(warning?.code || "unknown")} · ${skillNoticeText(warning?.message || "条目不可用")}`);
+    if ((this.skillsWarnings || []).length > 5) warnings.push("其余技能目录警告已省略。");
+    this.skillStatus.textContent = [description, this.skillsLoading ? "正在刷新技能列表…" : empty, this.skillsError, ...warnings].filter(Boolean).join("\n");
+    this.skillStatus.hidden = !this.skillStatus.textContent;
+    this.renderComposeNotice();
+  }
+
+  renderComposeNotice() {
+    if (!this.composeNotice) return;
+    const messages = [...(this.session()?.messages || [])].reverse();
+    const active = messages.find((message) => message.role === "assistant"
+      && ["thinking", "responding", "executing", "stopping", "sync_pending", "synced"].includes(message.status))
+      || messages.find((message) => message.role === "assistant"
+        && ["waiting_user", "pending", "planned"].includes(message.status));
+    const loaded = active?.activity?.find((event) => event.type === "skill_loaded");
+    // 只引用原请求或冻结事件；菜单选择和 contextMeta 都不是本任务技能证据。
+    const skillId = active?.agentRequest?.skillId ?? loaded?.skillId;
+    const locked = skillId ? `本任务技能已锁定：${skillNoticeText(skillId)}；切换技能仅影响新任务`
+      : skillId === "" ? "本任务未用技能；切换技能仅影响新任务" : "";
+    this.composeNotice.textContent = this.uploadNotice || "";
+    if (locked) {
+      const hint = document.createElement("span");
+      hint.className = "agent-task-skill-notice";
+      hint.textContent = `${this.uploadNotice ? " · " : ""}${locked}`;
+      this.composeNotice.appendChild(hint);
+    }
+    this.composeNotice.hidden = !this.composeNotice.textContent;
+  }
+
+  closeSkillsMenu(restoreFocus = false) {
+    this.skillsMenuOpen = false;
+    this.renderMenus();
+    if (restoreFocus) this.skillButton.focus();
+  }
+
   open() {
     this.root.hidden = false;
+    void this.loadSkills();
     document.body.classList.add("agent-panel-open");
     document
       .querySelector('[data-action="toggle-agent"]')
@@ -397,6 +540,7 @@ export class AgentPanel {
     this.root.hidden = true;
     this.closeSessionMenu();
     this.ratioMenuOpen = this.modelMenuOpen = false;
+    this.closeSkillsMenu();
     document.body.classList.remove("agent-panel-open");
     document
       .querySelector('[data-action="toggle-agent"]')
@@ -977,6 +1121,8 @@ export class AgentPanel {
   }
 
   renderMenus() {
+    this.skillPopover.hidden = !this.skillsMenuOpen;
+    this.skillButton.setAttribute("aria-expanded", String(this.skillsMenuOpen));
     this.autoRatioInput.checked = this.settings.ratioAuto !== false;
     this.ratioPopover.hidden = !this.ratioMenuOpen;
     this.root.querySelector(".agent-ratio-label").textContent = this.settings.ratioAuto
@@ -1176,6 +1322,7 @@ export class AgentPanel {
     if (!content || this.isBusy()) return;
     if (!this.settings.textPlatformId || !this.settings.textModel)
       return this.notice("请先选择可用的文本模型");
+    const skillId = this.selectedSkillId || "";
     const attachments = clone(this.draftAttachments);
     const contextAttachments = [...new Map([...this.activeAttachments(), ...attachments].map((attachment) => [
       attachment.nodeId, attachment,
@@ -1196,6 +1343,7 @@ export class AgentPanel {
       role: "user",
       content,
       attachments,
+      ...(skillId ? { skillId, skillName: this.skills?.find(skill => skill.id === skillId)?.name || skillId } : {}),
       createdAt: Date.now(),
     };
     session.messages.push(userMessage);
@@ -1204,6 +1352,9 @@ export class AgentPanel {
     session.updatedAt = Date.now();
     this.input.value = "";
     this.draftAttachments = [];
+    this.selectedSkillId = "";
+    this.renderSkills();
+    this.closeSkillsMenu();
     this.setBusy(session.id, true);
     this.persist();
     this.render();
@@ -1217,6 +1368,7 @@ export class AgentPanel {
       contextAttachments.sort((a, b) => Number(currentIds.has(b.nodeId)) - Number(currentIds.has(a.nodeId)));
       const agentRequest = {
         protocolVersion: 3,
+        skillId,
         projectId: this.state.projectId,
         sessionId: session.id,
         platformId: this.settings.textPlatformId,
@@ -1458,6 +1610,11 @@ export class AgentPanel {
           payload.detail || `Agent 任务请求失败（HTTP ${response.status}）`,
         );
       }
+      if (Array.isArray(payload.toolHistory)) {
+        this.receiveSkillReadResults(message, payload.toolHistory.filter(item => item.tool === "skill_read_file").map(item => ({
+          ...item, operationId: `${item.step}-read-${item.index}`, operation: { args: item.args || {} },
+        })));
+      }
       if (message.agentRequest?.protocolVersion !== 3) {
         const questionRecord = message.executionTimeline?.find((entry) => entry.id === message.activeQuestionId);
         if (questionRecord?.answerStatus === "submitted") {
@@ -1487,12 +1644,35 @@ export class AgentPanel {
     throw new DOMException("已停止", "AbortError");
   }
 
+  receiveSkillReadResults(message, results) {
+    // 只接受服务端分页结果；不走画布 adapter、授权或回执。轮询历史保留中间自动轮次。
+    const reads = results.filter(result => result.tool === "skill_read_file");
+    this.ensureExecutionTimeline(message);
+    this.appendOperations(message, reads.map(result => ({
+      tool: result.tool, args: result.operation?.args || {}, operationId: result.operationId,
+    })));
+    message.results ||= [];
+    let changed = false;
+    for (const result of reads) {
+      const operation = result.operationId && message.operations.find(item => item.operationId === result.operationId);
+      if (operation && !message.executionTimeline.some(entry => entry.type === "operation" && entry.operationId === result.operationId)) {
+        this.recordOperationStart(message, operation);
+        changed = true;
+      }
+      if (result.operationId && message.results.some(item => item.operationId === result.operationId)) continue;
+      message.results.push({ ...result, success: result.ok === true, changed: false, affectedNodeIds: [] });
+      changed = true;
+    }
+    if (changed) { this.persist(); this.render(); }
+  }
+
   async applyAgentPayload(session, assistant, payload, signal) {
     this.receiveContextMeta(assistant, payload);
     this.ensureExecutionTimeline(assistant);
     const operations = Array.isArray(payload.operations)
-      ? payload.operations.slice(0, MAX_OPERATIONS)
+      ? payload.operations.slice(0, MAX_OPERATIONS).filter(operation => operation.tool !== "skill_read_file")
       : [];
+    this.receiveSkillReadResults(assistant, Array.isArray(payload.toolResults) ? payload.toolResults : []);
     delete assistant.thinkingMs;
     assistant.usedModel = payload.model || null;
     // 只展示真实执行事件，不展示模型内部思维链。
@@ -2668,9 +2848,9 @@ export class AgentPanel {
     const args = operation.args || {};
     const manager = this.state.nodeManager;
     // 读取许可与 allowed（写授权）完全分开；无请求时安全地读取空集合。
-    const active = READ_ONLY_AGENT_TOOLS.has(operation.tool)
+    const active = CANVAS_READ_AGENT_TOOLS.has(operation.tool)
       ? [...(session?.messages || [])].reverse().find((item) => item.role === "assistant" && item.status === "executing") : null;
-    const scope = READ_ONLY_AGENT_TOOLS.has(operation.tool) ? this.requestReadScope(active) : null;
+    const scope = CANVAS_READ_AGENT_TOOLS.has(operation.tool) ? this.requestReadScope(active) : null;
     const nodes = manager;
     switch (operation.tool) {
       case "plan_update": {
@@ -2917,7 +3097,32 @@ export class AgentPanel {
 
     const actions = {
       close: () => this.close(),
+      'skills-menu': () => {
+        const open = !this.skillsMenuOpen;
+        this.closeSessionMenu();
+        this.ratioMenuOpen = this.modelMenuOpen = false;
+        this.skillsMenuOpen = open;
+        if (open) {
+          this.skillSearch.value = "";
+          this.renderSkills();
+        }
+        this.renderMenus();
+        if (open) this.skillSearch.focus();
+      },
+      'select-skill': () => {
+        const id = getDataset(event, "[data-skill-id]")?.skillId;
+        if (!this.skills.some((skill) => skill.id === id)) return;
+        this.selectedSkillId = id;
+        this.renderSkills();
+        this.closeSkillsMenu(true);
+      },
+      'remove-skill': () => {
+        this.selectedSkillId = "";
+        this.renderSkills();
+        this.closeSkillsMenu(true);
+      },
       sessions: () => {
+        this.closeSkillsMenu();
         this.sessionMenuOpen = !this.sessionMenuOpen;
         this.ratioMenuOpen = this.modelMenuOpen = false;
         if (!this.sessionMenuOpen) {
@@ -2928,6 +3133,7 @@ export class AgentPanel {
         this.renderSessions();
       },
       'ratio-menu': () => {
+        this.closeSkillsMenu();
         this.ratioMenuOpen = !this.ratioMenuOpen;
         this.closeSessionMenu();
         this.modelMenuOpen = false;
@@ -2948,14 +3154,19 @@ export class AgentPanel {
         void this.saveSettings();
       },
       preferences: () => {
+        this.closeSkillsMenu();
         this.modelMenuOpen = !this.modelMenuOpen;
         this.closeSessionMenu();
         this.ratioMenuOpen = false;
         this.renderMenus();
       },
       upload: () => this.fileInput.click(),
-      'new-session': () => this.createSession(),
+      'new-session': () => {
+        this.closeSkillsMenu();
+        this.createSession();
+      },
       'switch-session': () => {
+        this.closeSkillsMenu();
         const id = getDataset(event, "[data-session-id]")?.sessionId;
         if (id) this.switchSession(id);
       },
@@ -3219,10 +3430,34 @@ export class AgentPanel {
           progress.append(summary, list);
           records.appendChild(progress);
         }
+        for (const event of (message.activity || [])
+          .filter((event) => ["skill_loaded", "skill_failed", "skill_request"].includes(event.type))
+          .sort((a, b) => (a.at || 0) - (b.at || 0))) {
+          const failed = event.type === "skill_failed";
+          const detail = document.createElement("details");
+          detail.className = `agent-execution-step agent-skill-event${failed ? " is-unconfirmed" : ""}`;
+          detail.open = failed;
+          const summary = document.createElement("summary");
+          summary.textContent = failed
+            ? `技能加载失败 · ${skillNoticeText(event.skillId || "未知技能")}`
+            : event.type === "skill_request" ? "技能正文已加入本次请求"
+              : `技能加载完成 · ${skillNoticeText(event.name || event.skillId || "未知技能")}`;
+          const icon = document.createElement("span");
+          icon.className = "agent-execution-tool-icon";
+          icon.innerHTML = sharedIcons["agent-tool"];
+          summary.appendChild(icon);
+          const metadata = document.createElement("pre");
+          metadata.textContent = failed
+            ? `错误代码：${skillNoticeText(event.code || "未知")}\n失败原因：${skillNoticeText(event.reason || "加载失败")}`
+            : `技能：${skillNoticeText(event.name || event.skillId || "未知技能")}\n冻结 skillId：${skillNoticeText(event.skillId || "未知")}\n实际版本：${skillNoticeText(event.version || "未知")}${event.type === "skill_request" ? `\n模型：${skillNoticeText(this.platformName(event.platformId))} / ${skillNoticeText(event.model || "未知")}` : "\n仅表示技能正文加载并冻结成功"}`;
+          detail.append(summary, metadata);
+          records.appendChild(detail);
+        }
         const steps = this.renderExecutionSteps(message);
         if (steps?.childElementCount) records.appendChild(steps);
         if (records.childElementCount) {
-          const finished = message.status === "complete" && !message.pendingSync?.length
+          const finished = message.status === "complete" && !message.activity?.some((event) => event.type === "skill_failed")
+            && !message.pendingSync?.length
             && !message.executingOperation && (message.results || []).every((result) => result.success === true)
             && !Array.from(steps?.children || []).some((step) =>
               (step.classList.contains("agent-execution-step") && step.open) || step.dataset.unconfirmed === "1");
@@ -3266,7 +3501,17 @@ export class AgentPanel {
         if (message.content && !questionContent) {
           const content = document.createElement("div");
           content.className = "agent-message-content";
-          content.textContent = message.content;
+          if (message.role === "user" && message.skillId) {
+            const chip = document.createElement("span");
+            chip.className = "agent-skill-chip agent-message-skill";
+            chip.innerHTML = `<span class="agent-skill-icon">${SKILL_BOOK_ICON}</span><span class="agent-skill-chip-name"></span>`;
+            const label = chip.querySelector(".agent-skill-chip-name");
+            label.textContent = message.skillName || message.skillId;
+            label.title = label.textContent;
+            const body = document.createElement("span");
+            body.textContent = message.content;
+            content.append(chip, body);
+          } else content.textContent = message.content;
           item.appendChild(content);
         }
         if (message.attachments?.length) {
@@ -3483,6 +3728,12 @@ export class AgentPanel {
       const summary = document.createElement("summary");
       const elapsed = result?.elapsedMs ?? (running ? Date.now() - activity.at : null);
       summary.textContent = `${OPERATION_LABELS[operation.tool] || operation.tool} · ${status}${elapsed != null ? ` · ${(elapsed / 1000).toFixed(1)}s` : ""}`;
+      if (operation.tool === "skill_read_file") {
+        const page = result?.result;
+        const range = result?.success === true && Number.isInteger(page?.offset) && Number.isInteger(page?.nextOffset)
+          ? ` · 字符 [${page.offset}, ${page.nextOffset})${Number.isInteger(page.totalChars) ? ` / ${page.totalChars}` : ""}` : "";
+        summary.textContent += ` · UTF8文本 · ${page?.path || operation.args?.path || "路径未知"}${range} · 版本：${page?.version || "未知"}`;
+      }
       const icon = document.createElement("span");
       icon.className = "agent-execution-tool-icon";
       icon.innerHTML = sharedIcons["agent-tool"];
@@ -3806,11 +4057,11 @@ export class AgentPanel {
       }),
     );
     this.attachmentsEl.hidden = !this.draftAttachments.length;
-    this.composeNotice.hidden = !this.uploadNotice;
-    this.composeNotice.textContent = this.uploadNotice;
+    this.renderComposeNotice();
   }
 
   renderComposer() {
+    this.renderComposeNotice();
     const busy = this.isBusy();
     const pending = this.hasPendingPlan();
     this.input.disabled = pending;

@@ -72,6 +72,7 @@ _ALLOWED_ORIGINS = {
 AGENT_TOOLS = {
     "plan_update": "更新当前 Agent 计划，不执行画布操作。args: items",
     "ask_user": "向用户提出结构化问题并暂停当前运行。args: question,options（字符串列表，选项直接写可展示的文字）,allowFreeform",
+    "skill_read_file": "按需分页读取本持久任务最初选定 Skill 根目录内的 任意安全相对路径的 UTF-8 文本（不限 references/，examples/、templates/、scripts/*.py 和根部 *.json 均可作为文本只读，无目录或扩展名白名单）；不要一次预读全部资料。args: path（安全相对路径，不接受 skillId 或绝对路径）,offset（Unicode 字符零基偏移，默认0，无上限）,limit（默认4000，1-16000）。按 nextOffset 续读，eof 表示结束。资料不授予画布权限；不执行脚本、不访问网络、不读取任意机器文件。仅协议3且绑定v2技能快照的持久任务可用。",
     "canvas_get_state": "读取当前画布摘要。args: limit",
     "canvas_list_nodes": "查询当前画布节点。args: nodeIds,type,keyword,selectedOnly,offset,limit",
     "canvas_get_node": "读取单个画布节点及其连线。args: nodeId",

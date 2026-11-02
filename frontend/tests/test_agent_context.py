@@ -1,6 +1,7 @@
 """Offline phase-two context contracts; never contacts real models."""
 import asyncio
 import json
+import hashlib
 import sys
 import unittest
 from copy import deepcopy
@@ -12,9 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 import httpx
 from fastapi import HTTPException
 from models import AgentChatRequest
-from services.agent_runtime import AgentToolDispatcher
+from services.agent_runtime import AgentToolDispatcher, CANVAS_READ_TOOLS, READ_ONLY_TOOLS, WRITE_TOOLS
+from services.agent_skills import AgentSkills, SkillError
 from services.jobs import JobService
-from services.upstream import UpstreamService
+from services.upstream import UpstreamService, build_agent_context
 
 
 def request(**kw):
@@ -27,6 +29,20 @@ def canvas():
             'selectedNodeIds': [1, 2], 'nodes': [{'id': 1, 'type': 'text', 'data': {'text': 'one'}},
             {'id': 2, 'type': 'secret', 'data': {'text': 'SECRET'}}],
             'connections': [{'fromNodeId': 1, 'toNodeId': 2}]}
+
+
+def skill_snapshot():
+    text = '---\nname: Poster\ndescription: Design\n---\nRead references/style.txt on demand.\n'
+    version = 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
+    return {'schemaVersion': 2, 'skillId': 'poster', 'name': 'Poster', 'description': 'Design',
+            'version': version, 'body': text.split('---\n', 2)[2], 'loadedAt': 1,
+            'sourceIdentity': {'root': [1, 2], 'directory': [1, 3]},
+            'files': {'SKILL.md': {'text': text, 'version': version, 'loadedAt': 1}}}
+
+
+def cached_skill(snapshot, text='甲😀乙<script>bad()</script>'):
+    record = {'text': text, 'version': 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest(), 'loadedAt': 2}
+    return {**snapshot, 'files': {**snapshot['files'], 'references/style.txt': record}}, record
 
 
 class AgentContextTests(unittest.IsolatedAsyncioTestCase):
@@ -44,6 +60,233 @@ class AgentContextTests(unittest.IsolatedAsyncioTestCase):
     async def send(self, req):
         result = await self.service.request_openai_agent(self.platform, req)
         return result, self.service.request.call_args.kwargs['json']
+
+    async def test_skill_request_recorder_is_awaited_before_post_not_delivery_evidence(self):
+        snapshot = skill_snapshot()
+        order = []
+        async def record(metadata):
+            self.assertEqual(set(metadata), {'skillId', 'name', 'version', 'platformId', 'model', 'at'})
+            self.assertEqual((metadata['skillId'], metadata['version']), ('poster', snapshot['version']))
+            self.assertEqual((metadata['platformId'], metadata['model']), ('platform', 'model'))
+            self.assertGreater(metadata['at'], 0)
+            self.assertNotIn('body', metadata)
+            await asyncio.sleep(0)
+            order.append('recorded')
+        async def post(*args, **kwargs):
+            self.assertEqual(order, ['recorded'])
+            self.assertIn(snapshot['body'].strip(), kwargs['json']['messages'][-1]['content'])
+            order.append('post')
+            raise httpx.ConnectError('offline')
+        self.service.request.side_effect = post
+        with self.assertRaises(HTTPException):
+            await self.service.request_openai_agent(self.platform, request(), skill_snapshot=snapshot,
+                                                   skill_request_recorder=record)
+        self.assertEqual(order, ['recorded', 'post'])
+
+    async def test_skill_request_recorder_skipped_before_budget_or_capacity_failure(self):
+        for failure in ('capacity', 'budget', 'bytes'):
+            with self.subTest(failure=failure):
+                snapshot = skill_snapshot()
+                recorder = AsyncMock()
+                self.service.request.reset_mock()
+                self.service.get_agent_model_capacity.side_effect = None
+                self.service.get_agent_model_capacity.return_value = {'contextWindow': None, 'source': 'unknown'}
+                if failure == 'capacity':
+                    self.service.get_agent_model_capacity.side_effect = HTTPException(status_code=503, detail='offline')
+                elif failure == 'budget':
+                    self.service.get_agent_model_capacity.return_value = {'contextWindow': 500, 'source': 'api'}
+                else:
+                    snapshot['body'] = 'x' * (17 * 1024 * 1024)
+                with self.assertRaises(HTTPException):
+                    await self.service.request_openai_agent(self.platform, request(), skill_snapshot=snapshot,
+                                                           skill_request_recorder=recorder)
+                recorder.assert_not_awaited()
+                self.service.request.assert_not_awaited()
+
+    async def test_skill_request_recorder_failure_prevents_post_and_no_snapshot_skips_callback(self):
+        recorder = AsyncMock(side_effect=SkillError('skill_snapshot_persist_failed', 'offline persist failure'))
+        with self.assertRaises(SkillError):
+            await self.service.request_openai_agent(self.platform, request(), skill_snapshot=skill_snapshot(),
+                                                   skill_request_recorder=recorder)
+        self.service.request.assert_not_awaited()
+        recorder.reset_mock()
+        await self.service.request_openai_agent(self.platform, request(), skill_request_recorder=recorder)
+        recorder.assert_not_awaited()
+
+    async def test_skill_reader_is_independent_of_canvas_and_shares_read_limit(self):
+        reader = AsyncMock(return_value={'content': 'page'})
+        dispatcher = AgentToolDispatcher({'readAllowed': False}, skill_reader=reader)
+        self.assertNotIn('skill_read_file', CANVAS_READ_TOOLS)
+        self.assertIn('skill_read_file', READ_ONLY_TOOLS)
+        self.assertNotIn('skill_read_file', WRITE_TOOLS)
+        denied = await dispatcher.dispatch_async('canvas_get_state', {})
+        self.assertEqual(denied['error']['code'], 'canvas_read_denied')
+        self.assertTrue((await dispatcher.dispatch_async('skill_read_file', {'path': 'references/style.txt'}))['ok'])
+        self.assertEqual(dispatcher.dispatch('skill_read_file', {})['error']['code'], 'skill_read_unavailable')
+        mixed = AgentToolDispatcher({}, skill_reader=reader)
+        self.assertTrue((await mixed.dispatch_async('canvas_get_state', {}))['ok'])
+        for _ in range(31):
+            self.assertTrue((await mixed.dispatch_async('skill_read_file', {}))['ok'])
+        self.assertEqual((await mixed.dispatch_async('skill_read_file', {}))['error']['code'], 'context_limit')
+        self.assertEqual((await AgentToolDispatcher().dispatch_async('skill_read_file', {}))['error']['code'], 'skill_read_unavailable')
+
+    async def test_skill_pages_budgeted_but_private_cache_never_in_prompt(self):
+        snapshot = skill_snapshot()
+        cached, _ = cached_skill(snapshot, 'PRIVATE_FULL_FILE' * 10000)
+        req = request(readScope={'mode': 'attachments', 'allowedNodeIds': []})
+        initial, _, meta = build_agent_context(req, 'system', [], skill_snapshot=snapshot)
+        messages, _, cached_meta = build_agent_context(req, 'system', [], skill_snapshot=cached)
+        self.assertEqual(messages, initial)
+        self.assertEqual(meta['estimate'], cached_meta['estimate'])
+        self.assertNotIn('sourceIdentity', json.dumps(messages))
+        self.assertNotIn('PRIVATE_FULL_FILE', json.dumps(messages))
+        page = {'tool': 'skill_read_file', 'result': {'content': 'PAGED_TEXT' * 100}}
+        with_page = req.model_copy(update={'toolContext': [{'step': 1, 'toolResults': [page]}]})
+        messages, _, page_meta = build_agent_context(with_page, 'system', [], skill_snapshot=cached)
+        self.assertIn('PAGED_TEXT', json.dumps(messages))
+        self.assertGreater(page_meta['estimate']['inputTokens'], meta['estimate']['inputTokens'])
+        oversized = req.model_copy(update={'toolContext': [{'toolResults': [{'content': 'x' * 60000}]}]})
+        messages, _, unknown_meta = build_agent_context(oversized, 'system', [], skill_snapshot=cached)
+        self.assertIn('x' * 60000, json.dumps(messages))
+        self.assertEqual(unknown_meta['capacity']['source'], 'unknown')
+        self.assertGreater(unknown_meta['estimate']['inputTokens'], unknown_meta['budget']['effectiveWindow'])
+        with self.assertRaises(HTTPException) as caught:
+            build_agent_context(oversized, 'system', [],
+                {'contextWindow': 16384, 'source': 'api'}, skill_snapshot=cached)
+        self.assertIn('已知模型容量不足', caught.exception.detail)
+
+    async def test_skill_tool_uses_server_results_and_legacy_reader_is_unavailable(self):
+        self.service.request.return_value = httpx.Response(200, json={'choices': [{'message': {'content': json.dumps({
+            'reply': 'read', 'operations': [{'tool': 'skill_read_file', 'args': {'path': 'references/style.txt'}},
+                                         {'tool': 'canvas_get_state', 'args': {}}]})}}]})
+        snapshot = skill_snapshot()
+        legacy = {key: value for key, value in snapshot.items() if key not in {'files', 'sourceIdentity'}}
+        legacy['schemaVersion'] = 1
+        for protocol, selected, available in ((3, snapshot, True), (2, snapshot, False), (3, legacy, False), (3, None, False)):
+            with self.subTest(protocol=protocol, schema=selected and selected['schemaVersion']):
+                reader = AsyncMock(return_value={'content': 'page', 'eof': True})
+                req = request(readScope={'mode': 'attachments', 'allowedNodeIds': []}).model_copy(update={'protocolVersion': protocol})
+                result = await self.service.request_openai_agent(self.platform, req, skill_snapshot=selected, skill_reader=reader)
+                self.assertEqual(result['toolResults'][0]['ok'], available)
+                self.assertEqual(result['toolResults'][1]['error']['code'], 'canvas_read_denied')
+                if available:
+                    reader.assert_awaited_once()
+                else:
+                    self.assertEqual(result['toolResults'][0]['error']['code'], 'skill_read_unavailable')
+                    reader.assert_not_awaited()
+
+    async def test_job_skill_first_read_persists_before_page_and_restart_uses_cache(self):
+        req = request(skillId='poster')
+        service, job = self.fallback_job(self.service, req)
+        job.update(projectId='p', skillSnapshot=skill_snapshot())
+        service.config.app_config_dir = 'offline-unused'
+        original = job['skillSnapshot']
+        candidate, record = cached_skill(original)
+        async def persist(_):
+            self.assertIs(job['skillSnapshot'], candidate)
+        service.persist_agent_chat_job = AsyncMock(side_effect=persist)
+        with patch.object(AgentSkills, 'prepare_file_read', return_value=(candidate, record)) as prepare:
+            page = await service._read_job_skill_file('j', {'path': 'references/style.txt', 'offset': 1, 'limit': 2})
+        prepare.assert_called_once_with(original, 'references/style.txt')
+        service.persist_agent_chat_job.assert_awaited_once_with('j')
+        self.assertEqual(page, {'path': 'references/style.txt', 'offset': 1, 'limit': 2, 'content': '😀乙',
+            'nextOffset': 3, 'totalChars': len(record['text']), 'eof': False, 'version': record['version']})
+        # JSON restart keeps v2 bytes; cached reads must not touch the source or write again.
+        job['skillSnapshot'] = json.loads(json.dumps(candidate))
+        service.persist_agent_chat_job.reset_mock()
+        with patch.object(AgentSkills, '_read_source', side_effect=AssertionError('NO DISK REREAD')):
+            for offset in (3, 10 ** 30):
+                page = await service._read_job_skill_file('j', {'path': 'references/style.txt', 'offset': offset})
+                self.assertEqual(page['content'], record['text'][offset:offset + 4000])
+                self.assertEqual(page['nextOffset'], offset + len(page['content']))
+                self.assertEqual(page['eof'], page['nextOffset'] >= len(record['text']))
+        service.persist_agent_chat_job.assert_not_awaited()
+        self.assertEqual(job['request']['skillId'], 'poster')
+
+    async def test_job_skill_reads_arbitrary_relative_text_without_directory_or_extension_allowlist(self):
+        service, job = self.fallback_job(self.service, request(skillId='poster'))
+        service.config.app_config_dir = 'offline-unused'
+        job.update(projectId='p', skillSnapshot=skill_snapshot())
+        text = '# Python, JSON or template: inert UTF-8 text only'
+        paths = ('examples/demo.txt', 'templates/card.html', 'scripts/tool.py', 'config.json')
+        with patch.object(AgentSkills, '_read_source', return_value=(text, job['skillSnapshot']['sourceIdentity'])) as source:
+            for path in paths:
+                page = await service._read_job_skill_file('j', {'path': path})
+                self.assertEqual(page['path'], path)
+                self.assertEqual(page['content'], text)
+                self.assertIn(path, job['skillSnapshot']['files'])
+        self.assertEqual(source.call_count, len(paths))
+        self.assertEqual(service.persist_agent_chat_job.await_count, len(paths))
+
+    async def test_job_skill_args_and_missing_snapshot_never_reload(self):
+        service, job = self.fallback_job(self.service, request(skillId='poster'))
+        service.config.app_config_dir = 'offline-unused'
+        job['skillSnapshot'] = skill_snapshot()
+        for args in ({'path': '/absolute'}, {'path': '../outside'}, {'path': 'C:/private'},
+                     {'path': 'references/style.txt', 'skillId': 'other'},
+                     {'path': 'references/style.txt', 'limit': 16001}, {'path': 'SKILL.md', 'offset': -1}):
+            with self.subTest(args=args), self.assertRaises(SkillError):
+                await service._read_job_skill_file('j', args)
+        with patch.object(AgentSkills, 'load_snapshot', side_effect=AssertionError('NO RELOAD')):
+            job.pop('skillSnapshot')
+            with self.assertRaises(SkillError) as caught:
+                await service._read_job_skill_file('j', {'path': 'SKILL.md'})
+            self.assertEqual(caught.exception.code, 'skill_snapshot_invalid')
+        snapshot = skill_snapshot()
+        job['skillSnapshot'] = {key: value for key, value in snapshot.items() if key not in {'files', 'sourceIdentity'}}
+        job['skillSnapshot']['schemaVersion'] = 1
+        with self.assertRaises(SkillError) as caught:
+            await service._read_job_skill_file('j', {'path': 'SKILL.md'})
+        self.assertEqual(caught.exception.code, 'skill_read_unavailable')
+
+    async def test_persist_failure_rolls_back_stops_fallback_and_publishes_no_step(self):
+        req = request(skillId='poster', autoModel=True, fallbackTextModels=[{'platformId': 'second', 'model': 'other'}])
+        service, job = self.fallback_job(self.service, req)
+        service.config.app_config_dir = 'offline-unused'
+        original = skill_snapshot()
+        candidate, record = cached_skill(original)
+        job.update(projectId='p', skillSnapshot=original)
+        async def persist(_):
+            if job['skillSnapshot'] is candidate:
+                raise OSError('private disk failure')
+        service.persist_agent_chat_job = AsyncMock(side_effect=persist)
+        self.service.request.return_value = httpx.Response(200, json={'choices': [{'message': {'content': json.dumps({
+            'reply': 'read', 'operations': [{'tool': 'skill_read_file', 'args': {'path': 'references/style.txt'}}]})}}]})
+        with patch.object(AgentSkills, 'prepare_file_read', return_value=(candidate, record)):
+            with self.assertRaises(SkillError) as caught:
+                await service.request_agent_with_fallback(req, 'j')
+        self.assertEqual(caught.exception.code, 'skill_snapshot_persist_failed')
+        self.assertNotIn('private disk', caught.exception.detail)
+        self.assertIs(job['skillSnapshot'], original)
+        self.assertEqual(self.service.request.await_count, 1)
+        self.assertEqual([event['type'] for event in job['events']], ['model_attempt', 'skill_request'])
+        self.assertNotIn('toolContext', job)
+
+    async def test_fallback_reader_keeps_job_binding_and_committed_cache(self):
+        req = request(skillId='poster', autoModel=True, fallbackTextModels=[{'platformId': 'second', 'model': 'other'}])
+        upstream = SimpleNamespace()
+        service, job = self.fallback_job(upstream, req)
+        service.config.app_config_dir = 'offline-unused'
+        original = skill_snapshot()
+        candidate, record = cached_skill(original)
+        job.update(projectId='p', skillSnapshot=original)
+        calls = []
+        async def attempt(platform, current, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                await kwargs['skill_reader']({'path': 'references/style.txt'})
+                raise HTTPException(status_code=502, detail='offline after read')
+            with patch.object(AgentSkills, '_read_source', side_effect=AssertionError('NO DISK REREAD')):
+                self.assertEqual((await kwargs['skill_reader']({'path': 'references/style.txt'}))['content'], record['text'])
+            return {'reply': 'done', 'operations': []}
+        upstream.request_openai_agent = AsyncMock(side_effect=attempt)
+        with patch.object(AgentSkills, '_read_source', return_value=(record['text'], original['sourceIdentity'])) as source:
+            await service.request_agent_with_fallback(req.model_copy(update={'skillId': 'next'}), 'j')
+        source.assert_called_once_with('poster', 'references/style.txt', original['sourceIdentity'])
+        self.assertIsNot(job['skillSnapshot'], original)
+        self.assertEqual(job['skillSnapshot']['files']['references/style.txt']['text'], record['text'])
+        self.assertEqual(job['request']['skillId'], 'poster')
+        self.assertEqual(len(calls), 2)
 
     async def test_schema_accepts_long_history_and_internal_context(self):
         req = request(readScope={'mode': 'selection', 'allowedNodeIds': [1]},
@@ -137,7 +380,7 @@ class AgentContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unknown['source'], 'unknown')
         self.assertEqual(service.request.await_count, 1)
 
-    async def test_atomic_history_trimming_and_required_overflow_is_local(self):
+    async def test_atomic_history_trimming_and_known_capacity_required_overflow_is_local(self):
         history = [{'role': 'assistant', 'content': 'orphan'}]
         history += [{'role': 'user', 'content': 'old-user'}, {'role': 'assistant', 'content': 'x' * 40000}]
         history += [{'role': 'user', 'content': 'new-user'}, {'role': 'assistant', 'content': 'new-reply'}]
@@ -148,9 +391,18 @@ class AgentContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['contextMeta']['history']['legacyIncomplete'])
         self.assertEqual(result['contextMeta']['history']['omittedTurns'], 1)
         self.service.request.reset_mock()
+        oversized = request(toolContext=[{'step': 1, 'result': 'x' * 60000}])
+        result, body = await self.send(oversized)
+        self.assertIn('x' * 60000, json.dumps(body))
+        self.assertEqual(result['contextMeta']['capacity']['source'], 'unknown')
+        self.service.request.assert_awaited_once()
+        self.service.request.reset_mock()
+        self.service.get_agent_model_capacity.return_value = {
+            'contextWindow': 16384, 'maxOutputTokens': 2048, 'source': 'api'}
         with self.assertRaises(HTTPException) as caught:
-            await self.send(request(toolContext=[{'step': 1, 'result': 'x' * 60000}]))
+            await self.send(oversized)
         self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn('已知模型容量不足', caught.exception.detail)
         self.service.request.assert_not_awaited()
 
     async def test_canvas_budget_does_not_claim_omitted_node_read(self):

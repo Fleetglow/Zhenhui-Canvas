@@ -5,6 +5,8 @@ import json
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Any, Dict, Optional, List, Union
 
+from utils.file_utils import is_safe_basename
+
 # 与 frontend/src/constants.js 保持一致；超限由入口明确报错，不静默截断。
 MAX_REFERENCE_IMAGES = 32
 
@@ -87,6 +89,7 @@ class AgentChatRequest(BaseModel):
     protocolVersion: int = Field(default=2, ge=1, le=3)
     projectId: str
     sessionId: str = ""
+    skillId: str = Field(default="", strict=True)
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     imagePlatformId: str = ""
@@ -100,6 +103,14 @@ class AgentChatRequest(BaseModel):
     attachments: List[Dict[str, Any]] = Field(default_factory=list, max_length=32)
     # Agent Runtime 的只读画布快照；缺省时保留旧版前端执行协议。
     canvasContext: Optional[Dict[str, Any]] = None
+
+    @field_validator("skillId")
+    @classmethod
+    def skill_id_safe_basename(cls, value):
+        # Empty selection means no Skill; every nonempty ID stays byte-for-byte intact.
+        if value != "" and not is_safe_basename(value):
+            raise ValueError("Skill ID 必须为安全的单层目录名")
+        return value
 
     @model_validator(mode="after")
     def context_size_limit(self):

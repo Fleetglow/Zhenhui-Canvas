@@ -22,6 +22,7 @@ from upstream.adapt import convert_size_to_apimart, image_model_capabilities
 from services.common import _job_error_text, _snapshot_job, job_expired, number_or_none
 from services.agent_runtime import MAX_AGENT_ROUNDS, READ_ONLY_TOOLS, WRITE_TOOLS, prepare_canvas_commands, scope_agent_request
 from services.persistence import JobStore
+from services.agent_skills import AgentSkills, SkillError, validate_skill_snapshot, validate_skill_read_args
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ class JobService:
             persistence=self.persistence,
             filename=AGENT_CHAT_STORE_NAME,
             ttl=AGENT_CHAT_JOB_TTL,
-            public_exclude=frozenset({"request", "currentRequest", "projectId", "pendingOperations", "confirmedReceipts", "readScope", "toolContext"}),
+            public_exclude=frozenset({"request", "currentRequest", "projectId", "pendingOperations", "confirmedReceipts", "readScope", "toolContext", "skillSnapshot"}),
             cache=self.runtime.agent_chat_jobs,
             job_to_project=self.runtime.agent_chat_job_projects,
             project_to_jobs=self.runtime.agent_chat_job_index,
@@ -139,8 +140,62 @@ class JobService:
         await self.persist_agent_chat_job(job_id)
 
 
-    async def request_agent_with_fallback(self, request: AgentChatRequest, job_id: Optional[str] = None):
+    async def _read_job_skill_file(self, job_id: str, args):
+        job = self.runtime.agent_chat_jobs.get(job_id)
+        original = job.get("request", {}) if job else {}
+        skill_id = original.get("skillId", "")
+        if not skill_id or original.get("protocolVersion", 1) < 3:
+            raise SkillError("skill_read_unavailable", "Skill 资料读取不可用，请新建任务")
+        snapshot = validate_skill_snapshot(job.get("skillSnapshot"), skill_id)
+        if snapshot["schemaVersion"] != 2:
+            raise SkillError("skill_read_unavailable", "Skill 资料读取不可用，请新建任务")
+        path, offset, limit = validate_skill_read_args(args)
+        candidate, record = await asyncio.to_thread(AgentSkills(self.config).prepare_file_read, snapshot, path)
+        if candidate is not snapshot:
+            job["skillSnapshot"] = candidate
+            try:
+                if not job.get("projectId"):
+                    raise ValueError("Skill requires a persistable project")
+                await self.persist_agent_chat_job(job_id)
+            except BaseException as error:
+                job["skillSnapshot"] = snapshot
+                if isinstance(error, asyncio.CancelledError):
+                    raise
+                raise SkillError("skill_snapshot_persist_failed", "Skill 资料保存失败，未发布读取结果") from None
+        text = record["text"]
+        content = text[offset:offset + limit]
+        next_offset = offset + len(content)
+        return {"path": path, "offset": offset, "limit": limit, "content": content,
+                "nextOffset": next_offset, "totalChars": len(text), "eof": next_offset >= len(text),
+                "version": record["version"]}
+
+    async def request_agent_with_fallback(self, request: AgentChatRequest, job_id: Optional[str] = None, *, skill_snapshot=None):
         request = scope_agent_request(request)
+        # Jobs only replay the original selection; naked /chat freezes before any candidate.
+        if job_id:
+            job = self.runtime.agent_chat_jobs[job_id]
+            skill_id = job.get("request", {}).get("skillId", "")
+            skill_snapshot = validate_skill_snapshot(job.get("skillSnapshot"), skill_id) if skill_id else None
+        elif request.skillId:
+            if skill_snapshot is None:
+                skill_snapshot = await asyncio.to_thread(AgentSkills(self.config).load_snapshot, request.skillId)
+            skill_snapshot = validate_skill_snapshot(skill_snapshot, request.skillId)
+        else:
+            skill_snapshot = None
+        async def record_skill_request(metadata):
+            job = self.runtime.agent_chat_jobs[job_id]
+            previous_events = job.get("events", [])
+            job["events"] = [*previous_events, {"type": "skill_request", **{
+                key: metadata[key] for key in ("skillId", "name", "version", "platformId", "model", "at")
+            }}][-240:]
+            try:
+                await self.persist_agent_chat_job(job_id)
+            except BaseException as error:
+                job["events"] = previous_events
+                if isinstance(error, asyncio.CancelledError):
+                    raise
+                raise SkillError("skill_snapshot_persist_failed", "Skill 请求证据保存失败，未发送上游") from None
+
         candidates = [{"platformId": request.platformId, "model": request.model}]
         if request.autoModel:
             candidates.extend(request.fallbackTextModels)
@@ -156,23 +211,32 @@ class JobService:
             if job_id:
                 job = self.runtime.agent_chat_jobs[job_id]
                 job.setdefault("events", []).append({"type": "model_switch" if len(seen) > 1 else "model_attempt", "platformId": platform_id, "model": model, "at": time.time()})
+                job["events"] = job["events"][-240:]
                 await self.persist_agent_chat_job(job_id)
             try:
                 text_request = TextGenerateRequest(projectId=request.projectId, platformId=platform_id, model=model, prompt=request.message)
                 platform = self.upstream.resolve_text_platform(text_request, self.settings.load_settings(self.config.settings_file))
                 attempt = request.model_copy(update={"platformId": platform_id, "model": model}) if hasattr(request, "model_copy") else request.copy(update={"platformId": platform_id, "model": model})
-                result = await self.upstream.request_openai_agent(platform, attempt)
+                skill_kwargs = {"skill_snapshot": skill_snapshot} if skill_snapshot is not None else {}
+                if job_id and skill_snapshot is not None:
+                    skill_kwargs["skill_request_recorder"] = record_skill_request
+                if job_id and skill_snapshot is not None and skill_snapshot["schemaVersion"] == 2 and job["request"].get("protocolVersion") == 3:
+                    skill_kwargs["skill_reader"] = lambda args: self._read_job_skill_file(job_id, args)
+                result = await self.upstream.request_openai_agent(platform, attempt, **skill_kwargs)
                 result = {**result, "model": {"platformId": platform_id, "model": model}}
                 if job_id:
                     self.runtime.agent_chat_jobs[job_id]["events"].append({"type": "model_selected", "platformId": platform_id, "model": model, "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
                     await self._record_agent_step(job_id, result)
                 return result
             except HTTPException as error:
+                if isinstance(error, SkillError) and error.code == "skill_snapshot_persist_failed":
+                    raise
                 last_error = error
                 if job_id:
                     self.runtime.agent_chat_jobs[job_id]["events"].append({"type": "model_failed", "platformId": platform_id, "model": model, "reason": _job_error_text(error), "usage": getattr(error, "agent_usage", {
                         "source": "unknown", "inputTokens": None, "outputTokens": None, "totalTokens": None,
                     }), "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
+                    self.runtime.agent_chat_jobs[job_id]["events"] = self.runtime.agent_chat_jobs[job_id]["events"][-240:]
                     await self.persist_agent_chat_job(job_id)
         if last_error:
             raise last_error
@@ -197,7 +261,6 @@ class JobService:
         entry = {**old, "step": step, "reply": previous.get("reply", ""),
                  "operations": previous.get("operations", []), "toolResults": checks}
         if answer is not None:
-            entry["question"] = next((item.get("args", {}) for item in previous.get("operations", []) if item.get("tool") == "ask_user"), {})
             entry["answer"] = answer
         ledger = [entry if item.get("step") == step else item for item in ledger] if old else [*ledger, entry]
         payload = {**job["request"], "canvasContext": canvas_context, "toolContext": ledger}
@@ -205,8 +268,48 @@ class JobService:
             payload["readScope"] = job["readScope"]
         result = scope_agent_request(AgentChatRequest.model_validate(payload))
         job["readScope"] = result.readScope.model_dump()
-        job["toolContext"] = ledger
+        job["toolContext"] = result.toolContext
         return result
+
+    def _skill_failed(self, job: dict, skill_id: str, error: SkillError):
+        job.update(status="error", error=error.detail, completedAt=time.time())
+        job.setdefault("events", []).append({"type": "skill_failed", "skillId": skill_id,
+            "reason": error.detail, "code": error.code, "at": time.time()})
+        job["events"] = job["events"][-240:]
+
+    async def _freeze_job_skill(self, job_id: str):
+        job = self.runtime.agent_chat_jobs[job_id]
+        skill_id = job.get("request", {}).get("skillId", "")
+        if not skill_id:
+            return
+        if "skillSnapshot" in job:
+            validate_skill_snapshot(job["skillSnapshot"], skill_id)
+            return
+        if job.get("step") or job.get("round") or job.get("currentRequest"):
+            validate_skill_snapshot(None, skill_id)
+        snapshot = await asyncio.to_thread(AgentSkills(self.config).load_snapshot, skill_id)
+        if job.get("status") != "generating":
+            return
+        job["skillSnapshot"] = snapshot
+        try:
+            # Persist the actual bytes-derived snapshot before advertising it or sending a model POST.
+            # Generic legacy persistence no-ops for an empty project; Skills may not use that escape.
+            if not job.get("projectId"):
+                raise ValueError("Skill requires a persistable project")
+            await self.persist_agent_chat_job(job_id)
+        except Exception:
+            job.pop("skillSnapshot", None)
+            raise SkillError("skill_persist_failed", "Skill 冻结资料保存失败，未请求模型") from None
+        if job.get("status") != "generating":
+            return
+        event = {"type": "skill_loaded", "skillId": skill_id, "name": snapshot["name"],
+                 "version": snapshot["version"], "at": time.time()}
+        job.setdefault("events", []).append(event)
+        try:
+            await self.persist_agent_chat_job(job_id)
+        except Exception:
+            job["events"].remove(event)
+            raise SkillError("skill_persist_failed", "Skill 冻结资料保存失败，未请求模型") from None
 
     async def run_agent_chat_job(self, job_id: str, request: AgentChatRequest):
         job = self.runtime.agent_chat_jobs[job_id]
@@ -215,6 +318,9 @@ class JobService:
             request = scope_agent_request(AgentChatRequest.model_validate({**request.model_dump(), "readScope": job["readScope"]}))
         job["readScope"] = request.readScope.model_dump()
         try:
+            await self._freeze_job_skill(job_id)
+            if job.get("status") != "generating":
+                return
             if request.protocolVersion < 3:
                 job["result"] = await self.request_agent_with_fallback(request, job_id)
                 job["status"] = "success"
@@ -248,6 +354,8 @@ class JobService:
             else:
                 self.runtime.agent_chat_jobs[job_id]["interruptedAt"] = time.time()
             raise
+        except SkillError as error:
+            self._skill_failed(job, job.get("request", {}).get("skillId", ""), error)
         except Exception as error:
             self.runtime.agent_chat_jobs[job_id].update({
                 "status": "error",
@@ -274,12 +382,20 @@ class JobService:
                     continue
                 self.runtime.agent_chat_jobs[job_id] = job
                 if job["status"] in {"waiting_client", "waiting_user"} and not any(item.get("status") == "executing" for item in job.get("pendingOperations", [])):
-                    continue
-                job.update({
-                    "status": "interrupted",
-                    "error": "后端已重启，执行状态未确认，请检查画布后重新发起任务",
-                    "completedAt": time.time(),
-                })
+                    skill_id = job.get("request", {}).get("skillId", "")
+                    if not skill_id:
+                        continue
+                    try:
+                        validate_skill_snapshot(job.get("skillSnapshot"), skill_id)
+                        continue
+                    except SkillError as error:
+                        self._skill_failed(job, skill_id, error)
+                else:
+                    job.update({
+                        "status": "interrupted",
+                        "error": "后端已重启，执行状态未确认，请检查画布后重新发起任务",
+                        "completedAt": time.time(),
+                    })
                 # [R-16] 单条隔离：写盘失败（磁盘满/只读）不应中断整个恢复循环，
                 # 否则其余项目/任务的 interrupted 标记全部落不了盘，重启后又显示「进行中」。
                 try:

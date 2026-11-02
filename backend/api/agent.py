@@ -30,6 +30,11 @@ def _operation_label(tool: str) -> str:
     return _OPERATION_LABELS.get(tool, tool)
 
 
+@router.get("/skills")
+async def agent_skills(req: Request):
+    return await asyncio.to_thread(req.app.state.list_agent_skills)
+
+
 @router.post("/chat")
 async def agent_chat(request: AgentChatRequest, req: Request):
     request_agent_with_fallback = req.app.state.request_agent_with_fallback

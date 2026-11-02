@@ -8,11 +8,12 @@ import re
 from typing import Any, Dict
 
 from constants import AGENT_TOOLS
+from services.agent_skills import SkillError
 
 MAX_READ_CALLS = 32
 MAX_CONTEXT_NODES = 100
 MAX_CONTEXT_CONNECTIONS = 200
-READ_ONLY_TOOLS = {
+CANVAS_READ_TOOLS = {
     "canvas_get_state",
     "canvas_list_nodes",
     "canvas_get_node",
@@ -20,6 +21,8 @@ READ_ONLY_TOOLS = {
     "canvas_read_selection",
     "canvas_list_node_types",
 }
+SKILL_READ_TOOLS = {"skill_read_file"}
+READ_ONLY_TOOLS = CANVAS_READ_TOOLS | SKILL_READ_TOOLS
 DESTRUCTIVE_TOOLS = {"delete_nodes", "disconnect_nodes"}
 WRITE_TOOLS = set(AGENT_TOOLS) - READ_ONLY_TOOLS - {"plan_update", "ask_user"}
 MAX_AGENT_ROUNDS = 4
@@ -135,9 +138,18 @@ def scope_agent_request(request: Any) -> Any:
         attachment["connections"] = [edge for edge in item.get("connections", []) if isinstance(edge, dict)
             and _node_id(edge.get("fromNodeId")) in allowed and _node_id(edge.get("toNodeId")) in allowed]
         cleaned.append(attachment)
+    tool_context = []
+    for entry in request.toolContext:
+        # Legacy answered questions may duplicate ask_user args; keep unmatched question-only data.
+        if "answer" in entry and "question" in entry and isinstance(entry.get("operations"), list) and any(
+            isinstance(op, dict) and op.get("tool") == "ask_user" and op.get("args") == entry["question"]
+            for op in entry.get("operations", [])
+        ):
+            entry = {key: value for key, value in entry.items() if key != "question"}
+        tool_context.append(entry)
     from models.schemas import AgentReadScope
     return request.model_copy(update={"readScope": AgentReadScope(mode=mode, allowedNodeIds=ids),
-                                      "canvasContext": context, "attachments": cleaned})
+                                      "canvasContext": context, "attachments": cleaned, "toolContext": tool_context})
 
 
 def filter_historical_context(value: Any, allowed_ids: list) -> Any:
@@ -175,19 +187,37 @@ class AgentToolDispatcher:
     或前端绕过统一入口。
     """
 
-    def __init__(self, context: Dict[str, Any] | None = None):
+    def __init__(self, context: Dict[str, Any] | None = None, *, skill_reader=None):
         raw = context if isinstance(context, dict) else {}
         ids = [node.get("id") for node in _nodes(raw)] if raw.get("readAllowed") is not False else []
         self.context = filter_canvas_context(raw, ids)
         self.context["readAllowed"] = raw.get("readAllowed") is not False
         self.read_calls = 0
+        self.skill_reader = skill_reader
+
+    async def dispatch_async(self, tool: str, args: Dict[str, Any], *, approved: bool = False) -> Dict[str, Any]:
+        if tool not in SKILL_READ_TOOLS:
+            return self.dispatch(tool, args, approved=approved)
+        if self.skill_reader is None:
+            return self.error(tool, "skill_read_unavailable", "Skill 资料读取不可用，请新建任务", False)
+        self.read_calls += 1
+        if self.read_calls > MAX_READ_CALLS:
+            return self.error(tool, "context_limit", "单次运行读取工具调用次数已达上限", False)
+        try:
+            return {"ok": True, "tool": tool, "result": await self.skill_reader(args)}
+        except SkillError as error:
+            if error.code == "skill_snapshot_persist_failed":
+                raise
+            return self.error(tool, error.code, error.detail, False)
 
     def dispatch(self, tool: str, args: Dict[str, Any], *, approved: bool = False) -> Dict[str, Any]:
         if tool not in AGENT_TOOLS:
             return self.error(tool, "invalid_arguments", "未知 Agent 工具", False)
         if not isinstance(args, dict):
             return self.error(tool, "invalid_arguments", "工具参数必须是对象", False)
-        if tool in READ_ONLY_TOOLS:
+        if tool in SKILL_READ_TOOLS:
+            return self.error(tool, "skill_read_unavailable", "Skill 资料读取仅供持久任务异步调用", False)
+        if tool in CANVAS_READ_TOOLS:
             if self.context.get("readAllowed") is False:
                 return self.error(tool, "canvas_read_denied", "用户未选中节点且未要求读取画布", False)
             self.read_calls += 1
