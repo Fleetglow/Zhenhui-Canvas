@@ -1160,7 +1160,7 @@ export class NodeManager {
           void this.runGeneration(nodeId);
           break;
         case 'batch-download': {
-          const ids = this.batchImageIds();
+          const ids = this.batchImageIds(undefined, (id) => this.hasDownloadableImage(id));
           const items = [];
           for (const id of ids) {
             const n = this.nodes.get(id);
@@ -1288,10 +1288,15 @@ export class NodeManager {
     }
   }
 
-  batchImageIds(nodes = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean)) {
+  batchImageIds(nodes = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean), test = (id) => this.hasGenerationContent(id)) {
     const content = nodes.filter((node) => node.type !== 'junction');
     if (!content.length || content.some((node) => !isGenerationNode(node))) return [];
-    return content.map((node) => node.id).filter((id) => this.hasGenerationContent(id));
+    return content.map((node) => node.id).filter(test);
+  }
+
+  hasDownloadableImage(id) {
+    const node = this.nodes.get(id);
+    return Boolean(node?.data.image || node?.data.results?.some((r) => r?.status === 'success' && r.url));
   }
 
   updateFloatingToolbar() {
@@ -1327,12 +1332,7 @@ export class NodeManager {
     }
     const batchIds = this.batchImageIds(selected);
     const showBatchRun = buttonType === 'multiple' && batchIds.some((id) => this.nodes.get(id)?.data.status !== 'generating' && !this.generationController?.timers.has(id));
-    const showBatchDownload = buttonType === 'multiple' && batchIds.some((id) => {
-      const n = this.nodes.get(id);
-      if (!n) return false;
-      const hasResults = n.data.results?.some((r) => r?.status === 'success' && r.url);
-      return hasResults || Boolean(n.data.image);
-    });
+    const showBatchDownload = buttonType === 'multiple' && this.batchImageIds(selected, (id) => this.hasDownloadableImage(id)).length > 0;
     if (isCollectionNode(node)) this.floatingToolbar.querySelectorAll('.floating-color-menu-item').forEach((item) => {
       item.setAttribute('aria-checked', String(item.dataset.color === node.data.color));
     });
@@ -2692,12 +2692,12 @@ export class NodeManager {
     if (menu === 'count') {
       return `
         <div class="generation-menu-section">
-          <span class="generation-menu-title">生成数量</span>
-          <div class="generation-menu-segment">${[1, 2, 4].map((value) => option('count', value)).join('')}</div>
-        </div>
-        <div class="generation-menu-section">
           <span class="generation-menu-title">透明背景</span>
           <div class="generation-menu-segment">${option('background', 'opaque', '默认')}${option('background', 'transparent', '透明')}</div>
+        </div>
+        <div class="generation-menu-section">
+          <span class="generation-menu-title">生成数量</span>
+          <div class="generation-menu-segment">${[1, 2, 4].map((value) => option('count', value)).join('')}</div>
         </div>
       `;
     }
