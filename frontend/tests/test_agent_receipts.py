@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 from fastapi import HTTPException
-from api.agent import report_agent_operation
+from api.agent import _image_generation_error, report_agent_operation
 from models import AgentOperationResult
 from services.agent_runtime import MAX_AGENT_ROUNDS
 from services.common import _snapshot_job
@@ -302,6 +302,59 @@ class AgentReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.job['pendingOperations'][0]['status'] = 'pending'
         await self.assert_conflict()
         self.state.persist_agent_chat_job.assert_not_awaited()
+
+    # ===== 生图失败文案（_image_generation_error）=====
+    async def test_image_failure_reason_comes_from_reported_result_error(self):
+        self.job['pendingOperations'][0]['tool'] = 'generate_images'
+        await self.report(success=False, result={'error': '额度不足'})
+        self.assertEqual(self.job['status'], 'error')
+        self.assertIn('额度不足', self.job['error'])
+        self.assertNotEqual(self.job['error'], '图片生成失败，请手动重试')
+
+    async def test_image_failure_reason_falls_back_when_error_is_unusable(self):
+        # 无 error / error 非字符串 / result 为 None / error 为空白串 —— 一律回退固定文案，且不抛异常。
+        for label, result in (
+            ('missing', {'nodeId': 'node'}),
+            ('not_string', {'error': 123}),
+            ('none_error', {'error': None}),
+            ('blank', {'error': '   '}),
+        ):
+            with self.subTest(case=label):
+                self.job = {
+                    'request': {'protocolVersion': 3}, 'projectId': 'project',
+                    'status': 'waiting_client', 'step': 1, 'round': 1,
+                    'pendingOperations': [self.operation('op')], 'events': [], 'toolHistory': [],
+                }
+                self.job['pendingOperations'][0]['tool'] = 'generate_images'
+                await self.report(success=False, result=result)
+                self.assertEqual(self.job['status'], 'error')
+                self.assertEqual(self.job['error'], '图片生成失败，请手动重试')
+        # result 整个为 None（非 dict）时也必须回退而不是抛异常。
+        self.assertEqual(
+            _image_generation_error(SimpleNamespace(result=None)),
+            '图片生成失败，请手动重试',
+        )
+        self.assertEqual(
+            _image_generation_error(SimpleNamespace(result='not-a-dict')),
+            '图片生成失败，请手动重试',
+        )
+
+    async def test_image_failure_reason_is_masked_and_bounded(self):
+        self.job['pendingOperations'][0]['tool'] = 'generate_images'
+        await self.report(success=False, result={
+            'error': "url='https://user:pass@host' " + 'x' * 5000,
+        })
+        self.assertNotIn('user:pass', self.job['error'])
+        self.assertIn('***', self.job['error'])
+        self.assertLessEqual(len(self.job['error']), 1000)
+
+    async def test_non_image_tool_failure_never_enters_image_error_branch(self):
+        self.job['pendingOperations'][0]['tool'] = 'update_node'
+        await self.report(success=False, result={'error': '节点不存在'})
+        # 改动前后的行为必须一致：不进生图失败分支，job 不被置为 error。
+        self.assertNotEqual(self.job['status'], 'error')
+        self.assertNotEqual(self.job.get('error'), '图片生成失败，请手动重试')
+        self.assertNotIn('节点不存在', str(self.job.get('error', '')))
 
 
 if __name__ == '__main__':

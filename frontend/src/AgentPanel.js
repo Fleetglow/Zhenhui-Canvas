@@ -3,6 +3,7 @@ import { resolveAutomaticRatio } from "./generationRatioResolver.js";
 import { MAX_REFERENCE_IMAGES } from "./constants.js";
 import { icons as sharedIcons } from "./icons.js";
 import { agentCanvasMethods, MAX_CREATED_NODES } from "./AgentCanvasOperations.js";
+import { localizeGenerationError } from "./ErrorHandler.js";
 
 const SKILL_BOOK_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M8 4L8 13.3333" stroke-linecap="round" stroke="currentColor"/><path d="M7.99967 4.01086C7.54175 3.50154 6.21418 2.6144 3.98671 2.19029C2.85827 1.97544 2.29405 1.86801 1.81353 2.27976C1.33301 2.69152 1.33301 3.36015 1.33301 4.69741V9.50331C1.33301 10.726 1.33301 11.3374 1.64141 11.7191C1.9498 12.1008 2.62877 12.2301 3.98671 12.4886C5.19723 12.7191 6.14197 13.0864 6.8258 13.4554C7.49859 13.8185 7.83501 14 7.99967 14C8.16434 14 8.50075 13.8185 9.17355 13.4554C9.85738 13.0864 10.8021 12.7191 12.0126 12.4886C13.3706 12.2301 14.0495 12.1008 14.3579 11.7191C14.6663 11.3374 14.6663 10.726 14.6663 9.50331V4.69741C14.6663 3.36015 14.6663 2.69152 14.1858 2.27976C13.7053 1.86801 13.1411 1.97544 12.0126 2.19029C9.78517 2.6144 8.4576 3.50154 7.99967 4.01086Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/></svg>';
 const MAX_OPERATIONS = 60;
@@ -12,6 +13,46 @@ const POLL_BACKOFF_MAX = 5000;
 // 等待节点生成结束的上限：后端重启/任务丢失时节点状态不会回写，没有超时就会永久 busy。
 const GENERATION_WAIT_TIMEOUT = 120000;
 const GENERATION_WAIT_INTERVAL = 500;
+// ===== Agent 生图链路（自动切换平台 + 三层超时）=====
+// L1 单次 fetch 超时：网络挂死时不能无限等待，20s 无响应即判本次尝试失败并切换平台。
+const IMAGE_FETCH_TIMEOUT = 20000;
+// L2 无进展停滞超时：后端一直回 generating 但没有任何进展时的兜底（60s）。
+const IMAGE_STALL_TIMEOUT = 60000;
+// L3 整次生图总上限：单张图（含所有候选平台）累计耗时上限（4min）。
+const IMAGE_TOTAL_DEADLINE = 240000;
+// 单次生图最多尝试的平台数量（按 platformId 去重后封顶）。
+const MAX_IMAGE_PLATFORMS = 3;
+// 生图超时总开关：置为 false 即整体退回改造前行为（便于对照排查）。
+const IMAGE_TIMEOUT_ENABLED = true;
+// 单条消息的活动事件上界，避免长会话无限膨胀。
+const MAX_ACTIVITY_EVENTS = 200;
+// 活动事件的**绝对硬上限**：失败类虽「永不裁剪」，但极端场景（超长会话海量失败）下
+// 仍必须收敛 —— message.activity 会被 persist() 写进项目文件，不能无限膨胀。
+const MAX_ACTIVITY_HARD_LIMIT = 1000;
+// 活动事件裁剪层级：数字越小越先被裁；ACTIVITY_TRIM_NEVER 表示永不裁剪。
+const ACTIVITY_TRIM_NEVER = 4;
+const activityTrimLevel = (event) => {
+  if (event?.jobId) return 5;
+  if (event?.type === "image_model_failed") return ACTIVITY_TRIM_NEVER;
+  if (event?.type === "image_model_switch") return 1;
+  if (event?.type === "image_model_attempt") return 2;
+  if (event?.type === "image_model_selected") return 3;
+  return 0;
+};
+// 生图活动事件类型：独立于文本模型的 model_* 四类，避免污染文本模型统计。
+const IMAGE_ACTIVITY_TYPES = ["image_model_attempt", "image_model_failed", "image_model_switch", "image_model_selected"];
+// 生图超时参数（模块级默认值）。实例可用 `panel.imageTimeouts = {...}` 覆盖，
+// 覆盖在**每次调用时**读取（见 resolveImageTimeouts），不在模块加载时固化，
+// 这样单测才能注入毫秒级阈值、在毫秒级跑完三层超时用例。
+export const IMAGE_TIMEOUT_PARAMS = {
+  fetchMs: IMAGE_FETCH_TIMEOUT,
+  stallMs: IMAGE_STALL_TIMEOUT,
+  totalMs: IMAGE_TOTAL_DEADLINE,
+  maxPlatforms: MAX_IMAGE_PLATFORMS,
+  enabled: IMAGE_TIMEOUT_ENABLED,
+};
+// 等待时长的人类可读格式：不足 1s 用毫秒，否则取整到秒。
+const durationText = (ms) => (ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms)}ms`);
 const GENERATION_KEYS = new Set([
   "count",
   "quality",
@@ -54,6 +95,138 @@ const uid = (prefix) =>
 const text = (value, limit = 20000) => String(value ?? "").slice(0, limit);
 // 目录诊断只展示有界文本，不向界面暴露本机绝对路径。
 const skillNoticeText = (value) => text(String(value ?? "").replace(/(?:[A-Za-z]:[\\/]|\\\\|\/(?:[^/\s]+\/))[^\r\n]*/g, "[路径已隐藏]"), 240);
+// 事件时间戳归一化：at < 1e11 视为「秒」→ ×1000；否则视为「毫秒」原样使用。
+// 非法值（undefined / NaN / null / 非数字）统一降级为 0，不抛错。
+export const normalizeAt = (value) => {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return 0;
+  return number < 1e11 ? number * 1000 : number;
+};
+// 生图候选平台序列（纯函数）：按 platformId 去重（同一平台只保留其首选模型）并封顶 maxPlatforms。
+// 抽成纯函数是为了能**直接断言**去重粒度与封顶顺序，不必驱动整条生图链路。
+export const planImageCandidates = (models, maxPlatforms = MAX_IMAGE_PLATFORMS) => {
+  const list = [];
+  for (const item of Array.isArray(models) ? models : []) {
+    if (!item?.platformId || !item?.model) continue;
+    if (list.some((entry) => entry.platformId === item.platformId)) continue;
+    list.push({ platformId: item.platformId, model: item.model });
+  }
+  const limit = Number(maxPlatforms);
+  return list.slice(0, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : MAX_IMAGE_PLATFORMS);
+};
+// 执行记录混排条目（纯函数）：把文本模型 / 生图 / 技能 / 工具步骤 / 非工具步五类来源归一成条目，
+// 按 normalizeAt 归一化后的时间**正序**排序（sortAt 相同则保持原顺序）。
+// 抽成纯函数是为了能直接断言排序、单位归一、类型映射与条数，不必驱动 DOM。
+// options.nonToolSteps：可选的「非工具步」通道（追问卡片 / 旧回答摘要）。
+// 这些节点自带 dataset.sortAt，与工具步走同一条时间轴参与混排，但 kind 独立于 "tool"
+// —— 调用方据此保证它们**不计入**工具调用次数统计，也不参与「已完成」折叠判定。
+// 旧的 buildActivityEntries(activity, toolSteps, options) 调用方式保持可用（向后兼容）。
+export const buildActivityEntries = (activity, toolSteps = [], options = {}) => {
+  const list = Array.isArray(activity) ? activity : [];
+  const modelTypes = ["model_attempt", "model_switch", "model_selected", "model_failed"];
+  const skillTypes = ["skill_loaded", "skill_failed", "skill_request"];
+  const fallbackSortAt = Number(options.fallbackSortAt) || 0;
+  const entries = [];
+  for (const event of list) {
+    if (!event?.type) continue;
+    let kind = "";
+    if (modelTypes.includes(event.type)) kind = "model";
+    else if (event.kind === "image" && IMAGE_ACTIVITY_TYPES.includes(event.type)) kind = "image";
+    else if (skillTypes.includes(event.type)) kind = "skill";
+    else continue;
+    entries.push({ kind, type: event.type, sortAt: normalizeAt(event.at), event });
+  }
+  for (const step of Array.isArray(toolSteps) ? toolSteps : []) {
+    if (!step) continue;
+    const at = Number(step.dataset?.sortAt);
+    entries.push({
+      kind: "tool",
+      type: "tool_step",
+      sortAt: Number.isFinite(at) && at > 0 ? at : fallbackSortAt,
+      event: step,
+    });
+  }
+  for (const step of Array.isArray(options.nonToolSteps) ? options.nonToolSteps : []) {
+    if (!step) continue;
+    const at = Number(step.dataset?.sortAt);
+    entries.push({
+      kind: "question",
+      type: "question_step",
+      sortAt: Number.isFinite(at) && at > 0 ? at : fallbackSortAt,
+      event: step,
+    });
+  }
+  entries.sort((a, b) => a.sortAt - b.sortAt);
+  return entries;
+};
+// 失败原因脱敏：隐藏本机绝对路径、压平空白后截断，避免把长栈/路径写进界面或回执。
+const safeReasonText = (value, limit = 200) =>
+  text(String(value ?? "").replace(/(?:[A-Za-z]:[\\/]|\\\\|\/(?:[^/\s]+\/))[^\r\n]*/g, "[路径已隐藏]").replace(/\s+/g, " ").trim(), limit);
+// 生图失败原因：先用 localizeGenerationError 把上游英文错误映射成中文，再脱敏截断。
+const imageReasonText = (value, limit = 200) => safeReasonText(localizeGenerationError(safeReasonText(value, 1000)), limit);
+// 生图进度指纹：status、图片数、失败数、是否已回填提示词，任一变化都算「有进展」。
+const imageProgressKey = (payload) => [
+  payload?.status || "",
+  Array.isArray(payload?.images) ? payload.images.length : 0,
+  Array.isArray(payload?.failed) ? payload.failed.length : 0,
+  payload?.actualPrompt ? 1 : 0,
+].join("|");
+// 组装「会话信号 + 单次请求超时」的复合 signal，并给出**硬超时 promise**。
+// 优先 AbortSignal.timeout / AbortSignal.any；环境不支持时退化为手动 setTimeout abort（不抛异常）。
+// timeoutPromise 的意义：即便底层 fetch 不理会 abort signal（挂死的实现），
+// 本次请求也一定会在 timeoutMs 内结束 —— 这正是「首个候选的 Promise 永不 settle」那个根因的兜底。
+const createRequestSignal = (sessionSignal, timeoutMs) => {
+  const cleanups = [];
+  const hasTimeout = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function";
+  const hasAny = typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function";
+  // 超时关闭（timeoutMs <= 0）时原样透传会话信号，绝不能立刻 abort。
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return { signal: sessionSignal, dispose: () => {}, timeoutPromise: null };
+  }
+  const timeoutError = new Error("请求超时");
+  timeoutError.name = "TimeoutError";
+  let rejectTimeout = null;
+  const timeoutPromise = new Promise((_, reject) => { rejectTimeout = reject; });
+  let onTimeout = () => rejectTimeout(timeoutError);
+  const timer = setTimeout(() => onTimeout(), timeoutMs);
+  cleanups.push(() => clearTimeout(timer));
+  if (!sessionSignal) {
+    if (!hasTimeout) return { signal: undefined, dispose: () => cleanups.forEach((fn) => fn()), timeoutPromise };
+    return { signal: AbortSignal.timeout(timeoutMs), dispose: () => cleanups.forEach((fn) => fn()), timeoutPromise };
+  }
+  if (hasTimeout && hasAny) {
+    return {
+      signal: AbortSignal.any([sessionSignal, AbortSignal.timeout(timeoutMs)]),
+      dispose: () => cleanups.forEach((fn) => fn()),
+      timeoutPromise,
+    };
+  }
+  // 退化路径：手动把两个信号合并。
+  const controller = new AbortController();
+  const forward = () => controller.abort(sessionSignal.reason);
+  if (sessionSignal.aborted) forward();
+  else {
+    sessionSignal.addEventListener("abort", forward, { once: true });
+    cleanups.push(() => sessionSignal.removeEventListener("abort", forward));
+  }
+  onTimeout = () => {
+    controller.abort(timeoutError);
+    rejectTimeout(timeoutError);
+  };
+  return { signal: controller.signal, dispose: () => cleanups.forEach((fn) => fn()), timeoutPromise };
+};
+// 派生受父信号约束的子控制器：父信号 abort 时子信号同步 abort（「停止」必须能全链路中断）。
+const deriveController = (parentSignal) => {
+  const controller = new AbortController();
+  if (!parentSignal) return controller;
+  const forward = () => controller.abort(parentSignal.reason);
+  if (parentSignal.aborted) forward();
+  else {
+    parentSignal.addEventListener("abort", forward, { once: true });
+    controller.signal.addEventListener("abort", () => parentSignal.removeEventListener("abort", forward), { once: true });
+  }
+  return controller;
+};
 const questionOptionText = (value) => {
   if (!value || typeof value !== "object") return text(value, 200).trim();
   return text(value.label ?? value.text ?? value.title ?? value.name ?? value.style ?? value.value ?? "", 200).trim();
@@ -136,6 +309,9 @@ export class AgentPanel {
     this.draftAttachments = [];
     this.busySessions = new Set();
     this.controllers = new Map();
+    // 后台生图轮询控制器（按会话）：与对话控制器分开登记，
+    // 保证「停止」一定能中断所有在途图片轮询，即使会话控制器已被对话任务释放。
+    this.jobControllers = new Map();
     this.activeGenerationIds = new Map();
     this.backgroundJobs = new Map();
     this.draggingImage = null;
@@ -641,7 +817,10 @@ export class AgentPanel {
       for (const message of session.messages || []) {
         if (message.syncStopped) continue;
         if (message.generatingImages && (message.status !== "executing" || message.executingOperation)) {
-          delete message.generatingImages;
+          // 只清理仍在 generating 的占位；failed / 已完成的记录保留（画廊要用）。
+          const kept = message.generatingImages.filter((item) => item?.status !== "generating");
+          if (kept.length) message.generatingImages = kept;
+          else delete message.generatingImages;
           changed = true;
         }
         if (message.pendingSync?.length && this.hasCompletePendingSync(message) && message.status !== "stopped") {
@@ -695,7 +874,10 @@ export class AgentPanel {
           .filter((id) => this.state.nodeManager?.nodes.has(id));
         const jobs = (message.backgroundJobs || []).filter((item) => item?.jobId);
         if (!ids.length && !jobs.length) {
-          delete message.generatingImages;
+          // 保留 failed / 已完成的占位记录，只清理仍在 generating 的条目。
+          const kept = (message.generatingImages || []).filter((item) => item?.status !== "generating");
+          if (kept.length) message.generatingImages = kept;
+          else delete message.generatingImages;
           message.status = "error";
           message.content += "\n\n上次任务已中断，请重试。";
           changed = true;
@@ -705,10 +887,20 @@ export class AgentPanel {
         this.busySessions.add(session.id);
         message.executionStartedAt ||= Date.now();
         this.startExecutionClock();
+        // 恢复用的轮询控制器必须可被 stop() 中断。
+        // 会话若已有对话任务的控制器，则复用同一个（stop() 中断它即中断恢复轮询），
+        // 否则新建并注册进 this.controllers（原先 new AbortController() 没注册，stop() abort 不到）。
+        const existingController = this.controllers.get(session.id);
+        const resumeController = existingController || new AbortController();
+        const ownsController = !existingController;
+        if (ownsController) this.controllers.set(session.id, resumeController);
+        this.registerJobController(session.id, resumeController);
         Promise.all([
           ...ids.map((id) => this.waitForGeneration(id)),
           ...jobs.map((job) =>
-            this.pollBackgroundGeneration(job, new AbortController()).catch(
+            this.pollBackgroundGeneration(job, resumeController, {
+              deadlineAt: Date.now() + this.resolveImageTimeouts().totalMs,
+            }).catch(
               (error) => {
                 if (error?.name === "AbortError") return [];
                 throw error;
@@ -785,7 +977,13 @@ export class AgentPanel {
             message.content += `\n\n${error?.message || "上次任务已中断，请重试。"}`;
           })
           .finally(() => {
-            delete message.generatingImages;
+            // 只清理仍在 generating 的占位；failed / 已完成的记录保留（画廊要用）。
+            const kept = (message.generatingImages || []).filter((item) => item?.status !== "generating");
+            if (kept.length) message.generatingImages = kept;
+            else delete message.generatingImages;
+            if (ownsController && this.controllers.get(session.id) === resumeController)
+              this.controllers.delete(session.id);
+            this.unregisterJobController(session.id, resumeController);
             this.resumingMessages.delete(message.id);
             this.busySessions.delete(session.id);
             this.stopExecutionClock();
@@ -808,7 +1006,7 @@ export class AgentPanel {
   // 继续消耗 API 额度、稍后还会把结果推回来**。留一条 warn，让这个后果可观测。
   // 404 是预期内的（任务已自然结束或已被清理），不算失败，不报警。
   cancelJobRequest(url, label) {
-    return fetch(url, { method: "DELETE" })
+    return this.httpFetch(url, { method: "DELETE" })
       .then((response) => {
         if (!response.ok && response.status !== 404) {
           console.warn(`[agent] ${label}取消失败（HTTP ${response.status}），后端任务可能仍在运行并继续消耗额度`);
@@ -1048,6 +1246,19 @@ export class AgentPanel {
     return this.apiSettings.platforms?.find((platform) => platform.id === platformId)?.name || platformId || "未知平台";
   }
 
+  // 图片卡片上的「平台 / 模型」文案：
+  // placeholder.model 有两种形态 —— 对象 { platformId, model }（初始候选、切换候选后、失败态）
+  // 与字符串（历史持久化记录）。这里统一兼容，避免出现 undefined / [object Object]。
+  imageModelText(model, platformId) {
+    const object = model && typeof model === "object" ? model : null;
+    const raw = object ? object.model : model;
+    const name = typeof raw === "string" ? raw.trim() : "";
+    const platform = platformId || (object ? object.platformId : "") || "";
+    const platformLabel = platform ? this.platformName(platform) : "";
+    if (platformLabel && name) return `${platformLabel} / ${name}`;
+    return name || platformLabel || "";
+  }
+
   orderedModels(kind) {
     const preferred = {
       platformId: this.settings[`${kind}PlatformId`],
@@ -1066,6 +1277,47 @@ export class AgentPanel {
             other.platformId === item.platformId && other.model === item.model,
         ) === index,
     );
+  }
+
+  // 生图超时参数：实例级可覆盖，默认取模块常量。
+  // 覆盖值在**每次调用时**读取（不在模块加载时固化），
+  // 这样测试注入 {fetchMs:50, stallMs:200, totalMs:1000, maxPlatforms:3, enabled:true}
+  // 之后，毫秒级就能跑完三层超时用例。
+  resolveImageTimeouts() {
+    const override = this.imageTimeouts || {};
+    const pick = (key, fallback) => {
+      const value = Number(override[key]);
+      return Number.isFinite(value) && value > 0 ? value : fallback;
+    };
+    return {
+      fetchMs: pick("fetchMs", IMAGE_TIMEOUT_PARAMS.fetchMs),
+      stallMs: pick("stallMs", IMAGE_TIMEOUT_PARAMS.stallMs),
+      totalMs: pick("totalMs", IMAGE_TIMEOUT_PARAMS.totalMs),
+      maxPlatforms: Math.floor(pick("maxPlatforms", IMAGE_TIMEOUT_PARAMS.maxPlatforms)),
+      enabled: override.enabled === undefined
+        ? IMAGE_TIMEOUT_PARAMS.enabled
+        : override.enabled !== false,
+    };
+  }
+
+  // HTTP 出口：默认走 globalThis.fetch，测试可注入假实现（this.fetchImpl），
+  // 既能按调用序列返回不同结果，也避免污染全局 fetch。
+  // 覆盖范围：**目前只接管生图两条出口** —— pollBackgroundGeneration 的轮询 fetch 与
+  // cancelJobRequest 的 DELETE。Agent 对话任务链路（pollAgentJob / authorizeAgentOperation /
+  // reportAgentOperation / answerAgentQuestion）仍用裸 fetch：符合本次规格、生产无影响，
+  // 但若将来要给对话任务加超时或写测试，同样需要先补这里的注入点。
+  httpFetch(url, init = {}) {
+    const impl = this.fetchImpl || globalThis.fetch;
+    return impl(url, init);
+  }
+
+  // 生图候选平台列表：首选（可插队）→ 其余按平台去重，最多 maxPlatforms 个平台。
+  // 同一平台的多个模型只算一个平台（保留该平台的首选模型）。
+  // autoModel 关闭时 orderedModels 只返回首选，因此候选自然只有一个 —— 不切换平台。
+  imageCandidates(modelOverride = null) {
+    const { maxPlatforms } = this.resolveImageTimeouts();
+    const models = [modelOverride, ...(this.orderedModels("image") || [])].filter(Boolean);
+    return planImageCandidates(models, maxPlatforms);
   }
 
   reconcileModels() {
@@ -1985,20 +2237,28 @@ export class AgentPanel {
   }
 
   ensureExecutionTimeline(message) {
-    if (Array.isArray(message.executionTimeline)) return;
-    // 旧记录只保留原顺序，不推算时间；未执行的待办不混入已发生记录。
-    message.executionTimeline = (message.operations || []).flatMap((operation, operationIndex) => {
-      const matches = (item) => operation.operationId
-        ? item?.operationId === operation.operationId : !!item && JSON.stringify(item) === JSON.stringify(operation);
-      const occurred = (message.results || []).some((result) => operation.operationId
-        ? result.operationId === operation.operationId : !result.operationId && result.tool === operation.tool
-          && message.operations.filter((item) => !item.operationId && item.tool === operation.tool).length === 1)
-        || (message.pendingSync || []).some((entry) => matches(entry.operation));
-      const pending = (message.pendingOperations || []).some(matches);
-      return !occurred && pending ? [] : [{ type: "operation", operationId: operation.operationId, operationIndex, legacy: true }];
-    });
-    if (message.userAnswer) message.executionTimeline.push({ type: "legacy_answer", answer: message.userAnswer });
-    if (message.question && ["waiting_user", "cancelled"].includes(message.status)) {
+    // 时间轴已存在且**非空**：保持原样，不重算（既有语义不变）。
+    if (Array.isArray(message.executionTimeline) && message.executionTimeline.length) return;
+    // 时间轴缺失（undefined）：按旧记录口径从 operations 重建。
+    if (!Array.isArray(message.executionTimeline)) {
+      // 旧记录只保留原顺序，不推算时间；未执行的待办不混入已发生记录。
+      message.executionTimeline = (message.operations || []).flatMap((operation, operationIndex) => {
+        const matches = (item) => operation.operationId
+          ? item?.operationId === operation.operationId : !!item && JSON.stringify(item) === JSON.stringify(operation);
+        const occurred = (message.results || []).some((result) => operation.operationId
+          ? result.operationId === operation.operationId : !result.operationId && result.tool === operation.tool
+            && message.operations.filter((item) => !item.operationId && item.tool === operation.tool).length === 1)
+          || (message.pendingSync || []).some((entry) => matches(entry.operation));
+        const pending = (message.pendingOperations || []).some(matches);
+        return !occurred && pending ? [] : [{ type: "operation", operationId: operation.operationId, operationIndex, legacy: true }];
+      });
+      if (message.userAnswer) message.executionTimeline.push({ type: "legacy_answer", answer: message.userAnswer });
+    }
+    // 补出提问记录并同步 activeQuestionId。
+    // 时间轴是**空数组**时同样要补：空数组只说明「已初始化但尚无条目」，
+    // 不补的话 waiting_user 消息既渲染不出可作答的卡片，回答也无处落账（死胡同）。
+    if (message.question && ["waiting_user", "cancelled"].includes(message.status)
+      && !message.executionTimeline.some((entry) => entry?.type === "question")) {
       const record = { type: "question", id: uid("question"), content: clone(message.content || ""), question: clone(message.question), legacy: true };
       message.executionTimeline.push(record);
       message.activeQuestionId = record.id;
@@ -2113,6 +2373,7 @@ export class AgentPanel {
       at: Date.now(),
     }));
     (message.activity ||= []).push(...activities);
+    this.trimActivity(message);
     message.currentOperation = "generate_images";
     message.currentOperationIndex = start + batch.length;
     message.currentOperationTotal = total;
@@ -2135,17 +2396,22 @@ export class AgentPanel {
         finally { elapsed[index] = Math.round(performance.now() - operationStarted); }
       }));
       let batchError = "";
+      let batchProduced = false;
       for (const [index, outcome] of outcomes.entries()) {
         const operation = batch[index];
         const result = outcome.status === "fulfilled"
           ? outcome.value : { error: outcome.reason?.message || "图片生成失败" };
         const errorMessage = result.failed?.length
           ? result.failed.map((item) => item.reason).join("；") : result.error;
-        const success = outcome.status === "fulfilled" && !errorMessage;
+        // 整体成功以「是否产出图片」为主：失败明细只作附加，不再把部分成功判成整体失败。
+        const produced = Boolean(result.images?.length);
+        const success = outcome.status === "fulfilled" && (produced || !errorMessage);
+        if (produced) batchProduced = true;
         message.results.push(success ? {
           operationId: operation.operationId, executionId: issued[index].executionId,
           tool: operation.tool, ok: true, success: true, changed: false,
           affectedNodeIds: [], elapsedMs: elapsed[index], ...result,
+          ...(result.failed?.length ? { errorMessage } : {}),
         } : {
           ...result, operationId: operation.operationId, executionId: issued[index].executionId,
           tool: operation.tool, ok: false, success: false, changed: false,
@@ -2157,18 +2423,34 @@ export class AgentPanel {
           for (const image of result.images)
             if (!message.images.some((item) => item.id === image.id)) message.images.push(image);
         }
-        this.queueOperationResult(message, operation, issued[index].executionId, success, result || {});
+        this.queueOperationResult(
+          message,
+          operation,
+          issued[index].executionId,
+          success,
+          success ? (result || {}) : { ...(result || {}), error: errorMessage || "图片生成失败" },
+        );
         activities[index].elapsedMs = elapsed[index];
         activities[index].success = success;
-        if (!success) batchError ||= errorMessage || "图片生成失败";
+        if (!success) {
+          const detail = errorMessage || "图片生成失败";
+          // 累积所有失败原因，终态文案要能逐条列出，而不是只留第一条。
+          batchError = batchError ? `${batchError}；${detail}` : detail;
+        }
         activities[index].label = `${success ? "已完成" : "执行失败"} · ${OPERATION_LABELS[operation.tool]}${success ? "" : `：${errorMessage}`}`;
         this.render();
       }
       if (!await this.syncOperationResults(message)) return;
       if (batchError) {
-        message.operationError = `图片生成失败：${batchError}`;
-        // 工具失败已回执，交给服务端决定后续，不取消可恢复任务。
-        message.status = "executing";
+        if (batchProduced) {
+          // 部分成功：不置 operationError（否则会被误判为整轮失败），只在正文里附上失败明细。
+          message.content += `\n\n部分图片生成失败：${batchError}`;
+        } else {
+          message.operationError = `图片生成失败：${batchError}`;
+          message.content += `\n\n${message.operationError}`;
+          // 工具失败已回执，交给服务端决定后续，不取消可恢复任务。
+          message.status = "executing";
+        }
       }
     } catch (error) {
       const detail = error?.message || "图片生成失败";
@@ -2270,6 +2552,7 @@ export class AgentPanel {
         const operationStartedAt = performance.now();
         const activity = { type: "operation", operationId: operation.operationId, tool: operation.tool, label: `正在执行 · ${OPERATION_LABELS[operation.tool] || operation.tool}`, at: Date.now() };
         (message.activity ||= []).push(activity);
+        this.trimActivity(message);
         this.render();
         let issued = null;
         let executed = false;
@@ -2292,15 +2575,19 @@ export class AgentPanel {
           this.recordOperationStart(message, operation);
           const result = await this.executeOperation(issued?.operation || operation, message.refs, allowed, session, batchImageModel);
           executed = true;
-          const imageError = ["generate_images", "run_image_generation", "retry_generation"].includes(operation.tool) && result?.failed?.length
+          const imageTool = ["generate_images", "run_image_generation", "retry_generation"].includes(operation.tool);
+          const imageDetail = imageTool && result?.failed?.length
             ? result.failed.map((item) => item.reason).join("；") : "";
+          // 整体成功以「是否产出图片」为主：失败明细只作附加，部分成功不算整轮失败。
+          const imageProduced = Boolean(result?.images?.length);
+          const imageError = imageTool && imageDetail && !imageProduced ? imageDetail : "";
           message.results.push({
             operationId: operation.operationId,
             executionId: issued?.executionId,
             tool: operation.tool,
             ok: !imageError,
             success: !imageError,
-            ...(imageError ? { errorMessage: imageError } : {}),
+            ...(imageDetail ? { errorMessage: imageDetail } : {}),
             changed: result?.changed === true,
             affectedNodeIds: [
               ...(result?.nodeIds || (result?.nodeId ? [result.nodeId] : [])),
@@ -2339,6 +2626,9 @@ export class AgentPanel {
             message.operationError = `图片生成失败：${imageError}`;
             message.content += `\n\n${message.operationError}`;
             if (!issued) { message.status = "error"; break; }
+          } else if (imageDetail) {
+            // 部分成功：失败明细只写进正文，不置 operationError（否则整轮会被判失败）。
+            message.content += `\n\n部分图片生成失败：${imageDetail}`;
           }
           if (operation.tool === "plan_update") message.plan = result.plan;
           if (operation.tool === "ask_user") {
@@ -2590,19 +2880,64 @@ export class AgentPanel {
     };
   }
 
-  async pollBackgroundGeneration(job, controller) {
+  // 生图轮询：在原轮询之上叠加三层超时兜底。
+  //   L1 单次 fetch：20s 无响应即失败（避免一个挂死的请求占满整条链路）。
+  //   L2 无进展停滞：60s 内 status/图片数/failed 数/提示词都没变化即判停滞。
+  //   L3 整次生图：超过 options.deadlineAt（默认 4min）即失败。
+  // 用户主动停止仍然是 AbortError，语义与改造前一致（上层据此不切换平台、直接终止）。
+  // 抛出的错误统一带 code / imageJobId / reason / elapsedMs，便于上层区分与展示。
+  async pollBackgroundGeneration(job, controller, options = {}) {
+    const startedAt = Date.now();
+    const timeouts = this.resolveImageTimeouts();
+    const deadlineAt = Number(options.deadlineAt)
+      || (timeouts.enabled ? startedAt + timeouts.totalMs : Infinity);
+    const buildError = (reason) => {
+      const error = new Error(reason);
+      error.code = "IMAGE_GENERATION_FAILED";
+      error.imageJobId = job.jobId;
+      error.reason = reason;
+      error.elapsedMs = Date.now() - startedAt;
+      return error;
+    };
     let createJob = !job.created;
     let backoff = POLL_BACKOFF_INITIAL;
+    let lastProgressAt = Date.now();
+    let progressKey = "";
     while (!controller.signal.aborted) {
-      const response = await fetch(
-        `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
-        {
-          method: createJob ? "POST" : "GET",
-          headers: createJob ? { "Content-Type": "application/json" } : undefined,
-          body: createJob ? JSON.stringify(job.request) : undefined,
-          signal: controller.signal,
-        },
+      if (timeouts.enabled && Date.now() > deadlineAt)
+        throw buildError(`整次生图超时（超过 ${durationText(timeouts.totalMs)} 未完成）`);
+      const request = createRequestSignal(
+        controller.signal,
+        timeouts.enabled ? timeouts.fetchMs : 0,
       );
+      let response;
+      try {
+        const pending = this.httpFetch(
+          `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
+          {
+            method: createJob ? "POST" : "GET",
+            headers: createJob ? { "Content-Type": "application/json" } : undefined,
+            body: createJob ? JSON.stringify(job.request) : undefined,
+            signal: request.signal || controller.signal,
+          },
+        );
+        // 与硬超时 promise 竞速：即便 fetch 实现不理会 abort signal，这次请求也一定会在
+        // fetchMs 内结束（否则「首个候选的 Promise 永不 settle」会再次堵死整条链路）。
+        response = request.timeoutPromise
+          ? await Promise.race([pending, request.timeoutPromise])
+          : await pending;
+      } catch (error) {
+        // 「用户已停止」永远优先于「超时」：用户在 fetchMs 到点同一瞬间点停止时，
+        // Promise.race 可能先拿到 timeoutPromise 的 TimeoutError —— 若先判 TimeoutError，
+        // 就会抛一个**可切换**的错误，导致用户已停止却还发新请求、切到下一个平台。
+        if (controller.signal.aborted || error?.name === "AbortError")
+          throw new DOMException("已停止", "AbortError");
+        if (error?.name === "TimeoutError")
+          throw buildError(`请求超时（${durationText(timeouts.fetchMs)} 未响应）`);
+        throw buildError(error?.message || "网络请求失败");
+      } finally {
+        request.dispose();
+      }
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (!createJob && response.status === 404 && job.request && !job.noRetry) {
@@ -2610,11 +2945,20 @@ export class AgentPanel {
           backoff = POLL_BACKOFF_INITIAL;
           continue;
         }
-        throw new Error(
-          payload.detail || `图片生成失败（HTTP ${response.status}）`,
-        );
+        throw buildError(payload.detail || `图片生成失败（HTTP ${response.status}）`);
       }
       job.created = true;
+      if (timeouts.enabled) {
+        const key = imageProgressKey(payload);
+        if (key !== progressKey) {
+          progressKey = key;
+          lastProgressAt = Date.now();
+        } else if (Date.now() - lastProgressAt > timeouts.stallMs) {
+          throw buildError(`图片生成停滞（${durationText(timeouts.stallMs)} 无进展）`);
+        }
+        if (Date.now() > deadlineAt)
+          throw buildError(`整次生图超时（超过 ${durationText(timeouts.totalMs)} 未完成）`);
+      }
       if (payload.status === "generating") {
         createJob = false;
         await this.waitForNextPoll(backoff, controller);
@@ -2643,9 +2987,113 @@ export class AgentPanel {
         }
         return images;
       }
-      throw new Error(payload.error || "图片生成失败");
+      throw buildError(payload.error || "图片生成失败");
     }
     throw new DOMException("已停止", "AbortError");
+  }
+
+  // 追加一条生图活动事件。
+  // 两条硬约束：
+  //   1) **不带 jobId** —— pollAgentJob 会把带 jobId 的条目整段替换掉，带上就会被冲掉；
+  //   2) **不复用 model_attempt/model_switch/model_selected/model_failed** —— 它们参与
+  //      文本模型的累计耗时、请求次数与状态栏 latest 判定，复用会污染文本模型统计。
+  pushImageActivity(message, type, payload = {}) {
+    if (!message) return;
+    const event = {
+      type,
+      kind: "image",
+      platformId: payload.platformId || "",
+      model: payload.model || "",
+      imageJobId: payload.imageJobId || "",
+      index: Number.isFinite(payload.index) ? payload.index : 0,
+      attempt: Number.isFinite(payload.attempt) ? payload.attempt : 1,
+      attempts: Number.isFinite(payload.attempts) ? payload.attempts : 1,
+      // 生图事件统一写「秒」，与后端事件口径一致；渲染时由 normalizeAt 归一化。
+      at: Date.now() / 1000,
+    };
+    if (payload.reason) event.reason = payload.reason;
+    if (Number.isFinite(payload.elapsedMs)) event.elapsedMs = payload.elapsedMs;
+    if (payload.switchTo) event.switchTo = payload.switchTo;
+    (message.activity ||= []).push(event);
+    this.trimActivity(message);
+    this.persist();
+    this.render();
+  }
+
+  // 活动事件上界：裁剪时必须保住「生图失败」证据。
+  // 裁剪层级（数字越小越先被裁）：
+  //   0 普通本地事件（operation / user_answer，不是模型请求记录）
+  //   1 生图切换 → 2 生图尝试 → 3 生图成功
+  //   4 生图失败：**永不裁剪**（失败原因是最关键的证据）
+  //   5 服务端事件（带 jobId）：最后才裁
+  //   —— 早期版本按「无 jobId 就先裁」，结果失败原因恰恰是最先被裁掉的一类。
+  //   代价：失败类永不裁剪 ⇒ 实际上界是「上界 + 失败事件数」；失败事件数量受
+  //   「平台数 × 图片数」约束，条目又很小，本地单用户场景可接受。
+  trimActivity(message) {
+    const list = message.activity || [];
+    if (list.length <= MAX_ACTIVITY_EVENTS) return;
+    let excess = list.length - MAX_ACTIVITY_EVENTS;
+    const removable = [];
+    for (const [index, event] of list.entries()) {
+      const level = activityTrimLevel(event);
+      if (level === ACTIVITY_TRIM_NEVER) continue;
+      removable.push({ index, level });
+    }
+    // 先按层级、再按出现顺序裁剪；同层保留较早出现的。
+    removable.sort((a, b) => a.level - b.level || a.index - b.index);
+    const drop = new Set();
+    for (const item of removable) {
+      if (excess <= 0) break;
+      drop.add(item.index);
+      excess -= 1;
+    }
+    if (drop.size) message.activity = list.filter((_, index) => !drop.has(index));
+    this.enforceActivityHardLimit(message);
+  }
+
+  // 绝对硬上限兜底：正常裁剪已经保住失败证据，只有极端场景（失败事件数本身超过硬上限）
+  // 才会走到这里 —— 此时强制裁掉**最老的**失败事件，保证数组长度收敛。
+  enforceActivityHardLimit(message) {
+    const current = message.activity || [];
+    if (current.length <= MAX_ACTIVITY_HARD_LIMIT) return;
+    const overflow = current.length - MAX_ACTIVITY_HARD_LIMIT;
+    const forced = new Set();
+    for (const [index, event] of current.entries()) {
+      if (forced.size >= overflow) break;
+      if (activityTrimLevel(event) === ACTIVITY_TRIM_NEVER) forced.add(index);
+    }
+    // 失败事件不足以填满溢出量时，再从最老的开始强制裁剪（含服务端事件）。
+    for (const [index] of current.entries()) {
+      if (forced.size >= overflow) break;
+      if (!forced.has(index)) forced.add(index);
+    }
+    message.activity = current.filter((_, index) => !forced.has(index));
+  }
+
+  // 全部候选失败时的终态文案：逐条列出平台/模型与原因，方便判断是网络、额度还是模型问题。
+  imageFailureSummary(failed) {
+    const attempts = (failed || []).flatMap((item) => item.attempts || []);
+    const platforms = new Set(attempts.map((item) => item.platformId)).size;
+    const detail = attempts
+      .map((item) => `${this.platformName(item.platformId)} / ${item.model}：${imageReasonText(item.reason)}`)
+      .join("；");
+    return `图片生成失败：已尝试 ${platforms || 1} 个平台（${detail || "无可用平台"}），请检查网络/额度或稍后重试`;
+  }
+
+  // 登记后台生图轮询控制器，使「停止」能中断所有在途图片轮询。
+  registerJobController(sessionId, controller) {
+    this.jobControllers ||= new Map();
+    const set = this.jobControllers.get(sessionId) || new Set();
+    set.add(controller);
+    this.jobControllers.set(sessionId, set);
+    return controller;
+  }
+
+  unregisterJobController(sessionId, controller) {
+    const set = this.jobControllers?.get(sessionId);
+    if (!set) return;
+    set.delete(controller);
+    if (!set.size) this.jobControllers.delete(sessionId);
   }
 
   async generateImages(args, session, modelOverride = null) {
@@ -2682,109 +3130,279 @@ export class AgentPanel {
         : this.settings.ratio,
     }, prompt, refs);
     const count = Math.max(1, Number(params.count) || 1);
-    const batch = modelOverride !== null || count > 1;
-    const candidates = batch ? [modelOverride || this.orderedModels("image")[0]] : this.orderedModels("image");
+    // 候选平台：按 platformId 去重后最多 MAX_IMAGE_PLATFORMS 个；autoModel 关闭时只有一个候选。
+    const candidates = this.imageCandidates(modelOverride);
     if (!candidates[0]) throw new Error("请先选择可用的图片模型");
     const message = this.state.agentSessions
       ?.find((item) => item.id === session.id)
       ?.messages?.at(-1);
-    const generatingImages = Array.from({ length: count }, (_, index) => ({
-      id: `${uid("pending").slice(0, 40)}-${index}`,
-      status: "generating",
-      width: Number(params.customWidth) || 1,
-      height: Number(params.customHeight) || 1,
-      model: candidates[0],
-    }));
+    // 每张图一个独立 slot：状态独立、进度独立、成功/失败各自立即结算，不等整批。
+    const slots = [];
+    for (let index = 0; index < count; index += 1) {
+      const placeholder = {
+        id: `${uid("pending").slice(0, 40)}-${index}`,
+        status: "generating",
+        width: Number(params.customWidth) || 1,
+        height: Number(params.customHeight) || 1,
+        model: candidates[0],
+      };
+      slots.push({
+        index,
+        id: placeholder.id,
+        status: "generating",
+        jobId: "",
+        candidate: candidates[0],
+        platformId: candidates[0].platformId,
+        model: candidates[0].model,
+        attempts: [],
+        partialFailed: [],
+        image: null,
+        error: "",
+        startedAt: Date.now(),
+        endedAt: 0,
+        placeholder,
+        controller: null,
+        cancelled: false,
+      });
+    }
     if (message) {
-      message.generatingImages = [...(message.generatingImages || []), ...generatingImages];
+      message.generatingImages = [
+        ...(message.generatingImages || []),
+        ...slots.map((slot) => slot.placeholder),
+      ];
       this.persist();
       this.render();
     }
-    let lastError = "";
+    const sessionController = this.controllers.get(session.id) || null;
+    // 整批共享的总截止时刻：4min 是**一次 generateImages 调用（整批）**的上限，
+    // 不是每张图各算一份 —— 否则 count=4 且全部挂起时用户要等 4×4min。
+    const batchDeadlineAt = Date.now() + this.resolveImageTimeouts().totalMs;
     try {
-      for (const candidate of candidates) {
-        const run = async (index) => {
-          const job = {
-            jobId: uid("img").slice(0, 80),
-            created: false,
-            request: {
-              projectId: this.state.projectId,
-              platformId: candidate.platformId,
-              model: candidate.model,
-              prompt,
-              count: 1,
-              width: Number(params.customWidth),
-              height: Number(params.customHeight),
-              quality: params.quality,
-              size: params.autoSize ? "auto" : undefined,
-              referenceImages: refs.map((item) => item.url),
-            },
-            snapshot: this.generationSnapshot(prompt, params, refs, candidate),
-            noRetry: true,
-          };
-          const jobs = this.backgroundJobs.get(session.id) || new Set();
-          jobs.add(job);
-          this.backgroundJobs.set(session.id, jobs);
-          if (message) {
-            message.backgroundJobs ||= [];
-            message.backgroundJobs.push({
-              jobId: job.jobId,
-              request: job.request,
-              snapshot: job.snapshot,
-              noRetry: true,
-            });
-            generatingImages[index].model = candidate;
-            this.render();
-          }
-          try {
-            const images = await this.pollBackgroundGeneration(
-              job,
-              this.controllers.get(session.id) || new AbortController(),
-            );
-            if (message && images[0]) {
-              message.images ||= [];
-              if (!message.images.some((image) => image.id === images[0].id))
-                message.images.push(images[0]);
-              message.generatingImages = (message.generatingImages || [])
-                .filter((image) => image.id !== generatingImages[index].id);
-              this.persist();
-              this.render();
-            }
-            return { images, failed: job.failed || [], model: candidate };
-          } finally {
-            jobs.delete(job);
-          }
-        };
-        const outcomes = await Promise.allSettled(
-          generatingImages.map((_, index) => run(index)),
-        );
-        const images = outcomes.flatMap((outcome) =>
-          outcome.status === "fulfilled" ? outcome.value.images : [],
-        );
-        const failed = outcomes.flatMap((outcome, index) => {
-          if (outcome.status === "fulfilled") return outcome.value.failed || [];
-          if (outcome.reason?.name === "AbortError") throw outcome.reason;
-          return [{ index, reason: outcome.reason?.message || "图片生成失败" }];
-        });
-        if (images.length || failed.length) {
-          if (!images.length) {
-            lastError = failed[0]?.reason || "图片生成失败";
-            if (batch) throw new Error(lastError);
-            continue;
-          }
-          return { images, failed, model: candidate };
-        }
+      const outcomes = await Promise.allSettled(
+        slots.map((slot) => this.runImageSlot(slot, {
+          session, message, params, prompt, refs, candidates, sessionController, batchDeadlineAt,
+        })),
+      );
+      // 用户停止：任一 slot 抛 AbortError 即整体终止（不计失败、不切换平台）。
+      for (const outcome of outcomes) {
+        if (outcome.status === "rejected" && outcome.reason?.name === "AbortError") throw outcome.reason;
       }
-      throw new Error(lastError || "图片生成失败");
+      const images = [];
+      const failed = [];
+      for (const [index, outcome] of outcomes.entries()) {
+        const slot = slots[index];
+        if (outcome.status === "fulfilled") {
+          images.push(...(outcome.value?.images || []));
+          continue;
+        }
+        failed.push({
+          index,
+          reason: slot.error || outcome.reason?.message || "图片生成失败",
+          attempts: slot.attempts,
+          platformId: slot.platformId,
+          model: slot.model,
+        });
+      }
+      // 一张都没产出才算整体失败；部分成功照常返回，失败明细只作附加说明。
+      if (!images.length && failed.length) throw new Error(this.imageFailureSummary(failed));
+      return {
+        images,
+        failed,
+        // slots 只回传可序列化的摘要：AbortController / 占位对象不能进持久化消息。
+        slots: slots.map((slot) => ({
+          index: slot.index,
+          id: slot.id,
+          status: slot.status,
+          platformId: slot.platformId,
+          model: slot.model,
+          attempts: slot.attempts,
+          error: slot.error,
+          startedAt: slot.startedAt,
+          endedAt: slot.endedAt,
+        })),
+      };
     } finally {
       if (message) {
-        const pendingIds = new Set(generatingImages.map((image) => image.id));
+        // 只清理仍在 generating 的占位；failed 条目保留，供画廊渲染失败卡片。
+        const pendingIds = new Set(
+          slots.filter((slot) => slot.status === "generating").map((slot) => slot.id),
+        );
         message.generatingImages = (message.generatingImages || [])
           .filter((image) => !pendingIds.has(image.id));
         if (!message.generatingImages.length) delete message.generatingImages;
         this.persist();
         this.render();
       }
+    }
+  }
+
+  // 单张图的独立执行单元：自己按候选平台循环推进、成功/失败各自结算。
+  // 每个候选都是**新 jobId**（切换候选时必须换新，否则命中后端 create_job 幂等分支拿回旧 job）。
+  async runImageSlot(slot, context) {
+    const { session, message, params, prompt, refs, candidates, sessionController, batchDeadlineAt } = context;
+    const slotController = deriveController(sessionController?.signal);
+    slot.controller = slotController;
+    this.registerJobController(session.id, slotController);
+    // 整批共享的截止时刻（由 generateImages 传入）；调用方未传时退回自算，保证兼容。
+    const deadlineAt = Number(batchDeadlineAt)
+      || (Date.now() + this.resolveImageTimeouts().totalMs);
+    let previous = null;
+    try {
+      for (const [attemptIndex, candidate] of candidates.entries()) {
+        if (slotController.signal.aborted) throw new DOMException("已停止", "AbortError");
+        const attemptStartedAt = Date.now();
+        const job = {
+          jobId: uid("img").slice(0, 80),
+          created: false,
+          request: {
+            projectId: this.state.projectId,
+            platformId: candidate.platformId,
+            model: candidate.model,
+            prompt,
+            count: 1,
+            width: Number(params.customWidth),
+            height: Number(params.customHeight),
+            quality: params.quality,
+            size: params.autoSize ? "auto" : undefined,
+            referenceImages: refs.map((item) => item.url),
+          },
+          snapshot: this.generationSnapshot(prompt, params, refs, candidate),
+          noRetry: true,
+        };
+        slot.jobId = job.jobId;
+        slot.candidate = candidate;
+        slot.platformId = candidate.platformId;
+        slot.model = candidate.model;
+        const jobs = this.backgroundJobs.get(session.id) || new Set();
+        jobs.add(job);
+        this.backgroundJobs.set(session.id, jobs);
+        if (message) {
+          message.backgroundJobs ||= [];
+          message.backgroundJobs.push({
+            jobId: job.jobId,
+            request: job.request,
+            snapshot: job.snapshot,
+            noRetry: true,
+            index: slot.index,
+            attempt: attemptIndex + 1,
+            candidate,
+          });
+          slot.placeholder.model = candidate;
+          // 切换候选后占位当前用的模型要落盘，否则刷新后「生成中」占位回到旧候选。
+          this.persist();
+          this.render();
+        }
+        // 首个候选记「尝试」，之后记「切换」，让模型请求记录能逐条读出切换过程。
+        this.pushImageActivity(message, attemptIndex === 0 ? "image_model_attempt" : "image_model_switch", {
+          platformId: previous?.platformId || candidate.platformId,
+          model: previous?.model || candidate.model,
+          imageJobId: job.jobId,
+          index: slot.index,
+          attempt: attemptIndex + 1,
+          switchTo: previous ? { platformId: candidate.platformId, model: candidate.model } : undefined,
+          reason: previous?.reason,
+        });
+        previous = { platformId: candidate.platformId, model: candidate.model, reason: "" };
+        // 每次候选一个子控制器：失败时只中断本轮在途请求，不影响下一轮候选。
+        const attemptController = deriveController(slotController.signal);
+        try {
+          const images = await this.pollBackgroundGeneration(job, attemptController, { deadlineAt });
+          const partial = Array.isArray(job.failed) ? job.failed : [];
+          slot.partialFailed = partial;
+          if (!images.length) {
+            const reason = partial[0]?.reason || "上游未返回可用图片";
+            const error = new Error(reason);
+            error.code = "IMAGE_GENERATION_FAILED";
+            error.reason = reason;
+            error.elapsedMs = Date.now() - attemptStartedAt;
+            throw error;
+          }
+          // 成功：立刻写入结果并移除该张占位，不等整批完成。
+          slot.status = "success";
+          slot.image = images[0];
+          slot.endedAt = Date.now();
+          if (message && images[0]) {
+            message.images ||= [];
+            if (!message.images.some((image) => image.id === images[0].id))
+              message.images.push(images[0]);
+            message.generatingImages = (message.generatingImages || [])
+              .filter((image) => image.id !== slot.id);
+            this.persist();
+            this.render();
+          }
+          this.pushImageActivity(message, "image_model_selected", {
+            platformId: candidate.platformId,
+            model: candidate.model,
+            imageJobId: job.jobId,
+            index: slot.index,
+            attempt: attemptIndex + 1,
+            attempts: attemptIndex + 1,
+            elapsedMs: Date.now() - attemptStartedAt,
+          });
+          return { images, model: candidate, slot };
+        } catch (error) {
+          // 用户主动停止：直接终止，不记失败、不切换平台。
+          if (error?.name === "AbortError") throw error;
+          const reason = imageReasonText(error?.reason || error?.message || "图片生成失败");
+          const elapsedMs = Date.now() - attemptStartedAt;
+          slot.attempts.push({
+            platformId: candidate.platformId,
+            model: candidate.model,
+            reason,
+            elapsedMs,
+            jobId: job.jobId,
+          });
+          slot.error = reason;
+          if (previous) previous.reason = reason;
+          // 取消旧后端任务并从登记处移除，丢弃迟到结果（防重复出图/重复扣费）。
+          attemptController.abort();
+          void this.cancelJobRequest(
+            `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
+            "图片生成任务",
+          );
+          this.pushImageActivity(message, "image_model_failed", {
+            platformId: candidate.platformId,
+            model: candidate.model,
+            reason,
+            elapsedMs,
+            imageJobId: job.jobId,
+            index: slot.index,
+            attempt: attemptIndex + 1,
+            attempts: slot.attempts.length,
+          });
+          // 继续下一个候选平台（autoModel 关闭时候选只有一个，等价于首次失败即终态）。
+        } finally {
+          attemptController.abort();
+          jobs.delete(job);
+          if (message) {
+            message.backgroundJobs = (message.backgroundJobs || [])
+              .filter((item) => item?.jobId !== job.jobId);
+          }
+        }
+      }
+      // 候选耗尽：占位**原地改为**失败态，立即落盘 + 渲染。
+      slot.status = "failed";
+      slot.endedAt = Date.now();
+      const placeholder = slot.placeholder;
+      placeholder.status = "failed";
+      placeholder.error = slot.error || "图片生成失败";
+      placeholder.platformId = slot.platformId;
+      // 失败态与成功态、切换候选后保持同一结构（对象），避免卡片取名时拿到 undefined / [object Object]。
+      placeholder.model = { platformId: slot.platformId, model: slot.model };
+      placeholder.endedAt = slot.endedAt;
+      placeholder.elapsedMs = slot.attempts.reduce(
+        (total, item) => total + (Number(item.elapsedMs) || 0),
+        0,
+      );
+      placeholder.attempts = slot.attempts;
+      if (message) {
+        this.persist();
+        this.render();
+      }
+      throw new Error(slot.error || "图片生成失败");
+    } finally {
+      slotController.abort();
+      this.unregisterJobController(session.id, slotController);
     }
   }
 
@@ -3055,6 +3673,10 @@ export class AgentPanel {
     }
     void this.state.saveProject?.(true);
     this.controllers.get(session.id)?.abort();
+    // 后台生图轮询控制器一并中断：图片 slot 的控制器独立登记，
+    // 即使会话控制器已被对话任务释放，「停止」仍能一键全停。
+    for (const controller of this.jobControllers?.get(session.id) || []) controller.abort();
+    this.jobControllers?.delete(session.id);
     this.busySessions.delete(session.id);
     if (active?.status === "stopping") this.startExecutionClock();
     if (active?.status === "waiting_user") {
@@ -3462,68 +4084,50 @@ export class AgentPanel {
         }
         const records = document.createElement("div");
         records.className = "agent-execution-records";
-        if (message.activity?.some((event) => ["model_attempt", "model_switch", "model_selected", "model_failed"].includes(event.type))) {
-          const progress = document.createElement("details");
-          progress.className = "agent-message-thinking-content agent-execution-step";
-          progress.open = message.status === "thinking";
-          const summary = document.createElement("summary");
-          summary.textContent = "模型请求记录";
-          const icon = document.createElement("span");
-          icon.className = "agent-execution-tool-icon";
-          icon.innerHTML = sharedIcons["agent-tool"];
-          summary.appendChild(icon);
-          const list = document.createElement("ol");
-          for (const event of message.activity.filter((event) => ["model_attempt", "model_switch", "model_selected", "model_failed"].includes(event.type))) {
-            const row = document.createElement("li");
-            const name = `${this.platformName(event.platformId)} / ${event.model || ""}`;
-            row.textContent = event.type === "model_attempt" ? `正在调用模型：${name}`
-              : event.type === "model_switch" ? `正在切换备用模型：${name}`
-                : event.type === "model_failed" ? `模型调用失败：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""} · ${event.reason || "请求失败"}`
-                : `模型响应成功：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""}`;
-            list.appendChild(row);
-          }
-          progress.append(summary, list);
-          records.appendChild(progress);
-        }
-        for (const event of (message.activity || [])
-          .filter((event) => ["skill_loaded", "skill_failed", "skill_request"].includes(event.type))
-          .sort((a, b) => (a.at || 0) - (b.at || 0))) {
-          const failed = event.type === "skill_failed";
-          const detail = document.createElement("details");
-          detail.className = `agent-execution-step agent-skill-event${failed ? " is-unconfirmed" : ""}`;
-          detail.open = failed;
-          const summary = document.createElement("summary");
-          summary.textContent = failed
-            ? `技能加载失败 · ${skillNoticeText(event.skillId || "未知技能")}`
-            : event.type === "skill_request" ? "技能正文已加入本次请求"
-              : `技能加载完成 · ${skillNoticeText(event.name || event.skillId || "未知技能")}`;
-          const icon = document.createElement("span");
-          icon.className = "agent-execution-tool-icon";
-          icon.innerHTML = sharedIcons["agent-tool"];
-          summary.appendChild(icon);
-          const metadata = document.createElement("pre");
-          metadata.textContent = failed
-            ? `错误代码：${skillNoticeText(event.code || "未知")}\n失败原因：${skillNoticeText(event.reason || "加载失败")}`
-            : `技能：${skillNoticeText(event.name || event.skillId || "未知技能")}\n冻结 skillId：${skillNoticeText(event.skillId || "未知")}\n实际版本：${skillNoticeText(event.version || "未知")}${event.type === "skill_request" ? `\n模型：${skillNoticeText(this.platformName(event.platformId))} / ${skillNoticeText(event.model || "未知")}` : "\n仅表示技能正文加载并冻结成功"}`;
-          detail.append(summary, metadata);
-          records.appendChild(detail);
-        }
+        // 统一渲染器：文本模型 / 生图 / 技能 / 工具 / 询问五类来源**逐条**收集成独立条目，
+        // 再按执行顺序（归一化后的时间戳）混排。用户明确要求「不聚合」。
+        // 条目构造交给纯函数 buildActivityEntries，便于直接断言排序与类型映射。
         const steps = this.renderExecutionSteps(message);
-        if (steps?.childElementCount) records.appendChild(steps);
+        // 工具步骤：独立计数与判定「已完成」折叠要用，不能依赖 steps 是否仍是 records 的子节点。
+        const toolSteps = [];
+        // 非工具步（询问卡片 / 旧回答摘要）：同样要进统一渲染流参与同一条时间轴混排，
+        // 但**不计入**「N 次工具调用」，也不参与「已完成」折叠判定 —— 两者口径保持独立。
+        const nonToolSteps = [];
+        if (steps?.childElementCount) {
+          for (const step of Array.from(steps.children)) {
+            const classes = String(step.className || "").split(" ");
+            if (classes.includes("agent-execution-step")) toolSteps.push(step);
+            else if (classes.includes("agent-question")) nonToolSteps.push(step);
+          }
+        }
+        const entries = buildActivityEntries(message.activity, toolSteps, {
+          fallbackSortAt: normalizeAt(message.executionStartedAt),
+          nonToolSteps,
+        });
+        for (const entry of entries) {
+          const node = entry.kind === "model" ? this.renderModelEvent(entry.event)
+            : entry.kind === "image" ? this.renderImageEvent(entry.event)
+              : entry.kind === "skill" ? this.renderSkillEvent(entry.event)
+                : entry.event;
+          records.appendChild(node);
+        }
         if (records.childElementCount) {
           const finished = message.status === "complete" && !message.activity?.some((event) => event.type === "skill_failed")
             && !message.pendingSync?.length
             && !message.executingOperation && (message.results || []).every((result) => result.success === true)
-            && !Array.from(steps?.children || []).some((step) =>
-              (step.classList.contains("agent-execution-step") && step.open) || step.dataset.unconfirmed === "1");
+            && !toolSteps.some((step) =>
+              (String(step.className || "").split(" ").includes("agent-execution-step") && step.open) || step.dataset?.unconfirmed === "1");
           if (finished) {
             const history = document.createElement("details");
             history.className = "agent-execution-history";
+            history.open = message.status === "thinking";
             const summary = document.createElement("summary");
             const counts = [];
-            const requests = (message.activity || []).filter((event) => event.type === "model_attempt").length;
+            // 模型请求数：首个候选记 model_attempt，切换备用模型记 model_switch，
+            // 两者都是真实发起过的模型请求，都要计入（只数 model_attempt 会漏算备用模型那几次）。
+            const requests = (message.activity || []).filter((event) => ["model_attempt", "model_switch"].includes(event.type)).length;
             if (requests) counts.push(`${requests} 次模型请求`);
-            const toolCount = steps?.querySelectorAll(":scope > .agent-execution-step").length || 0;
+            const toolCount = toolSteps.length;
             if (toolCount) counts.push(`${toolCount} 次工具调用`);
             if (!counts.length) counts.push("执行记录");
             if (message.executionStartedAt && message.executionEndedAt) {
@@ -3607,6 +4211,28 @@ export class AgentPanel {
           const gallery = document.createElement("div");
           gallery.className = "agent-results";
           resultImages.forEach((image) => {
+            if (image.status === "failed") {
+              // 失败卡片：平台/模型 + 失败原因 + 耗时，与「生成中」占位、成功按钮三者互斥。
+              const failed = document.createElement("div");
+              failed.className = "agent-result-failed";
+              failed.setAttribute("role", "status");
+              const title = document.createElement("strong");
+              title.className = "agent-result-failed-title";
+              title.textContent = this.imageModelText(image.model, image.platformId) || "未知模型";
+              const reason = document.createElement("span");
+              reason.className = "agent-result-error-text";
+              reason.textContent = image.error || "图片生成失败";
+              failed.append(title, reason);
+              const elapsed = Number(image.elapsedMs);
+              if (Number.isFinite(elapsed) && elapsed >= 0) {
+                const cost = document.createElement("span");
+                cost.className = "agent-result-failed-elapsed";
+                cost.textContent = `耗时 ${(elapsed / 1000).toFixed(1)}s`;
+                failed.appendChild(cost);
+              }
+              gallery.appendChild(failed);
+              return;
+            }
             if (image.status === "generating") {
               const loading = document.createElement("div");
               loading.className = "agent-result-generating";
@@ -3616,9 +4242,14 @@ export class AgentPanel {
               if (width > 0 && height > 0)
                 loading.style.aspectRatio = `${width} / ${height}`;
               loading.innerHTML = '<i aria-hidden="true"></i><span>生成中</span>';
-              loading.title = image.model
-                ? `生成中 · ${image.model.platformId}/${image.model.model}`
+              // 「生成中」占位要把当前正在用的平台 / 模型显示出来（鼠标悬停才可见是不够的）：
+              // model 可能是对象 { platformId, model } 或历史字符串，取名统一走 imageModelText。
+              const generatingModel = this.imageModelText(image.model, image.platformId);
+              const generatingText = loading.querySelector("span");
+              if (generatingText) generatingText.textContent = generatingModel
+                ? `生成中 · ${generatingModel}`
                 : "生成中";
+              loading.title = generatingModel ? `生成中 · ${generatingModel}` : "生成中";
               gallery.appendChild(loading);
               return;
             }
@@ -3732,6 +4363,102 @@ export class AgentPanel {
     }
   }
 
+  // 文本模型事件：每条一个独立条目（不再聚合），文案沿用原有措辞不改字。
+  renderModelEvent(event) {
+    const detail = document.createElement("details");
+    detail.className = "agent-execution-step agent-model-event";
+    const summary = document.createElement("summary");
+    const name = `${this.platformName(event.platformId)} / ${event.model || ""}`;
+    summary.textContent = event.type === "model_attempt" ? `正在调用模型：${name}`
+      : event.type === "model_switch" ? `正在切换备用模型：${name}`
+        : event.type === "model_failed" ? `模型调用失败：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""} · ${event.reason || "请求失败"}`
+        : `模型响应成功：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""}`;
+    const icon = document.createElement("span");
+    icon.className = "agent-execution-tool-icon";
+    icon.innerHTML = sharedIcons["agent-tool"];
+    summary.appendChild(icon);
+    detail.appendChild(summary);
+    return detail;
+  }
+
+  // 生图事件：每条一个独立条目，文案区分「尝试 / 切换 / 失败 / 成功」。
+  renderImageEvent(event) {
+    const detail = document.createElement("details");
+    detail.className = `agent-execution-step agent-image-event${event.type === "image_model_failed" ? " is-failed" : ""}`;
+    const summary = document.createElement("summary");
+    const name = `${this.platformName(event.platformId)} / ${event.model || ""}`;
+    const elapsed = Number.isFinite(Number(event.elapsedMs))
+      ? `${(Number(event.elapsedMs) / 1000).toFixed(1)}s` : "";
+    const index = (Number(event.index) || 0) + 1;
+    if (event.type === "image_model_attempt") {
+      summary.textContent = `正在使用 ${name} 生成图片…（第 ${index} 张）`;
+    } else if (event.type === "image_model_switch") {
+      const target = `${this.platformName(event.switchTo?.platformId)} / ${event.switchTo?.model || ""}`;
+      summary.textContent = `已切换平台：${name} → ${target}（原因：${event.reason || "请求失败"}）`;
+    } else if (event.type === "image_model_failed") {
+      summary.textContent = `生图失败：${name} — ${event.reason || "请求失败"}${elapsed ? `（等待 ${elapsed}）` : ""}`;
+    } else {
+      summary.textContent = `生图成功：${name}（耗时 ${elapsed || "未知"}，共尝试 ${Number(event.attempts) || 1} 个平台）`;
+    }
+    const icon = document.createElement("span");
+    icon.className = "agent-execution-tool-icon";
+    icon.innerHTML = sharedIcons["agent-tool"];
+    summary.appendChild(icon);
+    detail.appendChild(summary);
+    return detail;
+  }
+
+  // 技能事件：沿用原有 DOM 逻辑，交给统一渲染器按时间混排。
+  renderSkillEvent(event) {
+    const failed = event.type === "skill_failed";
+    const detail = document.createElement("details");
+    detail.className = `agent-execution-step agent-skill-event${failed ? " is-unconfirmed" : ""}`;
+    detail.open = failed;
+    const summary = document.createElement("summary");
+    summary.textContent = failed
+      ? `技能加载失败 · ${skillNoticeText(event.skillId || "未知技能")}`
+      : event.type === "skill_request" ? "技能正文已加入本次请求"
+        : `技能加载完成 · ${skillNoticeText(event.name || event.skillId || "未知技能")}`;
+    const icon = document.createElement("span");
+    icon.className = "agent-execution-tool-icon";
+    icon.innerHTML = sharedIcons["agent-tool"];
+    summary.appendChild(icon);
+    const metadata = document.createElement("pre");
+    metadata.textContent = failed
+      ? `错误代码：${skillNoticeText(event.code || "未知")}\n失败原因：${skillNoticeText(event.reason || "加载失败")}`
+      : `技能：${skillNoticeText(event.name || event.skillId || "未知技能")}\n冻结 skillId：${skillNoticeText(event.skillId || "未知")}\n实际版本：${skillNoticeText(event.version || "未知")}${event.type === "skill_request" ? `\n模型：${skillNoticeText(this.platformName(event.platformId))} / ${skillNoticeText(event.model || "未知")}` : "\n仅表示技能正文加载并冻结成功"}`;
+    detail.append(summary, metadata);
+    return detail;
+  }
+
+  // 本轮消息里 ask_user 操作的 operationId：
+  // 给「非工具步」（询问卡片 / 旧回答摘要）提供时间锚点。
+  askUserOperationId(message) {
+    const operations = message.operations || [];
+    const matched = operations.find((operation) => operation.tool === "ask_user"
+      && operation.args?.question === message.question?.question);
+    return (matched || operations.find((operation) => operation.tool === "ask_user"))?.operationId || "";
+  }
+
+  // 「非工具步」（询问卡片 / 旧回答摘要）的混排排序键：
+  // - 询问卡片锚定到发起它的 ask_user 操作事件时刻（与对应工具步同一时刻）；
+  // - 时间未知的历史条目（旧回答摘要）落到本轮已知的最后一个时刻，与时间轴末尾一致。
+  // 秒 / 毫秒统一经 normalizeAt 归一，与工具步、模型 / 生图 / 技能事件共用同一条时间轴。
+  nonToolStepSortAt(message, entry) {
+    if (entry?.type === "question") {
+      const operationId = entry.operationId || this.askUserOperationId(message);
+      const activity = operationId
+        ? (message.activity || []).find((event) => event.type === "operation" && event.operationId === operationId)
+        : null;
+      if (activity && Number.isFinite(Number(activity.at))) return normalizeAt(activity.at);
+    }
+    const last = (message.activity || []).reduce((max, event) => {
+      const at = normalizeAt(event?.at);
+      return at > max ? at : max;
+    }, 0);
+    return last || normalizeAt(message.executionStartedAt);
+  }
+
   renderExecutionSteps(message) {
     const list = document.createElement("div");
     list.className = "agent-execution-steps";
@@ -3750,12 +4477,16 @@ export class AgentPanel {
     ];
     for (const entry of entries) {
       if (entry.type === "question") {
-        list.appendChild(this.renderQuestion(message, entry));
+        const question = this.renderQuestion(message, entry);
+        // 混排排序键：与所属操作同一时刻（见 nonToolStepSortAt）。
+        question.dataset.sortAt = String(this.nonToolStepSortAt(message, entry));
+        list.appendChild(question);
         continue;
       }
       if (entry.type === "legacy_answer") {
         const answer = document.createElement("div");
         answer.className = "agent-question agent-answer-summary";
+        answer.dataset.sortAt = String(this.nonToolStepSortAt(message, entry));
         answer.textContent = `旧回答（所属轮次 / 时间未知）：\n${entry.answer}`;
         list.appendChild(answer);
         continue;
@@ -3780,6 +4511,12 @@ export class AgentPanel {
       const step = document.createElement("details");
       step.className = `agent-execution-step${pending || result?.success === false ? " is-unconfirmed" : ""}`;
       step.open = !!pending || result?.success !== true;
+      // 混排排序键：优先用该步骤的活动事件时间（本地为毫秒、服务端为秒，统一归一化），
+      // 缺失时回退到本轮执行开始时间。
+      const sortAt = Number.isFinite(Number(activity?.at))
+        ? normalizeAt(activity.at)
+        : Number(message.executionStartedAt) || 0;
+      step.dataset.sortAt = String(sortAt);
       const summary = document.createElement("summary");
       const elapsed = result?.elapsedMs ?? (running ? Date.now() - activity.at : null);
       summary.textContent = `${OPERATION_LABELS[operation.tool] || operation.tool} · ${status}${elapsed != null ? ` · ${(elapsed / 1000).toFixed(1)}s` : ""}`;
@@ -3840,8 +4577,16 @@ export class AgentPanel {
     if (message.status === "sync_pending") return message.pendingSync?.some((entry) => entry.phase === "save") ? "结果待保存 · 不会重复执行" : "结果待回执 · 不会重复执行";
     if (message.status === "synced") return "结果已同步 · 等待继续";
     if (message.status === "responding") return "正在组织回复";
-    if (message.status === "executing")
-      return `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}${this.executionElapsed(message)}`;
+    if (message.status === "executing") {
+      const base = `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}`;
+      // 生图进行中：追加「正在用 平台/模型 生图（第 n 张）」，不影响文本模型的 latest 判定。
+      const imageEvent = [...(message.activity || [])].reverse().find((event) =>
+        event.kind === "image" && ["image_model_attempt", "image_model_switch"].includes(event.type));
+      const imageHint = imageEvent
+        ? ` · 正在用 ${this.platformName(imageEvent.platformId)}/${imageEvent.model} 生图（第 ${(Number(imageEvent.index) || 0) + 1} 张）`
+        : "";
+      return `${base}${imageHint}${this.executionElapsed(message)}`;
+    }
     if (message.status === "stopping") return `正在停止${this.executionElapsed(message)}`;
     if (message.status === "waiting_user") return "等待你的回答";
     return "";

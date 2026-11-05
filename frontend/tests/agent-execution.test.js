@@ -170,14 +170,17 @@ test('stop during saving retains result but sends no receipt and refresh never r
   panel.resumeTasks(); assert.equal(resumed, 0);
 });
 
-test('recoverable single-image partial failure keeps image and reports failure without cancelling job', async () => {
+test('recoverable single-image partial failure keeps image, reports detail and does not fail the whole round', async () => {
   const { panel, message, calls } = fixture();
   panel.executeOperation = async () => ({ images: [{ id: 'retained', url: '/image.png' }], failed: [{ reason: 'one output failed' }] });
   await panel.execute(message, [operation('one', 'generate_images')]);
   assert.equal(message.images.length, 1);
-  assert.equal(message.results[0].success, false);
-  assert.equal(calls.reports[0].success, false);
+  // 契约变更：整体成功以「是否产出图片」为主，failed 明细只作附加，不再把部分成功判成整体失败。
+  assert.equal(message.results[0].success, true);
+  assert.equal(message.results[0].errorMessage, 'one output failed');
+  assert.equal(calls.reports[0].success, true);
   assert.equal(calls.cancelled.length, 0);
+  assert.match(message.content, /部分图片生成失败/);
 });
 
 test('pending recovery retains destructive tail and baseline without executing or approving it', async () => {

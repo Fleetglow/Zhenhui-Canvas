@@ -3,12 +3,15 @@ html {
 }
 .agent-execution-records, .agent-execution-steps { display: grid; gap: 6px; margin: 0; min-width: 0; }
 .agent-execution-step, .agent-execution-history { padding: 0; color: var(--Text-Second); font-size: 12px; }
-:is(.agent-execution-step, .agent-execution-history) > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; line-height: 20px; list-style: none; }
+:is(.agent-execution-step, .agent-execution-history) > summary { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; line-height: 20px; list-style: none; }
 :is(.agent-execution-step, .agent-execution-history) > summary::-webkit-details-marker { display: none; }
-:is(.agent-execution-step, .agent-execution-history) > summary::before { content: ""; order: -2; flex: 0 0 auto; width: 5px; height: 5px; margin: 0 5px 0 2px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); }
-:is(.agent-execution-step, .agent-execution-history)[open] > summary::before { transform: rotate(45deg); }
+:is(.agent-execution-step, .agent-execution-history) > summary::before { content: ""; order: -2; flex: 0 0 auto; width: 5px; height: 5px; margin: 8px 5px 0 2px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); }
+:is(.agent-execution-step, .agent-execution-history):has(> :not(summary))[open] > summary::before { transform: rotate(45deg); }
+/* 只有 summary、没有 body 的条目（模型事件 / 生图事件 / 无正文的工具步）：不画折叠箭头，也不可点。 */
+:is(.agent-execution-step, .agent-execution-history):not(:has(> :not(summary))) > summary::before { display: none; }
+:is(.agent-execution-step, .agent-execution-history):not(:has(> :not(summary))) > summary { cursor: default; }
 .agent-execution-history > .agent-execution-records { margin: 6px 0 0 16px; }
-.agent-execution-tool-icon { order: -1; display: inline-flex; flex: 0 0 14px; width: 14px; height: 14px; }
+.agent-execution-tool-icon { order: -1; display: inline-flex; flex: 0 0 14px; width: 14px; height: 14px; margin-top: 3px; }
 .agent-execution-tool-icon svg { width: 100%; height: 100%; }
 .agent-execution-step pre { margin: 6px 0 0 32px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .agent-sync-notice, .agent-answer-summary { margin: 0; padding: 0; color: var(--Text-Second); font-size: 12px; overflow-wrap: anywhere; }
@@ -644,6 +647,43 @@ html {
   border-radius: 50%;
   animation: agent-status-spin 800ms linear infinite;
 }
+/* 「生成中」文案（含平台 / 模型）：长模型名允许折行，不撑破卡片。 */
+.agent-result-generating > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+/* 生图失败卡片：Agent 侧独立样式，不复用画布 CSS 类，避免跨组件耦合。 */
+.agent-result-failed {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  flex: 0 0 min(173px, 100%);
+  aspect-ratio: 1;
+  gap: 6px;
+  padding: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-5);
+  border-radius: var(--Radius-8);
+  color: var(--Text-Second);
+  background: var(--Colors-Neutral-Neutral-Alpha-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.agent-result-failed-title {
+  color: var(--Text-Main);
+  font-size: 13px;
+  font-weight: 600;
+}
+.agent-result-error-text {
+  color: var(--Colors-Semantic-Error-11, var(--Text-Second));
+  line-height: 18px;
+}
+.agent-result-failed-elapsed {
+  color: var(--Text-Second);
+  opacity: 0.8;
+}
 .agent-results > button {
   position: relative;
   width: min(173px, 100%);
@@ -763,6 +803,10 @@ html {
 .agent-skill-option[aria-pressed="true"] .agent-skill-dot { visibility: visible; }
 .agent-skill-option:focus-visible, .agent-skill-chip button:focus-visible, .agent-skill-search-box:focus-within { outline: 2px solid var(--Colors-Accent-Accent-9); outline-offset: 1px; }
 .agent-skill-event > summary { overflow-wrap: anywhere; min-width: 0; }
+/* 模型请求记录拆条后的条目样式：文本模型与生图各自一类，失败条目用错误色标出。 */
+.agent-model-event > summary,
+.agent-image-event > summary { overflow-wrap: anywhere; min-width: 0; }
+.agent-image-event.is-failed > summary { color: var(--Colors-Semantic-Error-11); }
 .agent-compose-box {
   min-height: 152px;
   position: relative;

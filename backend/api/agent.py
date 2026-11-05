@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from api.job_routes import JobRouteSpec, create_job_routes
 from models import AgentChatRequest, AgentOperationRequest, AgentOperationResult, AgentQuestionAnswer
 from services.agent_runtime import AgentToolDispatcher, MAX_AGENT_ROUNDS, scope_agent_request
+from utils import mask_secrets
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -28,6 +29,28 @@ _OPERATION_LABELS = {
 
 def _operation_label(tool: str) -> str:
     return _OPERATION_LABELS.get(tool, tool)
+
+
+_IMAGE_GENERATION_TOOLS = {"generate_images", "run_image_generation", "retry_generation"}
+_IMAGE_GENERATION_FALLBACK_ERROR = "图片生成失败，请手动重试"
+_IMAGE_GENERATION_ERROR_LIMIT = 1000
+
+
+def _image_generation_error(request: Any) -> str:
+    """生图失败原因：取本次回报的 result.error。
+
+    - result.error 存在且为字符串 → 脱敏（mask_secrets）+ 截断（1000 字符）后使用，
+      与 backend/services/common.py 的 _job_error_text 口径一致（该字段会落盘并回给前端）；
+    - result 无 error、或 error 非字符串（如数字）→ 回退原固定文案，**绝不抛异常**。
+    """
+    result = getattr(request, "result", None)
+    error = result.get("error") if isinstance(result, dict) else None
+    if not isinstance(error, str) or not error.strip():
+        return _IMAGE_GENERATION_FALLBACK_ERROR
+    try:
+        return mask_secrets(error)[:_IMAGE_GENERATION_ERROR_LIMIT]
+    except Exception:  # noqa: BLE001 - 脱敏失败也不能让回执接口 500
+        return _IMAGE_GENERATION_FALLBACK_ERROR
 
 
 @router.get("/skills")
@@ -155,8 +178,8 @@ async def report_agent_operation(job_id: str, request: AgentOperationResult, req
         job["toolContext"] = [updated if item.get("step") == job["step"] else item for item in ledger]
         next_request = None
         if job.get("status") == "waiting_client" and all(item["status"] == "reported" for item in operations):
-            if any(not item.get("success") and item["tool"] in {"generate_images", "run_image_generation", "retry_generation"} for item in operations):
-                job.update(status="error", error="图片生成失败，请手动重试", completedAt=time.time())
+            if any(not item.get("success") and item["tool"] in _IMAGE_GENERATION_TOOLS for item in operations):
+                job.update(status="error", error=_image_generation_error(request), completedAt=time.time())
             elif job.get("round", 0) < MAX_AGENT_ROUNDS:
                 next_request = req.app.state.next_agent_request(job, request.canvasContext)
                 job["status"] = "generating"
