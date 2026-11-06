@@ -966,8 +966,8 @@
       width: calc(100% - 8px);
       height: 100%;
       color: var(--Text-Sub);
-      font-size: calc(var(--Typography-Font-size-14) * 1px);
-      line-height: calc(var(--Typography-Line-height-20) * 1px);
+      font-size: 16px;
+      line-height: 24px;
       font-weight: 400;
       letter-spacing: 0;
       white-space: pre-wrap;
@@ -989,6 +989,21 @@
     .canvas-text-editor.is-empty {
       color: var(--Text-Disable);
     }
+    .canvas-text-editor[data-markdown-source="true"],
+    .text-fullscreen-overlay .canvas-text-editor {
+      user-select: text;
+      cursor: text;
+    }
+    .canvas-text-editor .markdown-source-preview {
+      margin: 0;
+      white-space: pre-wrap;
+      font: inherit;
+    }
+    .markdown-source-notice {
+      color: var(--Text-Second);
+      font-size: 12px;
+      padding: 8px 16px;
+    }
     .canvas-text-editor.is-empty::before {
       content: attr(data-placeholder);
       position: absolute;
@@ -1008,6 +1023,11 @@
       user-select: text;
       overflow-y: auto;
       width: 100%;
+    }
+    .canvas-node.text-editing .canvas-text-editor,
+    .text-fullscreen-overlay .canvas-text-editor {
+      scrollbar-gutter: stable;
+      padding-right: 12px;
     }
     .canvas-node.text-editing .canvas-text-editor::-webkit-scrollbar {
       width: 8px;
@@ -2095,6 +2115,8 @@
       background: var(--Panel-solid);
     }
     .text-fullscreen-overlay > .canvas-text-node-content {
+      display: flex;
+      flex-direction: column;
       width: 1200px;
       max-width: 100%;
       height: 80vh;
@@ -2105,12 +2127,173 @@
       background: var(--Panel-solid);
       isolation: isolate;
     }
+    .markdown-toolbar {
+      display: flex;
+      gap: 4px;
+      padding: 8px;
+      border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-3);
+      flex-shrink: 0;
+    }
+    .markdown-toolbar-modes {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      margin-left: auto;
+      padding: 2px;
+      border-radius: 6px;
+      background: var(--Colors-Neutral-Neutral-Alpha-2);
+    }
+    .markdown-toolbar-zoom {
+      align-self: center;
+      padding: 4px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--Text-Second);
+      font: inherit;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+    }
+    .markdown-toolbar-zoom:hover {
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+    }
+    .markdown-toolbar-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 32px;
+      height: 28px;
+      padding: 0 8px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--Text-Main);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+    .markdown-toolbar-btn > svg {
+      display: block;
+      width: 16px;
+      height: 16px;
+      flex: 0 0 16px;
+    }
+    .markdown-toolbar-btn:hover {
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+    }
+    .markdown-toolbar-btn.is-active {
+      background: var(--Colors-Accent-Accent-3);
+      color: var(--Colors-Accent-Accent-11);
+    }
+    .markdown-toolbar-btn:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    .markdown-toolbar-btn:disabled:hover {
+      background: transparent;
+    }
+    /* 非全屏节点内 markdown 标题约束 */
+    .canvas-text-editor h1 { font-size: 1.3em; font-weight: 700; margin: 0.4em 0; }
+    .canvas-text-editor h2 { font-size: 1.15em; font-weight: 600; margin: 0.3em 0; }
+    .canvas-text-editor h3 { font-size: 1.05em; font-weight: 600; margin: 0.3em 0; }
+    .canvas-text-editor h4,
+    .canvas-text-editor h5,
+    .canvas-text-editor h6 { font-size: 1em; font-weight: 600; margin: 0.2em 0; }
+    .canvas-text-editor .markdown-code-block {
+      width: 100%;
+      max-width: 100%;
+      box-sizing: border-box;
+      margin: 0.6em 0;
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--Panel-solid);
+      color: var(--Text-Second);
+      font: inherit;
+      font-size: calc(14px * var(--text-editor-zoom, 1));
+      line-height: 1.5;
+      white-space: normal;
+    }
+    .canvas-text-editor .markdown-code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1em;
+      padding: 0.4em 0.75em;
+      border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+      background: var(--Colors-Neutral-Neutral-Alpha-2);
+      color: var(--Text-Second);
+      user-select: none;
+      cursor: default;
+    }
+    .canvas-text-editor .markdown-code-language {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .canvas-text-editor .markdown-code-copy {
+      flex-shrink: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    .canvas-text-editor .markdown-code-copy:hover {
+      color: var(--Text-Main);
+    }
+    .canvas-text-editor .markdown-code-copy:focus-visible {
+      outline: 2px solid var(--Colors-Accent-Accent-8);
+      outline-offset: 3px;
+    }
+    .canvas-text-editor .markdown-code-block > pre {
+      margin: 0;
+      padding: 0.75em;
+      background: var(--Colors-Neutral-Neutral-Alpha-2);
+      color: inherit;
+      font: inherit;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .canvas-text-editor .markdown-code-block > pre > code {
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      line-height: inherit;
+      white-space: inherit;
+    }
+    .canvas-text-editor p { margin: 0.2em 0; }
+    .canvas-text-editor ul,
+    .canvas-text-editor ol { padding-left: 1.2em; margin: 0.2em 0; }
+
+    /* Tiptap 编辑内容样式 */
+    .text-fullscreen-overlay .canvas-text-editor .tiptap {
+      min-height: 120px;
+      outline: none;
+      padding: 4px 0;
+    }
+    .text-fullscreen-overlay .canvas-text-editor .tiptap h1 { font-size: 1.6em; font-weight: 700; margin: 0.5em 0; }
+    .text-fullscreen-overlay .canvas-text-editor .tiptap h2 { font-size: 1.3em; font-weight: 600; margin: 0.5em 0; }
+    .text-fullscreen-overlay .canvas-text-editor .tiptap h3 { font-size: 1.1em; font-weight: 600; margin: 0.4em 0; }
+    .text-fullscreen-overlay .canvas-text-editor .tiptap p { margin: 0.3em 0; }
+    .text-fullscreen-overlay .canvas-text-editor .tiptap ul,
+    .text-fullscreen-overlay .canvas-text-editor .tiptap ol { padding-left: 1.5em; margin: 0.3em 0; }
+    .text-fullscreen-overlay .canvas-text-editor .tiptap strong { font-weight: 700; }
+    .text-fullscreen-overlay .canvas-text-editor .tiptap em { font-style: italic; }
     .text-fullscreen-overlay .canvas-text-wrapper {
       height: auto;
       padding: 0;
     }
     .text-fullscreen-overlay .canvas-text-editor {
       width: 100%;
+      font-size: calc(16px * var(--text-editor-zoom, 1));
+      line-height: 1.5;
       overflow-y: auto;
       user-select: text;
       cursor: text;

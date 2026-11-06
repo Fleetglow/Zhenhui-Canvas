@@ -3,6 +3,7 @@
 
 import { icons as svgIcons } from './icons.js';
 import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
+import { clearMarkdownFormatting, createMarkdownEditor, readMarkdownSource, renderMarkdownReadonly, supportsMarkdownWysiwyg, toggleMarkdownList } from './MarkdownEditor.js';
 import { NodeEventHandler } from './NodeEventHandler.js';
 import { NodeRenderer, themeInlineSvg } from './NodeRenderer.js';
 import { NodeSerializer, cloneSerializable, numericAttr, clampPromptHeight, PROMPT_HEIGHT_MIN } from './NodeSerializer.js';
@@ -64,9 +65,8 @@ function escapeHtmlWithBreaks(value) {
 }
 
 function renderTextTokens(value) {
-  return escapeHtml(value)
-    .replace(/\{\{(?=[^{}\n]*\S)([^{}\n]+)\}\}/g, '<mark class="canvas-variable-token">$1</mark>')
-    .replace(/\n/g, '<br>');
+  // 渲染 Markdown 并保留 {{var}} 高亮
+  return renderMarkdownReadonly(value || '');
 }
 
 function textEditorValue(editor) {
@@ -1652,7 +1652,21 @@ export class NodeManager {
   }
 
   serializeNodes() {
+    this.flushTextMarkdown();
     return this.serializer.serializeNodes();
+  }
+
+  flushTextMarkdown() {
+    const fullscreen = this.generationFullscreen;
+    if (fullscreen?.node.type === 'text' && fullscreen.tiptapEditor) {
+      fullscreen.node.data.text = fullscreen.tiptapEditor.getSourceMarkdown();
+    }
+    const node = this.nodes.get(this.editingTextNodeId);
+    const editor = node && this.getGenerationPanelRoot(node)?.querySelector('.canvas-text-editor');
+    if (editor?.dataset.markdownSource === 'true') {
+      const value = readMarkdownSource(editor);
+      node.data.text = editor.markdownSourceSnapshots?.get(value) ?? value;
+    }
   }
 
   restoreNodes(savedNodes = []) {
@@ -1777,7 +1791,7 @@ export class NodeManager {
       return `
         <div class="canvas-node-content canvas-text-node-content">
           <div class="canvas-text-wrapper">
-            <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击输入文本，可使用LLM生成">${renderTextTokens(node.data.text)}</div>
+            <div class="canvas-text-editor${textEmptyClass}" contenteditable="false" data-placeholder="双击全屏编辑文本，可使用LLM生成">${renderTextTokens(node.data.text)}</div>
           </div>
           <div class="canvas-text-toolbar">
             <button class="canvas-text-action canvas-text-template" type="button" aria-label="模板库" title="模板库">
@@ -3074,6 +3088,7 @@ export class NodeManager {
     if (!node || (node.type !== 'text' && !isGenerationNode(node))) return;
     if (this.generationFullscreen?.node === node) return this.closeGenerationFullscreen();
     this.closeGenerationFullscreen(false);
+    if (node.type === 'text') this.finishTextEditing();
     this.closeGenerationMenu();
     this.closeTextMenu();
     this.hideInputTextPreview();
@@ -3085,7 +3100,7 @@ export class NodeManager {
     overlay.setAttribute('aria-label', node.type === 'text' ? '全屏编辑文本' : '图片生成参数');
     overlay.classList.toggle('text-fullscreen-overlay', node.type === 'text');
     document.body.appendChild(overlay);
-    this.generationFullscreen = { node, overlay, focusTrap: null };
+    this.generationFullscreen = { node, overlay, focusTrap: null, toolbarController: new AbortController() };
     // 优化原来由画布层捕获委托；portal 后保留相同入口。
     overlay.addEventListener('pointerdown', (event) => {
       const button = event.target.closest('[data-translation-action]');
@@ -3100,10 +3115,139 @@ export class NodeManager {
     this.portalGenerationPanel(node);
     this.generationFullscreen.focusTrap = trapFocus(overlay, { restoreFocus: false });
     if (node.type === 'text') {
-      overlay.querySelector('.canvas-text-editor').dataset.placeholder = '编辑文本';
-      this.startTextEditing(id);
+      // 构建全屏工具栏 + Tiptap 编辑区
+      const contentWrapper = overlay.querySelector('.canvas-text-node-content');
+      if (contentWrapper) {
+        // 先清除可能存在的旧工具栏（防止重复）
+        contentWrapper.querySelector('.markdown-toolbar')?.remove();
+        const toolbar = this._createMarkdownToolbar(node);
+        contentWrapper.insertBefore(toolbar, contentWrapper.firstChild);
+      }
+      const editorEl = overlay.querySelector('.canvas-text-editor');
+      if (editorEl) {
+        let zoomPercent = 100;
+        editorEl.style.setProperty('--text-editor-zoom', '1');
+        const zoomIndicator = contentWrapper?.querySelector('.markdown-toolbar-zoom');
+        zoomIndicator?.addEventListener('click', () => {
+          zoomPercent = 100;
+          editorEl.style.setProperty('--text-editor-zoom', '1');
+          zoomIndicator.textContent = '100%';
+        }, { signal: this.generationFullscreen.toolbarController.signal });
+        overlay.addEventListener('wheel', (event) => {
+          if (!event.ctrlKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.deltaY) return;
+          zoomPercent = Math.max(50, Math.min(200, zoomPercent + (event.deltaY < 0 ? 10 : -10)));
+          editorEl.style.setProperty('--text-editor-zoom', String(zoomPercent / 100));
+          const indicator = contentWrapper?.querySelector('.markdown-toolbar-zoom');
+          if (indicator) indicator.textContent = `${zoomPercent}%`;
+        }, { passive: false, capture: true, signal: this.generationFullscreen.toolbarController.signal });
+        this._setFullscreenMarkdownMode('markdown');
+      }
       this.updateParamPanels();
     }
+  }
+
+  _setFullscreenMarkdownMode(mode, unsupported = false) {
+    const fullscreen = this.generationFullscreen;
+    if (fullscreen?.node.type !== 'text') return;
+    const { node, overlay } = fullscreen;
+    const editorEl = overlay.querySelector('.canvas-text-editor');
+    if (!editorEl) return;
+    this.flushTextMarkdown();
+    if (mode === 'markdown' && !supportsMarkdownWysiwyg(node.data.text)) {
+      mode = 'source';
+      unsupported = true;
+    }
+
+    unsupported = unsupported || (mode === 'source' && !supportsMarkdownWysiwyg(node.data.text));
+    const toolbar = overlay.querySelector('.markdown-toolbar');
+    let notice = overlay.querySelector('.markdown-source-notice');
+    if (unsupported) {
+      if (!notice) {
+        notice = document.createElement('div');
+        notice.className = 'markdown-source-notice';
+        notice.textContent = '包含富文本编辑器不支持的语法，使用 Markdown 源码编辑以保留内容。';
+        toolbar?.after(notice);
+      }
+    } else {
+      notice?.remove();
+    }
+    fullscreen.markdownMode = mode;
+    toolbar?.querySelectorAll('[data-markdown-mode]').forEach((button) => {
+      const active = button.dataset.markdownMode === mode;
+      button.setAttribute('aria-pressed', String(active));
+      button.classList.toggle('is-active', active);
+    });
+    for (const control of toolbar?.children || []) {
+      if (control.matches('.markdown-toolbar-modes, .markdown-toolbar-zoom')) continue;
+      if (control.matches('button')) control.disabled = mode === 'source';
+      control.querySelectorAll('button').forEach((button) => { button.disabled = mode === 'source'; });
+    }
+    toolbar?.querySelectorAll('.markdown-toolbar-dropdown-menu').forEach((menu) => { menu.style.display = 'none'; });
+    toolbar?.querySelectorAll('[aria-haspopup]').forEach((button) => { button.setAttribute('aria-expanded', 'false'); });
+
+    if (mode === 'source') {
+      if (fullscreen.tiptapEditor) {
+        const rich = fullscreen.tiptapEditor;
+        fullscreen.tiptapEditor = null;
+        rich.unmount();
+        fullscreen.suspendedMarkdown = { editor: rich, sourceAtEntry: null };
+        editorEl.replaceChildren();
+      }
+      if (editorEl.dataset.markdownSource !== 'true') {
+        if (this.editingTextNodeId === node.id) this.editingTextNodeId = null;
+        this.startTextEditing(node.id);
+      } else {
+        editorEl.focus();
+      }
+      if (fullscreen.suspendedMarkdown?.sourceAtEntry === null) {
+        fullscreen.suspendedMarkdown.sourceAtEntry = readMarkdownSource(editorEl);
+      }
+      return;
+    }
+    if (!fullscreen.tiptapEditor) {
+      if (this.editingTextNodeId === node.id) this.editingTextNodeId = null;
+      node.container.classList.remove('text-editing');
+      editorEl.contentEditable = 'false';
+      delete editorEl.dataset.markdownSource;
+      delete editorEl.markdownSourceSnapshots;
+      editorEl.dataset.placeholder = '编辑文本';
+      editorEl.innerHTML = '';
+      const value = node.data.text || '';
+      const suspended = fullscreen.suspendedMarkdown;
+      let rich = suspended?.editor;
+      try {
+        if (rich) {
+          rich.mount(editorEl);
+          if (value !== rich.getSourceMarkdown()) {
+            if (!rich.setSourceMarkdown(value, { undoable: true })) {
+              throw new Error('Markdown source replacement rejected');
+            }
+          } else {
+            node.data.text = rich.getSourceMarkdown();
+          }
+        } else {
+          rich = createMarkdownEditor(editorEl, value, (markdown) => {
+            node.data.text = markdown;
+            this.syncOptimizationButton(node);
+            this.scheduleHistory();
+          });
+        }
+        fullscreen.tiptapEditor = rich;
+        fullscreen.suspendedMarkdown = null;
+      } catch (error) {
+        // Keep the source editable if parsing, mounting or replacement fails.
+        rich?.unmount();
+        node.data.text = value;
+        editorEl.replaceChildren();
+        console.warn('Unable to resume Markdown editor', error);
+        this._setFullscreenMarkdownMode('source');
+        return;
+      }
+    }
+    fullscreen.tiptapEditor.commands.focus();
   }
 
   closeGenerationFullscreen(restoreFocus = true) {
@@ -3114,13 +3258,30 @@ export class NodeManager {
     this.closeGenerationMenu();
     this.closeTextMenu();
     this.hideInputTextPreview();
+    this.flushTextMarkdown();
+    fullscreen.toolbarController?.abort();
     this.restoreGenerationPanelForRender(fullscreen.node);
     if (fullscreen.node.type === 'text') {
-      const editor = fullscreen.node.container?.querySelector('.canvas-text-editor');
-      if (editor) {
-        fullscreen.node.data.text = textEditorValue(editor);
-        editor.contentEditable = 'false';
-        editor.dataset.placeholder = '双击输入文本，可使用LLM生成';
+      // 销毁 Tiptap 实例，内容已经通过 onUpdate 回调实时保存
+      fullscreen.tiptapEditor?.destroy();
+      fullscreen.suspendedMarkdown?.editor.destroy();
+      fullscreen.tiptapEditor = null;
+      fullscreen.suspendedMarkdown = null;
+      // 关闭时删除工具栏，防止工具栏随内容返回节点
+      fullscreen.overlay.querySelector('.markdown-toolbar')?.remove();
+      fullscreen.node.container?.querySelector('.markdown-toolbar')?.remove();
+      fullscreen.node.container?.querySelector('.markdown-source-notice')?.remove();
+      // 恢复节点内的只读渲染
+      const container = fullscreen.node.container;
+      const staticEditor = container?.querySelector('.canvas-text-editor');
+      if (staticEditor) {
+        staticEditor.contentEditable = 'false';
+        staticEditor.style.removeProperty('--text-editor-zoom');
+        delete staticEditor.dataset.markdownSource;
+        delete staticEditor.markdownSourceSnapshots;
+        staticEditor.dataset.placeholder = '双击全屏编辑文本，可使用LLM生成';
+        staticEditor.innerHTML = renderMarkdownReadonly(fullscreen.node.data.text || '');
+        staticEditor.classList.toggle('is-empty', !fullscreen.node.data.text?.trim());
       }
       fullscreen.node.container?.classList.remove('text-editing');
       if (this.editingTextNodeId === fullscreen.node.id) this.editingTextNodeId = null;
@@ -3146,6 +3307,239 @@ export class NodeManager {
       this.updateParamPanels();
       button?.focus();
     }
+  }
+
+  _createMarkdownToolbar(node) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'markdown-toolbar';
+    toolbar.setAttribute('role', 'toolbar');
+    toolbar.setAttribute('aria-label', 'Markdown 编辑工具');
+    toolbar.addEventListener('mousedown', event => event.preventDefault());
+
+    // 标题下拉按钮
+    const headingBtn = this._toolbarDropdownButton('markdown-heading', '标题', [
+      { label: 'H1 一级标题', shortcut: 'Ctrl+1', action: () => this._heading(1) },
+      { label: 'H2 二级标题', shortcut: 'Ctrl+2', action: () => this._heading(2) },
+      { label: 'H3 三级标题', shortcut: 'Ctrl+3', action: () => this._heading(3) },
+      { label: 'H4 四级标题', shortcut: 'Ctrl+4', action: () => this._heading(4) },
+      { label: 'H5 五级标题', shortcut: 'Ctrl+5', action: () => this._heading(5) },
+      { label: 'H6 六级标题', shortcut: 'Ctrl+6', action: () => this._heading(6) },
+      { label: '正文', action: () => this.generationFullscreen?.tiptapEditor?.chain().focus().setParagraph().run() },
+    ]);
+
+    // 列表下拉按钮
+    const listBtn = this._toolbarDropdownButton('markdown-list', '列表', [
+      { label: '无序列表', action: () => {
+        const editor = this.generationFullscreen?.tiptapEditor;
+        if (editor) toggleMarkdownList(editor, 'bulletList');
+      } },
+      { label: '有序列表', action: () => {
+        const editor = this.generationFullscreen?.tiptapEditor;
+        if (editor) toggleMarkdownList(editor, 'orderedList');
+      } },
+    ]);
+
+    // 粗体按钮
+    const boldBtn = this._toolbarButton('markdown-bold', '粗体 Ctrl+B', () => {
+      this.generationFullscreen?.tiptapEditor?.chain().focus().toggleBold().run();
+    });
+
+    // 变量按钮（行内输入）
+    const varBtn = this._toolbarVariableButton();
+
+    const clearBtn = this._toolbarButton('markdown-clear-formatting', '清除格式', () => {
+      const editor = this.generationFullscreen?.tiptapEditor;
+      if (editor) clearMarkdownFormatting(editor);
+    });
+
+    const zoomIndicator = document.createElement('button');
+    zoomIndicator.type = 'button';
+    zoomIndicator.className = 'markdown-toolbar-zoom';
+    zoomIndicator.textContent = '100%';
+    zoomIndicator.setAttribute('aria-label', '重置编辑视图缩放为 100%');
+    zoomIndicator.title = '点击重置为 100%；Ctrl + 滚轮缩放编辑视图';
+    const modes = document.createElement('div');
+    modes.className = 'markdown-toolbar-modes';
+    modes.setAttribute('role', 'group');
+    modes.setAttribute('aria-label', '编辑显示模式');
+    for (const [mode, icon, label] of [
+      ['markdown', 'markdown-view', 'Markdown显示'],
+      ['source', 'markdown-source', '源码显示'],
+    ]) {
+      const button = this._toolbarButton(icon, label, () => this._setFullscreenMarkdownMode(mode));
+      button.dataset.markdownMode = mode;
+      button.setAttribute('aria-pressed', String(mode === 'markdown'));
+      button.classList.toggle('is-active', mode === 'markdown');
+      modes.appendChild(button);
+    }
+    toolbar.append(headingBtn, listBtn, boldBtn, varBtn, clearBtn, modes, zoomIndicator);
+    return toolbar;
+  }
+
+  _heading(level) {
+    this.generationFullscreen?.tiptapEditor?.chain().focus().toggleHeading({ level }).run();
+  }
+
+  _toolbarDropdownButton(icon, title, items) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'markdown-toolbar-dropdown';
+    wrapper.style.position = 'relative';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'markdown-toolbar-btn';
+    btn.innerHTML = this.inlineIcon(icon) + ' ▾';
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+    btn.setAttribute('aria-haspopup', 'true');
+    btn.setAttribute('aria-expanded', 'false');
+
+    const menu = document.createElement('div');
+    menu.className = 'markdown-toolbar-dropdown-menu';
+    menu.setAttribute('role', 'menu');
+    menu.style.cssText = `
+      display: none;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      margin-top: 4px;
+      padding: 4px;
+      min-width: 160px;
+      background: var(--Panel-solid);
+      border: 1px solid var(--Colors-Neutral-Neutral-Alpha-6);
+      border-radius: 8px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+      z-index: 9999;
+    `;
+
+    items.forEach(item => {
+      const menuItem = document.createElement('button');
+      menuItem.type = 'button';
+      menuItem.className = 'markdown-toolbar-dropdown-item';
+      menuItem.setAttribute('role', 'menuitem');
+      menuItem.style.cssText = `
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        width: 100%;
+        padding: 6px 10px;
+        border: none;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--Text-Main);
+        font-size: 13px;
+        text-align: left;
+        cursor: pointer;
+        transition: background 0.1s;
+      `;
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = item.label;
+      menuItem.appendChild(labelSpan);
+
+      if (item.shortcut) {
+        const shortcutSpan = document.createElement('span');
+        shortcutSpan.textContent = item.shortcut;
+        shortcutSpan.style.cssText = `
+          color: var(--Text-Secondary);
+          font-size: 11px;
+          margin-left: 12px;
+        `;
+        menuItem.appendChild(shortcutSpan);
+      }
+
+      menuItem.addEventListener('mouseenter', () => {
+        menuItem.style.background = 'var(--Colors-Neutral-Neutral-Alpha-3)';
+      });
+      menuItem.addEventListener('mouseleave', () => {
+        menuItem.style.background = 'transparent';
+      });
+      menuItem.addEventListener('click', (e) => {
+        e.stopPropagation();
+        item.action();
+        menu.style.display = 'none';
+        btn.setAttribute('aria-expanded', 'false');
+      });
+
+      menu.appendChild(menuItem);
+    });
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = menu.style.display === 'block';
+
+      // 关闭所有其他下拉菜单
+      document.querySelectorAll('.markdown-toolbar-dropdown-menu').forEach(m => {
+        if (m !== menu) m.style.display = 'none';
+      });
+      document.querySelectorAll('.markdown-toolbar-btn[aria-haspopup]').forEach(b => {
+        if (b !== btn) b.setAttribute('aria-expanded', 'false');
+      });
+
+      menu.style.display = isOpen ? 'none' : 'block';
+      btn.setAttribute('aria-expanded', isOpen ? 'false' : 'true');
+    });
+
+    // 点击外部关闭
+    const closeOnClickOutside = (e) => {
+      if (!wrapper.contains(e.target)) {
+        menu.style.display = 'none';
+        btn.setAttribute('aria-expanded', 'false');
+      }
+    };
+    document.addEventListener('click', closeOnClickOutside, {
+      signal: this.generationFullscreen.toolbarController.signal,
+    });
+
+    wrapper.appendChild(btn);
+    wrapper.appendChild(menu);
+    return wrapper;
+  }
+
+  _toolbarVariableButton() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'markdown-toolbar-btn';
+    btn.innerHTML = this.inlineIcon('markdown-variable');
+    btn.title = '切换变量标记';
+    btn.setAttribute('aria-label', '切换变量标记');
+
+    btn.addEventListener('click', () => {
+      const editor = this.generationFullscreen?.tiptapEditor;
+      if (!editor) return;
+
+      const { state } = editor;
+      const { from, to } = state.selection;
+
+      // 无选区时不操作
+      if (from === to) return;
+
+      // 检查选中文本是否已是变量
+      const isVariable = state.doc.rangeHasMark(from, to, state.schema.marks.variable);
+
+      if (isVariable) {
+        // 取消变量标记
+        editor.chain().focus().unsetMark('variable').run();
+      } else {
+        // 添加变量标记
+        const selectedText = state.doc.textBetween(from, to, '');
+        if (!selectedText.trim() || /[{}\n]/.test(selectedText)) return;
+        editor.chain().focus().unsetAllMarks().setMark('variable').run();
+      }
+    });
+
+    return btn;
+  }
+
+  _toolbarButton(icon, title, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'markdown-toolbar-btn';
+    btn.innerHTML = this.inlineIcon(icon);
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+    btn.addEventListener('click', onClick);
+    return btn;
   }
 
   closeGenerationMenu() {
@@ -4082,6 +4476,11 @@ export class NodeManager {
   startTextEditing(id, mouseEvent = null) {
     const node = this.nodes.get(id);
     if (!node || node.type !== 'text') return;
+    if (this.generationFullscreen?.node === node && this.generationFullscreen.tiptapEditor) {
+      this.generationFullscreen.tiptapEditor.commands.focus();
+      return;
+    }
+    if (this.editingTextNodeId === id) return;
     if (!this.selectedIds.has(id) || this.selectedIds.size !== 1) this.selectNode(id);
     if (this.editingTextNodeId && this.editingTextNodeId !== id) this.finishTextEditing();
     if (this.generationFullscreen?.node !== node) this.openTextParamsNodeId = null;
@@ -4090,7 +4489,12 @@ export class NodeManager {
     this.updateParamPanels();
     const editor = this.getGenerationPanelRoot(node)?.querySelector('.canvas-text-editor');
     if (!editor) return;
+    editor.dataset.markdownSource = 'true';
+    editor.textContent = node.data.text || '';
+    // Per source session only: DOM normalizes CRLF; native undo may revisit earlier replacements.
+    editor.markdownSourceSnapshots = new Map([[readMarkdownSource(editor), node.data.text || '']]);
     editor.contentEditable = 'true';
+    editor.classList.toggle('is-empty', !node.data.text?.trim());
     editor.focus();
     
     const selection = window.getSelection();
@@ -4113,14 +4517,17 @@ export class NodeManager {
   }
 
   finishTextEditing() {
+    this.flushTextMarkdown();
     if (!this.editingTextNodeId) return;
+    if (this.generationFullscreen?.node.id === this.editingTextNodeId) return;
     const node = this.nodes.get(this.editingTextNodeId);
     if (node?.container) {
       const editor = this.getGenerationPanelRoot(node)?.querySelector('.canvas-text-editor');
       if (editor) {
-        node.data.text = textEditorValue(editor);
         this.syncOptimizationButton(node);
         editor.contentEditable = 'false';
+        delete editor.dataset.markdownSource;
+        delete editor.markdownSourceSnapshots;
         editor.innerHTML = renderTextTokens(node.data.text);
         editor.classList.toggle('is-empty', !editor.textContent.trim());
       }
@@ -4168,6 +4575,7 @@ export class NodeManager {
   }
 
   getNodeText(id) {
+    this.flushTextMarkdown();
     return this.nodes.get(Number(id))?.data.text ?? '';
   }
 
@@ -4176,6 +4584,41 @@ export class NodeManager {
     if (!node?.container) return false;
     const text = String(value ?? '');
     const editor = this.getGenerationPanelRoot(node)?.querySelector('.canvas-text-editor');
+    if (node.type === 'text') {
+      const rich = this.generationFullscreen?.node === node && this.generationFullscreen.tiptapEditor;
+      if (rich) {
+        if (rich.setSourceMarkdown(text, { undoable })) return true;
+        // Switch to source before replacement, so native undo can restore previous source.
+        this._setFullscreenMarkdownMode('source', true);
+        return this.setNodeText(id, text, { undoable });
+      }
+      if (undoable) {
+        this.startTextEditing(node.id);
+        if (!editor?.isConnected || !editor.isContentEditable) return false;
+        if (node.data.text === text) return true;
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (!document.execCommand('insertText', false, text)) return false;
+        node.data.text = text;
+      } else {
+        node.data.text = text;
+        if (editor) {
+          if (editor.dataset.markdownSource === 'true') editor.textContent = text;
+          else editor.innerHTML = renderTextTokens(text);
+        }
+      }
+      if (editor?.dataset.markdownSource === 'true') {
+        if (!undoable) editor.markdownSourceSnapshots = new Map();
+        editor.markdownSourceSnapshots.set(readMarkdownSource(editor), text);
+      }
+      this.syncOptimizationButton(node);
+      editor?.classList.toggle('is-empty', !text.trim());
+      this.scheduleHistory();
+      return true;
+    }
     if (undoable) {
       const selection = window.getSelection();
       if (node.type !== 'text' || !node.container.isConnected || !editor?.isConnected || !selection) return false;

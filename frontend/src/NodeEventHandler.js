@@ -4,19 +4,7 @@
 import { NODE_W, NODE_H, PREVIEW_COLUMNS, isGenerationNode, isPreviewNode } from './constants.js';
 import { escapeHtml } from './utils.js';
 
-function renderTextTokens(value) {
-  return escapeHtml(value)
-    .replace(/\{\{(?=[^{}\n]*\S)([^{}\n]+)\}\}/g, '<mark class="canvas-variable-token">$1</mark>')
-    .replace(/\n/g, '<br>');
-}
-
-function textEditorValue(editor) {
-  const copy = editor.cloneNode(true);
-  copy.querySelectorAll('.canvas-variable-token').forEach((token) => token.replaceWith(`{{${token.textContent}}}`));
-  copy.querySelectorAll('br').forEach((item) => item.replaceWith('\n'));
-  copy.querySelectorAll('div, p').forEach((item) => item.before('\n'));
-  return (copy.textContent || '').replace(/^\n|\n$/g, '');
-}
+import { htmlToMarkdown, readMarkdownSource as textEditorValue } from './MarkdownEditor.js';
 
 export class NodeEventHandler {
   constructor(nodeManager, state) {
@@ -58,6 +46,7 @@ export class NodeEventHandler {
     const outputPort = container.querySelector('.canvas-node-port-out');
     const idleShell = container.querySelector('.generation-idle-shell');
     const idleFileInput = container.querySelector('.generation-idle-file-input');
+    const textFullscreenControls = 'button, a, input, textarea, select, label, [role="button"], [role="textbox"], [contenteditable="true"], .canvas-node-port-in, .canvas-node-port-out, .canvas-node-resize-handle, .canvas-text-toolbar, .text-node-params-panel';
 
     [textEditor, promptEditor, generationPromptEditor].forEach((editor) => {
       editor?.addEventListener('input', (event) => {
@@ -105,29 +94,80 @@ export class NodeEventHandler {
       connectionManager.finishDrawConnection(id);
     }, { signal });
 
+    // Capture before ProseMirror/canvas handlers; keep the existing text selection intact.
+    ['pointerdown', 'mousedown', 'dblclick'].forEach(type => {
+      textEditor?.addEventListener(type, event => {
+        if (!event.target.closest('.markdown-code-header')) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }, { capture: true, signal });
+    });
+    const copyingBlocks = new WeakSet();
+    const copyFeedbackTimers = new WeakMap();
+    textEditor?.addEventListener('click', async event => {
+      if (!event.target.closest('.markdown-code-header')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const button = event.target.closest('.markdown-code-copy');
+      if (!button || copyingBlocks.has(button)) return;
+      const code = button.closest('.markdown-code-block')?.querySelector('pre > code');
+      if (!code) return;
+      copyingBlocks.add(button);
+      clearTimeout(copyFeedbackTimers.get(button));
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.textContent = '已复制';
+      } catch {
+        button.textContent = '复制失败';
+      } finally {
+        copyingBlocks.delete(button);
+        copyFeedbackTimers.set(button, setTimeout(() => {
+          if (!signal.aborted && button.isConnected) button.textContent = '复制';
+        }, 2000));
+      }
+    }, { capture: true, signal });
+
     textEditor?.addEventListener('copy', (event) => {
       const selection = window.getSelection();
       if (!selection?.rangeCount) return;
       const range = selection.getRangeAt(0);
       if (!textEditor.contains(range.commonAncestorContainer)) return;
+      // ProseMirror owns rich copy/cut, including schema HTML and native deletion/undo.
+      const richEditor = textEditor.querySelector('.ProseMirror');
+      if (richEditor?.contains(range.commonAncestorContainer)) return;
       const copy = document.createElement('div');
       copy.append(range.cloneContents());
       event.preventDefault();
-      event.clipboardData?.setData('text/plain', textEditorValue(copy));
+      const markdown = textEditor.dataset.markdownSource === 'true'
+        ? selection.toString() : htmlToMarkdown(copy.innerHTML);
+      event.clipboardData?.setData('text/plain', markdown);
     }, { signal });
 
     textEditor?.addEventListener('dblclick', (e) => {
+      if (e.button !== 0 || e.shiftKey || this.state.isSpacePanning || this.nm.isCanvasHidden(id)
+        || this.nm.generationFullscreen?.node.id === id || e.target.closest(textFullscreenControls)) return;
       e.preventDefault();
       e.stopPropagation();
-      this.nm.startTextEditing(id, e);
+      this.nm.toggleGenerationFullscreen(id);
+    }, { signal });
+    container.addEventListener('dblclick', (e) => {
+      if (e.button !== 0 || e.shiftKey || this.state.isSpacePanning || this.nm.isCanvasHidden(id)
+        || this.nm.getNode(id)?.type !== 'text' || this.nm.generationFullscreen?.node.id === id
+        || e.target.closest(textFullscreenControls)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.nm.toggleGenerationFullscreen(id);
+    }, { signal });
+    textEditor?.addEventListener('blur', () => {
+      if (this.nm.generationFullscreen?.node.id !== id) this.nm.finishTextEditing();
     }, { signal });
     textEditor?.addEventListener('paste', (event) => {
-      if (textEditor.contentEditable !== 'true') return;
+      if (textEditor.dataset.markdownSource !== 'true' || textEditor.contentEditable !== 'true') return;
       event.preventDefault();
       event.stopPropagation();
       const text = event.clipboardData?.getData('text/plain') || '';
       if (!text) return;
-      document.execCommand('insertHTML', false, renderTextTokens(text));
+      document.execCommand('insertText', false, text);
       const node = this.nm.getNode(id);
       if (node) {
         node.data.text = textEditorValue(textEditor);
@@ -301,31 +341,18 @@ export class NodeEventHandler {
     });
 
     textEditor?.addEventListener('keydown', (event) => {
+      if (textEditor.dataset.markdownSource !== 'true') return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'b') return;
       const selection = window.getSelection();
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
       if (!range || range.collapsed || !textEditor.contains(range.commonAncestorContainer)) return;
       event.preventDefault();
       event.stopPropagation();
-      const tokens = [...textEditor.querySelectorAll('.canvas-variable-token')]
-        .filter((item) => range.intersectsNode(item));
-      if (tokens.length === 1 && range.toString() === tokens[0].textContent) {
-        const text = tokens[0].textContent;
-        const textNode = document.createTextNode(text);
-        tokens[0].replaceWith(textNode);
-        range.selectNode(textNode);
-      } else {
-        const text = range.toString();
-        if (!text || text.includes('\n')) return;
-        const mark = document.createElement('mark');
-        mark.className = 'canvas-variable-token';
-        mark.textContent = text;
-        range.deleteContents();
-        range.insertNode(mark);
-        range.selectNode(mark);
-      }
-      selection.removeAllRanges();
-      selection.addRange(range);
+      const text = range.toString();
+      if (!text || text.includes('\n')) return;
+      const replacement = text.startsWith('{{') && text.endsWith('}}')
+        ? text.slice(2, -2) : `{{${text}}}`;
+      document.execCommand('insertText', false, replacement);
       const node = this.nm.getNode(id);
       if (node) {
         node.data.text = textEditorValue(textEditor);
@@ -335,6 +362,7 @@ export class NodeEventHandler {
     }, { signal });
 
     textEditor?.addEventListener('input', () => {
+      if (textEditor.dataset.markdownSource !== 'true') return;
       const node = this.nm.getNode(id);
       if (node) {
         node.data.text = textEditorValue(textEditor);
@@ -811,14 +839,18 @@ export class NodeEventHandler {
         }
       }
       const isTextEditorTarget = Boolean(e.target.closest('.canvas-text-editor'));
-      if (isTextEditorTarget && !container.classList.contains('text-editing')) {
+      if (!e.shiftKey && this.nm.getNode(id)?.type === 'text'
+        && this.nm.generationFullscreen?.node.id !== id && !e.target.closest(textFullscreenControls)) {
         const now = performance.now();
-        const isDoubleClick = this.nm.lastTextPointerDown.id === id && now - this.nm.lastTextPointerDown.time <= 360;
-        this.nm.lastTextPointerDown = { id, time: now };
+        const previous = this.nm.lastTextPointerDown;
+        const isDoubleClick = previous.id === id && now - previous.time <= 360
+          && Math.hypot(e.clientX - previous.x, e.clientY - previous.y) <= 6;
+        this.nm.lastTextPointerDown = { id, time: now, x: e.clientX, y: e.clientY };
         if (isDoubleClick) {
+          this.nm.lastTextPointerDown = { id: null, time: 0 };
           e.preventDefault();
           e.stopPropagation();
-          this.nm.startTextEditing(id, e);
+          this.nm.toggleGenerationFullscreen(id);
           return;
         }
       }

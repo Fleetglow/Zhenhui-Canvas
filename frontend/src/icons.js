@@ -1,5 +1,43 @@
 // Shared inline SVG icon source. Keep this as the only runtime icon registry.
 export const icons = {
+  "markdown-view": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M8 4L8 13.3333" stroke-linecap="round" stroke="currentColor"/>
+<path d="M7.99967 4.01086C7.54175 3.50154 6.21418 2.6144 3.98671 2.19029C2.85827 1.97544 2.29405 1.86801 1.81353 2.27976C1.33301 2.69152 1.33301 3.36015 1.33301 4.69741V9.50331C1.33301 10.726 1.33301 11.3374 1.64141 11.7191C1.9498 12.1008 2.62877 12.2301 3.98671 12.4886C5.19723 12.7191 6.14197 13.0864 6.8258 13.4554C7.49859 13.8185 7.83501 14 7.99967 14C8.16434 14 8.50075 13.8185 9.17355 13.4554C9.85738 13.0864 10.8021 12.7191 12.0126 12.4886C13.3706 12.2301 14.0495 12.1008 14.3579 11.7191C14.6663 11.3374 14.6663 10.726 14.6663 9.50331V4.69741C14.6663 3.36015 14.6663 2.69152 14.1858 2.27976C13.7053 1.86801 13.1411 1.97544 12.0126 2.19029C9.78517 2.6144 8.4576 3.50154 7.99967 4.01086Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M3.5 6H5.5" stroke-linecap="round" stroke="currentColor"/>
+<path d="M10.5 6H12.5" stroke-linecap="round" stroke="currentColor"/>
+<path d="M3.5 9H5.5" stroke-linecap="round" stroke="currentColor"/>
+<path d="M10.5 9H12.5" stroke-linecap="round" stroke="currentColor"/>
+</svg>`,
+  "markdown-source": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M4 4.5L1 8.12606L4 11.5" stroke-width="1.20003" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M12 4.5L15 8.12606L12 11.5" stroke-width="1.20003" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M9 3L7 13" stroke-linecap="round" stroke="currentColor"/>
+</svg>`,
+  "markdown-heading": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M2 2.6665V13.3332" stroke-width="1.33333" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M8.33301 2.6665V13.3332" stroke-width="1.33333" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M2 8H8.33333" stroke-width="1.33333" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M11.4092 8L13.0005 6.33887V13.3333" stroke-width="1.33333" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+</svg>`,
+  "markdown-list": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M7.33301 3.3335H13.9997" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M7.33301 8H13.9997" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M7.33301 12.6665H13.9997" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M2.66699 2.6665H3.33366V5.99984" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M2.66699 6H4.00033" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M4.33327 13.3335H2.2666C2.2666 12.6668 3.99993 12.0501 3.99993 11.0001C3.99996 10.7991 3.93941 10.6028 3.82617 10.4367C3.71293 10.2706 3.55227 10.1425 3.36514 10.0691C3.17801 9.99566 2.97311 9.98035 2.77714 10.0251C2.58118 10.0699 2.40326 10.1727 2.2666 10.3201" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+</svg>`,
+  "markdown-bold": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M8.0629 8C9.5011 8 10.667 6.8807 10.667 5.5C10.667 4.11929 9.5011 3 8.0629 3H4.66699V8H8.0629Z" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M9.08249 13C10.5099 13 11.667 11.8807 11.667 10.5C11.667 9.1193 10.5099 8 9.08249 8H4.66699V13H9.08249Z" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+</svg>`,
+  "markdown-variable": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M9.99967 13.3332C9.63148 13.3332 9.33301 13.0347 9.33301 12.6665C9.33301 12.2983 9.63148 11.9998 9.99967 11.9998H11.333C11.5219 11.9998 11.6803 11.9358 11.8083 11.8078C11.9363 11.6798 12.0001 11.5216 11.9997 11.3332V9.99984C11.9997 9.57762 12.1219 9.19428 12.3663 8.84984C12.6108 8.50539 12.933 8.26095 13.333 8.1165V7.88317C12.933 7.73873 12.6108 7.49428 12.3663 7.14984C12.1219 6.80539 11.9997 6.42206 11.9997 5.99984V4.6665C11.9997 4.47761 11.9357 4.31939 11.8077 4.19184C11.6797 4.06428 11.5215 4.00028 11.333 3.99984H9.99967C9.63148 3.99984 9.33301 3.70136 9.33301 3.33317C9.33301 2.96498 9.63148 2.6665 9.99967 2.6665H11.333C11.8886 2.6665 12.3608 2.86095 12.7497 3.24984C13.1386 3.63873 13.333 4.11095 13.333 4.6665V5.99984C13.333 6.18873 13.397 6.34717 13.525 6.47517C13.653 6.60317 13.8112 6.66695 13.9997 6.6665C14.3679 6.6665 14.6663 6.96498 14.6663 7.33317V8.6665C14.6663 9.03469 14.3679 9.33317 13.9997 9.33317C13.8108 9.33317 13.6526 9.39717 13.525 9.52517C13.3975 9.65317 13.3335 9.81139 13.333 9.99984V11.3332C13.333 11.8887 13.1386 12.3609 12.7497 12.7498C12.3608 13.1387 11.8886 13.3332 11.333 13.3332H9.99967ZM4.66634 13.3332C4.11079 13.3332 3.63856 13.1387 3.24967 12.7498C2.86079 12.3609 2.66634 11.8887 2.66634 11.3332V9.99984C2.66634 9.81095 2.60234 9.65273 2.47434 9.52517C2.34634 9.39762 2.18812 9.33362 1.99967 9.33317C1.63148 9.33317 1.33301 9.03469 1.33301 8.6665V7.33317C1.33301 6.96498 1.63148 6.6665 1.99967 6.6665C2.18856 6.6665 2.34701 6.6025 2.47501 6.4745C2.60301 6.3465 2.66679 6.18828 2.66634 5.99984V4.6665C2.66634 4.11095 2.86079 3.63873 3.24967 3.24984C3.63856 2.86095 4.11079 2.6665 4.66634 2.6665H5.99967C6.36786 2.6665 6.66634 2.96498 6.66634 3.33317C6.66634 3.70136 6.36786 3.99984 5.99967 3.99984H4.66634C4.47745 3.99984 4.31923 4.06384 4.19167 4.19184C4.06412 4.31984 4.00012 4.47806 3.99967 4.6665V5.99984C3.99967 6.42206 3.87745 6.80539 3.63301 7.14984C3.38856 7.49428 3.06634 7.73873 2.66634 7.88317V8.1165C3.06634 8.26095 3.38856 8.50539 3.63301 8.84984C3.87745 9.19428 3.99967 9.57762 3.99967 9.99984V11.3332C3.99967 11.5221 4.06367 11.6805 4.19167 11.8085C4.31967 11.9365 4.4779 12.0003 4.66634 11.9998H5.99967C6.36786 11.9998 6.66634 12.2983 6.66634 12.6665C6.66634 13.0347 6.36786 13.3332 5.99968 13.3332H4.66634Z" fill="currentColor"/>
+</svg>`,
+  "markdown-clear-formatting": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<path d="M13.9994 14H8.55539M8.55539 14H5.33272C5.15692 14.0005 4.98278 13.9661 4.82031 13.8989C4.65784 13.8318 4.51026 13.7331 4.38606 13.6087L1.72339 10.9427C1.47343 10.6927 1.33301 10.3536 1.33301 10C1.33301 9.6465 1.47343 9.30742 1.72339 9.05738L8.39006 2.39072C8.51388 2.26685 8.66088 2.16859 8.82269 2.10155C8.98449 2.03451 9.15792 2 9.33306 2C9.5082 2 9.68162 2.03451 9.84343 2.10155C10.0052 2.16859 10.1522 2.26685 10.2761 2.39072L14.2754 6.39072C14.5254 6.64075 14.6658 6.97983 14.6658 7.33338C14.6658 7.68693 14.5254 8.02601 14.2754 8.27605L8.55539 14Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+<path d="M3.3877 7.39307L9.27303 13.2784" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
+</svg>`,
   "agent-tool": `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
 <path d="M2 6C2 8.20913 3.79087 10 6 10C6.67557 10 7.31203 9.8325 7.87013 9.5368L12.2525 13.9191L13.9191 12.2525L9.5368 7.87013C9.8325 7.31203 10 6.67557 10 6C10 3.79086 8.20913 2 6 2C5.32443 2 4.68797 2.16748 4.12987 2.4632L6.66667 5L5 6.66667L2.4632 4.12987C2.1675 4.68797 2 5.32443 2 6Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>
 </svg>`,
