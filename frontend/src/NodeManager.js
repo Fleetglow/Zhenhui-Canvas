@@ -4073,7 +4073,10 @@ export class NodeManager {
     const node = this.nodes.get(id);
     if (!node) return;
     const parent = this.nodes.get(this.containerParentId(id));
-    const ids = parent ? [id] : includeDownstream ? [id] : this.selectedIds.has(id) ? [...this.selectedIds] : [id];
+    const selectedIds = this.selectedIds.has(id) ? [...this.selectedIds] : [id];
+    const ids = parent
+      ? isCollectionNode(parent) ? selectedIds.filter((nodeId) => memberIdsOf(parent.data).includes(nodeId)) : [id]
+      : includeDownstream ? [id] : selectedIds;
     if (includeDownstream && !parent) {
       const seen = new Set(ids);
       const connections = this.state.connectionManager?.connections || [];
@@ -4166,10 +4169,13 @@ export class NodeManager {
     const parent = this.nodes.get(this.dragging?.parentId);
     const bounds = this.dragging?.bounds;
     if (moved && dragged && parent && bounds) {
-      const outside = dragged.x + dragged.w < bounds.x || dragged.x > bounds.x + bounds.w
-        || dragged.y + dragged.h < bounds.y || dragged.y > bounds.y + bounds.h;
-      if (outside) {
-        this.detachMember(dragged.id);
+      const members = isCollectionNode(parent)
+        ? this.dragging.items.filter((item) => memberIdsOf(parent.data).includes(item.id)).map((item) => this.nodes.get(item.id))
+        : [dragged];
+      const outside = members.filter((member) => member.x + member.w < bounds.x || member.x > bounds.x + bounds.w
+        || member.y + member.h < bounds.y || member.y > bounds.y + bounds.h);
+      if (outside.length) {
+        outside.forEach((member) => this.detachMember(member.id));
         if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
         this.fitContainerBounds(parent);
         this.refreshNode(parent);
@@ -4190,7 +4196,9 @@ export class NodeManager {
           errorHandler.show('无法加入群组：原有连线未能改接');
         }
       } else if (isCollectionNode(target)) {
-        target.data.memberIds.push(dragged.id);
+        const memberIds = this.dragging.items.map((item) => item.id)
+          .filter((id) => this.nodes.has(id) && this.containerParentId(id) == null && !this.memberLinkIllegal(target, id));
+        target.data.memberIds.push(...memberIds);
         this.fitContainerBounds(target);
         this.refreshNode(target);
       }
