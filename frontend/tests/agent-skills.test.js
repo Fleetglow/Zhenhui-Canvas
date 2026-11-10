@@ -41,9 +41,24 @@ class Element {
   closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
   contains(node) { return node === this || this.children.some(child => child.contains(node)); }
   getAttribute(name) { return this.attributes[name]; }
-  append(...items) { for (const item of items) { item.parentElement = this; this.children.push(item); } }
+  remove() {
+    if (!this.parentElement) return;
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+  before(...items) {
+    const parent = this.parentElement;
+    if (!parent) return;
+    for (const item of items) {
+      item.remove();
+      parent.children.splice(parent.children.indexOf(this), 0, item);
+      item.parentElement = parent;
+    }
+  }
+  append(...items) { for (const item of items) { item.remove(); item.parentElement = this; this.children.push(item); } }
   appendChild(item) { this.append(item); return item; }
-  replaceChildren(...items) { this.children = []; this.content = ''; this.append(...items); }
+  replaceChildren(...items) { for (const child of this.children) child.parentElement = null; this.children = []; this.content = ''; this.append(...items); }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   emit(type, init = {}) {
     const event = { target: this, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...init };
@@ -406,27 +421,34 @@ test('request evidence requires real event, keeps skill chronology and actual mo
   assert.doesNotMatch(panel.messagesEl.textContent, /技能正文已加入本次请求/);
 }));
 
-test('composer lock follows current active task, not picker or completed history; preserves upload notice', () => environment(async () => {
+test('composer only shows upload notice across task states, skill choices and restored sessions', () => environment(async () => {
   const { panel, session } = fixture();
-  const old = { role: 'assistant', status: 'complete', agentRequest: { skillId: 'old' } };
-  const waiting = { role: 'assistant', status: 'waiting_user', agentRequest: { skillId: 'poster' } };
-  session.messages.push(old, waiting);
-  panel.uploadNotice = '上传失败'; panel.selectedSkillId = 'next'; panel.renderSkills();
-  assert.match(panel.composeNotice.textContent, /上传失败.*本任务技能已锁定：poster；切换技能仅影响新任务/);
-  assert.doesNotMatch(panel.composeNotice.textContent, /next|old/);
-  choose(panel, ''); assert.match(panel.composeNotice.textContent, /已锁定：poster/);
-  const active = { role: 'assistant', status: 'thinking', agentRequest: { skillId: '' } };
-  session.messages.push(active); panel.renderComposer();
-  assert.match(panel.composeNotice.textContent, /本任务未用技能.*仅影响新任务/);
-  for (const status of ['executing', 'pending', 'sync_pending', 'synced', 'responding', 'stopping']) {
-    active.status = status; panel.renderComposer();
-    assert.match(panel.composeNotice.textContent, /本任务未用技能/);
+  session.messages.push({ role: 'assistant', status: 'complete', agentRequest: { skillId: 'old' } });
+  const active = { role: 'assistant', status: 'waiting_user', agentRequest: { skillId: 'poster' } };
+  session.messages.push(active);
+  for (const status of ['waiting_user', 'thinking', 'executing', 'pending', 'sync_pending', 'synced', 'responding', 'stopping', 'complete']) {
+    active.status = status;
+    for (const skillId of ['poster', '']) {
+      active.agentRequest.skillId = skillId;
+      panel.selectedSkillId = 'next';
+      panel.uploadNotice = '上传失败'; panel.renderSkills(); panel.renderComposer();
+      assert.equal(panel.composeNotice.textContent, '上传失败', `${status}, skill=${skillId}`);
+      assert.equal(panel.composeNotice.hidden, false);
+      choose(panel, '');
+      assert.equal(panel.composeNotice.textContent, '上传失败');
+      panel.uploadNotice = ''; panel.renderComposer();
+      assert.equal(panel.composeNotice.textContent, '');
+      assert.equal(panel.composeNotice.hidden, true);
+    }
   }
   panel.state.agentSessions.push({ id: 'other', messages: [{ role: 'assistant', status: 'waiting_user', activity: [{ type: 'skill_loaded', skillId: 'restored' }] }] });
-  panel.state.activeAgentSessionId = 'other'; panel.renderComposer();
-  assert.match(panel.composeNotice.textContent, /已锁定：restored/);
-  panel.state.activeAgentSessionId = 's'; active.status = waiting.status = 'complete';
-  panel.uploadNotice = ''; panel.renderComposer(); assert.equal(panel.composeNotice.hidden, true);
+  panel.state.activeAgentSessionId = 'other';
+  panel.uploadNotice = '上传失败'; panel.renderComposer();
+  assert.equal(panel.composeNotice.textContent, '上传失败');
+  assert.equal(panel.composeNotice.hidden, false);
+  panel.uploadNotice = ''; panel.renderComposer();
+  assert.equal(panel.composeNotice.textContent, '');
+  assert.equal(panel.composeNotice.hidden, true);
 }));
 
 test('answer resumes same job and frozen skill after picker changes', () => environment(async () => {
@@ -445,7 +467,9 @@ test('answer resumes same job and frozen skill after picker changes', () => envi
     resumed = true;
     assert.equal(create, false); assert.equal(current.agentJobId, 'original-job');
     assert.equal(request.skillId, 'poster');
-    panel.renderComposeNotice(); assert.match(panel.composeNotice.textContent, /已锁定：poster/);
+    panel.renderComposeNotice();
+    assert.equal(panel.composeNotice.textContent, '');
+    assert.equal(panel.composeNotice.hidden, true);
     current.status = 'complete';
   };
   await panel.answerAgentQuestion(message, 'answer');

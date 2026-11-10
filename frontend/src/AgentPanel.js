@@ -706,23 +706,7 @@ export class AgentPanel {
 
   renderComposeNotice() {
     if (!this.composeNotice) return;
-    const messages = [...(this.session()?.messages || [])].reverse();
-    const active = messages.find((message) => message.role === "assistant"
-      && ["thinking", "responding", "executing", "stopping", "sync_pending", "synced"].includes(message.status))
-      || messages.find((message) => message.role === "assistant"
-        && ["waiting_user", "pending", "planned"].includes(message.status));
-    const loaded = active?.activity?.find((event) => event.type === "skill_loaded");
-    // 只引用原请求或冻结事件；菜单选择和 contextMeta 都不是本任务技能证据。
-    const skillId = active?.agentRequest?.skillId ?? loaded?.skillId;
-    const locked = skillId ? `本任务技能已锁定：${skillNoticeText(skillId)}；切换技能仅影响新任务`
-      : skillId === "" ? "本任务未用技能；切换技能仅影响新任务" : "";
     this.composeNotice.textContent = this.uploadNotice || "";
-    if (locked) {
-      const hint = document.createElement("span");
-      hint.className = "agent-task-skill-notice";
-      hint.textContent = `${this.uploadNotice ? " · " : ""}${locked}`;
-      this.composeNotice.appendChild(hint);
-    }
     this.composeNotice.hidden = !this.composeNotice.textContent;
   }
 
@@ -4580,10 +4564,17 @@ export class AgentPanel {
     if (message.status === "executing") {
       const base = `正在执行 ${message.currentOperationIndex || 1}/${message.currentOperationTotal || 1}${message.currentOperation ? ` · ${OPERATION_LABELS[message.currentOperation] || message.currentOperation}` : ""}`;
       // 生图进行中：追加「正在用 平台/模型 生图（第 n 张）」，不影响文本模型的 latest 判定。
-      const imageEvent = [...(message.activity || [])].reverse().find((event) =>
-        event.kind === "image" && ["image_model_attempt", "image_model_switch"].includes(event.type));
+      const imageEvents = (message.activity || []).filter((event) => event.kind === "image");
+      const finishedImageJobs = new Set(imageEvents
+        .filter((event) => ["image_model_selected", "image_model_failed"].includes(event.type))
+        .map((event) => event.imageJobId));
+      const imageEvent = [...imageEvents].reverse().find((event) =>
+        ["image_model_attempt", "image_model_switch"].includes(event.type)
+        && !finishedImageJobs.has(event.imageJobId));
+      // 切换事件的 platformId/model 记录旧平台，当前候选在 switchTo 中。
+      const imageModel = imageEvent?.switchTo || imageEvent;
       const imageHint = imageEvent
-        ? ` · 正在用 ${this.platformName(imageEvent.platformId)}/${imageEvent.model} 生图（第 ${(Number(imageEvent.index) || 0) + 1} 张）`
+        ? ` · 正在用 ${this.platformName(imageModel.platformId)}/${imageModel.model} 生图（第 ${(Number(imageEvent.index) || 0) + 1} 张）`
         : "";
       return `${base}${imageHint}${this.executionElapsed(message)}`;
     }

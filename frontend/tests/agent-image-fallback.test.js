@@ -17,6 +17,30 @@ function element(tag) {
     children: [],
     dataset: {},
     className: '',
+    style: {},
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    set innerHTML(html) {
+      this.children = [];
+      const stack = [this];
+      for (const token of html.match(/<[^>]+>|[^<]+/g) || []) {
+        if (token.startsWith('</')) { stack.pop(); continue; }
+        if (!token.startsWith('<')) { stack.at(-1).textContent = token; continue; }
+        const tag = token.match(/^<([\w-]+)/)?.[1];
+        if (!tag) continue;
+        const child = element(tag);
+        stack.at(-1).appendChild(child);
+        if (!token.endsWith('/>') && !['img', 'input', 'br'].includes(tag)) stack.push(child);
+      }
+    },
+    querySelector(selector) {
+      for (const child of this.children) {
+        if (child.tag === selector) return child;
+        const found = child.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    },
     get childElementCount() { return this.children.length; },
     append(...items) { this.children.push(...items); },
     appendChild(item) { this.children.push(item); return item; },
@@ -228,6 +252,145 @@ test('首选平台失败后自动切换到下一个平台并成功出图', async
   assert.equal(new Set(seen.map((item) => item.jobId)).size, 2);
 });
 
+test('切换到第二及第三平台时，执行状态与生成卡片使用当前候选，历史保留旧→新', async () => {
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElement: element };
+  try {
+    const candidates = [
+      { platformId: 'p1', model: 'm1' },
+      { platformId: 'p2', model: 'm2' },
+      { platformId: 'p3', model: 'm3' },
+    ];
+    const { panel, message } = fixture({ platforms: candidates });
+    panel.messagesEl = element('div');
+    const seen = installFetch(panel, {
+      p1: { kind: 'error', detail: '首选失败' },
+      p2: { kind: 'error', detail: '第二平台失败' },
+      p3: { kind: 'success' },
+    });
+    const baseFetch = panel.fetchImpl;
+    const observed = [];
+    // POST 发出时，真实 runImageSlot 已更新占位和活动事件；无需计时等待。
+    panel.fetchImpl = async (url, init = {}) => {
+      if (init.method === 'POST') {
+        const { platformId, model } = JSON.parse(init.body);
+        const candidate = { platformId, model };
+        const index = candidates.findIndex(item => item.platformId === platformId);
+        assert.deepEqual(message.generatingImages[0].model, candidate);
+        assert.match(panel.messageStatus(message), new RegExp(`正在用 ${platformId}/${model} 生图（第 1 张）`));
+        for (const other of candidates.filter(item => item.platformId !== platformId)) {
+          assert.ok(!panel.messageStatus(message).includes(`${other.platformId}/${other.model}`));
+        }
+        panel.renderMessages();
+        const card = findByClass(panel.messagesEl, 'agent-result-generating');
+        assert.ok(card);
+        assert.equal(card.querySelector('span').textContent, `生成中 · ${platformId} / ${model}`);
+        assert.equal(card.title, `生成中 · ${platformId} / ${model}`);
+        const status = findByClass(panel.messagesEl, 'agent-message-status');
+        assert.equal(status.querySelector('span').textContent, panel.messageStatus(message));
+        const event = message.activity.at(-1);
+        assert.equal(event.type, index === 0 ? 'image_model_attempt' : 'image_model_switch');
+        if (index > 0) {
+          assert.equal(event.platformId, candidates[index - 1].platformId);
+          assert.equal(event.model, candidates[index - 1].model);
+          assert.deepEqual(event.switchTo, candidate);
+          const history = panel.renderImageEvent(event).children[0].textContent;
+          assert.ok(history.includes(`${candidates[index - 1].platformId} / ${candidates[index - 1].model}`));
+          assert.ok(history.includes(`${platformId} / ${model}`));
+        }
+        observed.push(platformId);
+      }
+      return baseFetch(url, init);
+    };
+    const result = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
+    assert.equal(result.images.length, 1);
+    assert.deepEqual(observed, ['p1', 'p2', 'p3']);
+    assert.deepEqual(seen.filter(item => item.method === 'POST').map(item => item.platformId), observed);
+    assert.deepEqual(message.activity.filter(event => event.type === 'image_model_switch').map(event => ({
+      from: { platformId: event.platformId, model: event.model }, to: event.switchTo,
+    })), [
+      { from: candidates[0], to: candidates[1] },
+      { from: candidates[1], to: candidates[2] },
+    ]);
+  } finally {
+    globalThis.document = oldDocument;
+  }
+});
+
+for (const terminal of ['success', 'error']) {
+  test(`并行生图：图1切换 B 后${terminal === 'success' ? '成功' : '失败'}，状态回到仍在 A 生成的图2，全部结束后清除提示`, async () => {
+    const deferred = () => {
+      let resolve;
+      const promise = new Promise(done => { resolve = done; });
+      return { promise, resolve };
+    };
+    const aReady = deferred(), bReady = deferred();
+    const releaseA = deferred(), releaseB = deferred(), firstDone = deferred();
+    const { panel, message } = fixture({
+      platforms: [{ platformId: 'A', model: 'a' }, { platformId: 'B', model: 'b' }],
+      count: 2,
+      timeouts: { fetchMs: 5000, stallMs: 5000, totalMs: 10000, maxPlatforms: 3, enabled: true },
+    });
+    const baseRunSlot = panel.runImageSlot;
+    panel.runImageSlot = async (slot, context) => {
+      try { return await baseRunSlot(slot, context); }
+      finally { if (slot.index === 0) firstDone.resolve(); }
+    };
+    installFetch(panel, { A: { kind: 'success' }, B: { kind: terminal, detail: 'B 失败' } });
+    const baseFetch = panel.fetchImpl;
+    let aPosts = 0;
+    panel.fetchImpl = async (url, init = {}) => {
+      if (init.method === 'POST') {
+        const { platformId } = JSON.parse(init.body);
+        if (platformId === 'A' && ++aPosts === 1) {
+          return { ok: false, status: 500, json: async () => ({ detail: '图1 A 失败' }) };
+        }
+        if (platformId === 'A') {
+          aReady.resolve();
+          await releaseA.promise;
+        } else {
+          bReady.resolve();
+          await releaseB.promise;
+        }
+      }
+      return baseFetch(url, init);
+    };
+    const running = panel.generateImages({ prompt: '两张图' }, { id: 's', messages: [] });
+    try {
+      await Promise.all([aReady.promise, bReady.promise]);
+      const switchEvent = message.activity.find(event => event.type === 'image_model_switch');
+      const secondAttempt = message.activity.find(event => event.type === 'image_model_attempt' && event.index === 1);
+      assert.ok(switchEvent && secondAttempt);
+      assert.deepEqual(switchEvent.switchTo, { platformId: 'B', model: 'b' });
+      assert.notEqual(switchEvent.imageJobId, secondAttempt.imageJobId);
+      assert.match(panel.messageStatus(message), /正在用 B\/b 生图（第 1 张）/);
+      releaseB.resolve();
+      await firstDone.promise;
+      const finished = message.activity.find(event =>
+        event.type === (terminal === 'success' ? 'image_model_selected' : 'image_model_failed')
+        && event.imageJobId === switchEvent.imageJobId);
+      assert.ok(finished, 'B 的终态事件必须匹配切换任务 imageJobId');
+      assert.equal(message.generatingImages.filter(image => image.status === 'generating').length, 1);
+      assert.deepEqual(message.generatingImages.find(image => image.status === 'generating').model, { platformId: 'A', model: 'a' });
+      assert.match(panel.messageStatus(message), /正在用 A\/a 生图（第 2 张）/);
+      assert.doesNotMatch(panel.messageStatus(message), /B\/b|第 1 张/);
+      releaseA.resolve();
+      const result = await running;
+      assert.equal(result.images.length, terminal === 'success' ? 2 : 1);
+      assert.equal(result.failed.length, terminal === 'success' ? 0 : 1);
+      assert.ok(message.activity.some(event => event.type === 'image_model_selected' && event.imageJobId === secondAttempt.imageJobId));
+      // 保持执行态：即便后续还有其他操作，已结束图片也不应留下生图提示。
+      assert.equal(message.status, 'executing');
+      assert.match(panel.messageStatus(message), /正在执行/);
+      assert.doesNotMatch(panel.messageStatus(message), /正在用|生图|A\/a|B\/b/);
+    } finally {
+      releaseA.resolve();
+      releaseB.resolve();
+      await running.catch(() => {});
+    }
+  });
+}
+
 test('自动重试关闭时只尝试首选模型，不切换平台', async () => {
   const { panel } = fixture({
     platforms: [{ platformId: 'p1', model: 'm1' }, { platformId: 'p2', model: 'm2' }],
@@ -276,7 +439,7 @@ test('一次生图最多尝试 3 个平台，全部失败才停止并列出每�
   const placeholder = message.generatingImages?.[0];
   assert.equal(placeholder?.status, 'failed');
   assert.equal(placeholder?.platformId, 'p3');
-  assert.equal(placeholder?.model, 'm3');
+  assert.deepEqual(placeholder?.model, { platformId: 'p3', model: 'm3' });
   assert.match(placeholder?.error || '', /上游失败/);
   assert.equal(placeholder?.attempts?.length, 3);
 });
