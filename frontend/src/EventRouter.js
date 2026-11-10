@@ -502,17 +502,29 @@ export class EventRouter {
     // 复制粘贴
     this.on(document, 'copy', (event) => {
       if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
-      if (!this.state.nodeManager?.copySelectedNodes()) return;
+      if (!event.clipboardData || !this.state.nodeManager?.copySelectedNodes()) return;
+      const serialized = this.state.nodeManager.serializeCopiedNodes();
+      event.clipboardData.setData('text/plain', `${this.callbacks.NODE_CLIPBOARD_TEXT}\n${serialized}`);
+      // text/plain 始终携带完整数据；浏览器可能拒绝或剥离自定义 MIME。
+      try {
+        event.clipboardData.setData(this.callbacks.NODE_CLIPBOARD_TYPE, serialized);
+      } catch {
+        // 保留 text/plain 兼容路径。
+      }
       event.preventDefault();
-      event.clipboardData?.setData(this.callbacks.NODE_CLIPBOARD_TYPE, '1');
-      event.clipboardData?.setData('text/plain', this.callbacks.NODE_CLIPBOARD_TEXT);
     });
 
     this.on(document, 'paste', async (event) => {
-      if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement)) return;
+      if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
       const transfer = event.clipboardData;
       const hasFiles = [...(transfer?.files || [])].length > 0 || [...(transfer?.items || [])].some((item) => item.kind === 'file');
-      const containsNodes = transfer?.getData(this.callbacks.NODE_CLIPBOARD_TYPE) === '1' || transfer?.getData('text/plain') === this.callbacks.NODE_CLIPBOARD_TEXT;
+      const custom = transfer?.getData(this.callbacks.NODE_CLIPBOARD_TYPE) || '';
+      const text = (transfer?.getData('text/plain') || '').replace(/\r\n/g, '\n');
+      const prefix = `${this.callbacks.NODE_CLIPBOARD_TEXT}\n`;
+      const serialized = custom && custom !== '1' ? custom : text.startsWith(prefix) ? text.slice(prefix.length) : undefined;
+      const legacy = serialized === undefined && (custom === '1' || text === this.callbacks.NODE_CLIPBOARD_TEXT)
+        && (!custom || custom === '1') && (!text || text === this.callbacks.NODE_CLIPBOARD_TEXT);
+      const containsNodes = serialized !== undefined || legacy;
       const files = this.callbacks.imageFilesFromTransfer(transfer);
       const rect = this.state.app.canvas.getBoundingClientRect();
       const point = this.state.lastPointerWorld || {
@@ -522,7 +534,7 @@ export class EventRouter {
       if (files.length) {
         event.preventDefault();
         await this.callbacks.importImageFiles(files, point.x, point.y);
-      } else if (!hasFiles && containsNodes && this.state.nodeManager?.pasteCopiedNodes(point.x, point.y)) {
+      } else if (!hasFiles && containsNodes && this.state.nodeManager?.pasteCopiedNodes(point.x, point.y, serialized)) {
         event.preventDefault();
         this.callbacks.scheduleMinimapRender();
       }

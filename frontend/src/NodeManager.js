@@ -1763,12 +1763,16 @@ export class NodeManager {
     return this.clipboardController.copySelectedNodes();
   }
 
+  serializeCopiedNodes() {
+    return this.clipboardController.serializeCopiedNodes();
+  }
+
   duplicateSnapshots(snapshots, connections, dx, dy, captureHistory = true) {
     return this.clipboardController.duplicateSnapshots(snapshots, connections, dx, dy, captureHistory);
   }
 
-  pasteCopiedNodes(x, y) {
-    return this.clipboardController.pasteCopiedNodes(x, y);
+  pasteCopiedNodes(x, y, serialized) {
+    return this.clipboardController.pasteCopiedNodes(x, y, serialized);
   }
 
   duplicateSelectedNodes() {

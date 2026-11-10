@@ -169,7 +169,16 @@ class ErrorHandler {
     
     const toast = document.createElement('div');
     toast.className = 'error-toast';
-    toast.textContent = message;
+    const messageElement = document.createElement('span');
+    messageElement.className = 'error-toast-message';
+    messageElement.textContent = message;
+    const closeButton = document.createElement('button');
+    closeButton.type = 'button';
+    closeButton.className = 'error-toast-close';
+    closeButton.setAttribute('aria-label', '关闭提示');
+    closeButton.textContent = '×';
+    closeButton.addEventListener('click', () => this.hide());
+    toast.append(messageElement, closeButton);
     this.container.appendChild(toast);
 
     requestAnimationFrame(() => {
