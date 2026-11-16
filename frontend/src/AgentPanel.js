@@ -2297,7 +2297,7 @@ export class AgentPanel {
     try {
       if (message.pendingSync?.some((entry) => entry.phase === "save")) {
         if (await this.state.saveProject?.(true, { preserveOnConflict: true }) !== true)
-          throw new Error("项目尚未保存，结果已保留，请勿重复执行。网络恢复后可重试同步；若提示版本冲突，请先导出草稿并人工核对远端。");
+          throw new Error("画布尚未保存，结果已保留，请勿重复执行。网络恢复后可重试同步；若提示版本冲突，请先导出草稿并人工核对远端。");
         if (!canSync()) return false;
         message.pendingSync.forEach((entry) => { entry.phase = "receipt"; });
       }
@@ -2542,7 +2542,7 @@ export class AgentPanel {
         let executed = false;
         try {
           if (message.agentRequest?.protocolVersion === 3 && this.state.projectId !== message.agentRequest.projectId)
-            throw new Error("项目已切换，画布命令已停止");
+            throw new Error("画布已切换，画布命令已停止");
           this.assertFresh(operation, message.baselines || {}, message.refs);
           if (operation.tool === "create_node" && ++created > MAX_CREATED_NODES)
             throw new Error(`单次最多创建 ${MAX_CREATED_NODES} 个节点`);
@@ -2553,7 +2553,7 @@ export class AgentPanel {
           }
           if (!this.busySessions.has(session.id)) throw new DOMException("已停止", "AbortError");
           if (issued) {
-            if (this.state.projectId !== message.agentRequest.projectId) throw new Error("项目已切换，画布命令已停止");
+            if (this.state.projectId !== message.agentRequest.projectId) throw new Error("画布已切换，画布命令已停止");
             this.assertFresh(operation, message.baselines || {}, message.refs);
           }
           this.recordOperationStart(message, operation);

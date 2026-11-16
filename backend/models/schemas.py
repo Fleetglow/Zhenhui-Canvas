@@ -331,7 +331,7 @@ class ProjectUpdateRequest(BaseModel):
 
 
 class WorkspaceCreateRequest(BaseModel):
-    name: str = "新工作空间"
+    name: str = "未命名项目"
 
 
 class WorkspaceUpdateRequest(BaseModel):

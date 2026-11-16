@@ -182,7 +182,7 @@ const projectSaveRetry = createSaveRetryScheduler({
   isBusy: () => projectSaveBusy,
   onSlowMode: (attempt) => {
     console.warn(`项目保存连续失败 ${attempt} 次，已降为每 ${Math.round(SAVE_RETRY_SLOW_DELAY / 1000)} 秒低频重试`);
-    errorHandler.show('项目保存持续失败，已降为低频自动重试；数据仍保留在页面中，请勿关闭页面', 10000);
+    errorHandler.show('画布保存持续失败，已降为低频自动重试；数据仍保留在页面中，请勿关闭页面', 10000);
   },
 });
 // 项目实时同步（SSE）：所有权、退避、失败计数与告警阈值统一交给 sseReconnect.js，
@@ -527,7 +527,7 @@ function warnPendingSaveFailure() {
   if (at == null) return;
   const when = new Date(at);
   const label = Number.isNaN(when.getTime()) ? '上次关闭时' : `上次关闭时（${when.toLocaleString()}）`;
-  errorHandler.show(`${label}有改动未能缓存到本地，可能已丢失；建议检查项目内容是否完整`, 10000);
+  errorHandler.show(`${label}有改动未能缓存到本地，可能已丢失；建议检查画布内容是否完整`, 10000);
 }
 
 /**
@@ -542,7 +542,7 @@ function registerDraftFailure(summary) {
   }
   const quarantined = projectDraftStore.quarantineDraft(localStorage, draftProjectId());
   errorHandler.show(quarantined
-    ? `${summary}已连续失败 ${attempts} 次，草稿已转入本地隔离副本并停止自动重放，请检查项目内容`
+    ? `${summary}已连续失败 ${attempts} 次，草稿已转入本地隔离副本并停止自动重放，请检查画布内容`
     : `${summary}已连续失败 ${attempts} 次，但隔离副本也写入失败，草稿仍保留在本地`, 10000);
 }
 
@@ -613,7 +613,7 @@ async function loadProject({ recoverPending = true } = {}) {
     setProjectSaveStatus(false);
     if (!projectLoadNoticeShown) {
       projectLoadNoticeShown = true;
-      errorHandler.show('项目加载失败，已暂停自动保存以避免覆盖服务器上的数据；请刷新页面重试', 10000);
+      errorHandler.show('画布加载失败，已暂停自动保存以避免覆盖服务器上的数据；请刷新页面重试', 10000);
     }
   } finally {
     if (loaded) {
@@ -719,7 +719,7 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
       clearProjectRetry();
       setProjectSaveStatus(false);
       // 不删草稿：服务端项目已不存在时，本地草稿很可能是唯一副本。
-      errorHandler.show('项目在服务器上已不存在，本地改动无法保存且不会重试；草稿已保留在本地，未删除', 10000);
+      errorHandler.show('画布在服务器上已不存在，本地改动无法保存且不会重试；草稿已保留在本地，未删除', 10000);
       console.warn('项目保存遇到 404：服务端项目不存在，已进入终态');
       return false;
     }
@@ -733,7 +733,7 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
         clearProjectRetry();
         setProjectSaveStatus(false);
         const stashed = stashPendingProject(serializeProject().serialized || serialized);
-        errorHandler.show(`项目版本冲突，已暂停自动保存并保留当前画布；${stashed ? '本地草稿已保存' : '本地草稿缓存失败，请勿关闭页面'}。请先导出项目并核对远端版本，不要重新执行 Agent 操作`, 15000);
+        errorHandler.show(`画布版本冲突，已暂停自动保存并保留当前画布；${stashed ? '本地草稿已保存' : '本地草稿缓存失败，请勿关闭页面'}。请先导出画布并核对远端版本，不要重新执行 Agent 操作`, 15000);
       } else {
         await loadProject({ recoverPending: false });
       }
@@ -765,7 +765,7 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
       // [R-28] abort 由上面的超时触发，区别于普通的连接失败。
       // 文案不写「数据未写入磁盘」：超时 abort 时服务端可能已经收下并落盘，绝对表述会误导用户。
       const reason = saveStatus ? `HTTP ${saveStatus}` : (error?.name === 'AbortError' ? '请求超时' : '网络错误');
-      errorHandler.show(`项目保存失败（${reason}），本次改动可能未保存成功，将自动重试；请留意右下角保存状态`, 8000);
+      errorHandler.show(`画布保存失败（${reason}），本次改动可能未保存成功，将自动重试；请留意右下角保存状态`, 8000);
     }
     console.warn('项目自动保存失败：', error);
     // 关键：失败后必须自己续上重试链。此前只有「退避窗口内的调用」才会排程，
@@ -833,7 +833,7 @@ function handleSyncedProjectMessage(event) {
 function connectProjectSync() {
   if (!projectSyncStream) {
     projectSyncStream = createSseReconnect({
-      label: '项目实时同步',
+      label: '画布实时同步',
       url: () => `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}&projectId=${encodeURIComponent(state.projectId || '')}`,
       onMessage: handleSyncedProjectMessage,
       onStatus: ({ state: status, message, notice }) => {
@@ -842,7 +842,7 @@ function connectProjectSync() {
         if (status === 'online') return;
         console.warn(message);
         if (notice) {
-          describeSseFailure('project', '项目实时同步已断开，正在自动重试…')
+          describeSseFailure('project', '画布实时同步已断开，正在自动重试…')
             .then((text) => errorHandler.show(text, 6000));
         }
       },
@@ -2365,7 +2365,7 @@ async function renameProject(newName) {
     return true;
   } catch (error) {
     console.error('重命名失败', error);
-    errorHandler.show('项目重命名失败，名称未保存，请稍后重试', 6000);
+    errorHandler.show('画布重命名失败，名称未保存，请稍后重试', 6000);
     return false;
   }
 }

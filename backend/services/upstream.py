@@ -655,7 +655,7 @@ class UpstreamService:
                 if original.startswith("data:image/"):
                     image_urls.append(original)
                 else:
-                    raise HTTPException(status_code=400, detail="Agent 主动附件图片无效：只支持本项目本地资源或合法内联图片，未发送上游")
+                    raise HTTPException(status_code=400, detail="Agent 主动附件图片无效：只支持当前画布本地资源或合法内联图片，未发送上游")
 
         capacity = await self.get_agent_model_capacity(platform, request.model)
         context_kwargs = {"skill_snapshot": skill_snapshot} if skill_snapshot is not None else {}

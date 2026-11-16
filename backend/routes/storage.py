@@ -185,7 +185,7 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
                     if includeConfig and not has_config_in_zip:
                         missing.append("配置")
                     if includeProject and not has_project_in_zip:
-                        missing.append("项目数据")
+                        missing.append("画布数据")
                     raise HTTPException(status_code=400, detail=f"ZIP 不包含所选的{missing[0] if len(missing) == 1 else '、'.join(missing)}")
 
                 includeConfig = will_import_config

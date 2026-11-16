@@ -395,14 +395,14 @@ class StorageService:
             try:
                 payload = json.loads(project_file.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
-                raise HTTPException(status_code=400, detail=f"数据包内项目数据无法解析（{type(error).__name__}）") from error
+                raise HTTPException(status_code=400, detail=f"数据包内画布数据无法解析（{type(error).__name__}）") from error
             if not isinstance(payload, dict):
-                raise HTTPException(status_code=400, detail="数据包内项目数据格式无效")
+                raise HTTPException(status_code=400, detail="数据包内画布数据格式无效")
             try:
                 ProjectModel(**payload)
             except (ValueError, TypeError) as error:
                 logger.warning("[P0-3] 导入项目未通过 schema 校验，已拒绝: %s", error)
-                raise HTTPException(status_code=400, detail="数据包内项目数据校验失败，已拒绝导入") from error
+                raise HTTPException(status_code=400, detail="数据包内画布数据校验失败，已拒绝导入") from error
 
 
     def _swap_imported_project_dirs(self, staging: Path):
@@ -496,9 +496,9 @@ class StorageService:
         try:
             version = int(manifest.get("version", 0))
         except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="只支持多项目数据包")
+            raise HTTPException(status_code=400, detail="只支持多画布数据包")
         if version != 2:
-            raise HTTPException(status_code=400, detail="只支持多项目数据包")
+            raise HTTPException(status_code=400, detail="只支持多画布数据包")
         return root, names, budget
 
 
@@ -507,7 +507,7 @@ class StorageService:
         index_bytes = self._read_zip_member(archive, f"{root}projects.json", budget)
         imported_index = json.loads(index_bytes.decode("utf-8"))
         if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
-            raise HTTPException(status_code=400, detail="项目索引无效")
+            raise HTTPException(status_code=400, detail="画布索引无效")
         return index_bytes
 
 

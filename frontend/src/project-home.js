@@ -1,56 +1,75 @@
-import { STORAGE_KEYS } from './storageKeys.js';
 import { icons } from './icons.js';
-import { SettingsPanel } from './SettingsPanel.js';
-import { connectGeneralSettingsSync, loadGeneralSettings, readSetting } from './settingsStore.js';
-import { escapeHtml, migrateLegacyStorageKeys } from './utils.js';
+import { escapeHtml } from './utils.js';
 
-migrateLegacyStorageKeys();
+export function mountProjectHome(container) {
+const root = document.createElement('div');
+root.id = 'project-home';
+root.innerHTML = `<aside class="project-home-sidebar">
+  <header><h1>项目</h1><button type="button" data-action="new-workspace" aria-label="新建项目">${icons['template-add']}</button></header>
+  <div id="project-home-workspaces"></div>
+</aside>
+<section class="project-home-main" aria-label="画布">
+  <header><h2 id="project-home-title">画布</h2><span id="project-home-count">0</span></header>
+  <div class="app-page-notice" role="status" aria-live="polite" hidden></div>
+  <div id="project-home-grid" class="project-home-grid"></div>
+</section>`;
+container.replaceChildren(root);
 
+const controller = new AbortController();
+const overlays = new Set();
+const status = root.querySelector('.app-page-notice');
+let active = true;
+let refreshVersion = 0;
 let index;
-let settingsPanel;
 let workspaceId;
 let editingWorkspaceId;
 let editingProjectId;
 let renderVersion = 0;
 
-document.querySelector('[data-action="new-workspace"]').innerHTML = icons['template-add'];
+function assertActive() {
+  if (!active) throw new DOMException('Project home unmounted', 'AbortError');
+}
 
-const themedIcon = (name) => String(icons[name] || '').replaceAll('#1C2024', 'currentColor');
-const themeButton = document.querySelector('[data-action="toggle-theme"]');
-const settingsButton = document.querySelector('[data-action="open-settings"]');
-themeButton.querySelector('span').innerHTML = themedIcon('dark-mode');
-settingsButton.querySelector('span').innerHTML = themedIcon('settings');
+function showError(error) {
+  if (!active) return;
+  console.error(error);
+  status.hidden = false;
+  const message = document.createElement('p');
+  message.textContent = `画布加载或操作失败：${error.message || error}`;
+  status.replaceChildren(message);
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.dataset.action = 'retry-projects';
+  retry.textContent = '重新加载';
+  status.append(retry);
+  root.querySelectorAll('[data-saving]').forEach((input) => { delete input.dataset.saving; });
+}
 
-const updateThemeButton = () => {
-  const dark = document.documentElement.dataset.theme === 'dark';
-  themeButton.setAttribute('aria-pressed', String(dark));
-  themeButton.title = themeButton.ariaLabel = dark ? '亮色模式' : '暗色模式';
-};
-
-const toggleTheme = () => {
-  const dark = document.documentElement.dataset.theme !== 'dark';
-  if (dark) document.documentElement.dataset.theme = 'dark';
-  else delete document.documentElement.dataset.theme;
-  localStorage.setItem(STORAGE_KEYS.theme, dark ? 'dark' : 'light');
-  updateThemeButton();
-};
-
-settingsPanel = new SettingsPanel({ icons });
-connectGeneralSettingsSync((settings) => settingsPanel.applyGeneralSettings(settings));
-themeButton.addEventListener('click', toggleTheme);
-settingsButton.addEventListener('click', (event) => settingsPanel.open(event.currentTarget));
-updateThemeButton();
+function listen(target, type, handler) {
+  target.addEventListener(type, (event) => {
+    if (!active) return;
+    try {
+      Promise.resolve(handler(event)).catch(showError);
+    } catch (error) {
+      showError(error);
+    }
+  }, { signal: controller.signal });
+}
 
 const api = async (url, options) => {
-  const response = await fetch(url, options);
+  assertActive();
+  const response = await fetch(url, { ...options, signal: controller.signal });
+  assertActive();
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || `HTTP ${response.status}`);
-  return response.json();
+  const result = await response.json();
+  assertActive();
+  return result;
 };
 
 const newProjectName = () => {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
-  return `新建项目 ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  return `新建画布 ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 };
 
 const formatTime = (value) => {
@@ -78,6 +97,7 @@ const recentCanvasImages = (project, projectId) => {
 
 const openCanvas = async (projectId, isNew = false) => {
   await api(`/api/projects/${projectId}/activate`, { method: 'POST' });
+  assertActive();
   location.href = `/canvas.html?projectId=${encodeURIComponent(projectId)}${isNew ? '&new=1' : ''}`;
 };
 
@@ -96,13 +116,14 @@ const orderedWorkspaces = () => index.workspaces
   });
 
 async function render() {
+  if (!active) return;
   const version = ++renderVersion;
   const current = index.projects.find((project) => project.id === index.activeProjectId);
   workspaceId ||= current?.workspaceId || index.workspaces[0]?.id;
   const workspace = index.workspaces.find((item) => item.id === workspaceId) || index.workspaces[0];
   workspaceId = workspace?.id;
 
-  const workspaces = document.getElementById('project-home-workspaces');
+  const workspaces = root.querySelector('#project-home-workspaces');
   workspaces.replaceChildren(...orderedWorkspaces().map((item) => {
     const isDefault = item.id === index.defaultWorkspaceId;
     const row = document.createElement('div');
@@ -118,7 +139,7 @@ async function render() {
       input.className = 'project-home-workspace-name';
       input.value = item.name;
       input.dataset.originalName = item.name;
-      input.setAttribute('aria-label', '工作空间名称');
+      input.setAttribute('aria-label', '项目名称');
       row.appendChild(input);
     } else {
       const name = document.createElement('span');
@@ -139,13 +160,14 @@ async function render() {
     return row;
   }));
   queueMicrotask(() => {
-    const input = document.querySelector('.project-home-workspace-name');
+    if (!active || version !== renderVersion) return;
+    const input = root.querySelector('.project-home-workspace-name');
     input?.focus();
     input?.select();
   });
 
-  document.getElementById('project-home-title').textContent = workspace?.name || '项目';
-  document.getElementById('project-home-count').textContent = workspace?.projectIds?.length || 0;
+  root.querySelector('#project-home-title').textContent = workspace?.name || '画布';
+  root.querySelector('#project-home-count').textContent = workspace?.projectIds?.length || 0;
   const projectMap = new Map(index.projects.map((project) => [project.id, project]));
   const metas = (workspace?.projectIds || [])
     .map((id, position) => ({ ...projectMap.get(id), position }))
@@ -155,13 +177,20 @@ async function render() {
       const bOpened = Date.parse(b.lastOpenedAt) || 0;
       return bOpened - aOpened || a.position - b.position;
     });
-  const projects = await Promise.all(metas.map((meta) => api(`/api/projects/${meta.id}`)));
-  if (version !== renderVersion) return;
+  let projects;
+  try {
+    projects = await Promise.all(metas.map((meta) => api(`/api/projects/${meta.id}`)));
+  } catch (error) {
+    if (active && version === renderVersion) showError(error);
+    return;
+  }
+  if (!active || version !== renderVersion) return;
+  status.hidden = true;
 
   const newCard = document.createElement('button');
   newCard.className = 'project-home-card project-home-card-new';
   newCard.dataset.action = 'new-project';
-  newCard.innerHTML = `<span class="project-home-preview-clip"><span class="project-home-preview">${icons['template-add']}</span></span><span class="project-home-card-info"><span class="project-home-card-copy"><h3>新建项目</h3></span></span>`;
+  newCard.innerHTML = `<span class="project-home-preview-clip"><span class="project-home-preview">${icons['template-add']}</span></span><span class="project-home-card-info"><span class="project-home-card-copy"><h3>新建画布</h3></span></span>`;
   const cards = projects.map((project, position) => {
     const meta = metas[position];
     const card = document.createElement('article');
@@ -170,7 +199,7 @@ async function render() {
     card.dataset.projectId = meta.id;
     const images = recentCanvasImages(project, meta.id)
       .filter((url) => url.startsWith('/api/projects/') || url.startsWith('/api/assets/'));
-    card.innerHTML = `<div class="project-home-preview-clip"><div class="project-home-preview image-count-${images.length}"></div></div><div class="project-home-card-info"><div class="project-home-card-copy"><h3></h3><p>${project.nodes?.length || 0}个节点 · ${formatTime(meta.updatedAt || meta.createdAt)} 修改</p></div><button class="project-home-card-more" data-action="project-menu" aria-label="项目菜单">${icons.more}</button></div>`;
+    card.innerHTML = `<div class="project-home-preview-clip"><div class="project-home-preview image-count-${images.length}"></div></div><div class="project-home-card-info"><div class="project-home-card-copy"><h3></h3><p>${project.nodes?.length || 0}个节点 · ${formatTime(meta.updatedAt || meta.createdAt)} 修改</p></div><button class="project-home-card-more" data-action="project-menu" aria-label="画布菜单">${icons.more}</button></div>`;
     const preview = card.querySelector('.project-home-preview');
     for (const url of images) {
       const span = document.createElement('span');
@@ -183,29 +212,53 @@ async function render() {
       input.className = 'project-home-project-name';
       input.value = meta.name;
       input.dataset.originalName = meta.name;
-      input.setAttribute('aria-label', '项目名称');
+      input.setAttribute('aria-label', '画布名称');
       title.replaceWith(input);
     } else {
       title.textContent = meta.name;
     }
     return card;
   });
-  document.getElementById('project-home-grid').replaceChildren(newCard, ...cards);
+  root.querySelector('#project-home-grid').replaceChildren(newCard, ...cards);
   queueMicrotask(() => {
-    const input = document.querySelector('.project-home-project-name');
+    if (!active || version !== renderVersion) return;
+    const input = root.querySelector('.project-home-project-name');
     input?.focus();
     input?.select();
   });
 }
 
 async function refresh() {
-  index = await api('/api/projects');
-  await render();
+  if (!active) return;
+  const version = ++refreshVersion;
+  ++renderVersion;
+  status.hidden = false;
+  const message = document.createElement('p');
+  message.textContent = '正在加载画布…';
+  status.replaceChildren(message);
+  try {
+    const nextIndex = await api('/api/projects');
+    if (!active || version !== refreshVersion) return;
+    index = nextIndex;
+    const defaultProject = index.workspaces.find((item) => item.id === index.defaultWorkspaceId);
+    if (defaultProject?.name === '默认工作空间') defaultProject.name = '默认项目';
+    await render();
+  } catch (error) {
+    if (active && version === refreshVersion) showError(error);
+  }
+}
+
+function appendOverlay(overlay) {
+  overlays.add(overlay);
+  document.body.appendChild(overlay);
 }
 
 function closeOverlays() {
-  document.querySelectorAll('.workspace-action-menu,.workspace-delete-popover,.project-action-menu,.project-move-menu,.project-delete-popover').forEach((item) => item.remove());
-  document.body.classList.remove('workspace-overlay-open');
+  overlays.forEach((item) => item.remove());
+  overlays.clear();
+  if (!document.querySelector('.workspace-action-menu,.workspace-delete-popover')) {
+    document.body.classList.remove('workspace-overlay-open');
+  }
 }
 
 const closeWorkspaceOverlays = closeOverlays;
@@ -222,7 +275,7 @@ function showWorkspaceMenu(trigger, workspace) {
   const deleteButton = workspace.id === index.defaultWorkspaceId ? '' : `<button data-workspace-action="delete">${icons['template-delete']}<span>删除</span></button>`;
   menu.innerHTML = `<button data-workspace-action="pin">${icons.pin}<span>${workspace.pinned ? '取消置顶' : '置顶'}</span></button><button data-workspace-action="rename">${icons['template-edit']}<span>重命名</span></button>${deleteButton}`;
   document.body.classList.add('workspace-overlay-open');
-  document.body.appendChild(menu);
+  appendOverlay(menu);
 }
 
 function showWorkspaceDelete(trigger, workspace) {
@@ -231,15 +284,16 @@ function showWorkspaceDelete(trigger, workspace) {
   const populated = workspace.projectIds?.length > 0;
   const popover = document.createElement('section');
   popover.className = 'workspace-delete-popover';
+  popover.style.position = 'fixed';
   popover.dataset.workspaceId = workspace.id;
   popover.style.left = `${Math.min(innerWidth - 368, Math.max(8, rect.right - 352))}px`;
   popover.style.top = `${Math.min(innerHeight - (populated ? 220 : 150), rect.bottom + 8)}px`;
   popover.setAttribute('role', 'alertdialog');
   popover.innerHTML = populated
-    ? '<h3>删除工作空间</h3><p>该工作空间中仍有项目，请选择项目的处理方式。</p><label><input type="radio" name="workspace-project-action" value="move" checked> 将项目移动到默认工作空间</label><label><input type="radio" name="workspace-project-action" value="delete"> 同时删除项目</label><div><button class="danger" data-workspace-confirm="delete">删除</button><button class="cancel" data-workspace-confirm="cancel">取消</button></div>'
-    : '<h3>删除工作空间</h3><p>确定删除这个工作空间吗？</p><div><button class="danger" data-workspace-confirm="delete">删除</button><button class="cancel" data-workspace-confirm="cancel">取消</button></div>';
+    ? '<h3>删除项目</h3><p>该项目中仍有画布，请选择画布的处理方式。</p><label><input type="radio" name="workspace-project-action" value="move" checked> 将画布移动到默认项目</label><label><input type="radio" name="workspace-project-action" value="delete"> 同时删除画布</label><div><button class="danger" data-workspace-confirm="delete">删除</button><button class="cancel" data-workspace-confirm="cancel">取消</button></div>'
+    : '<h3>删除项目</h3><p>确定删除这个项目吗？</p><div><button class="danger" data-workspace-confirm="delete">删除</button><button class="cancel" data-workspace-confirm="cancel">取消</button></div>';
   document.body.classList.add('workspace-overlay-open');
-  document.getElementById('project-home').appendChild(popover);
+  appendOverlay(popover);
 }
 
 function showProjectMenu(trigger, project) {
@@ -251,7 +305,7 @@ function showProjectMenu(trigger, project) {
   menu.style.left = `${Math.max(8, rect.right - 152)}px`;
   menu.style.top = `${Math.min(innerHeight - 124, rect.bottom + 4)}px`;
   menu.innerHTML = `<button data-project-action="rename">${icons['template-edit']}<span>重命名</span></button><button data-project-action="move">${icons['template-back']}<span>移动到</span></button><button data-project-action="delete">${icons['template-delete']}<span>删除</span></button>`;
-  document.body.appendChild(menu);
+  appendOverlay(menu);
 }
 
 function showProjectMoveMenu(trigger, project) {
@@ -263,9 +317,9 @@ function showProjectMoveMenu(trigger, project) {
   menu.style.left = `${Math.max(8, rect.right - 208)}px`;
   menu.style.top = `${Math.min(innerHeight - 260, Math.max(8, rect.top - 8))}px`;
   const workspaces = orderedWorkspaces();
-  menu.innerHTML = `<div class="project-move-title">移动到</div>${workspaces.map((item) => `<button data-move-workspace-id="${escapeHtml(item.id)}"${item.id === project.workspaceId ? ' disabled' : ''}>${icons.folder}<span class="project-move-name"></span><span class="project-move-count">${item.projectIds?.length || 0}</span></button>`).join('')}<button class="project-move-new" data-project-action="new-workspace-and-move">${icons['template-add']}<span>新建工作空间</span></button>`;
+  menu.innerHTML = `<div class="project-move-title">移动到</div>${workspaces.map((item) => `<button data-move-workspace-id="${escapeHtml(item.id)}"${item.id === project.workspaceId ? ' disabled' : ''}>${icons.folder}<span class="project-move-name"></span><span class="project-move-count">${item.projectIds?.length || 0}</span></button>`).join('')}<button class="project-move-new" data-project-action="new-workspace-and-move">${icons['template-add']}<span>新建项目</span></button>`;
   menu.querySelectorAll('[data-move-workspace-id]').forEach((button, position) => { button.querySelector('.project-move-name').textContent = workspaces[position].name; });
-  document.body.appendChild(menu);
+  appendOverlay(menu);
 }
 
 function showProjectDelete(trigger, project) {
@@ -273,12 +327,13 @@ function showProjectDelete(trigger, project) {
   closeOverlays();
   const popover = document.createElement('section');
   popover.className = 'project-delete-popover';
+  popover.style.position = 'fixed';
   popover.dataset.projectId = project.id;
   popover.style.left = `${Math.min(innerWidth - 296, Math.max(8, rect.right - 280))}px`;
   popover.style.top = `${Math.min(innerHeight - 150, Math.max(8, rect.top - 32))}px`;
   popover.setAttribute('role', 'alertdialog');
-  popover.innerHTML = '<h3>删除项目</h3><p>项目和素材将移动到回收目录，不会立即物理删除。</p><div><button class="danger" data-project-confirm="delete">删除</button><button class="cancel" data-project-confirm="cancel">取消</button></div>';
-  document.getElementById('project-home').appendChild(popover);
+  popover.innerHTML = '<h3>删除画布</h3><p>画布和素材将移动到回收目录，不会立即物理删除。</p><div><button class="danger" data-project-confirm="delete">删除</button><button class="cancel" data-project-confirm="cancel">取消</button></div>';
+  appendOverlay(popover);
 }
 
 async function saveProjectName(input) {
@@ -311,7 +366,12 @@ async function saveWorkspaceName(input) {
 
 let workspaceClickTime = 0;
 
-document.addEventListener('click', async (event) => {
+listen(document, 'click', async (event) => {
+  if (!(event.target instanceof Element)) return;
+  const owned = root.contains(event.target) || [...overlays].some((overlay) => overlay.contains(event.target));
+  if (!owned) { closeOverlays(); return; }
+  if (event.target.closest('[data-action="retry-projects"]')) return refresh();
+  if (!index) return;
   const workspace = event.target.closest('[data-workspace-id]');
   const card = event.target.closest('[data-project-id]');
   const action = event.target.closest('[data-action]')?.dataset.action;
@@ -328,7 +388,10 @@ document.addEventListener('click', async (event) => {
       closeOverlays();
       await refresh();
     } catch (error) {
-      alert(error.message);
+      if (active) {
+        showError(error);
+        alert(error.message);
+      }
     }
     return;
   }
@@ -349,7 +412,7 @@ document.addEventListener('click', async (event) => {
     } else if (projectAction === 'move') {
       showProjectMoveMenu(event.target, target);
     } else if (projectAction === 'new-workspace-and-move') {
-      const workspace = await api('/api/workspaces', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '新工作空间' }) });
+      const workspace = await api('/api/workspaces', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '未命名项目' }) });
       await api(`/api/projects/${target.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspaceId: workspace.id }) });
       workspaceId = workspace.id;
       editingWorkspaceId = workspace.id;
@@ -416,7 +479,7 @@ document.addEventListener('click', async (event) => {
     const workspace = await api('/api/workspaces', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: '新工作空间' }),
+      body: JSON.stringify({ name: '未命名项目' }),
     });
     workspaceId = workspace.id;
     editingWorkspaceId = workspace.id;
@@ -433,10 +496,10 @@ document.addEventListener('click', async (event) => {
     showProjectMenu(event.target.closest('.project-home-card-more'), target);
     return;
   }
-  if (card && !event.target.matches('.project-home-project-name')) openCanvas(card.dataset.projectId);
+  if (card && !event.target.matches('.project-home-project-name')) return openCanvas(card.dataset.projectId);
 });
 
-document.addEventListener('keydown', async (event) => {
+listen(root, 'keydown', async (event) => {
   const workspaceInput = event.target.closest('.project-home-workspace-name');
   const projectInput = event.target.closest('.project-home-project-name');
   const input = workspaceInput || projectInput;
@@ -453,19 +516,19 @@ document.addEventListener('keydown', async (event) => {
   }
 });
 
-document.addEventListener('focusout', async (event) => {
+listen(root, 'focusout', async (event) => {
   const workspaceInput = event.target.closest('.project-home-workspace-name');
   const projectInput = event.target.closest('.project-home-project-name');
   if (workspaceInput) await saveWorkspaceName(workspaceInput);
   else if (projectInput) await saveProjectName(projectInput);
 });
 
-document.addEventListener('dragstart', (event) => {
+listen(root, 'dragstart', (event) => {
   const card = event.target.closest('[data-project-id]');
   if (card) event.dataTransfer.setData('text/project-id', card.dataset.projectId);
 });
-document.addEventListener('dragover', (event) => { if (event.target.closest('[data-workspace-id]')) event.preventDefault(); });
-document.addEventListener('drop', async (event) => {
+listen(root, 'dragover', (event) => { if (event.target.closest('[data-workspace-id]')) event.preventDefault(); });
+listen(root, 'drop', async (event) => {
   const workspace = event.target.closest('[data-workspace-id]');
   const projectId = event.dataTransfer.getData('text/project-id');
   if (!workspace || !projectId) return;
@@ -474,22 +537,20 @@ document.addEventListener('drop', async (event) => {
   await refresh();
 });
 
-window.addEventListener('storage', (event) => {
-  if (event.key !== STORAGE_KEYS.theme) return;
-  if (event.newValue === 'dark') document.documentElement.dataset.theme = 'dark';
-  else delete document.documentElement.dataset.theme;
-  updateThemeButton();
-});
+void refresh();
 
-async function start() {
-  await loadGeneralSettings();
-  index = await api('/api/projects');
-  if (readSetting('loadRecent') && index.activeProjectId && new URLSearchParams(location.search).get('home') !== '1') return openCanvas(index.activeProjectId);
-  await render();
-  document.documentElement.removeAttribute('data-startup-pending');
+return function unmountProjectHome() {
+  if (!active) return;
+  active = false;
+  ++renderVersion;
+  ++refreshVersion;
+  controller.abort();
+  closeOverlays();
+  editingWorkspaceId = undefined;
+  editingProjectId = undefined;
+  workspaceId = undefined;
+  workspaceClickTime = 0;
+  index = undefined;
+  root.remove();
+};
 }
-
-start().catch((error) => {
-  document.documentElement.removeAttribute('data-startup-pending');
-  console.error(error);
-});

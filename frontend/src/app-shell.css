@@ -1,0 +1,37 @@
+*, *::before, *::after { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; }
+body { overflow: hidden; background: var(--Background-Canvas); color: var(--Text-Main); font-family: var(--font); }
+button, input { font: inherit; }
+#app-home { display: flex; width: 100%; height: 100%; }
+.app-sidebar { z-index: 10; display: flex; flex: 0 0 64px; flex-direction: column; align-items: center; gap: 40px; width: 64px; padding: 32px 8px 24px; border-right: 1px solid var(--Colors-Neutral-Neutral-Alpha-3); background: var(--Panel-solid); }
+.app-logo { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 8px; }
+.app-logo svg { display: block; width: 36px; height: 36px; }
+.app-navigation { display: flex; flex-direction: column; gap: 16px; width: 100%; }
+.app-nav-link { display: flex; min-height: 60px; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 8px; color: var(--Text-Main); font-size: 11px; line-height: 16px; text-decoration: none; }
+.app-nav-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 8px; }
+.app-nav-icon svg { display: block; width: 20px; height: 20px; }
+.app-nav-link:hover .app-nav-icon, .app-nav-link[aria-current="page"] .app-nav-icon { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.app-nav-link[aria-current="page"] { font-weight: 600; }
+.app-sidebar-tools { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+.app-tool-button { display: grid; width: 40px; height: 40px; padding: 0; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--Text-Main); cursor: pointer; }
+.app-tool-button:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.app-tool-button span, .app-tool-button svg { display: block; width: 16px; height: 16px; }
+.app-content { min-width: 0; height: 100%; flex: 1; overflow: auto; outline: none; }
+.app-placeholder { display: flex; min-height: 100%; align-items: center; flex-direction: column; justify-content: center; gap: 16px; padding: 48px 24px; text-align: center; }
+.app-placeholder h1 { margin: 0; font-size: 24px; line-height: 36px; font-weight: 500; }
+.app-placeholder p { max-width: 440px; margin: 0; color: var(--Text-Second); font-size: 14px; line-height: 24px; }
+.app-placeholder-icon { display: grid; width: 64px; height: 64px; place-items: center; border-radius: 16px; background: var(--Panel-default); color: var(--Text-Second); }
+.app-placeholder-icon svg { width: 28px; height: 28px; }
+.app-greeting-eyes { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100px; height: 60px; margin-bottom: 16px; border-radius: 40px; background: var(--Panel-solid); }
+.app-greeting-eyes i { width: 10px; height: 18px; border-radius: 8px; background: var(--Text-Main); }
+.app-primary-link { display: inline-flex; min-height: 40px; align-items: center; gap: 8px; margin-top: 8px; padding: 0 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: 8px; background: var(--Panel-solid); color: var(--Text-Main); font-size: 14px; text-decoration: none; }
+.app-primary-link:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
+.app-primary-link svg { display: block; width: 16px; height: 16px; transform: rotate(180deg); }
+.app-page-notice { display: grid; min-height: 160px; align-content: center; justify-items: center; gap: 12px; padding: 24px; color: var(--Text-Second); text-align: center; }
+.app-page-notice[hidden] { display: none; }
+.app-page-notice p { margin: 0; }
+.app-page-notice button { padding: 8px 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: 8px; background: var(--Panel-solid); color: var(--Text-Main); cursor: pointer; }
+@media (max-height: 620px) {
+  .app-sidebar { gap: 16px; padding-top: 16px; padding-bottom: 12px; overflow-y: auto; }
+  .app-navigation { gap: 4px; }
+}

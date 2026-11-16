@@ -236,7 +236,7 @@ export class SettingsPanel {
       const imported = data.imported || {};
       const parts = [];
       if (imported.config) parts.push('配置');
-      if (imported.project) parts.push(`项目（${imported.projectCount || 0} 个）`);
+      if (imported.project) parts.push(`画布（${imported.projectCount || 0} 个）`);
       this.storageNotice = parts.length > 0 ? `已导入：${parts.join('、')}，正在刷新` : '数据已导入，正在刷新';
       if (data.notice) {
         // 密钥恢复提示必须送达（如跨机导入需重填 API Key）：延迟刷新给用户阅读时间
@@ -1288,7 +1288,7 @@ export class SettingsPanel {
   renderGeneral() {
     return `${this.generalNotice ? `<p class="settings-general-notice">${escapeHtml(this.generalNotice)}</p>` : ''}<div class="settings-general-groups">
       <section class="settings-general-group"><h2>基础设置</h2><div class="settings-general-grid">
-        ${this.switchRow('loadRecent', '启动时加载最近画布', '启动应用后，会加载并打开最近打开的画布')}
+        ${this.switchRow('loadRecent', '进入画布时恢复最近画布', '直接进入画布时恢复最近画布，应用首页始终进入灵感')}
         ${this.switchRow('preserveConnections', '复制节点时保持连线', '开启后，复制节点时会自动保持连线')}
         ${this.switchRow('outputToPreview', '输出至预览', '开启后，点击生成时会自动创建或复用“预览”节点')}
         ${this.switchRow('xDelete', 'X键删除节点', 'Blender玩家狂喜，选中节点后按X键可删除')}
@@ -1382,11 +1382,11 @@ export class SettingsPanel {
 
   renderData() {
     const busy = this.storageBusy ? 'disabled' : '';
-    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''}><span>全部项目和素材</span></label>`;
+    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''}><span>全部画布和素材</span></label>`;
     return `<div class="settings-sections settings-storage-sections">
       <section class="settings-cache-card"><h3>数据目录</h3><input value="${escapeHtml(this.storage.dataDir || '正在读取...')}" disabled><div><button data-action="choose-storage-directory" ${busy}>${this.storageAction === 'directory' ? '处理中...' : '更换目录'}</button></div><p>更换目录会迁移全部数据；目标目录必须为空。</p></section>
       <section class="settings-storage-card"><h3>导出数据</h3><div class="settings-storage-options">${options('storageExport')}</div><div><button data-action="export-storage" ${busy}>${this.storageAction === 'export' ? '<i class="settings-inline-spinner"></i>导出中...' : '导出 ZIP'}</button></div><p>勾选配置时，ZIP 含 API Key 明文，请勿分享。</p></section>
-      <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据；仅支持当前版本导出的多项目数据包。</p></section>
+      <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据；仅支持当前版本导出的多画布数据包。</p></section>
       ${this.storageNotice ? `<p class="settings-storage-notice">${escapeHtml(this.storageNotice)}</p>` : ''}
     </div>`;
   }
@@ -1417,7 +1417,7 @@ export class SettingsPanel {
     const action = this.storageConfirmation?.action;
     if (!action) return '';
     const isImport = action === 'import';
-    return `<section class="settings-storage-popover" role="alertdialog" aria-labelledby="settings-storage-title"><h3 id="settings-storage-title">${isImport ? '导入数据' : '更换数据目录'}</h3><p>${isImport ? '导入会覆盖所选配置或全部项目和素材，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。'}</p><div><button class="settings-primary-button" data-action="confirm-storage-action">继续</button><button class="settings-outline-button" data-action="cancel-storage-action">取消</button></div></section>`;
+    return `<section class="settings-storage-popover" role="alertdialog" aria-labelledby="settings-storage-title"><h3 id="settings-storage-title">${isImport ? '导入数据' : '更换数据目录'}</h3><p>${isImport ? '导入会覆盖所选配置或全部画布和素材，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。'}</p><div><button class="settings-primary-button" data-action="confirm-storage-action">继续</button><button class="settings-outline-button" data-action="cancel-storage-action">取消</button></div></section>`;
   }
 
   render({ preserveScroll = false } = {}) {

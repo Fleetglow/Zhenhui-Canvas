@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>甄绘画布 - 项目首页</title>
+  <title>甄绘画布 - 灵感</title>
   <script src="/theme-bootstrap.js"></script>
   <style>
     [data-startup-pending] body { visibility: hidden; }
@@ -14,25 +14,13 @@
   <link rel="stylesheet" href="/src/design-tokens-dark.css" />
   <link rel="stylesheet" href="/src/design-tokens-radius.css" />
   <link rel="stylesheet" href="/src/project-home.css" />
+  <link rel="stylesheet" href="/src/app-shell.css" />
   <link rel="stylesheet" href="/src/settings-panel.css" />
   <link rel="stylesheet" href="/src/model-selector.css" />
   <link rel="stylesheet" href="/src/focus-indicator.css" />
 </head>
 <body>
-  <div id="project-home-toolbar" class="project-home-toolbar" aria-label="页面工具">
-    <button class="project-home-toolbar-btn" type="button" title="暗色模式" aria-label="暗色模式" aria-pressed="false" data-action="toggle-theme"><span aria-hidden="true"></span></button>
-    <button class="project-home-toolbar-btn" type="button" title="设置" aria-label="设置" data-action="open-settings"><span aria-hidden="true"></span></button>
-  </div>
-  <div id="project-home">
-    <aside class="project-home-sidebar">
-      <header><h1>工作空间</h1><button type="button" data-action="new-workspace" aria-label="新建工作空间">+</button></header>
-      <div id="project-home-workspaces"></div>
-    </aside>
-    <main class="project-home-main">
-      <header><h2 id="project-home-title">项目</h2><span id="project-home-count">0</span></header>
-      <div id="project-home-grid" class="project-home-grid"></div>
-    </main>
-  </div>
-  <script type="module" src="/src/project-home.js"></script>
+  <div id="app-home"></div>
+  <script type="module" src="/src/app-home.js"></script>
 </body>
 </html>

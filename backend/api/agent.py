@@ -71,7 +71,7 @@ def _agent_job(job_id: str, context: dict, req: Request, status: str):
     if job.get("request", {}).get("protocolVersion") != 3 or job.get("status") != status:
         raise HTTPException(status_code=409, detail="Agent 任务状态已变化，请刷新会话")
     if context.get("projectId") != job.get("projectId"):
-        raise HTTPException(status_code=403, detail="画布与 Agent 任务项目不一致")
+        raise HTTPException(status_code=403, detail="当前画布与 Agent 任务所属画布不一致")
     return job
 
 

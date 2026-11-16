@@ -44,7 +44,7 @@ class ProjectIndex:
 
     def _project_path(self, project_id):
         if not re.fullmatch(r"[a-f0-9]{32}", project_id or ""):
-            raise HTTPException(status_code=404, detail="项目不存在")
+            raise HTTPException(status_code=404, detail="画布不存在")
         return self.config.projects_dir / project_id
 
 
@@ -55,7 +55,7 @@ class ProjectIndex:
     def _require_indexed_project(self, project_id):
         path = self._project_path(project_id)
         if not self._project_in_index(project_id):
-            raise HTTPException(status_code=404, detail="项目不存在")
+            raise HTTPException(status_code=404, detail="画布不存在")
         return path
 
 
@@ -64,8 +64,8 @@ class ProjectIndex:
         project_id = _project_id()
         now = datetime.now().isoformat(timespec="seconds")
         return {"version": 1, "activeProjectId": project_id, "defaultWorkspaceId": workspace_id,
-                "workspaces": [{"id": workspace_id, "name": "默认工作空间", "projectIds": [project_id], "order": 0, "createdAt": now, "pinned": True}],
-                "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名项目", "createdAt": now, "updatedAt": now}]}
+                "workspaces": [{"id": workspace_id, "name": "默认项目", "projectIds": [project_id], "order": 0, "createdAt": now, "pinned": True}],
+                "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名画布", "createdAt": now, "updatedAt": now}]}
 
 
     def _rebuild_index(self):
@@ -108,9 +108,12 @@ class ProjectIndex:
                 index["workspaces"] = workspaces  # [P0-1] 丢弃缺少 id 的脏工作空间项，避免后续 KeyError
                 changed = True
             if not index.get("defaultWorkspaceId") and workspaces:
-                index["defaultWorkspaceId"] = next((item["id"] for item in workspaces if item["name"] == "默认工作空间"), workspaces[0]["id"])
+                index["defaultWorkspaceId"] = next((item["id"] for item in workspaces if item["name"] in ("默认工作空间", "默认项目")), workspaces[0]["id"])
                 changed = True
             for order, workspace in enumerate(workspaces):
+                if workspace["id"] == index.get("defaultWorkspaceId") and workspace.get("name") == "默认工作空间":
+                    workspace["name"] = "默认项目"
+                    changed = True
                 if "order" not in workspace:
                     workspace["order"] = order
                     changed = True

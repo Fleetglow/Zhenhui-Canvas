@@ -33,7 +33,7 @@ def build_router(assets_service, index_service, runtime, sse_service):
     @router.post("/api/workspaces")
     async def create_workspace(request: WorkspaceCreateRequest):
         index = index_service._read_index()
-        workspace = {"id": _project_id(), "name": request.name.strip() or "新工作空间", "projectIds": [], "order": max((item.get("order", 0) for item in index["workspaces"]), default=-1) + 1, "createdAt": now_iso()}
+        workspace = {"id": _project_id(), "name": request.name.strip() or "未命名项目", "projectIds": [], "order": max((item.get("order", 0) for item in index["workspaces"]), default=-1) + 1, "createdAt": now_iso()}
         index["workspaces"].append(workspace)
         index_service._write_index(index)
         return workspace
@@ -44,10 +44,10 @@ def build_router(assets_service, index_service, runtime, sse_service):
         index = index_service._read_index()
         workspace = next((item for item in index["workspaces"] if item["id"] == workspace_id), None)
         if not workspace:
-            raise HTTPException(status_code=404, detail="工作空间不存在")
+            raise HTTPException(status_code=404, detail="项目不存在")
         is_default = workspace_id == index.get("defaultWorkspaceId")
-        if is_default and request.name is not None: raise HTTPException(status_code=400, detail="默认工作空间无法重命名")
-        if is_default and request.pinned is not None: raise HTTPException(status_code=400, detail="默认工作空间无法取消置顶")
+        if is_default and request.name is not None: raise HTTPException(status_code=400, detail="默认项目无法重命名")
+        if is_default and request.pinned is not None: raise HTTPException(status_code=400, detail="默认项目无法取消置顶")
         if request.name is not None: workspace["name"] = request.name.strip() or workspace["name"]
         if request.projectIds is not None: workspace["projectIds"] = request.projectIds
         if request.pinned is not None:
@@ -62,18 +62,18 @@ def build_router(assets_service, index_service, runtime, sse_service):
     async def delete_workspace(workspace_id: str, project_action: str = "move"):
         index = index_service._read_index()
         workspace = next((item for item in index["workspaces"] if item["id"] == workspace_id), None)
-        if not workspace: raise HTTPException(status_code=404, detail="工作空间不存在")
-        if workspace_id == index.get("defaultWorkspaceId"): raise HTTPException(status_code=400, detail="默认工作空间无法删除")
+        if not workspace: raise HTTPException(status_code=404, detail="项目不存在")
+        if workspace_id == index.get("defaultWorkspaceId"): raise HTTPException(status_code=400, detail="默认项目无法删除")
         default = next((item for item in index["workspaces"] if item["id"] == index.get("defaultWorkspaceId")), None)
         if not default: default = next((item for item in index["workspaces"] if item["id"] != workspace_id), None)
-        if not default: raise HTTPException(status_code=400, detail="至少保留一个工作空间")
+        if not default: raise HTTPException(status_code=400, detail="至少保留一个项目")
         project_ids = set(workspace["projectIds"])
         moved_assets = []
         if project_ids and project_action == "delete":
             remaining = [item for item in index["projects"] if item["id"] not in project_ids]
             if not remaining:
                 opened_at = now_iso()
-                project = {"id": _project_id(), "workspaceId": default["id"], "name": f"新建项目 {datetime.now().strftime('%H:%M:%S')}", "createdAt": opened_at, "updatedAt": opened_at, "lastOpenedAt": opened_at}
+                project = {"id": _project_id(), "workspaceId": default["id"], "name": f"新建画布 {datetime.now().strftime('%H:%M:%S')}", "createdAt": opened_at, "updatedAt": opened_at, "lastOpenedAt": opened_at}
                 remaining.append(project)
                 default["projectIds"].append(project["id"])
                 path = index_service._project_path(project["id"])
@@ -100,8 +100,8 @@ def build_router(assets_service, index_service, runtime, sse_service):
         logger.info(f"创建项目: name={request.name}, workspace_id={request.workspaceId}")
         index = index_service._read_index()
         workspace = next((item for item in index["workspaces"] if item["id"] == request.workspaceId), None)
-        if not workspace: raise HTTPException(status_code=404, detail="工作空间不存在")
-        default_name = f"新建项目 {datetime.now().strftime('%H:%M:%S')}"
+        if not workspace: raise HTTPException(status_code=404, detail="项目不存在")
+        default_name = f"新建画布 {datetime.now().strftime('%H:%M:%S')}"
         opened_at = now_iso()
         project = {"id": _project_id(), "workspaceId": workspace["id"], "name": request.name.strip() or default_name, "createdAt": opened_at, "updatedAt": opened_at, "lastOpenedAt": opened_at}
         index["projects"].append(project)
@@ -118,13 +118,13 @@ def build_router(assets_service, index_service, runtime, sse_service):
     async def update_project(project_id: str, request: ProjectUpdateRequest):
         index = index_service._read_index()
         project = next((item for item in index["projects"] if item["id"] == project_id), None)
-        if not project: raise HTTPException(status_code=404, detail="项目不存在")
+        if not project: raise HTTPException(status_code=404, detail="画布不存在")
         if request.name is not None: project["name"] = request.name.strip() or project["name"]
         if request.workspaceId and request.workspaceId != project["workspaceId"]:
             target = next((item for item in index["workspaces"] if item["id"] == request.workspaceId), None)
-            if not target: raise HTTPException(status_code=404, detail="工作空间不存在")
+            if not target: raise HTTPException(status_code=404, detail="项目不存在")
             old = next((item for item in index["workspaces"] if item["id"] == project["workspaceId"]), None)
-            if old is None: raise HTTPException(status_code=400, detail="源工作空间不存在，无法移动项目")
+            if old is None: raise HTTPException(status_code=400, detail="源项目不存在，无法移动画布")
             old["projectIds"] = [item for item in old["projectIds"] if item != project_id]
             target["projectIds"].append(project_id)
             project["workspaceId"] = target["id"]
@@ -137,7 +137,7 @@ def build_router(assets_service, index_service, runtime, sse_service):
     async def activate_project(project_id: str):
         index = index_service._read_index()
         project = next((item for item in index["projects"] if item["id"] == project_id), None)
-        if not project: raise HTTPException(status_code=404, detail="项目不存在")
+        if not project: raise HTTPException(status_code=404, detail="画布不存在")
         project["lastOpenedAt"] = now_iso()
         index["activeProjectId"] = project_id
         index_service._write_index(index)
@@ -147,9 +147,9 @@ def build_router(assets_service, index_service, runtime, sse_service):
     @router.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str):
         index = index_service._read_index()
-        if len(index["projects"]) <= 1: raise HTTPException(status_code=400, detail="至少保留一个项目")
+        if len(index["projects"]) <= 1: raise HTTPException(status_code=400, detail="至少保留一个画布")
         project = next((item for item in index["projects"] if item["id"] == project_id), None)
-        if not project: raise HTTPException(status_code=404, detail="项目不存在")
+        if not project: raise HTTPException(status_code=404, detail="画布不存在")
         index["projects"] = [item for item in index["projects"] if item["id"] != project_id]
         for workspace in index["workspaces"]: workspace["projectIds"] = [item for item in workspace["projectIds"] if item != project_id]
         if index["activeProjectId"] == project_id: index["activeProjectId"] = index["projects"][0]["id"]
@@ -216,7 +216,7 @@ def build_router(assets_service, index_service, runtime, sse_service):
         existing_revision = _safe_int(existing.get("revision"))
         client_revision = _safe_int(payload.get("revision"), 0)
         if existing_revision is not None and client_revision < existing_revision:
-            raise HTTPException(status_code=409, detail="项目已在其他窗口更新")
+            raise HTTPException(status_code=409, detail="画布已在其他窗口更新")
         payload["revision"] = (existing_revision or 0) + 1
         # [P0-4] 唯一 tmp 原子写，避免多窗口并发保存共用 .tmp 互相踩踏损坏项目文件
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
