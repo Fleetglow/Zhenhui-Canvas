@@ -29,10 +29,20 @@ MAX_VIEWPORT_COORDINATE = 1_000_000_000
 MAX_VIEWPORT_SCALE = 100
 
 
-class ImageGenerateRequest(BaseModel):
+class TaskSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     projectId: Optional[str] = None
+    conversationId: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+    @model_validator(mode="after")
+    def exclusive_source(self):
+        if self.projectId and self.conversationId:
+            raise ValueError("画布与独立会话不能同时作为任务来源")
+        return self
+
+
+class ImageGenerateRequest(TaskSource):
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     prompt: str = Field(default="", max_length=MAX_PROMPT_LENGTH)
@@ -48,10 +58,7 @@ class ImageGenerateRequest(BaseModel):
     referenceImages: List[str] = Field(default_factory=list, max_length=MAX_REFERENCE_IMAGES)
 
 
-class TextGenerateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    projectId: Optional[str] = None
+class TextGenerateRequest(TaskSource):
     platformId: str = Field(min_length=1)
     model: str = Field(min_length=1)
     prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
@@ -83,11 +90,9 @@ class AgentReadScope(BaseModel):
     allowedNodeIds: List[int] = Field(default_factory=list, max_length=10000)
 
 
-class AgentChatRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class AgentChatRequest(TaskSource):
     protocolVersion: int = Field(default=2, ge=1, le=3)
-    projectId: str
+    projectId: str = ""
     sessionId: str = ""
     skillId: str = Field(default="", strict=True)
     platformId: str = Field(min_length=1)
@@ -114,6 +119,11 @@ class AgentChatRequest(BaseModel):
 
     @model_validator(mode="after")
     def context_size_limit(self):
+        if self.conversationId:
+            if (self.canvasContext or {}).get("projectId") or (self.canvasContext or {}).get("nodes"):
+                raise ValueError("独立会话不能携带画布上下文")
+            self.canvasContext = {"conversationId": self.conversationId, "projectId": "", "nodes": [], "connections": [], "readAllowed": False}
+            self.readScope = AgentReadScope(mode="attachments", allowedNodeIds=[])
         if len(json.dumps(self.model_dump(), ensure_ascii=False).encode("utf-8")) > 16 * 1024 * 1024:
             raise ValueError("Agent 请求超过 16 MiB 安全上限，请减少历史或附件")
         return self

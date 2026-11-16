@@ -6,9 +6,13 @@ import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from constants import (
+    AGENT_CHAT_STORE_NAME,
+    GENERATION_STORE_NAME,
+    LEGACY_GENERATION_STORE_NAME,
     IMPORT_CHUNK_SIZE,
     MAX_IMPORT_BYTES,
     MAX_IMPORT_MEMBERS,
@@ -20,10 +24,13 @@ from models import ProjectLoadModel, ProjectModel
 from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_path
 
 from services.common import project_dict
+from services.conversations import ConversationService
 
 logger = logging.getLogger(__name__)
 
 class StorageService:
+    _TASK_FILES = (GENERATION_STORE_NAME, LEGACY_GENERATION_STORE_NAME, AGENT_CHAT_STORE_NAME)
+
     def __init__(self, config, index, jobs, settings, sse, templates):
         self.config = config
         self.index = index
@@ -74,15 +81,55 @@ class StorageService:
             index = self.index._read_index()
             destination.write(self.config.project_index_file, f"{root}/projects.json")
             for project in index.get("projects", []):
-                source = self.index._project_path(project["id"]) / "project.json"
-                if source.is_file():
-                    destination.write(source, f"{root}/projects/{project['id']}/project.json")
+                directory = self.index._project_path(project["id"])
+                for filename in ("project.json", *self._TASK_FILES):
+                    source = directory / filename
+                    if source.is_file():
+                        destination.write(source, f"{root}/projects/{project['id']}/{filename}")
             for kind in self.config.asset_types:
                 directory = self.config.asset_dir / kind
                 if directory.is_dir():
                     for file in directory.iterdir():
                         if file.is_file():
                             destination.write(file, f"{root}/assets/{kind}/{file.name}")
+            conversations = Path(self.config.data_dir) / "conversations"
+            # 空索引也作显式快照标记，让回滚能还原「原来没有会话」。
+            index_file = conversations / "index.json"
+            if index_file.is_file():
+                destination.write(index_file, f"{root}/conversations/index.json")
+            else:
+                destination.writestr(f"{root}/conversations/index.json", '{"items": []}')
+            if conversations.is_dir():
+                for directory in conversations.iterdir():
+                    if not directory.is_dir() or not re.fullmatch(r"[a-f0-9]{32}", directory.name):
+                        continue
+                    for filename in ("conversation.json", *self._TASK_FILES):
+                        source = directory / filename
+                        if source.is_file():
+                            destination.write(source, f"{root}/conversations/{directory.name}/{filename}")
+                    for kind in self.config.asset_types:
+                        assets = directory / "assets" / kind
+                        if assets.is_dir():
+                            for file in assets.iterdir():
+                                if file.is_file():
+                                    destination.write(file, f"{root}/conversations/{directory.name}/assets/{kind}/{file.name}")
+            history = self._history_service()
+            if history is not None:
+                favorites = self._validate_favorites(history.export_favorites())
+                destination.writestr(f"{root}/history/favorites.json", json.dumps(favorites))
+
+
+    def _history_service(self):
+        return getattr(getattr(self.jobs, "conversations", None), "history", None)
+
+
+    @staticmethod
+    def _validate_favorites(ids):
+        if (not isinstance(ids, list)
+                or any(not isinstance(item, str) or not re.fullmatch(r"[a-f0-9]{64}", item) for item in ids)
+                or len(set(ids)) != len(ids)):
+            raise HTTPException(status_code=400, detail="历史收藏数据格式无效")
+        return ids
 
 
     def create_backup(self, include_config: bool, include_project: bool):
@@ -134,6 +181,8 @@ class StorageService:
                 self.config.projects_dir,
                 self.config.asset_dir,
                 self.config.templates_dir,
+                Path(self.config.data_dir) / "conversations",
+                Path(self.config.data_dir) / "history.sqlite3",
             ))
         live_size = sum(self._tree_size(path) for path in live_paths)
         # 上传临时包已存在；此处只预留解压目录与最坏情况下未压缩的回滚备份。
@@ -337,15 +386,29 @@ class StorageService:
         # 预算由调用方持有 —— manifest / settings / projects.json 走 _read_zip_member 时已计入。
         for name in names:
             relative = Path(name).relative_to(root)
-            if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] == "project.json" and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
+            if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] in ("project.json", *self._TASK_FILES) and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
                 target = staging / "projects" / relative.relative_to("projects")
+            elif relative == Path("conversations/index.json"):
+                target = staging / relative
+            elif (len(relative.parts) in (3, 5) and relative.parts[0] == "conversations"
+                  and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1])
+                  and ((len(relative.parts) == 3 and relative.parts[2] in ("conversation.json", *self._TASK_FILES))
+                       or (len(relative.parts) == 5 and relative.parts[2] == "assets"
+                           and relative.parts[3] in self.config.asset_types))):
+                target = staging / relative
+            elif relative == Path("history/favorites.json"):
+                target = staging / relative
             elif len(relative.parts) == 3 and relative.parts[0] == "assets" and relative.parts[1] in self.config.asset_types and relative.parts[2] == Path(relative.parts[2]).name:
                 target = staging / "assets" / relative.relative_to("assets")
             elif relative == Path("templates/prompt-templates.json") or (len(relative.parts) == 3 and relative.parts[:2] == ("templates", "assets") and relative.parts[2] == Path(relative.parts[2]).name):
                 target = staging / relative
             else:
                 continue
-            self._copy_zip_member(archive, name, target, budget)
+            if relative == Path("history/favorites.json"):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(self._read_zip_member(archive, name, budget))
+            else:
+                self._copy_zip_member(archive, name, target, budget)
         # 索引已在 import_storage 里流式读过一次，这里直接落盘，避免重复解压（也不重复计预算）
         (staging / "projects.json").write_bytes(index_bytes)
 
@@ -365,7 +428,8 @@ class StorageService:
         扩展名比较用 IMAGE_EXT_MIME（含 jpeg→jpg 别名），否则内容确为 JPEG 的 `x.jpeg`
         会永远命中「不一致」分支，把日志刷成噪音。
         """
-        for root, pattern in ((staging / "assets", "*/*"), (staging / "templates" / "assets", "*")):
+        for root, pattern in ((staging / "assets", "*/*"), (staging / "templates" / "assets", "*"),
+                              (staging / "conversations", "*/assets/*/*")):
             if not root.is_dir():
                 continue
             for path in sorted(root.glob(pattern)):
@@ -405,12 +469,58 @@ class StorageService:
                 raise HTTPException(status_code=400, detail="数据包内画布数据校验失败，已拒绝导入") from error
 
 
+    def _validate_staged_conversations(self, staging: Path):
+        directory = staging / "conversations"
+        if directory.is_dir():
+            service = ConversationService(SimpleNamespace(data_dir=staging))
+            items = []
+            for child in directory.iterdir():
+                if not child.is_dir():
+                    continue
+                try:
+                    payload = service.require(child.name)
+                except HTTPException as error:
+                    raise HTTPException(status_code=400, detail="数据包内会话数据校验失败") from error
+                items.append(service._summary(payload))
+            # 轻索引可重建，不信任包内可能过期的索引条目。
+            (directory / "index.json").write_text(json.dumps({"items": items}, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        for collection in ("projects", "conversations"):
+            for filename in self._TASK_FILES:
+                for path in (staging / collection).glob(f"*/{filename}"):
+                    jobs = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(jobs, dict) or any(not isinstance(job, dict) for job in jobs.values()):
+                        raise HTTPException(status_code=400, detail="数据包内任务数据格式无效")
+        favorites = staging / "history" / "favorites.json"
+        if favorites.is_file():
+            self._validate_favorites(json.loads(favorites.read_text(encoding="utf-8")))
+            if self._history_service() is None:
+                raise HTTPException(status_code=400, detail="历史收藏服务不可用，无法导入收藏")
+
+
     def _swap_imported_project_dirs(self, staging: Path):
+        history = self._history_service()
+        favorites_file = staging / "history" / "favorites.json"
+        favorites = None
+        if history is not None:
+            # 旧包不含收藏时也先保留集合，避免重建缓存期间清理掉有效收藏。
+            favorites = self._validate_favorites(
+                json.loads(favorites_file.read_text(encoding="utf-8")) if favorites_file.is_file()
+                else history.export_favorites()
+            )
         self._replace_directory(self.config.projects_dir, staging / "projects")
         self._replace_directory(self.config.asset_dir, staging / "assets")
         self._replace_directory(self.config.templates_dir, staging / "templates")
         self.index._write_index(json.loads((staging / "projects.json").read_text(encoding="utf-8")))
+        # 旧 v2 包没有会话快照时保留现有独立会话。
+        if (staging / "conversations").is_dir():
+            self._replace_directory(Path(self.config.data_dir) / "conversations", staging / "conversations")
         self.jobs.reindex_job_stores()
+        if history is not None:
+            invalidate = getattr(history, "invalidate_index", None)
+            if callable(invalidate):
+                invalidate()
+            history.ensure_index()
+            history.import_favorites(favorites)
 
 
     def _rollback_import(self, backup: Path | None, include_config: bool, include_project: bool) -> bool:
@@ -457,6 +567,7 @@ class StorageService:
                 index_bytes = self._read_zip_member(archive, f"{root}projects.json", budget)
                 try:
                     self._extract_import_projects(archive, names, root, staging, budget, index_bytes)
+                    self._validate_staged_conversations(staging)
                     self._swap_imported_project_dirs(staging)
                 finally:
                     shutil.rmtree(staging, ignore_errors=True)
@@ -547,6 +658,7 @@ class StorageService:
             self._extract_import_projects(archive, names, root, staging, budget, index_bytes)
             self._validate_staged_projects(staging)  # [P0-3] 落盘前先校验，恶意 payload 直接拒绝
             self._validate_staged_assets(staging)    # [R-10] 资源内容按魔数复核
+            self._validate_staged_conversations(staging)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
             raise

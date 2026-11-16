@@ -101,7 +101,7 @@ def filter_canvas_context(context: dict | None, allowed_ids: list) -> dict:
     connections = [deepcopy(edge) for edge in _connections(raw)
                    if _node_id(edge.get("fromNodeId")) in present and _node_id(edge.get("toNodeId")) in present]
     # Do not copy untrusted aggregate counts / nested snapshots from the browser.
-    return {"projectId": raw.get("projectId"), "viewport": deepcopy(raw.get("viewport", {})),
+    return {"projectId": raw.get("projectId"), **({"conversationId": raw["conversationId"]} if raw.get("conversationId") else {}), "viewport": deepcopy(raw.get("viewport", {})),
             "readAllowed": bool(allowed), "nodes": nodes, "connections": connections,
             "selectedNodeIds": [value for value in raw.get("selectedNodeIds", []) if _node_id(value) in present],
             "nodeCount": len(nodes), "omittedNodeIds": deepcopy(raw.get("omittedNodeIds", []))}
@@ -234,6 +234,8 @@ class AgentToolDispatcher:
             options = args.get("options") if isinstance(args.get("options"), list) else []
             labels = list(filter(None, map(_question_option_text, options[:8])))
             return {"ok": True, "tool": tool, "question": {"question": question, "options": labels, "allowFreeform": args.get("allowFreeform") is True or not labels}}
+        if self.context.get("conversationId") and tool not in {"generate_images"}:
+            return self.error(tool, "canvas_target_required", "请先选择目标画布后再执行画布操作", False)
         if tool in DESTRUCTIVE_TOOLS and not approved:
             return {"ok": False, "tool": tool, "error": {"code": "approval_required", "message": "该操作需要用户确认", "retryable": False}}
         error = self.validate_write(tool, args)

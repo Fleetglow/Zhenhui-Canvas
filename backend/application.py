@@ -4,6 +4,8 @@ from logging import Handler
 
 from fastapi import FastAPI
 from services.assets import AssetService
+from services.conversations import ConversationService
+from services.history import HistoryService
 from services.index import ProjectIndex
 from services.jobs import JobService
 from services.persistence import JobPersistence
@@ -31,3 +33,5 @@ class Application:
     jobs: JobService
     storage: StorageService
     log_handlers: list[Handler]
+    conversations: ConversationService | None = None
+    history: HistoryService | None = None

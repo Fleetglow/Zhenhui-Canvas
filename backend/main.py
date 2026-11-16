@@ -23,11 +23,13 @@ from middleware.security import (
     RequestSizeLimitMiddleware,
     SecurityHeadersMiddleware,
 )
-from routes import misc, projects
+from routes import misc, projects, conversations as conversation_routes, history as history_routes
 from routes import settings as settings_routes
 from routes import storage as storage_routes
 from routes import upstream as upstream_routes
 from services.assets import AssetService
+from services.conversations import ConversationService
+from services.history import HistoryService
 from services.index import ProjectIndex
 from services.jobs import JobService
 from services.persistence import JobPersistence
@@ -56,14 +58,18 @@ def create_application(config: AppConfig | None = None) -> Application:
     assets = AssetService(config, index, templates)
     persistence = JobPersistence(config, runtime, index)
     upstream = UpstreamService(app, assets, config, settings)
-    jobs = JobService(assets, config, persistence, runtime, settings, upstream)
+    history = HistoryService(config, index)
+    conversations = ConversationService(config, history)
+    jobs = JobService(assets, config, persistence, runtime, settings, upstream, conversations)
     storage = StorageService(config, index, jobs, settings, sse, templates)
     app.router.lifespan_context = build_lifespan(assets, config, index, jobs, runtime, upstream)
 
     app.include_router(generation.router)
     app.include_router(agent.router)
     app.include_router(asset.router)
-    app.include_router(projects.build_router(assets, index, runtime, sse))
+    app.include_router(projects.build_router(assets, index, runtime, sse, history))
+    app.include_router(conversation_routes.build_router(conversations))
+    app.include_router(history_routes.build_router(history))
     app.include_router(settings_routes.build_router(config, runtime, settings, sse))
     app.include_router(storage_routes.build_router(config, runtime, storage, templates, upstream))
     app.include_router(misc.build_router(config, index, settings, sse))
@@ -85,7 +91,7 @@ def create_application(config: AppConfig | None = None) -> Application:
     app.add_exception_handler(Exception, general_exception_handler)
     return Application(
         app, config, runtime, index, sse, settings, templates, assets,
-        persistence, upstream, jobs, storage, log_handlers,
+        persistence, upstream, jobs, storage, log_handlers, conversations, history,
     )
 
 

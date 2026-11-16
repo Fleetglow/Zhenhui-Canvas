@@ -28,13 +28,14 @@ logger = logging.getLogger(__name__)
 
 
 class JobService:
-    def __init__(self, assets, config, persistence, runtime, settings, upstream):
+    def __init__(self, assets, config, persistence, runtime, settings, upstream, conversations=None):
         self.assets = assets
         self.config = config
         self.persistence = persistence
         self.runtime = runtime
         self.settings = settings
         self.upstream = upstream
+        self.conversations = conversations
         self._agent_run_locks = weakref.WeakKeyDictionary()
         self.generation_store = JobStore(
             persistence=self.persistence,
@@ -57,6 +58,35 @@ class JobService:
             project_to_jobs=self.runtime.agent_chat_job_index,
         )
 
+    @staticmethod
+    def job_owner(job):
+        if job and job.get("conversationId"):
+            return f"conversation:{job['conversationId']}"
+        return str((job or {}).get("projectId") or "")
+
+    def validate_task_source(self, request):
+        if request.conversationId:
+            self.conversations.require(request.conversationId)
+        elif request.projectId:
+            self.persistence.index._require_indexed_project(request.projectId)
+
+    async def record_conversation_job(self, job, kind):
+        if self.conversations and job.get("conversationId"):
+            try:
+                await asyncio.to_thread(self.conversations.record_job, _snapshot_job(job), kind)
+            except Exception:
+                # JobStore 已提交；不能把生成成功改写成失败。启动和 GC 前补齐。
+                logger.exception("任务已保存，会话记录更新失败: %s", job.get("jobId"))
+
+    async def sync_conversation_jobs(self, store, kind):
+        if self.conversations is None:
+            return
+        for owner in self.persistence.iter_owner_ids():
+            if owner.startswith("conversation:"):
+                for job in (await asyncio.to_thread(store.read, owner)).values():
+                    if isinstance(job, dict) and job.get("conversationId"):
+                        await asyncio.to_thread(self.conversations.record_job, _snapshot_job(job), kind)
+
     def agent_run_lock(self, job_id: str):
         per_loop = self._agent_run_locks.setdefault(asyncio.get_running_loop(), {})
         return per_loop.setdefault(job_id, asyncio.Lock())
@@ -68,7 +98,7 @@ class JobService:
         `merge_and_write` 的 overlay 回调表达，其余步骤共用 `JobStore` 的同一份实现。
         """
         job = self.runtime.agent_chat_jobs.get(job_id)
-        project_id = str(job.get("projectId") or "") if job else ""
+        project_id = self.job_owner(job)
         if not job or not project_id:
             return
 
@@ -76,6 +106,7 @@ class JobService:
             store[job_id] = _snapshot_job(job)
 
         await self.agent_chat_store.merge_and_write(project_id, overlay)
+        await self.record_conversation_job(job, "agent")
 
 
     async def _record_agent_step(self, job_id: str, result: dict):
@@ -154,8 +185,8 @@ class JobService:
         if candidate is not snapshot:
             job["skillSnapshot"] = candidate
             try:
-                if not job.get("projectId"):
-                    raise ValueError("Skill requires a persistable project")
+                if not self.job_owner(job):
+                    raise ValueError("Skill requires a persistable source")
                 await self.persist_agent_chat_job(job_id)
             except BaseException as error:
                 job["skillSnapshot"] = snapshot
@@ -294,8 +325,8 @@ class JobService:
         try:
             # Persist the actual bytes-derived snapshot before advertising it or sending a model POST.
             # Generic legacy persistence no-ops for an empty project; Skills may not use that escape.
-            if not job.get("projectId"):
-                raise ValueError("Skill requires a persistable project")
+            if not self.job_owner(job):
+                raise ValueError("Skill requires a persistable source")
             await self.persist_agent_chat_job(job_id)
         except Exception:
             job.pop("skillSnapshot", None)
@@ -376,7 +407,7 @@ class JobService:
 
 
     async def restore_agent_chat_jobs(self):
-        for project_id in self.persistence._iter_project_ids():
+        for project_id in self.persistence.iter_owner_ids():
             for job_id, job in self.agent_chat_store.read(project_id).items():
                 if not isinstance(job, dict) or job.get("status") not in {"generating", "waiting_client", "waiting_user"}:
                     continue
@@ -411,7 +442,7 @@ class JobService:
             return image.size
 
 
-    async def generated_image_dimensions(self, url: str, project_id: Optional[str], width: int, height: int):
+    async def generated_image_dimensions(self, url: str, project_id: Optional[str], width: int, height: int, conversation_id=None):
         """[C-01] 从产物文件读回真实像素尺寸。
 
         `Image.open` 虽是惰性打开（只读文件头、不解码），但仍是一次**同步文件 I/O**，
@@ -419,7 +450,7 @@ class JobService:
         与参考图处理一并收口到 `to_thread`。
         """
         try:
-            output_dir = self.assets.project_assets(project_id) if project_id else self.config.asset_dir
+            output_dir = self.assets.output_location(project_id, conversation_id)[0]
             path = output_dir / "output" / Path(unquote(url.rsplit("/", 1)[-1])).name
             return await asyncio.to_thread(self._read_image_size, path)
         except (OSError, ValueError):
@@ -427,6 +458,8 @@ class JobService:
 
 
     async def generate_image_result(self, request: ImageGenerateRequest, on_image=None, on_task=None, resume_tasks=None, completed_images=None, on_prompt=None):
+        if request.conversationId:
+            self.validate_task_source(request)
         platform = self.upstream.resolve_image_platform(request, self.settings.load_settings(self.config.settings_file))
         protocol = platform.get("protocol", "openai")
         capabilities = image_model_capabilities(platform, request.model)
@@ -467,7 +500,8 @@ class JobService:
                     platform, request.model, prompt, request.width, request.height, request.quality, reference_images, request.size,
                     background=background, mask=mask,
                 )
-                local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId, platform.get("connectionMode", "system"))
+                source = {"conversation_id": request.conversationId} if request.conversationId else {}
+                local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId, **source) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId, platform.get("connectionMode", "system"), **source)
             else:
                 apimart_size, apimart_resolution = convert_size_to_apimart(request.width, request.height)
                 task_id = (resume_tasks or {}).get(str(index)) or (resume_tasks or {}).get(index)
@@ -485,9 +519,10 @@ class JobService:
                     )
                     if on_task: await on_task(index, task_id)
                 remote_url = await self.upstream.poll_apimart_task(platform, task_id)
-                local_url = await self.upstream.download_image_to_output(remote_url, request.width, request.height, request.projectId, platform.get("connectionMode", "system"))
+                source = {"conversation_id": request.conversationId} if request.conversationId else {}
+                local_url = await self.upstream.download_image_to_output(remote_url, request.width, request.height, request.projectId, platform.get("connectionMode", "system"), **source)
 
-            output_width, output_height = await self.generated_image_dimensions(local_url, request.projectId, request.width, request.height)
+            output_width, output_height = await self.generated_image_dimensions(local_url, request.projectId, request.width, request.height, **({"conversation_id": request.conversationId} if request.conversationId else {}))
             result = {
                 "index": index,
                 "url": local_url,
@@ -522,7 +557,7 @@ class JobService:
         读盘/过期清理/持锁/写盘/索引同步则与 Agent 侧共用 `JobStore` 的同一份实现。
         """
         job = self.runtime.generation_jobs.get(job_id)
-        project_id = str(job.get("projectId") or "") if job else ""
+        project_id = self.job_owner(job)
         if not job or not project_id:
             return
 
@@ -532,11 +567,12 @@ class JobService:
             # persist 还没进索引 —— 只按索引取 job 会让新建任务永远写不进去
             #（索引为空 -> 写出空 store）。
             for other_id, other in self.runtime.generation_jobs.items():
-                if isinstance(other, dict) and str(other.get("projectId") or "") == project_id:
+                if isinstance(other, dict) and self.job_owner(other) == project_id:
                     store[other_id] = _snapshot_job(other)
 
         try:
             await self.generation_store.merge_and_write(project_id, overlay)
+            await self.record_conversation_job(job, "image")
         except Exception as error:
             logger.error(f"写盘失败 job={job_id} project={project_id}: {error}")
             raise
@@ -556,7 +592,7 @@ class JobService:
         # 数据目录已切换，此前按 project_id 建的写锁不再对应同一份存储；清掉避免复用到旧锁。
         # 本函数只在启动/切换目录/导入等无在途写入的时机调用。
         self.runtime.job_store_locks.clear()
-        for project_id in self.persistence._iter_project_ids():
+        for project_id in self.persistence.iter_owner_ids():
             for store in (self.generation_store, self.agent_chat_store):
                 # [R-09] 与 prune 一致：单个项目的脏数据不能中断整个索引重建
                 try:
@@ -573,6 +609,7 @@ class JobService:
 
 
     async def cleanup_generation_jobs(self):
+        await self.sync_conversation_jobs(self.generation_store, "image")
         cutoff = time.time() - self.generation_store.ttl
         expired = [
             job_id for job_id, job in self.runtime.generation_jobs.items()
@@ -595,6 +632,7 @@ class JobService:
         与生成侧完全对称：`job_expired` 对「无 completedAt / 时间戳解析不了」的记录一律
         返回 False（[R-09] 宁可留一条脏记录也不悄悄丢用户历史），所以在途任务不受影响。
         """
+        await self.sync_conversation_jobs(self.agent_chat_store, "agent")
         cutoff = time.time() - self.agent_chat_store.ttl
         expired = [
             job_id for job_id, job in self.runtime.agent_chat_jobs.items()
@@ -684,7 +722,7 @@ class JobService:
 
     async def restore_generation_jobs(self):
         # [R-37] 遍历项目目录（新旧文件名由 generation_store 的 legacy_filenames 回退处理）
-        for project_id in self.persistence._iter_project_ids():
+        for project_id in self.persistence.iter_owner_ids():
             # [R-09] 与 prune 一致：单个项目读不出来不能中断整轮恢复（其余项目仍需续接）
             try:
                 store = self.generation_store.read(project_id)

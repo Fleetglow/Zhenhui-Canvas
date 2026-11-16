@@ -60,6 +60,29 @@ class JobPersistence:
                 continue
 
 
+    def owner_path(self, owner_id: str) -> Path:
+        if owner_id.startswith("conversation:"):
+            conversation_id = owner_id.removeprefix("conversation:")
+            if not re.fullmatch(r"[a-f0-9]{32}", conversation_id):
+                raise ValueError("无效的会话任务来源")
+            return self.config.data_dir / "conversations" / conversation_id
+        return self.index._project_path(owner_id)
+
+    def iter_owner_ids(self):
+        yield from self._iter_project_ids()
+        directory = self.config.data_dir / "conversations"
+        try:
+            entries = list(directory.iterdir()) if directory.is_dir() else []
+        except OSError:
+            logger.exception("会话任务目录不可读，本次跳过: %s", directory)
+            return
+        for entry in entries:
+            try:
+                if entry.is_dir() and re.fullmatch(r"[a-f0-9]{32}", entry.name) and (entry / "conversation.json").is_file():
+                    yield f"conversation:{entry.name}"
+            except OSError:
+                continue
+
     def _read_job_store_file(self, path: Path):
         """读一个任务文件；不存在返回空 store，**损坏则隔离保留现场**。
 
@@ -143,10 +166,10 @@ class JobStore:
 
     # -- 路径 -------------------------------------------------------------
     def path(self, project_id: str) -> Path:
-        return self.persistence.index._project_path(project_id) / self.filename
+        return self.persistence.owner_path(project_id) / self.filename
 
     def _legacy_paths(self, project_id: str):
-        base = self.persistence.index._project_path(project_id)
+        base = self.persistence.owner_path(project_id)
         return [base / name for name in self.legacy_filenames]
 
     # -- 读 ---------------------------------------------------------------
@@ -238,7 +261,10 @@ class JobStore:
         会各自基于陈旧快照写出、互相覆盖（详见 `_job_store_lock` 注释）。
         """
         async with self.persistence._job_store_lock(project_id):
-            store = self.drop_expired(await asyncio.to_thread(self.read, project_id))
+            store = await asyncio.to_thread(self.read, project_id)
+            # 会话永久记录补齐后再由 GC 清理任务，避免投影失败时丢失结果。
+            if not project_id.startswith("conversation:"):
+                store = self.drop_expired(store)
             overlay(store)
             await self.write(project_id, store)
 
@@ -248,7 +274,7 @@ class JobStore:
         [R-09] 逐项目隔离异常：此前一条脏记录会让整个 GC 抛出并永久终止，此后**所有**
         项目的任务文件都不再被清理、无限增长。
         """
-        for project_id in self.persistence._iter_project_ids():
+        for project_id in self.persistence.iter_owner_ids():
             try:
                 # [R-16] 与 persist 共用同一把项目锁：否则 GC 可能基于「读到陈旧 store」
                 # 的快照把并发写入的新 job 覆盖掉。
@@ -273,7 +299,7 @@ class JobStore:
     # 这个新字段该不该出现在对前端的响应里）。
     KNOWN_FIELDS = frozenset({
         # 两类任务共有
-        "jobId", "projectId", "status", "request", "startedAt", "completedAt", "error",
+        "jobId", "projectId", "conversationId", "sourceType", "sourceId", "status", "request", "startedAt", "completedAt", "error",
         # 图片生成任务
         "success", "images", "upstreamTasks", "result", "count", "actualPrompt",
         # Agent 对话任务

@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import re
 import struct
 import threading
 import time
@@ -90,9 +91,20 @@ class ThumbnailService:
     def _source(self, root, source):
         if self.config.data_dir.resolve() != root:
             raise unavailable()
-        assets = root / "assets"
         if source.name in {"", ".", ".."} or any(char in source.name for char in (":", "\\", "/", "\x00")):
             raise HTTPException(400, "无效的图片资源路径")
+        try:
+            parts = source.relative_to(self.config.data_dir).parts
+        except ValueError:
+            try:
+                parts = source.relative_to(root).parts
+            except ValueError:
+                raise HTTPException(400, "无效的图片资源路径") from None
+        assets = root / "assets"
+        if len(parts) == 5 and parts[0] == "conversations" and re.fullmatch(r"[a-f0-9]{32}", parts[1]) and parts[2] == "assets":
+            assets = root / "conversations" / parts[1] / "assets"
+            if assets.resolve() != assets:
+                raise HTTPException(400, "无效的图片资源路径")
         resolved = source.resolve()
         try:
             relative = resolved.relative_to(assets.resolve())
@@ -101,6 +113,7 @@ class ThumbnailService:
         # Reject an asset-root symlink escaping the data directory as well.
         if not assets.resolve().is_relative_to(root) or len(relative.parts) != 2 or relative.parts[0] not in self.config.asset_types:
             raise HTTPException(400, "无效的图片资源路径")
+        relative = resolved.relative_to(root)
         stat = resolved.stat()
         if not resolved.is_file():
             raise HTTPException(404, "图片资源不存在")
@@ -219,7 +232,7 @@ class ThumbnailService:
                         cache.mkdir(parents=True, exist_ok=True)
                         atomic_write_bytes(target, body)
                         try:
-                            atomic_write_text(metadata, json.dumps({"source": relative.as_posix(), "version": version}))
+                            atomic_write_text(metadata, json.dumps({"source": relative.as_posix(), "sourceRoot": "data", "version": version}))
                         except BaseException:
                             target.unlink(missing_ok=True)
                             raise
@@ -278,7 +291,8 @@ class ThumbnailService:
 
             def valid(meta, target):
                 try:
-                    _, _, version = self._source(root, root / "assets" / meta["source"])
+                    source_root = root if meta.get("sourceRoot") == "data" else root / "assets"
+                    _, _, version = self._source(root, source_root / meta["source"])
                     return meta["version"] == version and target.is_file() and not target.is_symlink()
                 except (HTTPException, OSError, ValueError, KeyError, TypeError):
                     return False

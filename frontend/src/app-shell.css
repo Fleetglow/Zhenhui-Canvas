@@ -10,6 +10,8 @@ button, input { font: inherit; }
 .app-nav-link { display: flex; min-height: 60px; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 8px; color: var(--Text-Main); font-size: 11px; line-height: 16px; text-decoration: none; }
 .app-nav-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 8px; }
 .app-nav-icon svg { display: block; width: 20px; height: 20px; }
+.app-nav-icon svg, .app-tool-button svg { transition: transform 160ms ease; }
+.app-nav-link:hover .app-nav-icon svg, .app-tool-button:hover svg { transform: scale(1.12); }
 .app-nav-link:hover .app-nav-icon, .app-nav-link[aria-current="page"] .app-nav-icon { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 .app-nav-link[aria-current="page"] { font-weight: 600; }
 .app-sidebar-tools { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }

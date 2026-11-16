@@ -116,10 +116,19 @@ def create_job_routes(spec: JobRouteSpec, *, tags: list | None = None) -> APIRou
         # `load_persisted_job` 会顺手 `cache[job_id] = job`，而那个 cache 就是这里的
         # `jobs`（同一个 dict 对象），命中内存时更不用说。
         job = load_job(job_id)
+        if job and (job.get("conversationId") != request.conversationId or (job.get("projectId") or "") != (request.projectId or "")):
+            raise HTTPException(status_code=409, detail="任务 ID 已被其他来源使用")
         if not job:
+            validate_source = getattr(req.app.state, "validate_task_source", None)
+            if validate_source:
+                validate_source(request)
             ensure_slot()
             payload = request.model_dump()
             jobs[job_id] = spec.build_job(job_id, payload)
+            if request.conversationId:
+                jobs[job_id].update(conversationId=request.conversationId, sourceType="conversation", sourceId=request.conversationId)
+            elif request.projectId:
+                jobs[job_id].update(sourceType="project", sourceId=request.projectId)
             # [independent-review-High] 取消预约：用户在任务创建前就点了停止，DELETE 已按
             # jobId 记入 `reservations`。这里一旦建任务就先看有没有预约 —— 有则立即标记取消、
             # 不启动执行器，避免上游额度被消耗、结果写回一个无人轮询的任务。`reservations.pop`

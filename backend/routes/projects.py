@@ -22,7 +22,7 @@ from utils import asset_file_response, atomic_write_text, quarantine_corrupt_fil
 logger = logging.getLogger(__name__)
 
 
-def build_router(assets_service, index_service, runtime, sse_service):
+def build_router(assets_service, index_service, runtime, sse_service, history=None):
     router = APIRouter()
 
     @router.get("/api/projects")
@@ -90,6 +90,9 @@ def build_router(assets_service, index_service, runtime, sse_service):
         index["workspaces"].remove(workspace)
         if not any(item["id"] == index["activeProjectId"] for item in index["projects"]): index["activeProjectId"] = index["projects"][0]["id"]
         index_service._write_index(index)
+        if history and project_action == "delete":
+            for project_id in project_ids:
+                await asyncio.to_thread(history.remove_source, "project", project_id)
         for source in moved_assets:
             await assets_service.thumbnails.invalidate(source)
         return {"success": True}
@@ -155,6 +158,8 @@ def build_router(assets_service, index_service, runtime, sse_service):
         if index["activeProjectId"] == project_id: index["activeProjectId"] = index["projects"][0]["id"]
         moved_assets = assets_service.trash_project(project_id, assets_service.retained_asset_refs(index))
         index_service._write_index(index)
+        if history:
+            await asyncio.to_thread(history.remove_source, "project", project_id)
         for source in moved_assets:
             await assets_service.thumbnails.invalidate(source)
         return {"success": True, "activeProjectId": index["activeProjectId"]}
@@ -224,6 +229,11 @@ def build_router(assets_service, index_service, runtime, sse_service):
         item = next((item for item in index["projects"] if item["id"] == project_id), None)
         if item: item["updatedAt"] = now_iso()
         index_service._write_index(index)
+        if history:
+            try:
+                await asyncio.to_thread(history.update_source, "project", project_id, payload, item.get("name", "") if item else "")
+            except Exception:
+                logger.exception("画布已保存，历史索引更新失败: %s", project_id)
         await sse_service.broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), exclude=request.headers.get("X-Client-Id"), project_id=project_id)
         return {"success": True, "revision": payload["revision"]}
 

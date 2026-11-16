@@ -38,6 +38,9 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
         _app.state.next_agent_request = jobs.next_agent_request
         _app.state.agent_run_lock = jobs.agent_run_lock
         _app.state.public_agent_chat_job = jobs.agent_chat_store.public
+        _app.state.validate_task_source = jobs.validate_task_source
+        _app.state.conversations = jobs.conversations
+        _app.state.conversation_assets = assets.conversation_assets
         _app.state.asset_path = assets.asset_path
         _app.state.thumbnails = assets.thumbnails
         _app.state.atomic_write_bytes = atomic_write_bytes  # [P0-4] 供 api/asset.py 复用统一原子写
@@ -58,6 +61,11 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
             await assets.thumbnails.collect()
             await jobs.restore_generation_jobs()
             await jobs.restore_agent_chat_jobs()
+            for store, kind in ((jobs.generation_store, "image"), (jobs.agent_chat_store, "agent")):
+                try:
+                    await jobs.sync_conversation_jobs(store, kind)
+                except Exception:
+                    logger.exception("启动时补齐会话任务记录失败: %s", kind)
             jobs.reindex_job_stores()
             gc_task = asyncio.create_task(jobs._job_gc_loop())
             yield

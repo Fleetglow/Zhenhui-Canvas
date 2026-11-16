@@ -59,6 +59,7 @@ from utils import (
     sniff_image_mime,
     upstream_error_message,
 )
+from utils.file_utils import is_safe_basename
 
 
 logger = logging.getLogger(__name__)
@@ -647,7 +648,7 @@ class UpstreamService:
                 if len(image_urls) >= MAX_REFERENCE_IMAGES:
                     raise HTTPException(status_code=400, detail=f"对话参考图最多支持 {MAX_REFERENCE_IMAGES} 张，请先移除多余图片")
                 original = str(image_url or "").strip()
-                if original.startswith(("/api/assets/", "/api/projects/")):
+                if original.startswith(("/api/assets/", "/api/projects/", "/api/conversations/")):
                     original = await self.convert_reference_to_data_url(original, project_id=request.projectId)
                 elif original.startswith("data:"):
                     # [R-08] 与其余路径同一份校验：此前 data: 无校验直接进上游
@@ -935,7 +936,7 @@ class UpstreamService:
         raise HTTPException(status_code=502, detail="无法识别 OpenAI 生图返回格式")
 
 
-    def save_base64_image_to_output(self, value: str, project_id: Optional[str] = None):
+    def save_base64_image_to_output(self, value: str, project_id: Optional[str] = None, conversation_id: Optional[str] = None):
         try:
             content = base64.b64decode(value, validate=True)
         except (ValueError, binascii.Error) as error:
@@ -944,13 +945,14 @@ class UpstreamService:
             raise HTTPException(status_code=502, detail=f"OpenAI 返回的图片为空或超过 {MAX_ASSET_MB}MB")
         extension = IMAGE_MIME_EXTENSIONS.get(sniff_image_mime(content), "png")  # [R14] 扩展名统一由魔数嗅探
         filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"
-        output_dir = self.assets.project_assets(project_id) / "output" if project_id else self.config.asset_dir / "output"
+        base, prefix = self.assets.output_location(project_id, conversation_id)
+        output_dir = base / "output"
         output_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(output_dir / filename, content)  # [R14] tmp+replace 原子写
-        return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
+        atomic_write_bytes(output_dir / filename, content)
+        return f"{prefix}/output/{filename}"
 
 
-    async def download_image_to_output(self, url: str, width: int, height: int, project_id: Optional[str] = None, connection_mode="system"):
+    async def download_image_to_output(self, url: str, width: int, height: int, project_id: Optional[str] = None, connection_mode="system", conversation_id: Optional[str] = None):
         """下载图片到本地 output 目录。
 
         流式读取 + 累计超限即断：上限检查发生在下载过程中而非完成后，
@@ -982,11 +984,11 @@ class UpstreamService:
         mime = sniff_image_mime(content) or sniff_image_mime(content, content_type)
         extension = IMAGE_MIME_EXTENSIONS.get(mime, "png")  # [R14] 魔数优先、声明兜底
         filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"
-        output_dir = self.assets.project_assets(project_id) / "output" if project_id else self.config.asset_dir / "output"
+        base, prefix = self.assets.output_location(project_id, conversation_id)
+        output_dir = base / "output"
         output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / filename
-        atomic_write_bytes(output_path, content)  # [R14] tmp+replace 原子写
-        return f"/api/projects/{project_id}/assets/output/{filename}" if project_id else f"/api/assets/output/{filename}"
+        atomic_write_bytes(output_dir / filename, content)
+        return f"{prefix}/output/{filename}"
 
 
     def prepare_masked_images(self, reference: str, mask: str):
@@ -1069,7 +1071,12 @@ class UpstreamService:
         if ref_url.startswith(("http://", "https://")):
             logger.warning("拒绝将远程参考图 URL 转发给上游图片服务（潜在带外外传/探测信道）: %s", ref_url[:200])
             raise HTTPException(status_code=400, detail="参考图不支持远程地址，请先保存为本地资源后再使用")
-        if ref_url.startswith("/api/projects/"):
+        if ref_url.startswith("/api/conversations/"):
+            parts = ref_url.split("/")
+            if len(parts) != 7 or parts[4] != "assets" or parts[5] not in self.config.asset_types or not is_safe_basename(parts[6]):
+                raise HTTPException(status_code=400, detail="参考图地址无效")
+            path = self.assets.conversation_assets(parts[3]) / parts[5] / parts[6]
+        elif ref_url.startswith("/api/projects/"):
             parts = ref_url.split("/")
             if len(parts) < 7:
                 raise HTTPException(status_code=400, detail="参考图地址无效")

@@ -60,8 +60,16 @@ async def agent_skills(req: Request):
 
 @router.post("/chat")
 async def agent_chat(request: AgentChatRequest, req: Request):
+    if request.conversationId:
+        req.app.state.validate_task_source(request)
     request_agent_with_fallback = req.app.state.request_agent_with_fallback
     return await request_agent_with_fallback(request)
+
+
+def _matches_source(job: dict, context: dict):
+    if job.get("conversationId"):
+        return context.get("conversationId") == job["conversationId"] and not context.get("projectId") and not context.get("nodes")
+    return context.get("projectId") == job.get("projectId") and not context.get("conversationId")
 
 
 def _agent_job(job_id: str, context: dict, req: Request, status: str):
@@ -70,8 +78,8 @@ def _agent_job(job_id: str, context: dict, req: Request, status: str):
         raise HTTPException(status_code=404, detail="Agent 任务不存在")
     if job.get("request", {}).get("protocolVersion") != 3 or job.get("status") != status:
         raise HTTPException(status_code=409, detail="Agent 任务状态已变化，请刷新会话")
-    if context.get("projectId") != job.get("projectId"):
-        raise HTTPException(status_code=403, detail="当前画布与 Agent 任务所属画布不一致")
+    if not _matches_source(job, context):
+        raise HTTPException(status_code=403, detail="当前来源与 Agent 任务所属来源不一致")
     return job
 
 
@@ -121,7 +129,7 @@ async def authorize_agent_operation(job_id: str, request: AgentOperationRequest,
 async def report_agent_operation(job_id: str, request: AgentOperationResult, req: Request):
     async with req.app.state.agent_run_lock(job_id):
         job = req.app.state.load_agent_chat_job(job_id)
-        if not job or job.get("request", {}).get("protocolVersion") != 3 or request.canvasContext.get("projectId") != job.get("projectId"):
+        if not job or job.get("request", {}).get("protocolVersion") != 3 or not _matches_source(job, request.canvasContext):
             raise HTTPException(status_code=404, detail="Agent 任务不存在")
         # 独立于 pendingOperations：下一轮会替换操作列表，但已落盘的回执仍可只读确认。
         # 内部确认记录只保留 executionId 摘要，不保存原授权令牌。

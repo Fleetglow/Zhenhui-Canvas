@@ -433,7 +433,7 @@ class SkillTests(unittest.IsolatedAsyncioTestCase):
             job.update(status='waiting_user', step=1)
             if snapshot is not None:
                 job['skillSnapshot'] = snapshot
-            service.persistence = SimpleNamespace(_iter_project_ids=lambda: ['p'])
+            service.persistence = SimpleNamespace(iter_owner_ids=lambda: ['p'])
             service.agent_chat_store.read = lambda _: {'job-1234': job}
             await service.restore_agent_chat_jobs()
             self.assertEqual(job['status'], 'error')
@@ -450,7 +450,7 @@ class SkillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job['status'], 'success')
         self.assertNotIn('skillSnapshot', job)
         job['status'] = 'generating'
-        service.persistence = SimpleNamespace(_iter_project_ids=lambda: ['p'])
+        service.persistence = SimpleNamespace(iter_owner_ids=lambda: ['p'])
         service.agent_chat_store.read = lambda _: {'job-1234': job}
         await service.restore_agent_chat_jobs()
         self.assertEqual(job['status'], 'interrupted')
@@ -612,7 +612,7 @@ class SkillTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(status=status, keys=list(change)):
                     service, job, upstream = self.job_service(request(skillId='draw'))
                     job.update(status=status, skillSnapshot=valid | change)
-                    service.persistence = SimpleNamespace(_iter_project_ids=lambda: ['p'])
+                    service.persistence = SimpleNamespace(iter_owner_ids=lambda: ['p'])
                     service.agent_chat_store.read = lambda _: {'job-1234': job}
                     with patch.object(type(self.skills()), 'load_snapshot', side_effect=AssertionError('MUST NOT REREAD')):
                         await service.restore_agent_chat_jobs()
@@ -642,7 +642,7 @@ class SkillTests(unittest.IsolatedAsyncioTestCase):
         upstream.request.assert_not_awaited()
         self.assertNotIn('skillSnapshot', job)
         job['status'] = 'generating'
-        service.persistence = SimpleNamespace(_iter_project_ids=lambda: ['p'])
+        service.persistence = SimpleNamespace(iter_owner_ids=lambda: ['p'])
         service.agent_chat_store.read = lambda _: {'job-1234': job}
         await service.restore_agent_chat_jobs()
         self.assertEqual(job['status'], 'interrupted')

@@ -25,6 +25,21 @@ class AssetService:
         return self.config.asset_dir
 
 
+    def conversation_assets(self, conversation_id):
+        if not re.fullmatch(r"[a-f0-9]{32}", str(conversation_id)):
+            raise HTTPException(status_code=400, detail="无效的会话 ID")
+        directory = self.config.data_dir / "conversations" / conversation_id
+        if not (directory / "conversation.json").is_file():
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return directory / "assets"
+
+    def output_location(self, project_id=None, conversation_id=None):
+        if conversation_id:
+            return self.conversation_assets(conversation_id), f"/api/conversations/{conversation_id}/assets"
+        if project_id:
+            return self.project_assets(project_id), f"/api/projects/{project_id}/assets"
+        return self.config.asset_dir, "/api/assets"
+
     def project_asset_refs(self, project_id):
         path = self.index._project_path(project_id) / "project.json"
         if not path.is_file():
@@ -65,6 +80,20 @@ class AssetService:
 
     def retained_asset_refs(self, index):
         refs = self.prompt_template_asset_refs()
+        directory = self.config.data_dir / "conversations"
+        if directory.is_dir():
+            for path in directory.glob("*/conversation.json"):
+                try:
+                    text = path.read_text(encoding="utf-8")
+                    for match in re.finditer(r'/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#"\\\\]+)', text):
+                        filename = unquote(match.group(2))
+                        if filename == Path(filename).name:
+                            refs.add((match.group(1), filename))
+                except OSError:
+                    logger.warning("无法读取会话资产引用: %s", path)
+                    # 无法确认引用时，保留全部共享资源。
+                    for kind in self.config.asset_types:
+                        refs.update((kind, file.name) for file in (self.config.asset_dir / kind).glob("*") if file.is_file())
         for project in index.get("projects", []):
             refs.update(self.project_asset_refs(project["id"]))
         return refs
