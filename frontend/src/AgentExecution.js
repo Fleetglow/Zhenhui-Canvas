@@ -124,7 +124,7 @@ export function renderAgentExecution(job, platformName = (id) => id || '未知�
         const questionKey = `${job.jobId || job.runId || ''}:${operation.operationId || record.questionId || record.step || job.step}`;
         const questionRecord = { ...record, questionId: record.questionId || operation.operationId,
           question: record.question || operation.args };
-        const node = renderAgentQuestion(questionRecord, { active: job.status === 'waiting_user' && !questionRecord.answerStatus, onAnswer, onCancel,
+        const node = renderAgentQuestion(questionRecord, { active: job.status === 'waiting_user' && job.clientStatus !== 'stopping' && !questionRecord.answerStatus, onAnswer, onCancel,
           onDraft: questionDrafts?.get?.(questionKey) || '', onDraftChange: (value) => onQuestionDraftChange?.(questionKey, value) });
         node.dataset.stepKey = `question:${questionKey}`;
         entries.push({ at: at(events[events.length - 1]?.at) || at(job.startedAt), node });

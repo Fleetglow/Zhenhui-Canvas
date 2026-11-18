@@ -17,7 +17,7 @@ from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
 _CONVERSATION_ID = re.compile(r"[a-f0-9]{32}")
-_INDEX_FIELDS = ("id", "title", "revision", "createdAt", "updatedAt", "mode", "pinned", "pinnedAt")
+_INDEX_FIELDS = ("id", "title", "revision", "createdAt", "updatedAt", "mode", "pinned", "pinnedAt", "pending")
 _MUTABLE_FIELDS = ("title", "messages", "generationLogs", "attachments", "jobIds", "dismissedJobIds", "mode", "draft", "pinned")
 
 
@@ -67,6 +67,9 @@ class ConversationService:
                 if type(payload.get("pinned", False)) is not bool:
                     raise ValueError("会话置顶状态无效")
                 payload.setdefault("pinned", False)
+                payload.setdefault("pending", False)
+                if type(payload["pending"]) is not bool:
+                    raise ValueError("会话暂存状态无效")
                 if (type(payload.get("pinnedAt", 0)) not in (int, float)
                         or not math.isfinite(payload.get("pinnedAt", 0))
                         or payload.get("pinnedAt", 0) < 0):
@@ -79,7 +82,7 @@ class ConversationService:
 
     @staticmethod
     def _summary(payload):
-        return {field: payload.get(field, {"mode": "image", "pinned": False, "pinnedAt": 0}.get(field)) for field in _INDEX_FIELDS}
+        return {field: payload.get(field, {"mode": "image", "pinned": False, "pinnedAt": 0, "pending": False}.get(field)) for field in _INDEX_FIELDS}
 
     def _read_index(self):
         root = Path(self.config.data_dir) / "conversations"
@@ -92,7 +95,9 @@ class ConversationService:
                 if isinstance(item, dict):
                     item.setdefault("pinned", False)
                     item.setdefault("pinnedAt", 0)
+                    item.setdefault("pending", False)
                 if (not isinstance(item, dict) or set(item) != set(_INDEX_FIELDS)
+                        or type(item.get("pending")) is not bool
                         or type(item.get("pinned")) is not bool
                         or type(item.get("pinnedAt")) not in (int, float)
                         or not math.isfinite(item["pinnedAt"]) or item["pinnedAt"] < 0
@@ -135,7 +140,7 @@ class ConversationService:
         with self._lock:
             items = self._read_index()["items"]
             needle = search.strip().casefold()
-            items = [item for item in items if needle in item["title"].casefold()]
+            items = [item for item in items if not item["pending"] and needle in item["title"].casefold()]
             return {"items": sorted(items, key=lambda item: (
                 not item["pinned"], -item["pinnedAt"] if item["pinned"] else 0,
                 item["createdAt"], item["id"],
@@ -169,7 +174,7 @@ class ConversationService:
             except Exception:
                 logger.exception("会话已保存，历史索引更新失败: %s", payload["id"])
 
-    def create(self, title="未命名对话"):
+    def create(self, title="未命名对话", *, pending=False):
         with self._lock:
             conversation_id = uuid.uuid4().hex
             self.path(conversation_id).mkdir(parents=True, exist_ok=False)
@@ -178,6 +183,7 @@ class ConversationService:
                 "id": conversation_id, "title": title.strip() or "未命名对话", "revision": 0,
                 "messages": [], "generationLogs": [], "attachments": [], "jobIds": [], "dismissedJobIds": [],
                 "createdAt": stamp, "updatedAt": stamp, "mode": "image", "draft": {}, "pinned": False, "pinnedAt": 0,
+                "pending": pending,
             })
 
     def save(self, conversation_id, payload):
@@ -353,6 +359,10 @@ class ConversationService:
             updated = copy.deepcopy(current)
             if job_id in updated.get("dismissedJobIds", []):
                 return current
+            # Client drafts/job IDs are not proof of acceptance; only a persisted
+            # backend task promotes a staged conversation into the visible list.
+            if job.get("status") != "cancelled":
+                updated["pending"] = False
             if job_id not in updated["jobIds"]:
                 updated["jobIds"].append(job_id)
             if kind == "agent":

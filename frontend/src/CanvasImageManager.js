@@ -20,7 +20,7 @@ export function chooseImageEdge(width, height, boxWidth, boxHeight, fit = 'cover
 export function thumbnailUrl(url, edge, origin = globalThis.location?.origin) {
   try {
     const parsed = new URL(url, origin);
-    if (parsed.origin !== origin || !/^\/api\/(?:projects\/[^/]+\/)?assets\/[^/]+\/[^/]+$/.test(parsed.pathname)) return null;
+    if (parsed.origin !== origin || !/^\/api\/(?:(?:projects|conversations)\/[^/]+\/)?assets\/[^/]+\/[^/]+$/.test(parsed.pathname)) return null;
     return `${parsed.pathname}/thumbnail?edge=${edge}`;
   } catch { return null; }
 }

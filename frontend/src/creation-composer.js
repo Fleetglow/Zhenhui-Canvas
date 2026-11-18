@@ -114,7 +114,14 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
   const snapshot = () => ({ ...value, attachments: [...value.attachments],
     fallbackTextModels: orderedModels('text').slice(1, 33), imageCandidates: planImageCandidates(orderedModels('image')) });
   const submitButton = root.querySelector('.creation-composer__submit');
-  const updateSubmit = () => { submitButton.disabled = !value.prompt.trim() || loading; };
+  let agentBusy = false;
+  let submitting = false;
+  const updateSubmit = () => {
+    const stopping = value.mode === 'agent' && agentBusy;
+    submitButton.disabled = !value.prompt.trim() || loading || submitting;
+    submitButton.hidden = stopping;
+    root.querySelector('.creation-composer__cancel').hidden = !stopping;
+  };
   const optimizeButton = root.querySelector('.creation-composer__optimize');
   let optimizationText = value.prompt;
   let optimizationOriginal = null;
@@ -320,7 +327,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
     for (const field of ['mode', 'count']) fields[field].value = String(value[field]);
     root.classList.toggle('is-agent', value.mode === 'agent');
     root.querySelector('.creation-composer__agent-fields').hidden = value.mode !== 'agent';
-    renderConfig(); renderMenus(); renderAttachments(); syncOptimization();
+    renderConfig(); renderMenus(); renderAttachments(); syncOptimization(); updateSubmit();
     if (notify) change();
   };
 
@@ -458,7 +465,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
     if (loading || pairs.some(([platform, model, kind]) => !modelsFor(value[platform], kind).includes(value[model]))) {
       reportError(new Error('请重新选择有效的平台和模型')); return;
     }
-    onSubmit?.(snapshot());
+    if (!submitButton.disabled && !submitButton.hidden) onSubmit?.(snapshot());
   });
   listen(root.querySelector('.creation-composer__cancel'), 'click', () => onSubmit?.(snapshot(), { cancel: true }));
   listen(optimizeButton, 'click', async () => {
@@ -604,7 +611,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       for (const key of Object.keys(next || {})) if (next[key] !== undefined) supplied.add(key);
       errorBox.textContent = ''; sync(next);
     },
-    setBusy(next) { if (signal.aborted) return; const isBusy = Boolean(next); root.querySelector('.creation-composer__submit').hidden = isBusy; root.querySelector('.creation-composer__cancel').hidden = !isBusy; },
+    setBusy(next, { submitting: pending = false } = {}) { if (signal.aborted) return; agentBusy = Boolean(next); submitting = pending; updateSubmit(); },
     focus() { if (!signal.aborted) prompt.focus(); },
     destroy() { if (signal.aborted) return; lifecycle.abort(); container.replaceChildren(); },
   };

@@ -135,12 +135,12 @@ function rebasePatch(patch, base, latest) {
 }
 
 /**
- * onChange({ conversation, current, jobs, busy }): conversation/current are identical snapshots;
+ * onChange({ conversation, current, jobs, busy, agentBusy }): conversation/current are identical snapshots;
  * jobs is an array of server payloads plus kind, clientStatus, clientError, question, plan.
  * onError(Error); onQuestion({ conversationId, jobId, question, options, allowFreeform }).
  * submit resolves on successful task creation, not terminal completion. Page owns composer clearing.
  * reconcile() GET-checks original jobs; recovered waiting_client never authorizes paid operations.
- * clientStatus=unconfirmed blocks submit even when clientError is present.
+ * An unconfirmed Agent blocks another Agent; independent image submissions remain available.
  * dispose(patch?) immediately stops local work; returns Promise of silent final CAS (or undefined).
  * Final patch only accepts draft/mode/attachments; caller handles rejection, no callbacks after dispose.
  * Async public methods reject after onError. Switching/dispose aborts without error callbacks.
@@ -156,8 +156,15 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   let selecting = false;
   let submitting = false;
   const runners = new Map();
+  const agentControllers = new Map();
+  const stopVersions = new Map();
   const unresolved = (job) => job.clientStatus === 'unconfirmed' || !TERMINAL.has(job.status);
   const busy = () => selecting || submitting || jobs.some(unresolved);
+  const agentBusy = () => jobs.some((job) => job.kind === 'agent' && unresolved(job));
+  function agentScope(scope, jobId) {
+    if (!agentControllers.has(jobId)) agentControllers.set(jobId, new AbortController());
+    return { ...scope, signal: AbortSignal.any([scope.signal, agentControllers.get(jobId).signal]) };
+  }
   const live = (scope) => !disposed && scope.epoch === epoch && !scope.signal.aborted;
   const scopeNow = () => {
     if (disposed) throw new Error('会话客户端已关闭');
@@ -174,7 +181,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   function emit(scope) {
     if (scope && !live(scope) || disposed) return;
     const snapshot = copy(current);
-    onChange?.({ conversation: snapshot, current: snapshot, jobs: copy(jobs), busy: busy() });
+    onChange?.({ conversation: snapshot, current: snapshot, jobs: copy(jobs), busy: busy(), agentBusy: agentBusy() });
   }
   function report(error, scope) {
     if (error?.name !== 'AbortError' && (!scope || live(scope)) && !disposed) onError?.(error);
@@ -253,6 +260,8 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
     selecting = true;
     submitting = false;
     runners.clear();
+    agentControllers.clear();
+    stopVersions.clear();
     const scope = scopeNow();
     emit(scope);
     return scope;
@@ -503,6 +512,9 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   }
   function launch(kind, jobId, scope, initial, recovered = false) {
     if (runners.has(jobId)) return runners.get(jobId);
+    const agentId = kind === 'agent' ? jobId : metadata(jobId)?.parentJobId;
+    if (agentId) scope = agentScope(scope, agentId);
+    const agentController = agentControllers.get(agentId);
     const promise = run(kind, jobId, scope, initial, recovered).catch(async (error) => {
       if (!live(scope)) return;
       const payload = await markUnconfirmed(kind, jobId, scope, error);
@@ -511,7 +523,13 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       // Even error/missing-task paths refresh permanent server projections.
       try { await refresh(scope); } catch (refreshError) { report(refreshError, scope); }
     }).finally(() => {
-      if (live(scope)) { runners.delete(jobId); emit(scope); }
+      if (!disposed && scope.epoch === epoch) {
+        runners.delete(jobId);
+        // Waiting for an answer ends polling, but the answer still uses this signal.
+        if (kind === 'agent' && agentControllers.get(jobId) === agentController
+          && !jobs.some((job) => job.jobId === jobId && unresolved(job))) agentControllers.delete(jobId);
+        emit();
+      }
     });
     runners.set(jobId, promise);
     return promise;
@@ -521,6 +539,10 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
     for (const jobId of ids) {
       check(scope);
       if ((current.dismissedJobIds || []).includes(jobId)) continue;
+      const stopVersion = stopVersions.get(jobId);
+      const canRestore = () => stopVersion === stopVersions.get(jobId) && !jobs.some((job) => job.jobId === jobId
+        && (['submitting', 'stopping'].includes(job.clientStatus) || job.status === 'cancelled'));
+      if (!canRestore()) continue;
       let kind = metadata(jobId)?.kind;
       if (!kind && current.generationLogs?.some((log) => log.jobId === jobId || log.id === `job-${jobId}`)) kind = 'image';
       if (!kind && current.messages?.some((message) => message.jobId === jobId)) kind = 'agent';
@@ -537,11 +559,13 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
             kind = 'agent';
           }
         }
+        if (!canRestore()) continue;
         source(payload, scope);
         adoptJob(payload, kind, scope);
-        if (!TERMINAL.has(payload.status)) void launch(kind, jobId, scope, payload, true);
+        if (canRestore() && !TERMINAL.has(payload.status)) void launch(kind, jobId, scope, payload, true);
       } catch (error) {
         check(scope);
+        if (!canRestore()) continue;
         const permanent = [...(current.generationLogs || []), ...(current.messages || [])].find((item) => item.jobId === jobId && TERMINAL.has(item.status));
         if (error.status === 404 && permanent) {
           updateJob({ jobId, kind: kind || 'unknown', conversationId: scope.id, status: permanent.status, clientStatus: permanent.status, clientError: '' }, scope);
@@ -633,10 +657,11 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       return assets;
     }); },
     submit(value) { return guarded(async () => {
-      const scope = selected();
-      if (submitting || jobs.some(unresolved)) throw new Error('请先完成、核对或取消当前任务');
+      const conversationScope = selected();
+      let scope = conversationScope;
       const options = copy(value || {});
       const kind = options.mode;
+      if (submitting || kind === 'agent' && agentBusy()) throw new Error('请先完成、核对或停止当前 Agent 任务');
       if (kind === 'agent') options.attachments = historyAttachments(options.attachments, scope);
       options.imageCandidates = imageCandidates(options);
       if (!['image', 'agent'].includes(kind)) throw new Error('请选择图片或 Agent 模式');
@@ -658,31 +683,52 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         canvasContext: context(scope.id),
       };
       if (!requestBody.platformId || !requestBody.model) throw new Error('请先选择平台和模型');
+      if (kind === 'agent') scope = agentScope(scope, jobId);
       submitting = true;
-      emit(scope);
+      let postStarted = false;
       try {
+        const job = { jobId, kind, conversationId: scope.id, status: 'generating', clientStatus: 'submitting',
+          startedAt: Date.now(), expectedCount: kind === 'image' ? requestBody.count : 1 };
+        if (kind === 'agent') updateJob(job, scope);
+        else emit(scope);
         // Durable kind/model metadata supports safe GET-only recovery; never clear composer draft here.
         const clientTask = { kind, context: { ...context(scope.id), ...(kind === 'agent' ? { history: requestBody.history } : {}) }, options: Object.fromEntries(['textPlatformId', 'textModel', 'fallbackTextModels', 'imagePlatformId', 'imageModel', 'imageCandidates', 'skillId', 'ratioAuto', 'autoModel', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16', 'quality', 'background', 'count', 'attachments']
           .filter((key) => options[key] !== undefined).map((key) => [key, options[key]])) };
-        await serialize(scope, (latest) => ({ jobIds: [...new Set([...latest.jobIds, jobId])], dismissedJobIds: (latest.dismissedJobIds || []).filter((id) => id !== jobId),
+        // Let an in-flight CAS finish so cancellation can remove any metadata it wrote.
+        check(scope);
+        await serialize(conversationScope, (latest) => ({ jobIds: [...new Set([...latest.jobIds, jobId])], dismissedJobIds: (latest.dismissedJobIds || []).filter((id) => id !== jobId),
           ...(kind === 'agent' ? { messages: [...latest.messages, {
             id: `job-${jobId}-user`, jobId, role: 'user', content: prompt, createdAt: Date.now(),
             attachments: options.attachments || [], skillId: options.skillId || '', clientTask,
           }] } : { draft: { ...latest.draft, clientTasks: { ...latest.draft?.clientTasks, [jobId]: clientTask } } }),
         }));
-        updateJob({ jobId, kind, conversationId: scope.id, status: 'generating', startedAt: Date.now(), expectedCount: kind === 'image' ? requestBody.count : 1, ...(kind === 'image' ? { request: requestBody } : {}) }, scope);
+        check(scope);
+        if (kind === 'image') updateJob({ ...job, request: requestBody }, scope);
+        postStarted = true;
         const payload = await request(path(kind, jobId), scope, 'POST', requestBody);
         source(payload, scope);
-        updateJob({ ...payload, kind }, scope);
+        if (current.pending && payload.status !== 'cancelled') current = { ...current, pending: false };
+        updateJob({ ...payload, kind, clientStatus: payload.status }, scope);
+        check(scope);
         void launch(kind, jobId, scope, payload);
         return copy(payload);
       } catch (error) {
-        if (live(scope) && jobs.some((job) => job.jobId === jobId)) {
+        if (kind === 'agent' && !postStarted && live(conversationScope)) {
+          if (live(scope)) {
+            jobs = jobs.filter((job) => job.jobId !== jobId);
+            agentControllers.delete(jobId);
+          } else {
+            // Remove the saved message and prevent a late CAS from restoring this unsent job.
+            await serialize(conversationScope, (latest) => ({ jobIds: latest.jobIds.filter((id) => id !== jobId),
+              dismissedJobIds: [...new Set([...(latest.dismissedJobIds || []), jobId])],
+              messages: latest.messages.filter((message) => message.jobId !== jobId) })).catch((cause) => report(cause, conversationScope));
+          }
+        } else if (live(scope) && jobs.some((job) => job.jobId === jobId)) {
           const payload = await markUnconfirmed(kind, jobId, scope, error);
           if (payload && !TERMINAL.has(payload.status)) void launch(kind, jobId, scope, payload, true);
         }
         throw error;
-      } finally { if (live(scope)) { submitting = false; emit(scope); } }
+      } finally { if (!disposed && scope.epoch === epoch) { submitting = false; emit(); } }
     }); },
     reconcile() { return guarded(async () => {
       const scope = selected();
@@ -692,16 +738,21 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       return copy(jobs);
     }); },
     cancel() { return guarded(async () => {
-      const previous = selected();
-      const active = jobs.filter((job) => ['image', 'agent'].includes(job.kind) && !TERMINAL.has(job.status) && job.conversationId === previous.id);
-      // Stop local execution before DELETE: an in-flight permit must never start another paid child.
-      controller.abort();
-      controller = new AbortController();
-      epoch += 1;
-      runners.clear();
-      submitting = false;
-      const scope = scopeNow();
-      for (const job of active) job.clientStatus = 'stopping';
+      const scope = selected();
+      const agents = jobs.filter((job) => job.kind === 'agent' && unresolved(job) && job.clientStatus !== 'stopping' && job.conversationId === scope.id);
+      const agentIds = new Set(agents.map((job) => job.jobId));
+      const active = jobs.filter((job) => unresolved(job) && job.clientStatus !== 'stopping'
+        && (agentIds.has(job.jobId) || agentIds.has(job.parentJobId || metadata(job.jobId)?.parentJobId)));
+      if (!active.length) return copy(jobs);
+      // Invalidate in-flight recovery reads without aborting independent image tasks.
+      for (const job of active) {
+        stopVersions.set(job.jobId, (stopVersions.get(job.jobId) || 0) + 1);
+        job.clientStatus = 'stopping';
+      }
+      for (const job of agents) {
+        agentControllers.get(job.jobId)?.abort();
+        agentControllers.delete(job.jobId);
+      }
       emit(scope);
       let failure;
       for (const job of active) {
@@ -709,7 +760,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
           const payload = await request(path(job.kind, job.jobId), scope, 'DELETE');
           if (payload.status !== 'cancel_reserved') source(payload, scope);
           updateJob({ ...payload, kind: job.kind, status: payload.status === 'cancel_reserved' ? 'cancelled' : payload.status,
-            clientError: '', clientStatus: payload.status }, scope);
+            question: null, clientError: '', clientStatus: payload.status }, scope);
         } catch (error) {
           check(scope);
           updateJob({ jobId: job.jobId, status: 'unconfirmed', clientError: `停止未确认：${error.message}`, clientStatus: 'unconfirmed' }, scope);
@@ -721,9 +772,10 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       return copy(jobs);
     }); },
     answer(answer) { return guarded(async () => {
-      const scope = selected();
-      const job = jobs.find((item) => item.kind === 'agent' && item.status === 'waiting_user');
+      let scope = selected();
+      const job = jobs.find((item) => item.kind === 'agent' && item.status === 'waiting_user' && item.clientStatus !== 'stopping');
       if (!job) throw new Error('当前没有等待回答的问题');
+      scope = agentScope(scope, job.jobId);
       if (typeof answer !== 'string' || !answer.trim() || answer.length > 2000) throw new Error('回答须为不超过 2000 字的非空文本');
       const operation = job.result?.operations?.find((item) => item.tool === 'ask_user');
       const previousAnswer = job.questionRecord || metadata(job.jobId)?.questionRecord;
@@ -768,6 +820,8 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       controller.abort();
       epoch += 1;
       runners.clear();
+      agentControllers.clear();
+      stopVersions.clear();
       jobs = [];
       selecting = false;
       submitting = false;
@@ -800,5 +854,6 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
     get current() { return copy(current); },
     get jobs() { return copy(jobs); },
     get busy() { return !disposed && busy(); },
+    get agentBusy() { return !disposed && agentBusy(); },
   };
 }

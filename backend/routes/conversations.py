@@ -60,6 +60,7 @@ class ConversationSaveRequest(BaseModel):
     createdAt: Annotated[str, Field(max_length=64)] | None = None
     updatedAt: Annotated[str, Field(max_length=64)] | None = None
     pinnedAt: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
+    pending: bool | None = None
 
     @field_validator("messages", "generationLogs", "attachments")
     @classmethod
@@ -89,7 +90,7 @@ def build_router(conversations_service, runtime):
 
     @router.post("/api/conversations")
     def create_conversation(request: ConversationCreateRequest):
-        return conversations_service.create(request.title)
+        return conversations_service.create(request.title, pending=True)
 
     @router.get("/api/conversations/{conversation_id}")
     def get_conversation(conversation_id: str):
