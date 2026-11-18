@@ -46,7 +46,8 @@ function themedIcon(svgText) {
 }
 
 export class ImageLightbox {
-  constructor({ icons, onAction, state }) {
+  constructor({ icons, onAction, state, allowedActions }) {
+    this.allowedActions = allowedActions;
     this.icons = icons;
     this.onAction = onAction;
     this.state = state;
@@ -339,6 +340,11 @@ export class ImageLightbox {
     const hasGenerationMeta = Boolean(meta.platform || meta.model);
     if (this.rerunButton) this.rerunButton.hidden = !hasGenerationMeta;
     if (this.sendButton) this.sendButton.hidden = !hasGenerationMeta;
+    if (this.allowedActions) {
+      for (const button of this.root.querySelectorAll('.il-actions [data-action]')) {
+        button.hidden ||= !this.allowedActions.includes(button.dataset.action);
+      }
+    }
     const params = {
       platform: meta.platform || '',
       model: this.getModelDisplayName(meta) || meta.model || '',
@@ -724,7 +730,7 @@ export class ImageLightbox {
 
   async runAction(action, button) {
     const image = this.currentImage();
-    if (!image || typeof this.onAction !== 'function') return;
+    if (!image || typeof this.onAction !== 'function' || this.allowedActions && !this.allowedActions.includes(action)) return;
     button.disabled = true;
     try {
       const completed = await this.onAction(action, {

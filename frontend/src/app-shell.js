@@ -41,7 +41,10 @@ export function createAppShell(root) {
 
   const content = root.querySelector('#app-content');
   const themeButton = root.querySelector('[data-action="toggle-theme"]');
-  const settingsPanel = new SettingsPanel({ icons });
+  const settingsPanel = new SettingsPanel({ icons,
+    onApiSettingsChange: () => window.dispatchEvent(new Event('api-settings-changed')),
+    onChange: (name, enabled) => window.dispatchEvent(new CustomEvent('general-setting-changed', { detail: { name, enabled } })),
+  });
   connectGeneralSettingsSync((settings) => settingsPanel.applyGeneralSettings(settings));
 
   const updateThemeButton = () => {

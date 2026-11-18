@@ -1,10 +1,11 @@
 import { createAppShell, pages, renderPlaceholder } from './app-shell.js';
 import { mountProjectHome } from './project-home.js';
+import { mountConversationPage } from './conversation-page.js';
 import { migrateLegacyStorageKeys } from './utils.js';
 
 migrateLegacyStorageKeys();
 
-const shell = createAppShell(document.getElementById('app-home'));
+let shell;
 let unmountPage;
 let activePage;
 
@@ -24,11 +25,26 @@ function route() {
   shell.selectPage(page);
   unmountPage = undefined;
   if (page.id === 'projects') unmountPage = mountProjectHome(shell.content);
+  else if (page.id === 'chat') unmountPage = mountConversationPage(shell.content);
   else renderPlaceholder(shell.content, page);
   if (activePage) shell.content.focus({ preventScroll: true });
   activePage = page.id;
 }
 
-window.addEventListener('hashchange', route);
-route();
-document.documentElement.removeAttribute('data-startup-pending');
+async function start() {
+  while (true) {
+    try {
+      const response = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+      const health = await response.json();
+      // 降级时后端已启动，仍需允许进入设置恢复数据目录。
+      if ((response.ok && health.status === 'ok') || health.status === 'degraded') break;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  shell = createAppShell(document.getElementById('app-home'));
+  window.addEventListener('hashchange', route);
+  route();
+  document.documentElement.removeAttribute('data-startup-pending');
+}
+
+void start();

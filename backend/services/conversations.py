@@ -2,20 +2,23 @@
 import copy
 import json
 import logging
+import math
 import re
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
 
+from constants import AGENT_CHAT_STORE_NAME, GENERATION_STORE_NAME, LEGACY_GENERATION_STORE_NAME
 from fastapi import HTTPException
 from services.common import now_iso, parse_timestamp
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
 _CONVERSATION_ID = re.compile(r"[a-f0-9]{32}")
-_INDEX_FIELDS = ("id", "title", "revision", "createdAt", "updatedAt", "mode")
-_MUTABLE_FIELDS = ("title", "messages", "generationLogs", "attachments", "jobIds", "mode", "draft")
+_INDEX_FIELDS = ("id", "title", "revision", "createdAt", "updatedAt", "mode", "pinned", "pinnedAt")
+_MUTABLE_FIELDS = ("title", "messages", "generationLogs", "attachments", "jobIds", "dismissedJobIds", "mode", "draft", "pinned")
 
 
 class ConversationService:
@@ -51,15 +54,24 @@ class ConversationService:
                     raise ValueError("会话标题无效")
                 for field in ("createdAt", "updatedAt"):
                     datetime.fromisoformat(payload[field])
-                for field in ("messages", "generationLogs", "attachments", "jobIds"):
+                payload.setdefault("dismissedJobIds", [])
+                for field in ("messages", "generationLogs", "attachments", "jobIds", "dismissedJobIds"):
                     values = payload[field]
-                    item_type = str if field == "jobIds" else dict
+                    item_type = str if field in ("jobIds", "dismissedJobIds") else dict
                     if not isinstance(values, list) or any(not isinstance(item, item_type) for item in values):
                         raise ValueError("会话记录类型无效")
                 if payload.get("mode", "image") not in ("image", "agent"):
                     raise ValueError("会话模式无效")
                 if not isinstance(payload.get("draft", {}), dict):
                     raise ValueError("会话草稿无效")
+                if type(payload.get("pinned", False)) is not bool:
+                    raise ValueError("会话置顶状态无效")
+                payload.setdefault("pinned", False)
+                if (type(payload.get("pinnedAt", 0)) not in (int, float)
+                        or not math.isfinite(payload.get("pinnedAt", 0))
+                        or payload.get("pinnedAt", 0) < 0):
+                    raise ValueError("会话置顶时间无效")
+                payload.setdefault("pinnedAt", 0)
             except (KeyError, TypeError, ValueError) as error:
                 logger.exception("会话数据损坏，保留原文件: %s", path)
                 raise HTTPException(status_code=500, detail="会话数据损坏") from error
@@ -67,7 +79,7 @@ class ConversationService:
 
     @staticmethod
     def _summary(payload):
-        return {field: payload.get(field, "image" if field == "mode" else None) for field in _INDEX_FIELDS}
+        return {field: payload.get(field, {"mode": "image", "pinned": False, "pinnedAt": 0}.get(field)) for field in _INDEX_FIELDS}
 
     def _read_index(self):
         root = Path(self.config.data_dir) / "conversations"
@@ -77,7 +89,13 @@ class ConversationService:
             if not isinstance(index, dict) or not isinstance(index.get("items"), list):
                 raise ValueError("无效的会话索引")
             for item in index["items"]:
+                if isinstance(item, dict):
+                    item.setdefault("pinned", False)
+                    item.setdefault("pinnedAt", 0)
                 if (not isinstance(item, dict) or set(item) != set(_INDEX_FIELDS)
+                        or type(item.get("pinned")) is not bool
+                        or type(item.get("pinnedAt")) not in (int, float)
+                        or not math.isfinite(item["pinnedAt"]) or item["pinnedAt"] < 0
                         or not isinstance(item.get("id"), str)
                         or not _CONVERSATION_ID.fullmatch(item["id"])
                         or not isinstance(item.get("title"), str)
@@ -86,6 +104,9 @@ class ConversationService:
                         or not isinstance(item.get("updatedAt"), str)
                         or item.get("mode") not in ("image", "agent")):
                     raise ValueError("无效的会话索引条目")
+            # A soft-deleted snapshot must not reappear through a stale index.
+            index["items"] = [item for item in index["items"]
+                              if (root / item["id"] / "conversation.json").is_file()]
             return index
         except FileNotFoundError:
             pass
@@ -115,7 +136,10 @@ class ConversationService:
             items = self._read_index()["items"]
             needle = search.strip().casefold()
             items = [item for item in items if needle in item["title"].casefold()]
-            return {"items": sorted(items, key=lambda item: (item["updatedAt"], item["id"]), reverse=True)}
+            return {"items": sorted(items, key=lambda item: (
+                not item["pinned"], -item["pinnedAt"] if item["pinned"] else 0,
+                item["createdAt"], item["id"],
+            ))}
 
     def _persist(self, payload):
         index = self._read_index()
@@ -152,8 +176,8 @@ class ConversationService:
             stamp = now_iso()
             return self._persist({
                 "id": conversation_id, "title": title.strip() or "未命名对话", "revision": 0,
-                "messages": [], "generationLogs": [], "attachments": [], "jobIds": [],
-                "createdAt": stamp, "updatedAt": stamp, "mode": "image", "draft": {},
+                "messages": [], "generationLogs": [], "attachments": [], "jobIds": [], "dismissedJobIds": [],
+                "createdAt": stamp, "updatedAt": stamp, "mode": "image", "draft": {}, "pinned": False, "pinnedAt": 0,
             })
 
     def save(self, conversation_id, payload):
@@ -161,17 +185,113 @@ class ConversationService:
             current = self.require(conversation_id)
             if type(payload.get("revision")) is not int or payload["revision"] != current["revision"]:
                 raise HTTPException(status_code=409, detail="会话已更新，请重新加载后保存")
+            if "pinned" in payload and type(payload["pinned"]) is not bool:
+                raise HTTPException(status_code=422, detail="会话置顶状态必须为布尔值")
             updated = copy.deepcopy(current)
             for field in _MUTABLE_FIELDS:
                 if field in payload:
                     updated[field] = copy.deepcopy(payload[field])
+            updated["dismissedJobIds"] = list(dict.fromkeys(updated.get("dismissedJobIds", [])))
             updated["title"] = updated["title"].strip() or "未命名对话"
+            if updated["pinned"] != current["pinned"]:
+                updated["pinnedAt"] = time.time() if updated["pinned"] else 0
             if updated == current:
                 self._update_history(current)
                 return current
             updated["revision"] += 1
             updated["updatedAt"] = now_iso()
             return self._persist(updated)
+
+    def delete(self, conversation_id, runtime):
+        with self._lock:
+            current = self.require(conversation_id)
+            terminal = {"success", "error", "cancelled", "interrupted"}
+            detail = "会话仍有未结束任务，请先停止任务并等待停止完成后再删除"
+            owner = f"conversation:{conversation_id}"
+            if any(locks.get(owner) is not None and locks[owner].locked()
+                   for locks in runtime.job_store_locks.values()):
+                raise HTTPException(status_code=409, detail="会话任务正在保存，请先停止任务并等待保存完成后再删除")
+            # Check ownership, not client-editable jobIds; an empty sidebar list proves nothing.
+            for jobs, tasks in ((runtime.generation_jobs, runtime.generation_tasks),
+                                (runtime.agent_chat_jobs, runtime.agent_chat_tasks)):
+                for job_id, job in tuple(jobs.items()):
+                    if not isinstance(job, dict) or job.get("conversationId") != conversation_id:
+                        continue
+                    task = tasks.get(job_id)
+                    if job.get("status") not in terminal or (task is not None and not task.done()):
+                        raise HTTPException(status_code=409, detail=detail)
+            directory = self.path(conversation_id)
+            # Read without JobStore's corruption quarantine: uncertainty must refuse deletion.
+            for filename in (GENERATION_STORE_NAME, LEGACY_GENERATION_STORE_NAME, AGENT_CHAT_STORE_NAME):
+                try:
+                    stored = json.loads((directory / filename).read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError) as error:
+                    raise HTTPException(status_code=409, detail="无法确认会话任务状态，请先恢复任务数据后再删除") from error
+                if (not isinstance(stored, dict) or any(
+                        not isinstance(job, dict) or job.get("status") not in terminal
+                        for job in stored.values())):
+                    raise HTTPException(status_code=409, detail=detail)
+            # Asset URLs require a live snapshot. Refuse external references rather than
+            # silently breaking a canvas/template; never sweep shared /api/assets files.
+            data_dir = Path(self.config.data_dir)
+            candidates = [data_dir / "project.json", data_dir / "prompt-templates.json"]
+            try:
+                for collection in ("projects", "conversations", "templates"):
+                    candidates.extend((data_dir / collection).rglob("*.json"))
+                prefix = f"/api/conversations/{conversation_id}/assets/"
+                for jobs in (runtime.generation_jobs, runtime.agent_chat_jobs):
+                    for job in tuple(jobs.values()):
+                        if (isinstance(job, dict) and job.get("conversationId") != conversation_id
+                                and prefix in json.dumps(job, ensure_ascii=False)):
+                            raise HTTPException(status_code=409, detail="其他任务仍引用会话图片，请先移除引用后再删除")
+                for candidate in candidates:
+                    if directory in candidate.parents:
+                        continue
+                    try:
+                        content = json.loads(candidate.read_text(encoding="utf-8"))
+                    except FileNotFoundError:
+                        continue
+                    if prefix in json.dumps(content, ensure_ascii=False):
+                        raise HTTPException(status_code=409, detail="会话图片仍被其他画布、会话或模板引用，请先移除引用后再删除")
+            except (OSError, ValueError) as error:
+                raise HTTPException(status_code=409, detail="无法确认会话资产引用，请先修复相关数据后再删除") from error
+            index = self._read_index()
+            # Recycle the complete owner, including task files and assets, for recovery.
+            trash = Path(self.config.data_dir) / "trash" / "conversations" / f"{conversation_id}-{uuid.uuid4().hex}"
+            trash.parent.mkdir(parents=True, exist_ok=True)
+            directory.rename(trash)
+            try:
+                self._write_index({"items": [item for item in index["items"] if item["id"] != conversation_id]})
+                if self.history is not None:
+                    self.history.remove_source("conversation", conversation_id)
+            except Exception:
+                # Failure leaves the conversation usable, rather than reporting a partial delete.
+                trash.rename(directory)
+                try:
+                    self._write_index(index)
+                except OSError:
+                    (directory.parent / "index.json").unlink(missing_ok=True)
+                self._update_history(current)
+                raise
+            for jobs, tasks, job_projects, job_index, cancellations in (
+                    (runtime.generation_jobs, runtime.generation_tasks, runtime.generation_job_projects, runtime.generation_job_index, runtime.generation_job_cancels),
+                    (runtime.agent_chat_jobs, runtime.agent_chat_tasks, runtime.agent_chat_job_projects, runtime.agent_chat_job_index, runtime.agent_chat_job_cancels)):
+                for job_id in [key for key, job in jobs.items() if isinstance(job, dict) and job.get("conversationId") == conversation_id]:
+                    task = tasks.get(job_id)
+                    if task is not None and not task.done():
+                        continue
+                    jobs.pop(job_id, None)
+                    tasks.pop(job_id, None)
+                    job_projects.pop(job_id, None)
+                    cancellations.pop(job_id, None)
+                    owned = job_index.get(owner)
+                    if owned is not None:
+                        owned.discard(job_id)
+                        if not owned:
+                            job_index.pop(owner, None)
+            return {"success": True}
 
     @staticmethod
     def _job_log(job):
@@ -191,10 +311,35 @@ class ConversationService:
             "createdAt": int(started * 1000), "prompt": request.get("prompt", ""),
             "request": safe_request, "model": request.get("model", ""),
             "platform": request.get("platformId", ""), "refs": refs,
-            "outputs": copy.deepcopy(job["images"]), "status": job.get("status", ""),
+            "outputs": copy.deepcopy(job["images"]), "failed": copy.deepcopy(job.get("failed", [])),
+            "count": request.get("count", job.get("count", 1)), "status": job.get("status", ""),
             "error": job.get("error") or "",
             "runMs": int(max(0, completed - started) * 1000) if completed and started else 0,
         }
+
+    @staticmethod
+    def _question_records(job):
+        events = [event for event in job.get("events", []) if event.get("type") == "user_answer"]
+        questions = []
+        for entry in job.get("toolContext", []):
+            for operation in entry.get("operations", []):
+                if operation.get("tool") != "ask_user":
+                    continue
+                event = next((item for item in events if item.get("step") == entry.get("step")),
+                             events[len(questions)] if len(questions) < len(events) else {})
+                record = {"questionId": operation.get("operationId", ""), "step": entry.get("step"),
+                          "question": copy.deepcopy(operation.get("args", {})), "content": entry.get("reply", ""),
+                          "at": event.get("at", job.get("startedAt", 0))}
+                if "answer" in entry:
+                    record.update(answer=entry["answer"], answerStatus="answered")
+                questions.append(record)
+        if job.get("status") in ("cancelled", "error", "interrupted"):
+            for operation in job.get("result", {}).get("operations", []):
+                if operation.get("tool") == "ask_user" and not any(item["questionId"] == operation.get("operationId") for item in questions):
+                    questions.append({"questionId": operation.get("operationId", ""), "step": job.get("step"),
+                                      "question": copy.deepcopy(operation.get("args", {})),
+                                      "content": job.get("result", {}).get("reply", ""), "at": job.get("startedAt", 0)})
+        return questions[-240:]
 
     def record_job(self, job, kind="image"):
         conversation_id = job.get("conversationId")
@@ -206,6 +351,8 @@ class ConversationService:
             if not isinstance(job_id, str) or not job_id:
                 raise ValueError("会话任务缺少 jobId")
             updated = copy.deepcopy(current)
+            if job_id in updated.get("dismissedJobIds", []):
+                return current
             if job_id not in updated["jobIds"]:
                 updated["jobIds"].append(job_id)
             if kind == "agent":
@@ -217,7 +364,19 @@ class ConversationService:
                 if job.get("status") in ("success", "error", "cancelled", "interrupted"):
                     records.append({"id": f"job-{job_id}-assistant", "jobId": job_id, "role": "assistant",
                                     "createdAt": int(parse_timestamp(job.get("completedAt")) * 1000),
-                                    "content": result.get("reply", ""), "status": job["status"], "error": job.get("error") or ""})
+                                    "content": result.get("reply", ""), "status": job["status"], "error": job.get("error") or "",
+                                    "replyHistory": [entry["reply"] for entry in job.get("toolContext", [])
+                                                     if isinstance(entry.get("reply"), str) and entry["reply"]],
+                                    "contextMeta": copy.deepcopy(job.get("contextMeta") or result.get("contextMeta")),
+                                    "execution": {"status": job["status"],
+                                                  "contextMeta": copy.deepcopy(job.get("contextMeta") or result.get("contextMeta")),
+                                                  "events": copy.deepcopy(job.get("events", [])[-240:]),
+                                                  "toolHistory": copy.deepcopy(job.get("toolHistory", [])[-240:]),
+                                                  "questions": self._question_records(job),
+                                                  "plan": copy.deepcopy(next((operation.get("args", {}).get("items", [])
+                                                      for entry in reversed(job.get("toolContext", []))
+                                                      for operation in reversed(entry.get("operations", []))
+                                                      if operation.get("tool") == "plan_update"), []))}})
                 for record in records:
                     position = next((i for i, item in enumerate(updated["messages"]) if item.get("id") == record["id"]), None)
                     if position is None:
@@ -235,6 +394,10 @@ class ConversationService:
                     outputs = {image.get("index", i): image for i, image in enumerate(previous.get("outputs", []))}
                     outputs.update({image.get("index", i): image for i, image in enumerate(record["outputs"])})
                     record["outputs"] = [outputs[key] for key in sorted(outputs)]
+                    failed = {item.get("index", i): item for i, item in enumerate(previous.get("failed", []))}
+                    failed.update({item.get("index", i): item for i, item in enumerate(record["failed"])})
+                    # A recovered output supersedes its slot's failure; other failures survive projection updates.
+                    record["failed"] = [failed[key] for key in sorted(failed) if key not in outputs]
                     if previous.get("status") in ("success", "error", "cancelled", "interrupted") and record["status"] == "generating":
                         record.update({key: previous.get(key) for key in ("status", "error", "runMs")})
                     logs[position] = record

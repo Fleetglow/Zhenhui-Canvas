@@ -47,16 +47,19 @@ class ConversationSaveRequest(BaseModel):
     # Missing revision reaches the service and returns 409 rather than bypassing CAS.
     revision: int | None = Field(default=None, ge=0)
     title: Title = "未命名对话"
+    pinned: bool = False
     messages: list[dict[str, Any]] = Field(default_factory=list, max_length=10000)
     generationLogs: list[dict[str, Any]] = Field(default_factory=list, max_length=10000)
     attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=256)
     jobIds: list[JobId] = Field(default_factory=list, max_length=20000)
+    dismissedJobIds: list[JobId] = Field(default_factory=list, max_length=20000)
     mode: Literal["image", "agent"] = "image"
     draft: dict[str, Any] = Field(default_factory=dict)
     # Accept a complete GET response; immutable metadata is ignored by the service.
     id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None = None
     createdAt: Annotated[str, Field(max_length=64)] | None = None
     updatedAt: Annotated[str, Field(max_length=64)] | None = None
+    pinnedAt: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
 
     @field_validator("messages", "generationLogs", "attachments")
     @classmethod
@@ -76,7 +79,7 @@ class ConversationSaveRequest(BaseModel):
         return self
 
 
-def build_router(conversations_service):
+def build_router(conversations_service, runtime):
     router = APIRouter()
 
     # Sync handlers run filesystem work in FastAPI's worker pool.
@@ -95,5 +98,11 @@ def build_router(conversations_service):
     @router.put("/api/conversations/{conversation_id}")
     def save_conversation(conversation_id: str, request: ConversationSaveRequest):
         return conversations_service.save(conversation_id, request.model_dump(exclude_unset=True))
+
+    @router.delete("/api/conversations/{conversation_id}")
+    async def delete_conversation(conversation_id: str):
+        # No await between checking runtime jobs and hiding the snapshot: job creation
+        # validates its source and registers in memory on this same event loop.
+        return conversations_service.delete(conversation_id, runtime)
 
     return router

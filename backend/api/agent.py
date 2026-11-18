@@ -156,7 +156,8 @@ async def report_agent_operation(job_id: str, request: AgentOperationResult, req
             if pending["status"] != "executing":
                 raise HTTPException(status_code=409, detail="操作未获授权")
             pending.update(status="reported", success=request.success, result=request.result)
-            job.setdefault("toolHistory", []).append({"step": job["step"], "tool": pending["tool"], "args": pending["args"], "ok": request.success, "result": request.result, "at": time.time()})
+            job.setdefault("toolHistory", []).append({"step": job["step"], "phase": "execution", "operationId": request.operationId,
+                "tool": pending["tool"], "args": pending["args"], "ok": request.success, "result": request.result, "at": time.time()})
             job["toolHistory"] = job["toolHistory"][-240:]
             job.setdefault("events", []).append({"type": "tool_completed" if request.success else "tool_failed", "tool": pending["tool"], "at": time.time()})
             job["events"] = job["events"][-240:]
@@ -228,12 +229,32 @@ async def report_agent_operation(job_id: str, request: AgentOperationResult, req
 async def answer_agent_question(job_id: str, request: AgentQuestionAnswer, req: Request):
     async with req.app.state.agent_run_lock(job_id):
         job = _agent_job(job_id, request.canvasContext, req, "waiting_user")
-        next_request = req.app.state.next_agent_request(job, request.canvasContext, request.answer)
-        job["round"] = 0
-        job["status"] = "generating"
-        job.setdefault("events", []).append({"type": "user_answer", "at": time.time()})
-        await req.app.state.persist_agent_chat_job(job_id)
-        req.app.state.agent_chat_tasks[job_id] = asyncio.create_task(req.app.state.run_agent_chat_job(job_id, next_request))
+        question = next((operation for operation in job.get("result", {}).get("operations", [])
+                         if operation.get("tool") == "ask_user"), {})
+        reply = job.get("result", {}).get("reply", "")
+        # next_agent_request also replaces readScope/toolContext; rollback starts before it.
+        fields = ("readScope", "toolContext", "round", "status", "events")
+        before = {key: deepcopy(job[key]) for key in fields if key in job}
+        try:
+            next_request = req.app.state.next_agent_request(job, request.canvasContext, request.answer)
+            job["round"] = 0
+            job["status"] = "generating"
+            job["events"] = [*job.get("events", []), {"type": "user_answer", "at": time.time(),
+                "step": job.get("step", 0), "questionId": question.get("operationId", ""),
+                "question": question.get("args", {}), "content": reply, "answer": request.answer}]
+            await req.app.state.persist_agent_chat_job(job_id)
+        except (Exception, asyncio.CancelledError):
+            for key in fields:
+                # DELETE can cancel while persistence yields; never revive a stopped job.
+                if key == "status" and job.get("status") == "cancelled":
+                    continue
+                if key in before:
+                    job[key] = before[key]
+                else:
+                    job.pop(key, None)
+            raise
+        if job.get("status") == "generating":
+            req.app.state.agent_chat_tasks[job_id] = asyncio.create_task(req.app.state.run_agent_chat_job(job_id, next_request))
         return {"ok": True, "status": job["status"]}
 
 

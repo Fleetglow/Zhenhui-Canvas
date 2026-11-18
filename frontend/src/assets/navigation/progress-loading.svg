@@ -1,0 +1,13 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="loading">
+<rect width="40" height="40" rx="8" fill="url(#paint0_linear_0_41)"/>
+<rect x="0.5" y="0.5" width="39" height="39" rx="7.5" stroke="#00002D" stroke-opacity="0.0901961"/>
+<path id="Ellipse 2" d="M28 20C28 21.5823 27.5308 23.129 26.6518 24.4446C25.7727 25.7602 24.5233 26.7855 23.0615 27.391C21.5997 27.9965 19.9911 28.155 18.4393 27.8463C16.8874 27.5376 15.462 26.7757 14.3431 25.6569C13.2243 24.538 12.4624 23.1126 12.1537 21.5607C11.845 20.0089 12.0035 18.4003 12.609 16.9385C13.2145 15.4767 14.2398 14.2273 15.5554 13.3482C16.871 12.4692 18.4177 12 20 12" stroke-linecap="round" stroke="#00002F" stroke-opacity="0.14902"/>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_41" x1="20" y1="0" x2="20" y2="40" gradientUnits="userSpaceOnUse">
+<stop stop-color="#FEFBE9"/>
+<stop offset="1" stop-color="#F4FAFF"/>
+</linearGradient>
+</defs>
+</svg>

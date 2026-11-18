@@ -488,7 +488,7 @@ class UpstreamService:
             if response.status_code in {403, 404}:
                 raise ModelUnavailableError(model, response.status_code)
             if response.status_code >= 400:
-                raise HTTPException(status_code=502, detail=f"文本生成上游返回 HTTP {response.status_code}")
+                raise_for_upstream(response, "文本生成请求失败")
             raw = response.json()
         except HTTPException:
             raise

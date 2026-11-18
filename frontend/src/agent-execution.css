@@ -1,0 +1,21 @@
+.agent-execution-records, .agent-execution-steps { display: grid; gap: 6px; margin: 0; min-width: 0; }
+.agent-execution-step, .agent-execution-history { padding: 0; color: var(--Text-Second); font-size: 12px; }
+:is(.agent-execution-step, .agent-execution-history) > summary { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; line-height: 20px; list-style: none; }
+:is(.agent-execution-step, .agent-execution-history) > summary::-webkit-details-marker { display: none; }
+:is(.agent-execution-step, .agent-execution-history) > summary::before { content: ""; order: -2; flex: 0 0 auto; width: 5px; height: 5px; margin: 8px 5px 0 2px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); }
+:is(.agent-execution-step, .agent-execution-history):has(> :not(summary))[open] > summary::before { transform: rotate(45deg); }
+:is(.agent-execution-step, .agent-execution-history):not(:has(> :not(summary))) > summary::before { display: none; }
+:is(.agent-execution-step, .agent-execution-history):not(:has(> :not(summary))) > summary { cursor: default; }
+.agent-execution-history > .agent-execution-records { margin: 6px 0 0 16px; }
+.agent-execution-tool-icon { order: -1; display: inline-flex; flex: 0 0 14px; width: 14px; height: 14px; margin-top: 3px; }
+.agent-execution-tool-icon svg { width: 100%; height: 100%; }
+.agent-execution-step pre { margin: 6px 0 0 32px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.agent-execution-records summary { overflow-wrap: anywhere; min-width: 0; }
+.agent-execution-step.is-unconfirmed > summary, .agent-image-event.is-failed > summary { color: var(--Colors-Semantic-Error-11); }
+.conversation-message > .agent-execution-records, .conversation-message > .agent-execution-history { margin-bottom: 12px; white-space: normal; }
+.conversation-message .agent-plan { padding-left: 10px; border-left: 2px solid var(--Colors-Accent-Accent-9); }
+.conversation-message .agent-plan ol { margin: 8px 0 0 18px; padding: 0; }
+.conversation-message .agent-plan li { margin: 3px 0; }
+.conversation-message .agent-run-plan li.is-completed { color: var(--Colors-Semantic-Success-11, var(--Text-Main)); }
+.conversation-message .agent-run-plan li.is-running { color: var(--Colors-Accent-Accent-11); }
+.conversation-message .agent-run-plan li.is-cancelled { color: var(--Colors-Semantic-Error-11); }

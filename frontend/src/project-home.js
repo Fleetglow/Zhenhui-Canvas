@@ -5,11 +5,12 @@ export function mountProjectHome(container) {
 const root = document.createElement('div');
 root.id = 'project-home';
 root.innerHTML = `<aside class="project-home-sidebar">
-  <header><h1>项目</h1><button type="button" data-action="new-workspace" aria-label="新建项目">${icons['template-add']}</button></header>
+  <header><h1>项目</h1><button type="button" data-action="collapse-sidebar" aria-label="收起项目列表" title="收起项目列表" aria-expanded="true">${icons['agent-sidebar']}</button></header>
+  <button class="project-home-new-workspace" type="button" data-action="new-workspace">${icons['template-add']}<span>新建项目</span></button>
   <div id="project-home-workspaces"></div>
 </aside>
 <section class="project-home-main" aria-label="画布">
-  <header><h2 id="project-home-title">画布</h2><span id="project-home-count">0</span></header>
+  <header><button class="project-home-expand" type="button" data-action="expand-sidebar" aria-label="展开项目列表" title="展开项目列表" aria-expanded="false">${icons['agent-sidebar']}</button><h2 id="project-home-title">画布</h2><span id="project-home-count">0</span></header>
   <div class="app-page-notice" role="status" aria-live="polite" hidden></div>
   <div id="project-home-grid" class="project-home-grid"></div>
 </section>`;
@@ -371,6 +372,16 @@ listen(document, 'click', async (event) => {
   const owned = root.contains(event.target) || [...overlays].some((overlay) => overlay.contains(event.target));
   if (!owned) { closeOverlays(); return; }
   if (event.target.closest('[data-action="retry-projects"]')) return refresh();
+  const sidebarAction = event.target.closest('[data-action]')?.dataset.action;
+  if (sidebarAction === 'collapse-sidebar' || sidebarAction === 'expand-sidebar') {
+    const collapsed = sidebarAction === 'collapse-sidebar';
+    closeOverlays();
+    root.classList.toggle('is-collapsed', collapsed);
+    root.querySelector('[data-action="collapse-sidebar"]').setAttribute('aria-expanded', String(!collapsed));
+    root.querySelector('[data-action="expand-sidebar"]').setAttribute('aria-expanded', String(!collapsed));
+    root.querySelector(`[data-action="${collapsed ? 'expand-sidebar' : 'collapse-sidebar'}"]`).focus();
+    return;
+  }
   if (!index) return;
   const workspace = event.target.closest('[data-workspace-id]');
   const card = event.target.closest('[data-project-id]');

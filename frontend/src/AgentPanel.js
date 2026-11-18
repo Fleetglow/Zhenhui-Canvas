@@ -1,11 +1,15 @@
 import { STORAGE_KEYS } from './storageKeys.js';
+import { IMAGE_TIMEOUT_PARAMS, planImageCandidates, agentContextLabel } from './agentGenerationPolicy.js';
+export { IMAGE_TIMEOUT_PARAMS, planImageCandidates } from './agentGenerationPolicy.js';
+import { renderModelEvent, renderImageEvent } from './AgentExecution.js';
+import { bindAttachmentSorting } from './attachmentSorting.js';
 import { resolveAutomaticRatio } from "./generationRatioResolver.js";
 import { MAX_REFERENCE_IMAGES } from "./constants.js";
 import { icons as sharedIcons } from "./icons.js";
 import { agentCanvasMethods, MAX_CREATED_NODES } from "./AgentCanvasOperations.js";
 import { localizeGenerationError } from "./ErrorHandler.js";
 
-const SKILL_BOOK_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M8 4L8 13.3333" stroke-linecap="round" stroke="currentColor"/><path d="M7.99967 4.01086C7.54175 3.50154 6.21418 2.6144 3.98671 2.19029C2.85827 1.97544 2.29405 1.86801 1.81353 2.27976C1.33301 2.69152 1.33301 3.36015 1.33301 4.69741V9.50331C1.33301 10.726 1.33301 11.3374 1.64141 11.7191C1.9498 12.1008 2.62877 12.2301 3.98671 12.4886C5.19723 12.7191 6.14197 13.0864 6.8258 13.4554C7.49859 13.8185 7.83501 14 7.99967 14C8.16434 14 8.50075 13.8185 9.17355 13.4554C9.85738 13.0864 10.8021 12.7191 12.0126 12.4886C13.3706 12.2301 14.0495 12.1008 14.3579 11.7191C14.6663 11.3374 14.6663 10.726 14.6663 9.50331V4.69741C14.6663 3.36015 14.6663 2.69152 14.1858 2.27976C13.7053 1.86801 13.1411 1.97544 12.0126 2.19029C9.78517 2.6144 8.4576 3.50154 7.99967 4.01086Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/></svg>';
+const SKILL_BOOK_ICON = sharedIcons.skill;
 const MAX_OPERATIONS = 60;
 const MAX_AGENT_TOOL_ROUNDS = 4;
 const POLL_BACKOFF_INITIAL = 1000;
@@ -13,17 +17,6 @@ const POLL_BACKOFF_MAX = 5000;
 // 等待节点生成结束的上限：后端重启/任务丢失时节点状态不会回写，没有超时就会永久 busy。
 const GENERATION_WAIT_TIMEOUT = 120000;
 const GENERATION_WAIT_INTERVAL = 500;
-// ===== Agent 生图链路（自动切换平台 + 三层超时）=====
-// L1 单次 fetch 超时：网络挂死时不能无限等待，20s 无响应即判本次尝试失败并切换平台。
-const IMAGE_FETCH_TIMEOUT = 20000;
-// L2 无进展停滞超时：后端一直回 generating 但没有任何进展时的兜底（60s）。
-const IMAGE_STALL_TIMEOUT = 60000;
-// L3 整次生图总上限：单张图（含所有候选平台）累计耗时上限（4min）。
-const IMAGE_TOTAL_DEADLINE = 240000;
-// 单次生图最多尝试的平台数量（按 platformId 去重后封顶）。
-const MAX_IMAGE_PLATFORMS = 3;
-// 生图超时总开关：置为 false 即整体退回改造前行为（便于对照排查）。
-const IMAGE_TIMEOUT_ENABLED = true;
 // 单条消息的活动事件上界，避免长会话无限膨胀。
 const MAX_ACTIVITY_EVENTS = 200;
 // 活动事件的**绝对硬上限**：失败类虽「永不裁剪」，但极端场景（超长会话海量失败）下
@@ -41,16 +34,6 @@ const activityTrimLevel = (event) => {
 };
 // 生图活动事件类型：独立于文本模型的 model_* 四类，避免污染文本模型统计。
 const IMAGE_ACTIVITY_TYPES = ["image_model_attempt", "image_model_failed", "image_model_switch", "image_model_selected"];
-// 生图超时参数（模块级默认值）。实例可用 `panel.imageTimeouts = {...}` 覆盖，
-// 覆盖在**每次调用时**读取（见 resolveImageTimeouts），不在模块加载时固化，
-// 这样单测才能注入毫秒级阈值、在毫秒级跑完三层超时用例。
-export const IMAGE_TIMEOUT_PARAMS = {
-  fetchMs: IMAGE_FETCH_TIMEOUT,
-  stallMs: IMAGE_STALL_TIMEOUT,
-  totalMs: IMAGE_TOTAL_DEADLINE,
-  maxPlatforms: MAX_IMAGE_PLATFORMS,
-  enabled: IMAGE_TIMEOUT_ENABLED,
-};
 // 等待时长的人类可读格式：不足 1s 用毫秒，否则取整到秒。
 const durationText = (ms) => (ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms)}ms`);
 const GENERATION_KEYS = new Set([
@@ -101,18 +84,6 @@ export const normalizeAt = (value) => {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) return 0;
   return number < 1e11 ? number * 1000 : number;
-};
-// 生图候选平台序列（纯函数）：按 platformId 去重（同一平台只保留其首选模型）并封顶 maxPlatforms。
-// 抽成纯函数是为了能**直接断言**去重粒度与封顶顺序，不必驱动整条生图链路。
-export const planImageCandidates = (models, maxPlatforms = MAX_IMAGE_PLATFORMS) => {
-  const list = [];
-  for (const item of Array.isArray(models) ? models : []) {
-    if (!item?.platformId || !item?.model) continue;
-    if (list.some((entry) => entry.platformId === item.platformId)) continue;
-    list.push({ platformId: item.platformId, model: item.model });
-  }
-  const limit = Number(maxPlatforms);
-  return list.slice(0, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : MAX_IMAGE_PLATFORMS);
 };
 // 执行记录混排条目（纯函数）：把文本模型 / 生图 / 技能 / 工具步骤 / 非工具步五类来源归一成条目，
 // 按 normalizeAt 归一化后的时间**正序**排序（sortAt 相同则保持原顺序）。
@@ -234,7 +205,6 @@ const questionOptionText = (value) => {
 const getDataset = (event, sel) => event.target.closest(sel)?.dataset;
 const requestsCanvasRead = (value) => !/(?:不要|别|禁止|无需|不必).{0,6}(?:读取|查看|看看|查询|检查|分析|扫描).{0,12}(?:画布|节点|连线)/.test(value)
   && /(?:读取|查看|看看|列出|查询|检查|分析|总结|获取|扫描|搜索|找).{0,12}(?:画布|节点|连线)|(?:画布|节点|连线).{0,12}(?:有哪些|有什么|有没有|是什么|读取|查看|列出|查询|分析|总结)/.test(value);
-const READ_SCOPE_LABELS = { attachments: "附加节点", selection: "当前选区", viewport: "当前视口", all: "整张画布" };
 // 历史仅去除图片二进制冗余；不截断文本或工具结果。
 const historyValue = (value) => {
   if (typeof value === "string" && /^data:image\//i.test(value)) return "[图片数据已省略]";
@@ -445,6 +415,10 @@ export class AgentPanel {
   }
 
   bind() {
+    this.cancelAttachmentSort = bindAttachmentSorting(this.attachmentsEl, '.agent-attachments > span', (order) => {
+      this.draftAttachments = order.map((index) => this.draftAttachments[index]);
+      this.renderAttachments();
+    });
     this.skillSearch.addEventListener("input", () => this.renderSkills());
     this.skillSearch.addEventListener("keydown", (event) => {
       if (event.key === "Enter") event.preventDefault();
@@ -520,8 +494,14 @@ export class AgentPanel {
         if (this.isBusy()) this.stop();
         else if (!this.hasPendingPlan()) void this.send();
       });
+    window.addEventListener('agent-settings-changed', (event) => {
+      if (!event.detail || this.isBusy()) return;
+      this.settings = { ...this.settings, ...event.detail, mode: 'auto' };
+      this.reconcileModels();
+      this.renderModels();
+    });
     this.input.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" || event.shiftKey) return;
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
       event.preventDefault();
       if (!this.isBusy() && !this.hasPendingPlan()) void this.send();
     });
@@ -882,7 +862,7 @@ export class AgentPanel {
         Promise.all([
           ...ids.map((id) => this.waitForGeneration(id)),
           ...jobs.map((job) =>
-            this.pollBackgroundGeneration(job, resumeController, {
+            this.pollBackgroundGeneration({ ...job, created: true }, resumeController, {
               deadlineAt: Date.now() + this.resolveImageTimeouts().totalMs,
             }).catch(
               (error) => {
@@ -1457,11 +1437,13 @@ export class AgentPanel {
 
   async saveSettings() {
     try {
-      await fetch("/api/settings/agent", {
+      const response = await fetch("/api/settings/agent", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...this.settings, mode: "auto" }),
       });
+      if (!response.ok) throw new Error(`保存 Agent 设置失败（HTTP ${response.status}）`);
+      window.dispatchEvent(new CustomEvent('agent-settings-changed', { detail: { ...this.settings } }));
     } catch (err) {
       console.error("Agent 设置保存失败:", err);
     }
@@ -2894,7 +2876,7 @@ export class AgentPanel {
         controller.signal,
         timeouts.enabled ? timeouts.fetchMs : 0,
       );
-      let response;
+      let response, payload;
       try {
         const pending = this.httpFetch(
           `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
@@ -2904,12 +2886,12 @@ export class AgentPanel {
             body: createJob ? JSON.stringify(job.request) : undefined,
             signal: request.signal || controller.signal,
           },
-        );
+        ).then(async (result) => ({ response: result, payload: await result.json() }));
         // 与硬超时 promise 竞速：即便 fetch 实现不理会 abort signal，这次请求也一定会在
         // fetchMs 内结束（否则「首个候选的 Promise 永不 settle」会再次堵死整条链路）。
-        response = request.timeoutPromise
+        ({ response, payload } = request.timeoutPromise
           ? await Promise.race([pending, request.timeoutPromise])
-          : await pending;
+          : await pending);
       } catch (error) {
         // 「用户已停止」永远优先于「超时」：用户在 fetchMs 到点同一瞬间点停止时，
         // Promise.race 可能先拿到 timeoutPromise 的 TimeoutError —— 若先判 TimeoutError，
@@ -2922,16 +2904,10 @@ export class AgentPanel {
       } finally {
         request.dispose();
       }
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        if (!createJob && response.status === 404 && job.request && !job.noRetry) {
-          createJob = true;
-          backoff = POLL_BACKOFF_INITIAL;
-          continue;
-        }
-        throw buildError(payload.detail || `图片生成失败（HTTP ${response.status}）`);
-      }
+      if (!response.ok) throw buildError(payload.detail || `图片生成失败（HTTP ${response.status}）`);
       job.created = true;
+      job.status = payload.status;
+      job.retrySafe = payload.status === 'error' && payload.retrySafe === true;
       if (timeouts.enabled) {
         const key = imageProgressKey(payload);
         if (key !== progressKey) {
@@ -3338,12 +3314,17 @@ export class AgentPanel {
           });
           slot.error = reason;
           if (previous) previous.reason = reason;
-          // 取消旧后端任务并从登记处移除，丢弃迟到结果（防重复出图/重复扣费）。
           attemptController.abort();
-          void this.cancelJobRequest(
-            `/api/generate/image/jobs/${encodeURIComponent(job.jobId)}`,
-            "图片生成任务",
-          );
+          // Unknown outcomes keep their original job ID for GET-only recovery.
+          if (job.retrySafe !== true) {
+            slot.status = 'failed';
+            slot.placeholder.status = 'failed';
+            slot.placeholder.error = `${reason}；请核对原任务，未自动切换平台`;
+            slot.error = slot.placeholder.error;
+            job.unconfirmed = !['success', 'error', 'cancelled', 'interrupted'].includes(job.status);
+            if (message) { this.persist(); this.render(); }
+            throw error;
+          }
           this.pushImageActivity(message, "image_model_failed", {
             platformId: candidate.platformId,
             model: candidate.model,
@@ -3357,10 +3338,9 @@ export class AgentPanel {
           // 继续下一个候选平台（autoModel 关闭时候选只有一个，等价于首次失败即终态）。
         } finally {
           attemptController.abort();
-          jobs.delete(job);
-          if (message) {
-            message.backgroundJobs = (message.backgroundJobs || [])
-              .filter((item) => item?.jobId !== job.jobId);
+          if (!job.unconfirmed) {
+            jobs.delete(job);
+            if (message) message.backgroundJobs = (message.backgroundJobs || []).filter((item) => item?.jobId !== job.jobId);
           }
         }
       }
@@ -3477,19 +3457,7 @@ export class AgentPanel {
   }
 
   contextMetaLabel(meta) {
-    const estimate = Number(meta.estimate?.inputTokens);
-    const capacity = meta.capacity?.contextWindow;
-    const known = meta.capacity?.source === "configured" && Number.isFinite(capacity) && capacity > 0;
-    const parts = [`上次请求上下文估算 ${Number.isFinite(estimate) ? estimate : "未知"} tokens（非精确计量）`,
-      known ? `模型容量 ${capacity}${Number.isFinite(estimate) ? ` · 约 ${(estimate / capacity * 100).toFixed(1)}%` : ""}` : "模型容量未知"];
-    const model = meta.model;
-    if (model) parts.push(`上次模型 ${model.platformId || ""} / ${model.model || "未知"}${model.platformId !== this.settings.textPlatformId || model.model !== this.settings.textModel ? "（与当前模型不同）" : ""}`);
-    if (meta.scope) parts.push(`范围 ${READ_SCOPE_LABELS[meta.scope.mode] || meta.scope.mode} · 允许 ${meta.scope.allowedNodeCount} / 纳入 ${meta.scope.includedNodeCount} · 遗漏 ${meta.scope.omittedNodeCount || 0} 节点`);
-    if (meta.history?.omittedTurns) parts.push(`历史裁剪 ${meta.history.omittedTurns} 轮`);
-    if (meta.history?.legacyIncomplete) parts.push("旧历史信息不完整");
-    if (meta.estimate?.imageEstimateUncertain) parts.push("图片 token 估算不确定");
-    for (const warning of meta.warnings || []) parts.push(warning.message || warning.code);
-    return parts.join("；");
+    return agentContextLabel(meta, this.settings);
   }
 
   receiveContextMeta(message, payload) {
@@ -4349,47 +4317,12 @@ export class AgentPanel {
 
   // 文本模型事件：每条一个独立条目（不再聚合），文案沿用原有措辞不改字。
   renderModelEvent(event) {
-    const detail = document.createElement("details");
-    detail.className = "agent-execution-step agent-model-event";
-    const summary = document.createElement("summary");
-    const name = `${this.platformName(event.platformId)} / ${event.model || ""}`;
-    summary.textContent = event.type === "model_attempt" ? `正在调用模型：${name}`
-      : event.type === "model_switch" ? `正在切换备用模型：${name}`
-        : event.type === "model_failed" ? `模型调用失败：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""} · ${event.reason || "请求失败"}`
-        : `模型响应成功：${name}${event.elapsedMs != null ? ` · ${(event.elapsedMs / 1000).toFixed(1)}s` : ""}`;
-    const icon = document.createElement("span");
-    icon.className = "agent-execution-tool-icon";
-    icon.innerHTML = sharedIcons["agent-tool"];
-    summary.appendChild(icon);
-    detail.appendChild(summary);
-    return detail;
+    return renderModelEvent(event, (id) => this.platformName(id));
   }
 
   // 生图事件：每条一个独立条目，文案区分「尝试 / 切换 / 失败 / 成功」。
   renderImageEvent(event) {
-    const detail = document.createElement("details");
-    detail.className = `agent-execution-step agent-image-event${event.type === "image_model_failed" ? " is-failed" : ""}`;
-    const summary = document.createElement("summary");
-    const name = `${this.platformName(event.platformId)} / ${event.model || ""}`;
-    const elapsed = Number.isFinite(Number(event.elapsedMs))
-      ? `${(Number(event.elapsedMs) / 1000).toFixed(1)}s` : "";
-    const index = (Number(event.index) || 0) + 1;
-    if (event.type === "image_model_attempt") {
-      summary.textContent = `正在使用 ${name} 生成图片…（第 ${index} 张）`;
-    } else if (event.type === "image_model_switch") {
-      const target = `${this.platformName(event.switchTo?.platformId)} / ${event.switchTo?.model || ""}`;
-      summary.textContent = `已切换平台：${name} → ${target}（原因：${event.reason || "请求失败"}）`;
-    } else if (event.type === "image_model_failed") {
-      summary.textContent = `生图失败：${name} — ${event.reason || "请求失败"}${elapsed ? `（等待 ${elapsed}）` : ""}`;
-    } else {
-      summary.textContent = `生图成功：${name}（耗时 ${elapsed || "未知"}，共尝试 ${Number(event.attempts) || 1} 个平台）`;
-    }
-    const icon = document.createElement("span");
-    icon.className = "agent-execution-tool-icon";
-    icon.innerHTML = sharedIcons["agent-tool"];
-    summary.appendChild(icon);
-    detail.appendChild(summary);
-    return detail;
+    return renderImageEvent(event, (id) => this.platformName(id));
   }
 
   // 技能事件：沿用原有 DOM 逻辑，交给统一渲染器按时间混排。
@@ -4821,6 +4754,7 @@ export class AgentPanel {
   }
 
   renderAttachments() {
+    this.cancelAttachmentSort?.();
     this.attachmentsEl.replaceChildren(
       ...this.draftAttachments.map((attachment) => {
         const chip = document.createElement("span");

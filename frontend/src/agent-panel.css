@@ -1,19 +1,6 @@
 html {
   --agent-panel-space: 0px;
 }
-.agent-execution-records, .agent-execution-steps { display: grid; gap: 6px; margin: 0; min-width: 0; }
-.agent-execution-step, .agent-execution-history { padding: 0; color: var(--Text-Second); font-size: 12px; }
-:is(.agent-execution-step, .agent-execution-history) > summary { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; line-height: 20px; list-style: none; }
-:is(.agent-execution-step, .agent-execution-history) > summary::-webkit-details-marker { display: none; }
-:is(.agent-execution-step, .agent-execution-history) > summary::before { content: ""; order: -2; flex: 0 0 auto; width: 5px; height: 5px; margin: 8px 5px 0 2px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); }
-:is(.agent-execution-step, .agent-execution-history):has(> :not(summary))[open] > summary::before { transform: rotate(45deg); }
-/* 只有 summary、没有 body 的条目（模型事件 / 生图事件 / 无正文的工具步）：不画折叠箭头，也不可点。 */
-:is(.agent-execution-step, .agent-execution-history):not(:has(> :not(summary))) > summary::before { display: none; }
-:is(.agent-execution-step, .agent-execution-history):not(:has(> :not(summary))) > summary { cursor: default; }
-.agent-execution-history > .agent-execution-records { margin: 6px 0 0 16px; }
-.agent-execution-tool-icon { order: -1; display: inline-flex; flex: 0 0 14px; width: 14px; height: 14px; margin-top: 3px; }
-.agent-execution-tool-icon svg { width: 100%; height: 100%; }
-.agent-execution-step pre { margin: 6px 0 0 32px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .agent-sync-notice, .agent-answer-summary { margin: 0; padding: 0; color: var(--Text-Second); font-size: 12px; overflow-wrap: anywhere; }
 .agent-sync-notice p { margin: 0 0 6px; }
 .agent-sync-notice button { font: inherit; cursor: pointer; }
@@ -461,7 +448,26 @@ html {
 }
 .agent-attachments > span {
   max-width: 150px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
+.agent-attachments > span.is-dragging { z-index: 8; cursor: grabbing; }
+.agent-attachments.is-sorting > span .agent-chip-preview,
+.agent-attachments.is-sorting > span button { opacity: 0; pointer-events: none; }
+.agent-attachments > span.is-drop-before::before,
+.agent-attachments > span.is-drop-after::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--Colors-Accent-Accent-9);
+  box-shadow: 0 0 0 2px var(--Panel-default);
+}
+.agent-attachments > span.is-drop-before::before { left: -4px; }
+.agent-attachments > span.is-drop-after::after { right: -4px; }
 .agent-message-attachments img,
 .agent-attachments img {
   width: 16px;
@@ -494,14 +500,33 @@ html {
   opacity: 1;
   transform: none;
 }
-.agent-attachments button {
+.agent-attachments button,
+.agent-skill-chip button {
+  position: absolute;
+  z-index: 7;
+  top: -5px;
+  right: -5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 16px;
   height: 16px;
   padding: 0;
-  border: 0;
-  color: var(--Text-Second);
-  background: transparent;
+  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+  border-radius: 50%;
+  color: #1c2024;
+  background: #fff;
+  font: 12px/1 var(--font);
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+.agent-attachments > span:hover button,
+.agent-attachments > span:focus-within button,
+.agent-skill-chip:hover button,
+.agent-skill-chip:focus-within button {
+  opacity: 1;
+  pointer-events: auto;
 }
 .agent-plan {
   width: 100%;
@@ -726,6 +751,7 @@ html {
 .agent-skill-icon { display: inline-flex; width: 14px; height: 14px; flex: 0 0 14px; }
 .agent-skill-icon svg { width: 100%; height: 100%; }
 .agent-skill-chip {
+  position: relative;
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
@@ -741,18 +767,6 @@ html {
 }
 .agent-message-skill { margin: 0 6px 0 0; padding: 2px 8px; vertical-align: middle; line-height: 20px; }
 .agent-skill-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-skill-chip button {
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  color: inherit;
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-}
 .agent-skill-popover {
   left: 8px;
   bottom: 48px;

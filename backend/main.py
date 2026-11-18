@@ -68,7 +68,7 @@ def create_application(config: AppConfig | None = None) -> Application:
     app.include_router(agent.router)
     app.include_router(asset.router)
     app.include_router(projects.build_router(assets, index, runtime, sse, history))
-    app.include_router(conversation_routes.build_router(conversations))
+    app.include_router(conversation_routes.build_router(conversations, runtime))
     app.include_router(history_routes.build_router(history))
     app.include_router(settings_routes.build_router(config, runtime, settings, sse))
     app.include_router(storage_routes.build_router(config, runtime, storage, templates, upstream))

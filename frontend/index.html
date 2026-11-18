@@ -6,7 +6,12 @@
   <title>甄绘画布 - 灵感</title>
   <script src="/theme-bootstrap.js"></script>
   <style>
-    [data-startup-pending] body { visibility: hidden; }
+    [data-startup-pending] #app-home { display: none; }
+    .app-startup { display: none; }
+    [data-startup-pending] .app-startup { display: flex; position: fixed; inset: 0; align-items: center; justify-content: center; flex-direction: column; gap: 16px; background: var(--Background-Canvas); color: var(--Text-Second); font: 14px/20px var(--font); }
+    .app-startup-spinner { width: 28px; height: 28px; border: 2px solid var(--Colors-Neutral-Neutral-Alpha-4); border-top-color: var(--Text-Main); border-radius: 50%; animation: app-startup-spin 800ms linear infinite; }
+    @keyframes app-startup-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .app-startup-spinner { animation: none; } }
     :root { --Custom-modal-backdrop: rgba(248, 250, 252, 0.42); --modal-backdrop: var(--Custom-modal-backdrop); --modal-backdrop-blur: blur(18px); --panel-shadow: 0 8px 32px var(--Colors-Neutral-Neutral-Alpha-3); --font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
     [data-theme="dark"] { --Custom-modal-backdrop: rgba(16, 18, 20, 0.42); }
   </style>
@@ -15,11 +20,21 @@
   <link rel="stylesheet" href="/src/design-tokens-radius.css" />
   <link rel="stylesheet" href="/src/project-home.css" />
   <link rel="stylesheet" href="/src/app-shell.css" />
+  <link rel="stylesheet" href="/src/generation-loader.css" />
+  <link rel="stylesheet" href="/src/conversation-page.css" />
+  <link rel="stylesheet" href="/src/agent-execution.css" />
+  <link rel="stylesheet" href="/src/agent-question.css" />
+  <link rel="stylesheet" href="/src/generation-params.css" />
+  <link rel="stylesheet" href="/src/creation-composer.css" />
+  <link rel="stylesheet" href="/src/prompt-template-library.css" />
+  <link rel="stylesheet" href="/src/image-lightbox.css" />
+  <link rel="stylesheet" href="/src/error-toast.css" />
   <link rel="stylesheet" href="/src/settings-panel.css" />
   <link rel="stylesheet" href="/src/model-selector.css" />
   <link rel="stylesheet" href="/src/focus-indicator.css" />
 </head>
 <body>
+  <div class="app-startup" role="status" aria-live="polite"><span class="app-startup-spinner" aria-hidden="true"></span><span>正在启动，等待后端就绪…</span></div>
   <div id="app-home"></div>
   <script type="module" src="/src/app-home.js"></script>
 </body>

@@ -24,7 +24,7 @@ button, input { font: inherit; }
 .app-placeholder p { max-width: 440px; margin: 0; color: var(--Text-Second); font-size: 14px; line-height: 24px; }
 .app-placeholder-icon { display: grid; width: 64px; height: 64px; place-items: center; border-radius: 16px; background: var(--Panel-default); color: var(--Text-Second); }
 .app-placeholder-icon svg { width: 28px; height: 28px; }
-.app-greeting-eyes { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100px; height: 60px; margin-bottom: 16px; border-radius: 40px; background: var(--Panel-solid); }
+.app-greeting-eyes { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100px; height: 60px; margin-bottom: 16px; border: 1px solid var(--Colors-Neutral-Neutral-5); border-radius: 40px; background: var(--Colors-Neutral-Neutral-1); }
 .app-greeting-eyes i { width: 10px; height: 18px; border-radius: 8px; background: var(--Text-Main); }
 .app-primary-link { display: inline-flex; min-height: 40px; align-items: center; gap: 8px; margin-top: 8px; padding: 0 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: 8px; background: var(--Panel-solid); color: var(--Text-Main); font-size: 14px; text-decoration: none; }
 .app-primary-link:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }

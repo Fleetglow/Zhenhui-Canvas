@@ -1,0 +1,867 @@
+import { icons } from './icons.js';
+import { renderAgentExecution } from './AgentExecution.js';
+import { agentContextLabel } from './agentGenerationPolicy.js';
+import { mountCreationComposer } from './creation-composer.js';
+import { createConversationStore, normalizeConversationAttachments } from './conversation-store.js';
+import { ImageLightbox } from './ImageLightbox.js';
+import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
+import { mergePrompt } from './promptTemplateState.js';
+import { normalizeRatio } from './generationRatioResolver.js';
+import { readSetting } from './settingsStore.js';
+import progressLoading from './assets/navigation/progress-loading.svg';
+import progressDownSvg from './assets/navigation/progress-down.svg?raw';
+
+const progressDown = progressDownSvg.replaceAll('fill="#000714" fill-opacity="0.623529"', 'fill="currentColor"');
+
+const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icon = (name) => String(icons[({ add: 'template-add', search: 'template-search', image: 'template-image', edit: 'template-edit', refresh: 'generate', delete: 'template-delete' })[name] || name] || '').replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"');
+const button = (action, label, name, extra = '') => `<button type="button" data-action="${action}" ${extra} title="${escape(label)}" aria-label="${escape(label)}">${icon(name)}<span>${escape(label)}</span></button>`;
+const safeImage = (url) => typeof url === 'string' && /^\/api\/(?:conversations\/[a-f0-9]{32}\/assets\/|projects\/[a-f0-9]{32}\/assets\/|assets\/|templates\/assets\/)/.test(url) ? url : '';
+const timestamp = (value) => {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? (number < 1e12 ? number * 1000 : number) : Date.parse(value) || 0;
+};
+const messageAttachments = (attachments = [], inline = false) => attachments.length ? `<${inline ? 'span' : 'div'} class="conversation-message-attachments${inline ? ' is-inline' : ''}">${attachments.map((attachment) => {
+  const urls = (attachment.imageUrls || [attachment.url]).map(safeImage).filter(Boolean);
+  const name = (attachment.name || attachment.label || '参考图').replace(/\.(?:png|jpe?g|webp|gif|avif|bmp|svg|tiff?|heic|heif)$/i, '');
+  return `<span class="conversation-message-attachment" title="${escape(name)}">${urls[0] ? `<img src="${escape(urls[0])}" alt=""><img class="conversation-attachment-preview" src="${escape(urls[0])}" alt="${escape(name)}">` : icon('image')}<span>${escape(name)}${urls.length > 1 ? ` · ${urls.length}张` : ''}</span></span>`;
+}).join('')}</${inline ? 'span' : 'div'}>` : '';
+let sharedLightbox;
+let sharedTemplates;
+let templateHost;
+let lightboxHost;
+
+function lightbox() {
+  return sharedLightbox ||= new ImageLightbox({ icons, allowedActions: ['rerun', 'img2img'], onAction: (action, payload) => lightboxHost?.(action, payload) ?? false });
+}
+function templates() {
+  return sharedTemplates ||= new PromptTemplateLibrary({
+    icons,
+    onApplyPrompt: ({ content, mode }) => templateHost?.apply(content, mode),
+    onPersistState: async (payload) => {
+      const response = await fetch('/api/prompt-templates', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      if (!response.ok) throw new Error('模板保存失败');
+    },
+    onPersistImage: async (file, name) => {
+      const body = new FormData(); body.append('file', file); body.append('name', name || file.name);
+      const response = await fetch('/api/templates/assets', { method: 'POST', body });
+      if (!response.ok) throw new Error('模板图片上传失败');
+      return (await response.json()).url;
+    },
+  });
+}
+
+export function mountConversationPage(container) {
+  const root = document.createElement('section');
+  root.className = 'conversation-page';
+  root.innerHTML = `<aside class="conversation-sidebar" aria-label="对话列表">
+    <header><h1>对话</h1>${button('collapse', '收起对话列表', 'agent-sidebar')}</header>
+    ${button('new', '新对话', 'add', 'class="conversation-new"')}
+    <div class="conversation-list" aria-live="polite"></div>
+  </aside><section class="conversation-main">
+    <header class="conversation-header"><div class="conversation-title-bar">${button('expand', '展开对话列表', 'agent-sidebar', 'class="conversation-expand"')}<span class="conversation-title">新对话</span></div>
+    <label class="conversation-search">${icon('search')}<input type="search" placeholder="搜索" aria-label="搜索对话和内容" maxlength="200"></label></header>
+    <div class="conversation-notice" role="status" hidden></div>
+    <div class="conversation-workspace"><div class="conversation-scroll" tabindex="0" aria-label="对话内容"><div class="conversation-records"></div></div>
+      <div class="conversation-welcome"><div class="conversation-glow" aria-hidden="true"></div><div class="app-greeting-eyes" aria-hidden="true"><i></i><i></i></div><h2>你好，今天想要创作什么？</h2></div>
+      <div class="conversation-bottom"><div class="conversation-progress-tools"><button type="button" class="conversation-progress" data-action="bottom" hidden></button></div><div class="conversation-composer"></div></div>
+    </div><div class="conversation-dialog" hidden></div>
+  </section>`;
+  container.append(root);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const list = root.querySelector('.conversation-list');
+  const scroll = root.querySelector('.conversation-scroll');
+  const records = root.querySelector('.conversation-records');
+  let referencePreview;
+  function closeReferencePreview() { referencePreview?.remove(); referencePreview = null; }
+  records.addEventListener('pointerover', (event) => {
+    const attachment = event.target.closest('.conversation-message-attachment');
+    if (!attachment || attachment.contains(event.relatedTarget)) return;
+    closeReferencePreview();
+    const source = attachment.querySelector('.conversation-attachment-preview');
+    if (!source) return;
+    const bounds = attachment.getBoundingClientRect();
+    const above = bounds.top > window.innerHeight - bounds.bottom;
+    referencePreview = source.cloneNode();
+    referencePreview.className = 'conversation-reference-tooltip';
+    referencePreview.style.left = `${Math.max(12, Math.min(bounds.left, window.innerWidth - 252))}px`;
+    referencePreview.style[above ? 'bottom' : 'top'] = `${above ? window.innerHeight - bounds.top + 8 : bounds.bottom + 8}px`;
+    referencePreview.style.maxHeight = `${Math.max(0, Math.min(320, (above ? bounds.top : window.innerHeight - bounds.bottom) - 20))}px`;
+    document.body.append(referencePreview);
+  }, { signal });
+  records.addEventListener('pointerout', (event) => {
+    const attachment = event.target.closest('.conversation-message-attachment');
+    if (attachment && !attachment.contains(event.relatedTarget)) closeReferencePreview();
+  }, { signal });
+  scroll.addEventListener('scroll', closeReferencePreview, { signal, passive: true });
+  window.addEventListener('resize', closeReferencePreview, { signal });
+  function layoutPrompts() {
+    for (const prompt of records.querySelectorAll('.conversation-prompt')) {
+      prompt.classList.remove('is-truncated');
+      prompt.style.setProperty('--prompt-params-width', `${prompt.querySelector('small').getBoundingClientRect().width}px`);
+      prompt.classList.toggle('is-truncated', prompt.getBoundingClientRect().height > 41);
+    }
+  }
+  let promptWidth = 0;
+  const promptObserver = new ResizeObserver(([entry]) => {
+    if (Math.abs(entry.contentRect.width - promptWidth) < 0.5) return;
+    promptWidth = entry.contentRect.width;
+    layoutPrompts();
+  });
+  promptObserver.observe(records);
+  const notice = root.querySelector('.conversation-notice');
+  const search = root.querySelector('input[type="search"]');
+  const dialog = root.querySelector('.conversation-dialog');
+  let active = true;
+  let conversation;
+  let entries = [];
+  let jobs = [];
+  let busy = false;
+  let searchVersion = 0;
+  let draftTimer;
+  let selectedVersion = 0;
+  const initializedConversations = new Set();
+  const selectionStorageKey = 'zhenhui:chat:active-conversation';
+  let rememberedConversation;
+  try { rememberedConversation = sessionStorage.getItem(selectionStorageKey); } catch {}
+  function rememberConversation(id) {
+    rememberedConversation = id;
+    try { sessionStorage.setItem(selectionStorageKey, id); } catch {}
+  }
+  let rendered = '';
+  let uploading = false;
+  let submitting = false;
+  let creating = false;
+  let composer;
+  let actionMenu;
+  let menuTrigger;
+  let renderedList = '';
+  let editingTitle;
+  const progressTasks = new Map();
+  const questionDrafts = new Map();
+  const progress = root.querySelector('.conversation-progress');
+  const pendingFiles = new Map();
+  function clearPendingFiles(attachments = []) {
+    const kept = new Set(attachments.map((item) => item.id));
+    for (const [id, item] of pendingFiles) {
+      if (kept.has(id)) continue;
+      URL.revokeObjectURL(item.url);
+      pendingFiles.delete(id);
+    }
+  }
+
+  function closeMenu(restoreFocus = false) {
+    actionMenu?.remove(); actionMenu = null;
+    menuTrigger?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && menuTrigger?.isConnected) menuTrigger.focus();
+    menuTrigger = null;
+  }
+  function openMenu(trigger, item) {
+    closeMenu();
+    const rect = trigger.getBoundingClientRect();
+    menuTrigger = trigger; trigger.setAttribute('aria-expanded', 'true');
+    actionMenu = document.createElement('div');
+    actionMenu.className = 'workspace-action-menu conversation-action-menu';
+    actionMenu.setAttribute('role', 'menu');
+    actionMenu.style.left = `${Math.max(8, rect.right - 152)}px`;
+    actionMenu.style.top = `${Math.max(8, Math.min(innerHeight - 124, rect.bottom + 4))}px`;
+    actionMenu.innerHTML = [['pin', item.pinned ? '取消置顶' : '置顶', 'pin'], ['rename-conversation', '重命名', 'template-edit'], ['delete-conversation', '删除', 'template-delete']].map(([action, label, symbol]) => button(action, label, symbol, `data-id="${escape(item.id)}" role="menuitem"`)).join('');
+    root.append(actionMenu); actionMenu.querySelector('button').focus();
+  }
+
+  function showDeletePopover(rect, trigger, callback, title = '删除对话', description = '对话和素材将移动到回收目录，不会立即物理删除。') {
+    closeMenu();
+    const popover = document.createElement('section');
+    popover.className = 'project-delete-popover conversation-delete-popover';
+    popover.setAttribute('role', 'alertdialog');
+    popover.setAttribute('aria-label', title);
+    popover.style.left = `${Math.max(8, Math.min(innerWidth - 296, rect.right - 280))}px`;
+    popover.style.top = `${Math.max(8, Math.min(innerHeight - 150, rect.top - 32))}px`;
+    popover.innerHTML = `<h3>${escape(title)}</h3><p>${escape(description)}</p><div><button type="button" class="danger">删除</button><button type="button" class="cancel">取消</button></div>`;
+    actionMenu = popover; menuTrigger = trigger;
+    trigger?.setAttribute('aria-expanded', 'true');
+    root.append(popover);
+    const remove = popover.querySelector('.danger');
+    popover.querySelector('.cancel').onclick = () => closeMenu(true);
+    remove.onclick = guard(async () => {
+      remove.disabled = true;
+      try {
+        await callback();
+        if (actionMenu === popover) closeMenu(true);
+      } finally { remove.disabled = false; }
+    });
+    popover.querySelector('.cancel').focus();
+  }
+
+  function error(error) {
+    if (!active || error?.name === 'AbortError') return;
+    notice.textContent = error?.message || String(error);
+    notice.hidden = false;
+  }
+  function guard(fn) { return (...args) => { try { return Promise.resolve(fn(...args)).catch(error); } catch (cause) { error(cause); } }; }
+  function bottom() {
+    scroll.scrollTop = scroll.scrollHeight;
+    setReading(false);
+    acknowledgeProgress();
+    renderProgress();
+  }
+  function trackProgress() {
+    for (const job of jobs) {
+      const running = !['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError;
+      if (running || progressTasks.has(job.jobId)) progressTasks.set(job.jobId, job);
+    }
+  }
+  function acknowledgeProgress() {
+    const viewport = scroll.getBoundingClientRect();
+    for (const [id, job] of progressTasks) {
+      if (!['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError) continue;
+      const result = [...records.querySelectorAll('[data-record],.conversation-message.is-assistant[data-job]')].find((element) => element.dataset.record === `job-${id}` || element.dataset.job === id);
+      if (!result) continue;
+      const bounds = result.getBoundingClientRect();
+      if (bounds.bottom > viewport.top && bounds.top < viewport.bottom) progressTasks.delete(id);
+    }
+  }
+  function renderProgress() {
+    const tracked = [...progressTasks.values()];
+    const imageTasks = tracked.filter((job) => job.kind === 'image');
+    const tasks = imageTasks.length ? imageTasks : tracked;
+    let total = 0;
+    let completed = 0;
+    let thumbnail = '';
+    let running = false;
+    for (const job of tasks) {
+      const record = conversation?.generationLogs?.find((item) => item.jobId === job.jobId || item.id === `job-${job.jobId}`);
+      const images = record?.outputs || job.images || [];
+      const count = Math.max(1, Number(job.expectedCount || record?.request?.count || conversation?.draft?.clientTasks?.[job.jobId]?.options?.count) || images.length || 1);
+      total += count;
+      completed += job.kind === 'image' ? images.filter((image) => safeImage(image.url)).length : Number(job.status === 'success');
+      thumbnail ||= images.map((image) => safeImage(image.url)).find(Boolean) || '';
+      running ||= !['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError;
+    }
+    const state = running ? 'generating' : tracked.length ? 'complete' : 'bottom';
+    progress.hidden = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 2;
+    progress.dataset.state = state;
+    const media = state === 'generating' ? `<span class="conversation-progress-media"><img src="${progressLoading}" alt=""><span class="conversation-progress-spinner"></span></span>` : state === 'complete' && thumbnail ? `<span class="conversation-progress-media"><img src="${escape(thumbnail)}" alt="首张生成图片"></span>` : '';
+    const status = state === 'bottom' ? '' : `<span class="conversation-progress-status"><span>${completed}/${total}</span>${state === 'generating' ? '<span>生成中...</span>' : ''}</span>`;
+    progress.innerHTML = `${media}<span class="conversation-progress-pill">${status}<span class="conversation-progress-link">回到底部${progressDown}</span></span>`;
+    progress.setAttribute('aria-label', `${state === 'bottom' ? '' : `${completed}/${total}${state === 'generating' ? '生成中，' : '已完成，'}`}回到底部`);
+  }
+  function renderList() {
+    if (editingTitle?.isConnected) return;
+    entries.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.pinned ? (b.pinnedAt || 0) - (a.pinnedAt || 0) : 0) || String(a.createdAt).localeCompare(String(b.createdAt)) || a.id.localeCompare(b.id));
+    const markup = entries.map((item) => `<div class="conversation-list-row${item.id === conversation?.id ? ' is-selected' : ''}"><button type="button" data-action="select" data-id="${escape(item.id)}" class="conversation-list-item" ${item.id === conversation?.id ? 'aria-current="true"' : ''}>${icon('chat-history')}<span>${escape(item.title || '未命名对话')}</span>${item.pinned ? `<span class="conversation-pinned" title="已置顶">${icon('pin')}</span>` : ''}</button>${button('conversation-menu', '更多', 'more', `class="conversation-more" data-id="${escape(item.id)}" aria-haspopup="menu" aria-expanded="false"`)}</div>`).join('') || '<p class="conversation-list-empty">暂无对话</p>';
+    if (markup === renderedList) return;
+    closeMenu(); renderedList = markup; list.innerHTML = markup;
+  }
+  async function renameConversation(item) {
+    if (!item || editingTitle?.isConnected) return;
+    let target = [...list.querySelectorAll('[data-action="select"]')].find((element) => element.dataset.id === item.id);
+    if (!target) {
+      search.value = '';
+      await refreshList();
+      if (!active) return;
+      target = [...list.querySelectorAll('[data-action="select"]')].find((element) => element.dataset.id === item.id);
+    }
+    if (!target) return;
+    const editor = document.createElement('div');
+    editor.className = 'conversation-list-item';
+    editor.innerHTML = `${icon('chat-history')}<input class="project-home-workspace-name" aria-label="对话名称" maxlength="200" value="${escape(item.title || '未命名对话')}">`;
+    target.replaceWith(editor);
+    const input = editor.querySelector('input');
+    editingTitle = input;
+    const finish = () => {
+      editingTitle = null; renderedList = ''; renderList();
+      list.querySelector(`[data-action="select"][data-id="${CSS.escape(item.id)}"]`)?.focus();
+    };
+    const save = guard(async () => {
+      if (editingTitle !== input || input.disabled) return;
+      const title = input.value.trim() || item.title;
+      if (title === item.title) { finish(); return; }
+      input.disabled = true;
+      try {
+        const updated = await store.update(item.id, { title });
+        if (!active) return;
+        const entry = entries.find((entry) => entry.id === item.id);
+        if (entry) Object.assign(entry, { title: updated.title, updatedAt: updated.updatedAt });
+        finish();
+        await refreshList();
+      } catch (cause) {
+        if (active) { input.disabled = false; input.focus(); }
+        throw cause;
+      }
+    });
+    input.addEventListener('blur', save, { signal });
+    input.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter') { event.preventDefault(); void save(); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(); }
+    }, { signal });
+    input.focus(); input.select();
+  }
+  async function refreshList() {
+    const version = ++searchVersion;
+    const items = await store.list(search.value.trim());
+    if (!active || version !== searchVersion) return;
+    entries = items;
+    renderList();
+  }
+  function draftValue(data) {
+    const restore = data?.id && initializedConversations.has(data.id);
+    return { prompt: '', count: 1, ratio: '自动', fitImage: false, customRatioWidth: 3, customRatioHeight: 4, customWidth: 1008, customHeight: 1344, customSize: false, alignTo16: true, background: 'opaque', skillId: '', ...(restore ? data.draft : {}), mode: restore ? data.mode : 'image', attachments: restore ? normalizeConversationAttachments(data.attachments) : [] };
+  }
+  function persistedDraft(value) {
+    const attachments = normalizeConversationAttachments(value.attachments.filter((item) => !pendingFiles.has(item.id)));
+    return { draft: { ...value, attachments }, mode: value.mode, attachments };
+  }
+  function editDraft(value) {
+    clearPendingFiles(value.attachments);
+    clearTimeout(draftTimer);
+    if (!conversation || submitting) return;
+    const id = conversation.id;
+    draftTimer = setTimeout(() => { if (active && conversation?.id === id) void store.save(persistedDraft(value)).catch(error); }, 450);
+  }
+  async function flushDraft() {
+    clearTimeout(draftTimer);
+    if (conversation) {
+      const value = composer.getValue();
+      await store.save(persistedDraft(value));
+    }
+  }
+  async function select(id) {
+    await flushDraft();
+    const version = ++selectedVersion;
+    clearPendingFiles();
+    await store.open(id);
+    if (!active || version !== selectedVersion) return;
+    composer.setValue(draftValue(store.current), { reset: true });
+    initializedConversations.add(id);
+    rememberConversation(id);
+    notice.hidden = true;
+    bottom();
+  }
+  async function newConversation() {
+    await flushDraft();
+    ++selectedVersion;
+    clearPendingFiles();
+    store.reset();
+    rememberConversation('new');
+    if (!active) return;
+    composer.setValue({ ...draftValue(), prompt: '', attachments: [] }, { reset: true });
+    notice.hidden = true;
+    bottom();
+    composer.focus();
+  }
+  async function ensureConversation() {
+    if (!conversation) {
+      creating = true;
+      try { await store.create(); initializedConversations.add(store.current.id); rememberConversation(store.current.id); }
+      finally { creating = false; }
+      if (active) await refreshList();
+    }
+  }
+  function generationRecords() {
+    const logs = (conversation?.generationLogs || []).map((record) => ({ ...record }));
+    for (const job of jobs.filter((job) => job.kind === 'image')) {
+      const position = logs.findIndex((record) => record.jobId === job.jobId || record.id === `job-${job.jobId}`);
+      const previous = position >= 0 ? logs[position] : {};
+      if (position < 0 && ['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError) continue;
+      const request = job.request || previous.request || {};
+      const record = { ...previous, id: previous.id || `job-${job.jobId}`, jobId: job.jobId,
+        createdAt: previous.createdAt || job.startedAt, prompt: previous.prompt ?? request.prompt ?? '',
+        platform: previous.platform || request.platformId, model: previous.model || request.model,
+        request, refs: previous.refs || request.referenceImages || [],
+        outputs: job.images?.length > (previous.outputs?.length || 0) ? job.images : previous.outputs || [],
+        status: ['success', 'error', 'cancelled', 'interrupted'].includes(previous.status) ? previous.status : job.status || previous.status,
+        error: job.clientError || job.error || previous.error,
+        failed: job.failed || previous.failed || [],
+      };
+      if (position >= 0) logs[position] = record;
+      else logs.push(record);
+    }
+    const imageParents = new Map();
+    for (const parent of [...(conversation?.messages || []), ...jobs.filter((job) => job.kind === 'agent')]) {
+      for (const step of parent.execution?.toolHistory || parent.toolHistory || []) {
+        if (step.tool !== 'generate_images') continue;
+        for (const image of step.result?.images || []) if (image.url) imageParents.set(image.url, parent.jobId);
+      }
+    }
+    return logs.map((record) => {
+      const metadata = conversation?.draft?.clientTasks?.[record.jobId]
+        || conversation?.messages?.find((message) => message.jobId === record.jobId)?.clientTask;
+      const attachments = [...(metadata?.options?.attachments || []),
+        ...(conversation?.messages || []).flatMap((message) => message.attachments || []),
+        ...(conversation?.attachments || [])];
+      return { ...record, selection: metadata?.options, refs: (record.refs || []).map((ref, index) => {
+        const url = typeof ref === 'string' ? ref : ref.url || ref.imageUrls?.[0];
+        const attachment = attachments.find((item) => (item.imageUrls || [item.url]).includes(url));
+        return { ...(attachment || {}), ...(typeof ref === 'object' ? ref : {}), id: (typeof ref === 'object' && ref.id) || attachment?.id || url, url,
+          imageUrls: url ? [url] : [], name: (typeof ref === 'object' && (ref.name || ref.label)) || attachment?.name || attachment?.label || `参考图 ${index + 1}` };
+      }), parentJobId: metadata?.parentJobId
+        || jobs.find((job) => job.jobId === record.jobId)?.parentJobId
+        || (record.outputs || []).map((image) => imageParents.get(image.url)).find(Boolean) };
+    });
+  }
+  function imageRecords() {
+    return generationRecords().flatMap((record) => (record.outputs || []).map((image, position) => ({ ...image, id: image.id || `${record.id}-${image.index ?? position}`, recordId: record.id, url: safeImage(image.url), meta: { ...record, refs: (record.refs || []).map((ref) => typeof ref === 'string' ? { url: ref } : ref) } })).filter((image) => image.url).sort((a, b) => (a.index ?? 0) - (b.index ?? 0)));
+  }
+  function preview(imageId, trigger, attachments = false) {
+    const recordId = attachments ? null : trigger.closest('[data-record]')?.dataset.record;
+    const images = attachments ? composer.getValue().attachments.map((image) => ({ ...image, url: pendingFiles.get(image.id)?.url || safeImage(image.url) })).filter((image) => image.url) : imageRecords().filter((image) => String(image.recordId) === recordId);
+    if (!images.length) return;
+    lightboxHost = async (action, { image }) => {
+      if (!active) return false;
+      if (action === 'img2img') {
+        const value = composer.getValue();
+        const attachments = normalizeConversationAttachments([...value.attachments, { id: image.id, name: image.name || '参考图片', url: image.url }]);
+        if (attachments.length > 32) { error(new Error('最多添加 32 张参考图')); return false; }
+        if (attachments.length === value.attachments.length) return true;
+        composer.setValue({ attachments });
+        editDraft(composer.getValue());
+      } else if (action === 'rerun') {
+        if (busy || submitting || uploading) { error(new Error('请先完成当前任务')); return false; }
+        const generation = records.querySelector(`[data-record="${CSS.escape(String(image.recordId))}"]`);
+        generation?.querySelector('[data-action="retry"]')?.click();
+      } else return false;
+      return true;
+    };
+    const viewer = lightbox();
+    viewer.open({ imageId, images, trigger });
+
+  }
+  async function openTemplates(trigger) {
+    const library = templates();
+    const response = await fetch('/api/prompt-templates', { signal });
+    if (!response.ok) throw new Error('模板库加载失败');
+    const payload = await response.json();
+    if (!active) return;
+    library.restoreState(payload);
+    templateHost = { apply(content, mode) { if (!active) return; const value = composer.getValue(); composer.setValue({ prompt: mergePrompt(value.prompt, content, mode) }); editDraft(composer.getValue()); } };
+    library.open({ target: { nodeId: 'conversation' }, trigger });
+  }
+  const store = createConversationStore({
+    onChange(state) {
+      if (!active) return;
+      const previousId = conversation?.id;
+      conversation = state.conversation || state.current;
+      jobs = state.jobs || [];
+      busy = Boolean(state.busy);
+      composer?.setBusy(busy || submitting || uploading);
+      if (conversation?.id !== previousId) { progressTasks.clear(); questionDrafts.clear(); rendered = ''; if (!creating) composer?.setValue(draftValue(conversation), { reset: true }); }
+      trackProgress();
+      render();
+    },
+    onError: error,
+    onQuestion: () => render(),
+  });
+  composer = mountCreationComposer(root.querySelector('.conversation-composer'), {
+    onChange: editDraft,
+    onSubmit: guard(async (value, options = {}) => {
+      if (options.cancel || busy) { await store.cancel(); return; }
+      if (submitting || uploading) return;
+      if (!value.prompt?.trim()) throw new Error('请输入创作内容');
+      const platformId = value.mode === 'agent' ? value.textPlatformId || value.platformId : value.platformId;
+      const model = value.mode === 'agent' ? value.textModel || value.model : value.model;
+      if (!platformId || !model) throw new Error('请先选择平台和模型');
+      submitting = true;
+      composer.setBusy(true);
+      try {
+        await ensureConversation();
+        for (const attachment of value.attachments) {
+          const pending = pendingFiles.get(attachment.id);
+          if (!pending) continue;
+          const [uploaded] = await store.upload([pending.file]);
+          value.attachments = value.attachments.map((item) => item.id === attachment.id ? uploaded : item);
+          const latest = composer.getValue();
+          composer.setValue({ attachments: latest.attachments.map((item) => item.id === attachment.id ? uploaded : item) });
+          URL.revokeObjectURL(pending.url);
+          pendingFiles.delete(attachment.id);
+        }
+        await flushDraft();
+        await store.submit(value);
+        if (!active) return;
+        // Do not erase text typed while the request was in flight.
+        if (composer.getValue().prompt === value.prompt) {
+          composer.setValue({ prompt: '', attachments: [], ...(value.mode === 'agent' && composer.getValue().skillId === value.skillId ? { skillId: '' } : {}) });
+          await store.save({ draft: composer.getValue(), attachments: [] });
+        }
+        await refreshList(); bottom();
+      } finally { submitting = false; if (active) composer.setBusy(busy); }
+    }),
+    onFiles: guard(async (files) => {
+      if (uploading || submitting) return;
+      if (!conversation) {
+        const attachments = files.map((file) => {
+          const id = crypto.randomUUID();
+          const url = URL.createObjectURL(file);
+          pendingFiles.set(id, { file, url });
+          return { id, name: file.name, url };
+        });
+        const latest = composer.getValue();
+        composer.setValue({ attachments: [...latest.attachments, ...attachments].slice(0, 32) });
+        clearPendingFiles(composer.getValue().attachments);
+        return;
+      }
+      uploading = true;
+      try {
+        const id = conversation.id;
+        const attachments = await store.upload(files);
+        if (!active || id !== conversation?.id) return;
+        const latest = composer.getValue();
+        composer.setValue({ attachments: [...latest.attachments, ...attachments].slice(0, 32) });
+        await flushDraft();
+      } finally { uploading = false; if (active) composer.setBusy(busy || submitting); }
+    }),
+    onPreview: (image, trigger) => preview(typeof image === 'string' ? image : image.id, trigger, true),
+    onTemplates: guard(openTemplates),
+  });
+
+  function generationTimeBadge(image, record, generating) {
+    const elapsed = image?.elapsed ?? (record.runMs != null ? record.runMs / 1000 : null);
+    const startedAt = generating ? timestamp(record.createdAt) : 0;
+    if (!startedAt && (elapsed == null || !Number.isFinite(Number(elapsed)))) return '';
+    return `<span class="generation-time-badge ${generating ? 'is-generating' : 'is-complete'}" data-generation-start="${startedAt}" data-generation-elapsed="${Math.max(0, Number(elapsed) || 0)}"></span>`;
+  }
+  function updateGenerationTimes() {
+    const show = readSetting('showGenerationTime');
+    for (const badge of records.querySelectorAll('.generation-time-badge')) {
+      const startedAt = Number(badge.dataset.generationStart);
+      const total = Math.max(0, Math.round(startedAt ? (Date.now() - startedAt) / 1000 : Number(badge.dataset.generationElapsed)));
+      const minutes = Math.floor(total / 60);
+      badge.textContent = minutes ? `${minutes}m ${total % 60}s` : `${total}s`;
+      badge.hidden = !startedAt && !show;
+    }
+  }
+
+  function render() {
+    root.querySelector('.conversation-title').textContent = conversation?.title || '新对话';
+    if (conversation) {
+      const entry = { id: conversation.id, title: conversation.title, pinned: Boolean(conversation.pinned), pinnedAt: conversation.pinnedAt || 0, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt };
+      const position = entries.findIndex((item) => item.id === entry.id);
+      if (position >= 0) entries[position] = entry;
+      else if (!search.value) entries.unshift(entry);
+    }
+    renderList();
+    const query = search.value.trim().toLocaleLowerCase();
+    const logs = generationRecords();
+    const messages = (conversation?.messages || []).map((message) => ({ ...message }));
+    for (const job of jobs.filter((item) => item.kind === 'agent')) {
+      if (messages.some((message) => message.role === 'assistant' && message.jobId === job.jobId)) continue;
+      messages.push({ id: `job-${job.jobId}-assistant`, jobId: job.jobId, role: 'assistant',
+        createdAt: (Math.max(timestamp(job.startedAt), ...messages.filter((message) => message.role === 'user' && message.jobId === job.jobId).map((message) => timestamp(message.createdAt))) || Date.now()) + 1,
+        content: job.result?.reply || '', status: job.status });
+    }
+    for (const message of messages.filter((item) => item.role === 'assistant' && item.jobId)) {
+      const user = messages.find((item) => item.role === 'user' && item.jobId === message.jobId);
+      const startedAt = user ? timestamp(user.createdAt) : timestamp(jobs.find((job) => job.jobId === message.jobId)?.startedAt);
+      if (startedAt) message.createdAt = startedAt + 1;
+    }
+    const hasContent = logs.length || messages.length || jobs.length;
+    root.classList.toggle('has-content', Boolean(hasContent));
+    const signature = JSON.stringify([logs, messages, jobs, query]);
+    renderProgress();
+    if (signature === rendered) return;
+    rendered = signature;
+    closeReferencePreview();
+    const stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
+    const expandedSteps = new Map([...records.querySelectorAll('[data-execution-key]')].map((detail) => [detail.dataset.executionKey, detail.open]));
+    const blocks = [
+      ...logs.map((record) => ({ kind: 'image', record, time: Math.max(timestamp(record.createdAt),
+        ...messages.filter((message) => record.parentJobId && message.role === 'assistant' && message.jobId === record.parentJobId).map((message) => timestamp(message.createdAt) + 1)) })),
+      ...messages.filter((record) => record.clientTask?.kind !== 'image').map((record) => ({ kind: 'message', record, time: timestamp(record.createdAt) })),
+    ].sort((a, b) => a.time - b.time);
+    let date = '';
+    records.innerHTML = blocks.filter(({ record }) => !query || JSON.stringify([record.prompt, record.content, record.execution, record.error, record.attachments]).toLocaleLowerCase().includes(query)).map(({ kind, record, time }) => {
+      const day = new Date(time).toLocaleDateString('zh-CN');
+      const today = new Date().toLocaleDateString('zh-CN');
+      const heading = day !== date ? `<h2 class="conversation-date">${day === today ? '今天' : escape(new Date(time).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' }))}</h2>` : '';
+      date = day;
+      if (kind === 'message') return `${heading}<article class="conversation-message is-${record.role === 'user' ? 'user' : 'assistant'}" data-job="${escape(record.jobId || '')}"><div class="conversation-message-content">${escape(record.content)}</div>${messageAttachments(record.attachments)}${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}${record.status ? `<small>${escape(statusLabel(record.status))}</small>` : ''}</article>`;
+      const outputs = (record.outputs || []).filter((image) => safeImage(image.url));
+      const request = record.request || {};
+      const selection = record.selection;
+      const ratio = request.width && request.height ? normalizeRatio(request.width, request.height) : null;
+      const ratioLabel = selection?.ratio === '自定义' ? `${selection.customRatioWidth}:${selection.customRatioHeight}`
+        : selection?.ratio || (ratio ? `${ratio.width}:${ratio.height}` : '自动');
+      const specLabel = selection?.customSize ? `自定义 · ${selection.customWidth}×${selection.customHeight}`
+        : selection?.resolution ? `${selection.resolution} · ${ratioLabel}`
+          : [request.width && request.height ? `${request.width}×${request.height}` : '', ratioLabel].filter(Boolean).join(' · ');
+      const generating = !['success', 'error', 'cancelled', 'interrupted'].includes(record.status || (outputs.length ? 'success' : 'generating'));
+      const count = Math.min(4, Math.max(1, Number(request.count || record.count) || 1, ...(record.outputs || []).map((image, position) => Number(image.index ?? position) + 1), ...(record.failed || []).map((failure) => Number(failure.index) + 1)));
+      const indexedOutputs = (record.outputs || []).map((image, position) => ({ ...image, index: image.index ?? position })).filter((image) => safeImage(image.url));
+      const slots = Array.from({ length: count }, (_, index) => indexedOutputs.find((image) => image.index === index));
+      const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
+      return `${heading}<article class="conversation-generation" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape(record.prompt)}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape(record.prompt)} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.platform, record.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
+        <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(safeImage(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
+        ${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}<div class="conversation-generation-actions">${button('edit', '重新编辑', 'edit')}${outputs.length ? button('retry', '再次生成', 'template-replace') : ''}${generating ? '' : button('delete', '删除本批次', 'delete')}</div></article>`;
+    }).join('');
+    if (query && !records.children.length) records.innerHTML = '<p class="conversation-empty-results">没有匹配内容</p>';
+    for (const message of messages.filter((item) => item.role === 'assistant')) {
+      const liveJob = jobs.find((job) => job.kind === 'agent' && job.jobId === message.jobId);
+      const execution = liveJob && !['success', 'error', 'cancelled', 'interrupted'].includes(liveJob.status) ? liveJob : message.execution || liveJob;
+      if (!execution) continue;
+      const article = [...records.querySelectorAll('.conversation-message.is-assistant')].find((item) => item.dataset.job === message.jobId);
+      if (!article) continue;
+      const meta = execution.contextMeta || execution.result?.contextMeta || message.contextMeta;
+      if (meta?.version === 1) {
+        const contextLabel = document.createElement('small');
+        contextLabel.className = 'conversation-context-meta';
+        contextLabel.textContent = agentContextLabel(meta, composer?.getValue());
+        article.append(contextLabel);
+      }
+      const steps = renderAgentExecution({ ...execution, jobId: message.jobId }, (id) => composer?.platformName(id) || id || '未知平台', {
+        onAnswer: guard((answer) => store.answer(answer)), onCancel: guard(() => store.cancel()),
+        questionDrafts, onQuestionDraftChange: (key, value) => questionDrafts.set(key, value),
+      });
+      if (!steps.childElementCount) continue;
+      const details = steps.matches('details') ? [steps, ...steps.querySelectorAll('details')] : [...steps.querySelectorAll('details')];
+      details.forEach((detail, index) => {
+        const key = `${conversation?.id}:${message.id}:${detail.dataset.stepKey || index}`;
+        detail.dataset.executionKey = key;
+        if (expandedSteps.has(key)) detail.open = expandedSteps.get(key);
+      });
+      const questionContents = [
+        ...(execution.questions || []).map((question) => question.content),
+        ...(execution.events || []).filter((event) => event.type === 'user_answer').map((event) => event.content),
+        ...(execution.result?.operations?.some((operation) => operation.tool === 'ask_user') ? [execution.result.reply] : []),
+      ];
+      if (message.content && questionContents.includes(message.content)) article.querySelector('.conversation-message-content').hidden = true;
+      article.prepend(steps);
+    }
+    for (const job of jobs) {
+      if (['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError) continue;
+      const block = document.createElement('section');
+      block.className = 'conversation-job';
+      block.textContent = job.clientError || '';
+      if (job.clientError) {
+        block.classList.add('conversation-error');
+        const reconcile = document.createElement('button');
+        reconcile.type = 'button'; reconcile.textContent = '核对任务状态';
+        reconcile.onclick = guard(async () => { reconcile.disabled = true; try { await store.reconcile(); } finally { if (active) reconcile.disabled = false; } });
+        block.append(reconcile);
+      }
+      if (block.textContent || block.children.length) records.append(block);
+    }
+    updateGenerationTimes();
+    layoutPrompts();
+    if (stick) requestAnimationFrame(() => { if (active) bottom(); });
+    else requestAnimationFrame(() => { if (active) { acknowledgeProgress(); renderProgress(); } });
+  }
+  function statusLabel(status) {
+    return ({ generating: '正在生成…', running: '正在思考…', queued: '等待中…', waiting_client: '正在处理任务…', waiting_user: '等待补充信息', success: '已完成任务', error: '任务失败', cancelled: '已停止', interrupted: '任务已中断' })[status] || status || '';
+  }
+  function confirm(title, callback, initial) {
+    const trigger = document.activeElement;
+    const background = [root.querySelector('.conversation-sidebar'), root.querySelector('.conversation-header'), root.querySelector('.conversation-workspace')];
+    background.forEach((element) => { element.inert = true; });
+    dialog.hidden = false;
+    dialog.innerHTML = `<form class="conversation-dialog-card" role="dialog" aria-modal="true" aria-label="${escape(title)}"><label>${escape(title)}${initial !== undefined ? `<input name="title" maxlength="200" required value="${escape(initial)}">` : ''}</label><div><button type="button" data-close>取消</button><button type="submit">确认</button></div></form>`;
+    const close = () => { dialog.hidden = true; dialog.replaceChildren(); background.forEach((element) => { element.inert = false; }); if (trigger?.isConnected) trigger.focus(); };
+    dialog.onkeydown = (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); close(); }
+      if (event.key !== 'Tab') return;
+      const controls = [...dialog.querySelectorAll('input,button')];
+      const edge = controls[event.shiftKey ? 0 : controls.length - 1];
+      if (document.activeElement === edge) { event.preventDefault(); controls[event.shiftKey ? controls.length - 1 : 0].focus(); }
+    };
+    dialog.querySelector('[data-close]').onclick = close;
+    dialog.querySelector('form').onsubmit = guard(async (event) => { event.preventDefault(); const value = dialog.querySelector('input')?.value.trim(); await callback(value); close(); });
+    dialog.querySelector('input,button').focus();
+  }
+  root.addEventListener('click', guard(async (event) => {
+    const target = event.target.closest('[data-action]');
+    if (!target) return;
+    const action = target.dataset.action;
+    const id = target.dataset.id;
+    const record = generationRecords().find((item) => item.id === target.closest('[data-record]')?.dataset.record);
+    if (action === 'use-prompt' && record) {
+      composer.setValue({ prompt: record.prompt || '' });
+      editDraft(composer.getValue());
+      composer.focus();
+      return;
+    }
+    if (action === 'conversation-menu') {
+      const item = entries.find((entry) => entry.id === id);
+      if (item) openMenu(target, item);
+      return;
+    }
+    if (['pin', 'rename-conversation', 'delete-conversation'].includes(action)) {
+      const item = entries.find((entry) => entry.id === id);
+      const rect = target.getBoundingClientRect();
+      const trigger = menuTrigger;
+      closeMenu(true);
+      if (!item) return;
+      if (action === 'pin') { await store.update(id, { pinned: !item.pinned }); await refreshList(); }
+      if (action === 'rename-conversation') await renameConversation(item);
+      if (action === 'delete-conversation') {
+        if (id === conversation?.id && (busy || submitting || uploading)) throw new Error('请先停止当前任务并等待上传完成后删除对话');
+        showDeletePopover(rect, trigger, async () => {
+          await flushDraft();
+          await store.remove(id);
+          if (!active) return;
+          await refreshList();
+          if (!conversation && entries.length) await select(entries[0].id);
+          else if (!conversation) composer.setValue(draftValue());
+        });
+      }
+      return;
+    }
+    if (action === 'collapse' || action === 'expand') { closeMenu(); root.classList.toggle('is-collapsed', action === 'collapse'); }
+    if (action === 'bottom') { bottom(); composer.focus(); }
+    if (action === 'select' && !submitting && !uploading) await select(id);
+    if (action === 'new' && !submitting && !uploading) await newConversation();
+    if (action === 'preview') preview(id, target);
+    if (action === 'download') {
+      const image = imageRecords().find((item) => String(item.id) === id);
+      if (!image) return;
+      const response = await fetch(image.url, { signal });
+      if (!response.ok) throw new Error('下载图片失败');
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a'); link.href = url; link.download = `甄绘-${Date.now()}.png`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    if (action === 'reference') {
+      const image = imageRecords().find((item) => String(item.id) === id);
+      const value = composer.getValue();
+      if (image) {
+        const attachments = normalizeConversationAttachments([...value.attachments, { id: image.id, name: '生成图片', url: image.url }]);
+        if (attachments.length > 32) throw new Error('最多添加 32 张参考图');
+        if (attachments.length === value.attachments.length) return;
+        composer.setValue({ attachments }); editDraft(composer.getValue()); composer.focus();
+      }
+    }
+    if ((action === 'edit' || action === 'retry') && record) {
+      const request = record.request || {};
+      const refs = normalizeConversationAttachments((record.refs || []).map((ref, i) => typeof ref === 'string' ? { url: ref, name: `参考图${i + 1}` } : ref));
+      const value = { ...composer.getValue(), ...(record.selection || {}), prompt: record.prompt || '', mode: 'image', platformId: request.platformId || record.platform, model: request.model || record.model, count: request.count || 1, quality: request.quality || 'auto', background: request.background || 'opaque', fitImage: false, customSize: record.selection?.customSize || false, attachments: refs };
+      if (action === 'retry') {
+        if (busy || submitting || uploading) throw new Error('请先完成当前任务');
+        submitting = true; composer.setBusy(true);
+        try { await store.submit({ ...value, width: request.width, height: request.height, size: request.size }); bottom(); }
+        finally { submitting = false; if (active) composer.setBusy(busy); }
+      } else {
+        if (!record.selection?.resolution && request.width && request.height) {
+          value.ratio = '自定义'; value.customSize = true;
+          value.customWidth = request.width; value.customHeight = request.height;
+          const ratio = normalizeRatio(request.width, request.height);
+          value.customRatioWidth = ratio.width; value.customRatioHeight = ratio.height;
+          value.resolution = Math.max(request.width, request.height) > 2300 ? '4K' : Math.max(request.width, request.height) > 1600 ? '2K' : '1K';
+        }
+        composer.setValue(value); editDraft(composer.getValue()); composer.focus(); bottom();
+      }
+    }
+    if (action === 'delete' && record) {
+      if (busy) throw new Error('请等待当前任务结束后删除记录');
+      const conversationId = conversation.id;
+      const jobId = record.jobId;
+      showDeletePopover(target.getBoundingClientRect(), target, async () => {
+        if (conversation?.id !== conversationId) return;
+        const patch = { generationLogs: conversation.generationLogs.filter((item) => item.id !== record.id) };
+        if (jobId) {
+          patch.jobIds = conversation.jobIds.filter((id) => id !== jobId);
+          patch.dismissedJobIds = [...(conversation.dismissedJobIds || []), jobId];
+          patch.draft = { ...conversation.draft, clientTasks: Object.fromEntries(Object.entries(conversation.draft?.clientTasks || {}).filter(([id]) => id !== jobId)) };
+        }
+        await store.save(patch);
+      }, '删除本批次', '确认删除本批次的生成记录和全部图片？');
+    }
+  }), { signal });
+  document.addEventListener('pointerdown', (event) => {
+    if (actionMenu && !actionMenu.contains(event.target) && !menuTrigger?.contains(event.target)) closeMenu();
+  }, { signal });
+  root.addEventListener('keydown', (event) => {
+    if (!actionMenu) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(true); }
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const buttons = [...actionMenu.querySelectorAll('button')];
+      const index = buttons.indexOf(document.activeElement);
+      buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length].focus();
+    }
+    if (event.key === 'Tab') closeMenu();
+  }, { signal });
+  window.addEventListener('resize', () => closeMenu(), { signal });
+  list.addEventListener('scroll', () => closeMenu(), { signal, passive: true });
+  search.addEventListener('input', guard(async () => { render(); await refreshList(); }), { signal });
+  let resizeTimer;
+  function setReading(reading) {
+    if (root.classList.contains('is-reading') === reading) return;
+    clearTimeout(resizeTimer);
+    root.classList.add('is-resizing');
+    root.classList.toggle('is-reading', reading);
+    resizeTimer = setTimeout(() => root.classList.remove('is-resizing'), 260);
+  }
+  let composerExpanded = false;
+  root.querySelector('.conversation-composer').addEventListener('click', (event) => {
+    if (!root.classList.contains('is-reading') || event.target.closest('button')) return;
+    composerExpanded = true;
+    setReading(false);
+    composer.focus();
+  }, { signal });
+  root.querySelector('.conversation-composer').addEventListener('focusin', () => {
+    composerExpanded = true;
+    setReading(false);
+  }, { signal });
+  for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+    scroll.addEventListener(type, () => { composerExpanded = false; }, { signal, passive: true });
+  }
+  scroll.addEventListener('scroll', () => {
+    if (!composerExpanded && !root.querySelector('.conversation-composer').contains(document.activeElement)) {
+      const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+      // 收起会增大滚动视口，留出高度差，避免布局变化反复触发收起与展开。
+      if (root.classList.contains('is-reading')) {
+        if (distance <= 2) setReading(false);
+      } else if (distance > Math.max(160, root.querySelector('.creation-composer').offsetHeight - 64 + 32)) {
+        setReading(true);
+      }
+    }
+    acknowledgeProgress(); renderProgress();
+  }, { signal, passive: true });
+  renderProgress();
+  const initialSelectionVersion = selectedVersion;
+  let startupRetryTimer;
+  let startupRetryDelay = 1000;
+  let startupError = '';
+  const loadInitialConversations = async () => {
+    if (!active || selectedVersion !== initialSelectionVersion) return;
+    try {
+      await refreshList();
+    } catch (cause) {
+      if (!active || selectedVersion !== initialSelectionVersion || cause.name === 'AbortError') return;
+      if (cause.status && cause.status < 500 && ![408, 429].includes(cause.status)) { error(cause); return; }
+      startupError = `${cause.message}，正在等待后端就绪，稍后自动重试…`;
+      notice.textContent = startupError; notice.hidden = false;
+      startupRetryTimer = setTimeout(() => { void loadInitialConversations().catch(error); }, startupRetryDelay);
+      startupRetryDelay = Math.min(startupRetryDelay * 2, 10000);
+      return;
+    }
+    if (!active || selectedVersion !== initialSelectionVersion) return;
+    if (notice.textContent === startupError) notice.hidden = true;
+    if (!entries.length || rememberedConversation === 'new') return;
+    const entry = entries.find((item) => item.id === rememberedConversation) || entries[0];
+    await select(entry.id);
+  };
+  void loadInitialConversations().catch(error);
+  window.addEventListener('general-setting-changed', (event) => {
+    if (event.detail?.name === 'showGenerationTime') updateGenerationTimes();
+  }, { signal });
+  // 只更新运行中角标，设置切换由事件即时刷新。
+  const generationTimeTimer = setInterval(() => {
+    if (records.querySelector('.generation-time-badge.is-generating')) updateGenerationTimes();
+  }, 500);
+
+  return () => {
+    clearInterval(generationTimeTimer);
+    clearTimeout(draftTimer);
+    clearTimeout(startupRetryTimer);
+    clearTimeout(resizeTimer);
+    promptObserver.disconnect();
+    closeReferencePreview();
+    const value = composer.getValue();
+    active = false; closeMenu(); controller.abort();
+    void store.dispose(conversation ? persistedDraft(value) : undefined).catch((cause) => console.error('离开对话页时草稿保存失败', cause));
+    composer.destroy();
+    clearPendingFiles();
+    sharedLightbox?.close(); sharedTemplates?.close(); templateHost = null; lightboxHost = null;
+    root.remove();
+  };
+}

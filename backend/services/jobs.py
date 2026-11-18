@@ -141,6 +141,8 @@ class JobService:
             history.append({
                 "step": step,
                 "index": index,
+                "phase": "validation",
+                "operationId": check["operationId"],
                 "tool": check.get("tool"),
                 "args": check.get("operation", {}).get("args", {}) if isinstance(check.get("operation"), dict) else {},
                 "ok": check.get("ok") is True,
@@ -244,6 +246,7 @@ class JobService:
                 job.setdefault("events", []).append({"type": "model_switch" if len(seen) > 1 else "model_attempt", "platformId": platform_id, "model": model, "at": time.time()})
                 job["events"] = job["events"][-240:]
                 await self.persist_agent_chat_job(job_id)
+            upstream_started = False
             try:
                 text_request = TextGenerateRequest(projectId=request.projectId, platformId=platform_id, model=model, prompt=request.message)
                 platform = self.upstream.resolve_text_platform(text_request, self.settings.load_settings(self.config.settings_file))
@@ -253,6 +256,7 @@ class JobService:
                     skill_kwargs["skill_request_recorder"] = record_skill_request
                 if job_id and skill_snapshot is not None and skill_snapshot["schemaVersion"] == 2 and job["request"].get("protocolVersion") == 3:
                     skill_kwargs["skill_reader"] = lambda args: self._read_job_skill_file(job_id, args)
+                upstream_started = True
                 result = await self.upstream.request_openai_agent(platform, attempt, **skill_kwargs)
                 result = {**result, "model": {"platformId": platform_id, "model": model}}
                 if job_id:
@@ -269,6 +273,9 @@ class JobService:
                     }), "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
                     self.runtime.agent_chat_jobs[job_id]["events"] = self.runtime.agent_chat_jobs[job_id]["events"][-240:]
                     await self.persist_agent_chat_job(job_id)
+                # Only local preflight failures can safely try another candidate.
+                if upstream_started:
+                    raise
         if last_error:
             raise last_error
         raise HTTPException(status_code=400, detail="没有可用的 Agent 文本模型")
@@ -505,6 +512,8 @@ class JobService:
             else:
                 apimart_size, apimart_resolution = convert_size_to_apimart(request.width, request.height)
                 task_id = (resume_tasks or {}).get(str(index)) or (resume_tasks or {}).get(index)
+                if not task_id and resume_tasks is not None:
+                    raise HTTPException(status_code=409, detail="恢复任务缺少远端任务号，结果未确认；未重新提交生成")
                 if not task_id:
                     task_id = await self.upstream.submit_apimart_task(
                         platform,
@@ -668,7 +677,10 @@ class JobService:
 
 
     async def run_generation_job(self, job_id: str, request: ImageGenerateRequest, resume_tasks=None):
+        preflight = True
         try:
+            self.upstream.resolve_image_platform(request, self.settings.load_settings(self.config.settings_file))
+            preflight = False
             async def record_prompt(prompt):
                 self.runtime.generation_jobs[job_id]["actualPrompt"] = prompt
                 await self.persist_generation_job(job_id)
@@ -709,6 +721,7 @@ class JobService:
                 "success": False,
                 "status": "error",
                 "error": _job_error_text(error),
+                "retrySafe": preflight and isinstance(error, HTTPException) and error.status_code in (400, 404),
             })
         finally:
             if self.runtime.generation_jobs[job_id].get("status") != "generating":
