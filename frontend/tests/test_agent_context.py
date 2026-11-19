@@ -281,7 +281,12 @@ class AgentContextTests(unittest.IsolatedAsyncioTestCase):
             return {'reply': 'done', 'operations': []}
         upstream.request_openai_agent = AsyncMock(side_effect=attempt)
         with patch.object(AgentSkills, '_read_source', return_value=(record['text'], original['sourceIdentity'])) as source:
-            await service.request_agent_with_fallback(req.model_copy(update={'skillId': 'next'}), 'j')
+            with self.assertRaises(HTTPException) as caught:
+                await service.request_agent_with_fallback(req.model_copy(update={'skillId': 'next'}), 'j')
+        self.assertEqual(caught.exception.status_code, 502)
+        self.assertEqual(len(calls), 1)
+        # A new explicit request retains the committed cache and original job binding.
+        await service.request_agent_with_fallback(req.model_copy(update={'platformId': 'second', 'model': 'other', 'skillId': 'next'}), 'j')
         source.assert_called_once_with('poster', 'references/style.txt', original['sourceIdentity'])
         self.assertIsNot(job['skillSnapshot'], original)
         self.assertEqual(job['skillSnapshot']['files']['references/style.txt']['text'], record['text'])
@@ -450,11 +455,21 @@ class AgentContextTests(unittest.IsolatedAsyncioTestCase):
         service.settings = SimpleNamespace(load_settings=lambda _: {})
         self.service.resolve_text_platform = lambda *_: self.platform
         service.upstream = self.service
-        self.service.request.side_effect = [httpx.Response(503, json={'error': {'message': 'offline'}}),
-            httpx.Response(200, json={'choices': [{'message': {'content': '{"reply":"ok","operations":[]}'}}]})]
-        result = await service.request_agent_with_fallback(request(fallbackTextModels=[{'platformId': 'second', 'model': 'gpt-5-mini'}]))
+        async def capacity(_, model):
+            return {'contextWindow': 500 if model == 'model' else 128000, 'source': 'api'}
+        self.service.get_agent_model_capacity.side_effect = capacity
+        req = request(fallbackTextModels=[{'platformId': 'second', 'model': 'gpt-5-mini'}])
+        result = await service.request_agent_with_fallback(req)
+        self.service.request.assert_awaited_once()
         self.assertEqual(result['contextMeta']['model'], {'platformId': 'second', 'model': 'gpt-5-mini'})
         self.assertEqual(self.service.request.call_args.kwargs['json']['max_completion_tokens'], 2048)
+        self.assertNotIn('max_tokens', self.service.request.call_args.kwargs['json'])
+        self.service.get_agent_model_capacity.side_effect = None
+        self.service.request.reset_mock()
+        self.service.request.return_value = httpx.Response(503, json={'error': {'message': 'offline'}})
+        with self.assertRaises(HTTPException):
+            await service.request_agent_with_fallback(req)
+        self.service.request.assert_awaited_once()
 
     def fallback_job(self, upstream, req):
         service = JobService.__new__(JobService)
@@ -496,6 +511,51 @@ class AgentContextTests(unittest.IsolatedAsyncioTestCase):
                 attempts = [e['model'] for e in job['events'] if e['type'] in {'model_attempt', 'model_switch'}]
                 self.assertEqual(attempts, ['small', 'large'] if auto else ['small'])
 
+    async def test_resolver_http_errors_stop_before_agent_or_post_without_model_switch(self):
+        req = request(fallbackTextModels=[{'platformId': 'second', 'model': 'other'}])
+        for status in (400, 404, 503):
+            with self.subTest(status=status):
+                service, job = self.fallback_job(self.service, req)
+                failure = HTTPException(status_code=status, detail='resolver rejected')
+                self.service.resolve_text_platform = Mock(side_effect=[failure, self.platform])
+                self.service.request.reset_mock()
+                with patch.object(self.service, 'request_openai_agent', wraps=self.service.request_openai_agent) as agent:
+                    with self.assertRaises(HTTPException) as caught:
+                        await service.request_agent_with_fallback(req, 'j')
+                    self.assertIs(caught.exception, failure)
+                    agent.assert_not_awaited()
+                self.service.resolve_text_platform.assert_called_once()
+                self.service.request.assert_not_awaited()
+                self.assertEqual([e['model'] for e in job['events'] if e['type'] == 'model_attempt'], ['model'])
+                self.assertNotIn('model_switch', [e['type'] for e in job['events']])
+
+    async def test_unstructured_preflight_errors_and_post_failures_never_fallback(self):
+        req = request(fallbackTextModels=[{'platformId': 'second', 'model': 'other'}])
+        for failure in (HTTPException(status_code=400, detail='预算'),
+                        HTTPException(status_code=503, detail='capacity unavailable')):
+            with self.subTest(preflight=failure.status_code):
+                self.service.request.reset_mock()
+                self.service.get_agent_model_capacity.side_effect = failure
+                service, job = self.fallback_job(self.service, req)
+                with self.assertRaises(HTTPException) as caught:
+                    await service.request_agent_with_fallback(req, 'j')
+                self.assertIs(caught.exception, failure)
+                self.service.request.assert_not_awaited()
+                self.assertEqual([e['model'] for e in job['events'] if e['type'] == 'model_attempt'], ['model'])
+                self.assertNotIn('model_switch', [e['type'] for e in job['events']])
+        self.service.get_agent_model_capacity.side_effect = None
+        for response in (httpx.Response(400, json={'error': '预算'}),
+                         httpx.Response(503, json={}), httpx.Response(200, text='NOT_JSON'),
+                         httpx.ReadTimeout('offline'), httpx.ConnectError('offline')):
+            with self.subTest(response=response):
+                self.service.request.reset_mock()
+                self.service.request.side_effect = [response]
+                service, job = self.fallback_job(self.service, req)
+                with self.assertRaises(HTTPException):
+                    await service.request_agent_with_fallback(req, 'j')
+                self.service.request.assert_awaited_once()
+                self.assertNotIn('model_switch', [e['type'] for e in job['events']])
+
     async def test_failed_business_parse_records_usage_without_changing_http_error(self):
         for choices, detail in (([{'message': {'content': 'NOT_JSON'}}], None), ([], '文本生成接口没有返回有效内容')):
             with self.subTest(choices=choices):
@@ -526,11 +586,19 @@ class AgentContextTests(unittest.IsolatedAsyncioTestCase):
                 self.service.request.side_effect = [first, httpx.ConnectError('offline') if second == 'network' else httpx.Response(200, json=payload)]
                 req = request(fallbackTextModels=[{'platformId': 'second', 'model': 'other'}])
                 service, job = self.fallback_job(self.service, req)
-                if second == 'success':
+                with self.assertRaises(HTTPException) as caught:
                     await service.request_agent_with_fallback(req, 'j')
+                self.assertEqual(caught.exception.status_code, 502)
+                self.assertEqual(len([e for e in job['events'] if e['type'] == 'model_failed']), 1)
+                self.assertEqual(self.service.request.await_count, 1)
+                following = req.model_copy(update={'platformId': 'second', 'model': 'other'})
+                if second == 'success':
+                    await service.request_agent_with_fallback(following, 'j')
                 else:
                     with self.assertRaises(HTTPException):
-                        await service.request_agent_with_fallback(req, 'j')
+                        await service.request_agent_with_fallback(following, 'j')
+                self.assertEqual(self.service.request.await_count, 2)
+                self.service.request.reset_mock()
                 usage_events = [e for e in job['events'] if e['type'] in {'model_failed', 'agent_step'}]
                 self.assertEqual(len(usage_events), 2)
                 self.assertEqual(usage_events[0].get('usage', {}).get('totalTokens'), 15)

@@ -8,6 +8,15 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
+
+class AgentCandidatePreflightRejected(HTTPException):
+    """Candidate capacity rejected locally before request evidence or paid POST."""
+
+
+class ConfirmedImageFailure(HTTPException):
+    """Explicit remote terminal failure; does not authorize another paid request."""
+    failure_confirmed = True
+
 # [P0-9] 脱敏需覆盖三类泄露面（原有规则只覆盖①，②③为收尾补齐）：
 #   ① 上游返回的密钥形态字符串：sk-…、Bearer …、Basic …、token=…、{"token": …}
 #   ② 用户自定义 baseURL 里内嵌的凭据：https://user:pass@host、https://user@host

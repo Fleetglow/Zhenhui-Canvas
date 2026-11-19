@@ -17,6 +17,9 @@ function element(tag) {
     children: [],
     dataset: {},
     className: '',
+    get classList() {
+      return { add: (...tokens) => { this.className = [...new Set([...this.className.split(/\s+/).filter(Boolean), ...tokens])].join(' '); } };
+    },
     style: {},
     attributes: {},
     setAttribute(name, value) { this.attributes[name] = String(value); },
@@ -29,13 +32,14 @@ function element(tag) {
         const tag = token.match(/^<([\w-]+)/)?.[1];
         if (!tag) continue;
         const child = element(tag);
+        child.className = token.match(/\bclass=["']([^"']*)["']/)?.[1] || '';
         stack.at(-1).appendChild(child);
         if (!token.endsWith('/>') && !['img', 'input', 'br'].includes(tag)) stack.push(child);
       }
     },
     querySelector(selector) {
       for (const child of this.children) {
-        if (child.tag === selector) return child;
+        if (selector.startsWith('.') ? child.className.split(/\s+/).includes(selector.slice(1)) : child.tag === selector) return child;
         const found = child.querySelector(selector);
         if (found) return found;
       }
@@ -154,6 +158,10 @@ function installFetch(panel, behaviors) {
     if (behavior.kind === 'generating') {
       return { ok: true, status: 200, json: async () => ({ status: 'generating' }) };
     }
+    if (behavior.kind === 'safe-error') {
+      // 后端确认上游调用前拒绝，才授权切换；HTTP/网络异常仍不安全。
+      return { ok: true, status: 200, json: async () => ({ status: 'error', retrySafe: true, error: behavior.detail || '上游失败' }) };
+    }
     if (behavior.kind === 'error') {
       return {
         ok: false,
@@ -178,7 +186,7 @@ test('恒返回 generating 的轮询在停滞超时后 reject，并带 IMAGE_GEN
     timeouts: { fetchMs: 1000, stallMs: 120, totalMs: 5000, maxPlatforms: 3, enabled: true },
   });
   const seen = installFetch(panel, { default: { kind: 'generating' } });
-  const job = { jobId: 'job-1', created: false, request: { platformId: 'p1', model: 'm1' } };
+  const job = { jobId: 'job-1', created: false, request: { projectId: 'p', platformId: 'p1', model: 'm1' } };
   const error = await panel.pollBackgroundGeneration(job, new AbortController()).then(
     () => null,
     (err) => err,
@@ -221,26 +229,21 @@ test('首选平台失败后自动切换到下一个平台并成功出图', async
   });
   panel.__calls = calls;
   const seen = installFetch(panel, {
-    p1: { kind: 'error', status: 500, detail: '平台不可用' },
+    p1: { kind: 'safe-error', detail: '平台不可用' },
     p2: { kind: 'success' },
   });
   const result = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
   assert.equal(result.images.length, 1);
   assert.equal(message.images.length, 1);
   assert.equal(result.failed.length, 0);
-  // 旧平台任务必须被取消，登记处不能残留已取消的 jobId。
-  assert.equal(calls.cancelled.length, 1);
-  assert.match(calls.cancelled[0], /\/api\/generate\/image\/jobs\//);
-  // DELETE 的 URL 必须**正好**指向失败那个候选的 jobId（不能是 p2 的、也不能是别的）。
+  // 明确失败的终态任务直接清理登记，无需 DELETE。
+  assert.equal(calls.cancelled.length, 0);
   const p1JobId = seen.find((item) => item.method === 'POST' && item.platformId === 'p1')?.jobId;
   const p2JobId = seen.find((item) => item.method === 'POST' && item.platformId === 'p2')?.jobId;
   assert.ok(p1JobId && p2JobId, '必须记录到两个候选各自的 jobId');
-  assert.ok(
-    calls.cancelled[0].endsWith(p1JobId),
-    `DELETE 必须指向失败候选 p1 的 jobId（${p1JobId}），实际 ${calls.cancelled[0]}`,
-  );
-  assert.ok(!calls.cancelled[0].endsWith(p2JobId), 'DELETE 不得指向成功候选 p2 的 jobId');
+  assert.notEqual(p1JobId, p2JobId, '新候选必须使用新 jobId');
   assert.equal(message.backgroundJobs.length, 0);
+  assert.equal(panel.backgroundJobs.get('s').size, 0);
   // 切换过程必须留下可观测事件：失败 → 切换 → 成功。
   const types = message.activity.map((event) => event.type);
   assert.deepEqual(types, ['image_model_attempt', 'image_model_failed', 'image_model_switch', 'image_model_selected']);
@@ -264,8 +267,8 @@ test('切换到第二及第三平台时，执行状态与生成卡片使用当�
     const { panel, message } = fixture({ platforms: candidates });
     panel.messagesEl = element('div');
     const seen = installFetch(panel, {
-      p1: { kind: 'error', detail: '首选失败' },
-      p2: { kind: 'error', detail: '第二平台失败' },
+      p1: { kind: 'safe-error', detail: '首选失败' },
+      p2: { kind: 'safe-error', detail: '第二平台失败' },
       p3: { kind: 'success' },
     });
     const baseFetch = panel.fetchImpl;
@@ -284,7 +287,7 @@ test('切换到第二及第三平台时，执行状态与生成卡片使用当�
         panel.renderMessages();
         const card = findByClass(panel.messagesEl, 'agent-result-generating');
         assert.ok(card);
-        assert.equal(card.querySelector('span').textContent, `生成中 · ${platformId} / ${model}`);
+        assert.equal(card.querySelector('.agent-result-generating-label').textContent, `生成中 · ${platformId} / ${model}`);
         assert.equal(card.title, `生成中 · ${platformId} / ${model}`);
         const status = findByClass(panel.messagesEl, 'agent-message-status');
         assert.equal(status.querySelector('span').textContent, panel.messageStatus(message));
@@ -336,14 +339,14 @@ for (const terminal of ['success', 'error']) {
       try { return await baseRunSlot(slot, context); }
       finally { if (slot.index === 0) firstDone.resolve(); }
     };
-    installFetch(panel, { A: { kind: 'success' }, B: { kind: terminal, detail: 'B 失败' } });
+    installFetch(panel, { A: { kind: 'success' }, B: { kind: terminal === 'error' ? 'safe-error' : terminal, detail: 'B 失败' } });
     const baseFetch = panel.fetchImpl;
     let aPosts = 0;
     panel.fetchImpl = async (url, init = {}) => {
       if (init.method === 'POST') {
         const { platformId } = JSON.parse(init.body);
         if (platformId === 'A' && ++aPosts === 1) {
-          return { ok: false, status: 500, json: async () => ({ detail: '图1 A 失败' }) };
+          return { ok: true, status: 200, json: async () => ({ status: 'error', retrySafe: true, error: '图1 A 失败' }) };
         }
         if (platformId === 'A') {
           aReady.resolve();
@@ -397,7 +400,7 @@ test('自动重试关闭时只尝试首选模型，不切换平台', async () =>
     timeouts: { fetchMs: 500, stallMs: 5000, totalMs: 5000, maxPlatforms: 3, enabled: true },
   });
   const seen = installFetch(panel, {
-    p1: { kind: 'error', status: 500, detail: '平台不可用' },
+    p1: { kind: 'safe-error', detail: '平台不可用' },
     p2: { kind: 'success' },
   });
   panel.settings.autoModel = false;
@@ -422,7 +425,7 @@ test('一次生图最多尝试 3 个平台，全部失败才停止并列出每�
     ],
     timeouts: { fetchMs: 500, stallMs: 5000, totalMs: 5000, maxPlatforms: 3, enabled: true },
   });
-  const seen = installFetch(panel, { default: { kind: 'error', status: 500, detail: '上游失败' } });
+  const seen = installFetch(panel, { default: { kind: 'safe-error', detail: '上游失败' } });
   const error = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] }).then(
     () => null,
     (err) => err,
@@ -453,7 +456,7 @@ test('maxPlatforms 可注入：上限改成 2 时只尝试两个平台', async (
     ],
     timeouts: { fetchMs: 500, stallMs: 5000, totalMs: 5000, maxPlatforms: 2, enabled: true },
   });
-  const seen = installFetch(panel, { default: { kind: 'error', status: 500, detail: '上游失败' } });
+  const seen = installFetch(panel, { default: { kind: 'safe-error', detail: '上游失败' } });
   await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] }).catch(() => null);
   assert.equal(seen.filter((item) => item.method === 'POST').length, 2);
 });
@@ -464,17 +467,29 @@ test('批量生图每张图状态独立：成功的立即出图，失败的立�
     count: 2,
     timeouts: { fetchMs: 500, stallMs: 5000, totalMs: 5000, maxPlatforms: 3, enabled: true },
   });
-  const seen = installFetch(panel, { default: { kind: 'success' } });
+  installFetch(panel, { default: { kind: 'success' } });
+  let releaseFailure, showSuccess;
+  const failureGate = new Promise(resolve => { releaseFailure = resolve; });
+  const successShown = new Promise(resolve => { showSuccess = resolve; });
+  panel.render = () => { if (message.images.length) showSuccess(); };
   // 让第 2 张图失败：按 POST 次数判定（slot 顺序固定，slot 0 先发 POST）。
   const baseFetch = panel.fetchImpl;
   let posts = 0;
   panel.fetchImpl = async (url, init = {}) => {
     if (init.method === 'POST' && ++posts === 2) {
+      await failureGate;
       return { ok: false, status: 500, json: async () => ({ detail: '第二张失败' }) };
     }
     return baseFetch(url, init);
   };
-  const result = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
+  const running = panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
+  try {
+    await successShown;
+    assert.equal(message.images.length, 1, '第二张未结算前，第一张立即显示');
+    assert.equal(message.generatingImages.length, 1);
+    assert.equal(message.generatingImages[0].status, 'generating');
+  } finally { releaseFailure(); }
+  const result = await running;
   assert.equal(result.images.length, 1);
   assert.equal(result.failed.length, 1);
   assert.equal(result.failed[0].index, 1);
@@ -483,7 +498,7 @@ test('批量生图每张图状态独立：成功的立即出图，失败的立�
   assert.ok(failed, '失败张必须留在 generatingImages 里以 failed 状态展示');
   assert.match(failed.error, /第二张失败/);
   assert.equal(message.generatingImages.filter((item) => item.status === 'generating').length, 0);
-  assert.ok(seen.length >= 2);
+  assert.equal(posts, 2, '外层截获的第二个 POST 也必须计入');
 });
 
 test('用户停止抛 AbortError：不切换平台、不记失败', async () => {
@@ -827,7 +842,7 @@ test('D5 停滞判定以最后一次有进展为基准，而非首次轮询', as
     return { ok: true, status: 200, json: async () => ({ status: 'generating' }) };
   };
   const error = await panel.pollBackgroundGeneration(
-    { jobId: 'j', created: false, request: {} },
+    { jobId: 'j', created: false, request: { projectId: 'p' } },
     new AbortController(),
   ).then(() => null, (err) => err);
   assert.ok(error, '无后续进展时必须停滞失败');
@@ -838,8 +853,8 @@ test('D5 停滞判定以最后一次有进展为基准，而非首次轮询', as
   );
 });
 
-// ═══════════════ D6：迟到结果必须被丢弃 ═══════════════
-test('D6 切换成功后，迟到到达的旧候选成功结果被丢弃', async () => {
+// ═══════════════ D6：未知结果不得切换，迟到结果不得写入 ═══════════════
+test('D6 超时保留原任务且不切换，迟到成功结果不得写入', async () => {
   const { panel, message } = fixture({
     platforms: [{ platformId: 'p1', model: 'm1' }, { platformId: 'p2', model: 'm2' }],
     timeouts: { fetchMs: 80, stallMs: 5000, totalMs: 5000, maxPlatforms: 3, enabled: true },
@@ -854,7 +869,7 @@ test('D6 切换成功后，迟到到达的旧候选成功结果被丢弃', async
       posts += 1;
       jobIds.push(String(url).split('/').pop());
       if (posts === 1) {
-        // p1 的响应无视 abort，直到切换到 p2 成功之后才送达（迟到结果）。
+        // p1 的响应无视 abort，直到本地超时结束后才送达。
         await late;
         return {
           ok: true,
@@ -869,20 +884,22 @@ test('D6 切换成功后，迟到到达的旧候选成功结果被丢弃', async
       json: async () => ({ status: 'success', images: [{ url: '/ok.png', width: 1, height: 1 }] }),
     };
   };
-  const result = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
-  assert.equal(result.images.length, 1);
-  assert.equal(message.images.length, 1);
-  assert.equal(message.images[0].url, '/ok.png');
-  // 旧候选的迟到结果到达：不得写图、不得覆盖占位、不得多出「已完成」事件。
+  await assert.rejects(panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] }), /请求超时/);
+  assert.equal(posts, 1, '超时不能授权第二次 POST');
+  assert.equal(message.images.length, 0);
+  assert.equal(message.backgroundJobs[0].jobId, jobIds[0]);
+  const placeholder = structuredClone(message.generatingImages[0]);
+  // 原任务的迟到结果到达：不得写图、不得覆盖占位、不得多出「已完成」事件。
   releaseLate();
   await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(message.images.length, 1, '迟到结果不得写入 message.images');
+  assert.equal(message.images.length, 0, '迟到结果不得写入 message.images');
+  assert.deepEqual(message.generatingImages[0], placeholder);
   assert.ok(!message.images.some((image) => image.url === '/late.png'), '迟到结果不得出现在画廊');
-  assert.equal(message.activity.filter((item) => item.type === 'image_model_selected').length, 1, '只允许一次「生图成功」');
+  assert.equal(message.activity.filter((item) => item.type === 'image_model_selected').length, 0, '迟到结果不得登记成功');
   assert.ok(!message.activity.some((item) => String(item.reason || '').includes('late.png')), '迟到结果不得产生文案');
-  // 旧候选的 job 必须已从登记处移除，刷新后不会被重新拉起。
-  assert.equal(message.backgroundJobs.length, 0);
-  assert.equal((panel.backgroundJobs.get('s') || new Set()).size, 0);
+  // 结果未知，必须保留同一 job，后续只能 GET 核对。
+  assert.deepEqual(message.backgroundJobs.map(job => job.jobId), jobIds);
+  assert.deepEqual([...panel.backgroundJobs.get('s')].map(job => job.jobId), jobIds);
 });
 
 // ═══════════════ D8：批量逐张即时结算 ═══════════════
@@ -931,13 +948,13 @@ test('D8 批量逐张即时：slot1 已失败时 slot0 仍在进行中', async (
   assert.equal(message.images[0].url, '/slow.png');
 });
 
-// ═══════════════ D12：取消失败（容错分支）必须只告警、不中断切换 ═══════════════
+// ═══════════════ D12：DELETE 告警；未知生成结果不切换 ═══════════════
 // 【本用例不可并行】它会临时替换全局 console.warn 来捕获告警。
 // node:test 同一文件内的用例默认串行执行，当前无风险；
 // 但若将来把这个文件改成并行运行（或把该逻辑抽到共享 helper），必须改为按用例隔离注入，
 // 否则并行用例会互相污染告警捕获。
-test('D12 取消失败（DELETE 500 / DELETE 抛异常）只告警，不抛异常、不中断切换，切换仍成功', async () => {
-  for (const mode of ['http-500', 'throw']) {
+test('D12 DELETE 500/网络异常只告警不 reject、404 静默；未知生成结果不 fallback', async () => {
+  for (const mode of ['http-500', 'throw', 'http-404']) {
     const { panel, message } = fixture({
       platforms: [{ platformId: 'p1', model: 'm1' }, { platformId: 'p2', model: 'm2' }],
       timeouts: { fetchMs: 500, stallMs: 5000, totalMs: 5000, maxPlatforms: 3, enabled: true },
@@ -951,7 +968,8 @@ test('D12 取消失败（DELETE 500 / DELETE 抛异常）只告警，不抛异�
         if (init.method === 'DELETE') {
           // 取消后端任务失败：要么返回 5xx，要么请求本身抛异常。
           if (mode === 'http-500') return { ok: false, status: 500, json: async () => ({}) };
-          throw new Error('DELETE 网络失败');
+          if (mode === 'throw') throw new Error('DELETE 网络失败');
+          return { ok: false, status: 404 };
         }
         if (init.method === 'POST') {
           posts += 1;
@@ -963,20 +981,15 @@ test('D12 取消失败（DELETE 500 / DELETE 抛异常）只告警，不抛异�
           json: async () => ({ status: 'success', images: [{ url: '/ok.png', width: 1, height: 1 }] }),
         };
       };
-      // 取消失败不得抛异常、不得中断整条流程。
-      const result = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
-      assert.equal(result.failed.length, 0, `${mode}: 取消失败不应被算作生图失败`);
-      assert.equal(result.images.length, 1, `${mode}: 切换必须继续并成功出图`);
-      assert.equal(result.images[0].url, '/ok.png');
-      assert.equal(message.images.length, 1, `${mode}: 成功图片必须已写入`);
-      assert.equal(posts, 2, `${mode}: 必须继续尝试第二个平台`);
-      // cancelJobRequest 是 fire-and-forget，告警在微任务里落地，稍等一拍再断言。
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      assert.ok(warnings.length >= 1, `${mode}: 取消失败必须打 warn，实际 0 条`);
-      assert.ok(
-        warnings.some((line) => line.includes('取消失败') || line.includes('取消请求失败')),
-        `${mode}: warn 文案必须可辨识，实际 ${JSON.stringify(warnings)}`,
-      );
+      const url = '/api/generate/image/jobs/original';
+      await assert.doesNotReject(panel.cancelJobRequest(url, '图片任务'));
+      assert.equal(warnings.length, mode === 'http-404' ? 0 : 1);
+      if (mode !== 'http-404') assert.match(warnings[0], /取消失败|取消请求失败/);
+      await assert.rejects(panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] }), /平台不可用/);
+      assert.equal(posts, 1, `${mode}: 生成结果未知不能授权第二个平台`);
+      assert.equal(message.images.length, 0);
+      assert.equal(message.backgroundJobs.length, 1, '不明确的生成结果仍保留原任务');
+      assert.ok(!message.activity.some(event => event.type === 'image_model_switch'));
     } finally {
       console.warn = originalWarn;
     }
@@ -999,41 +1012,50 @@ test('N2 活动事件有绝对硬上限：远超上限时强制裁掉最老的�
   assert.equal(message.activity.filter((item) => item.type === 'image_model_failed').length, 1000);
 });
 
-// ═══════════════ VF-01：超时 → 切换 → 出图（整链路）═══════════════
-test('VF-01 fetch 超时后确实切到下一个平台并成功出图（整链路）', async () => {
+// ═══════════════ VF-01：超时 → 保留原任务 → GET 恢复 ═══════════════
+test('VF-01 fetch 超时仅一次 POST，恢复仅 GET 同一 job 并出图', async () => {
   const { panel, message } = fixture({
     platforms: [{ platformId: 'p1', model: 'm1' }, { platformId: 'p2', model: 'm2' }],
     timeouts: { fetchMs: 60, stallMs: 5000, totalMs: 5000, maxPlatforms: 3, enabled: true },
   });
-  let posts = 0;
+  const requests = [];
   panel.fetchImpl = async (url, init = {}) => {
-    if (init.method === 'DELETE') return { ok: true, status: 200, json: async () => ({}) };
-    if (init.method === 'POST') {
-      posts += 1;
-      if (posts === 1) {
-        // 挂死：fetch 永不 settle（连 abort 都不理会），只能靠硬超时竞速淘汰。
-        return new Promise(() => {});
-      }
-    }
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({ status: 'success', images: [{ url: '/ok.png', width: 1, height: 1 }] }),
-    };
+    requests.push({ url, method: init.method });
+    if (init.method === 'POST') return new Promise(() => {});
+    assert.equal(init.method, 'GET', '恢复不得 POST/DELETE');
+    return { ok: true, status: 200, json: async () => ({ status: 'success', images: [{ url: '/ok.png', width: 1, height: 1 }] }) };
   };
-  const result = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
-  assert.equal(posts, 2, '超时后必须切到第二个平台');
-  assert.equal(result.images.length, 1, '切换后必须出图');
-  assert.equal(result.images[0].url, '/ok.png');
-  assert.equal(result.failed.length, 0, '切换成功后不应残留失败');
-  assert.equal(message.images.length, 1, '成功图片必须写入 message.images');
-  const types = message.activity.map((event) => event.type);
-  assert.deepEqual(types, ['image_model_attempt', 'image_model_failed', 'image_model_switch', 'image_model_selected']);
-  assert.match(message.activity[1].reason, /超时/, '失败原因必须可辨识为超时');
+  await assert.rejects(panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] }), /请求超时/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'POST');
+  assert.equal(message.images.length, 0);
+  assert.equal(message.backgroundJobs.length, 1);
+  const saved = JSON.parse(JSON.stringify(message.backgroundJobs[0]));
+  assert.equal(requests[0].url, `/api/generate/image/jobs/${saved.jobId}`);
+  assert.deepEqual([...panel.backgroundJobs.get('s')].map(job => job.jobId), [saved.jobId]);
+  assert.deepEqual(message.activity.map(event => event.type), ['image_model_attempt']);
+  // 模拟刷新后的持久化数据，走真实恢复入口而非手动重新创建任务。
+  message.backgroundJobs = [saved];
+  panel.state.nodeManager.nodes = new Map();
+  panel.startExecutionClock = panel.stopExecutionClock = () => {};
+  let finishRecovery;
+  const recovered = new Promise(resolve => { finishRecovery = resolve; });
+  panel.render = () => {
+    if (message.status !== 'executing' && !panel.resumingMessages.has(message.id)) finishRecovery();
+  };
+  panel.resumeTasks();
+  await recovered;
+  assert.equal(message.status, 'complete');
+  assert.equal(message.images.length, 1);
+  assert.equal(message.images[0].url, '/ok.png');
+  assert.deepEqual(requests, [
+    { url: `/api/generate/image/jobs/${saved.jobId}`, method: 'POST' },
+    { url: `/api/generate/image/jobs/${saved.jobId}`, method: 'GET' },
+  ]);
 });
 
-// ═══════════════ VF-09：各类错误都触发切换 ═══════════════
-test('VF-09 各类错误都触发平台切换（502/429/401/空结果/网络异常/JSON 解析失败）', async () => {
+// ═══════════════ VF-09：非安全错误禁止切换 ═══════════════
+test('VF-09 HTTP/空结果/网络/JSON 错误不 fallback，未知任务保留', async () => {
   const cases = [
     { label: 'HTTP 502', kind: 'error', status: 502, detail: 'Bad Gateway' },
     { label: 'HTTP 429', kind: 'error', status: 429, detail: 'Too Many Requests' },
@@ -1041,6 +1063,9 @@ test('VF-09 各类错误都触发平台切换（502/429/401/空结果/网络异�
     { label: '空结果(200 + images:[])', kind: 'empty' },
     { label: 'fetch 直接 reject', kind: 'reject' },
     { label: 'JSON 解析失败', kind: 'bad-json' },
+    { label: 'error 未授权', kind: 'terminal-error' },
+    { label: 'error retrySafe=false', kind: 'terminal-error', retrySafe: false },
+    { label: 'error retrySafe 字符串', kind: 'terminal-error', retrySafe: 'true' },
   ];
   for (const item of cases) {
     const { panel, message } = fixture({
@@ -1057,6 +1082,9 @@ test('VF-09 各类错误都触发平台切换（502/429/401/空结果/网络异�
           if (item.kind === 'bad-json') {
             return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token'); } };
           }
+          if (item.kind === 'terminal-error') {
+            return { ok: true, status: 200, json: async () => ({ status: 'error', retrySafe: item.retrySafe, error: '上游结果不安全' }) };
+          }
           if (item.kind === 'empty') {
             return { ok: true, status: 200, json: async () => ({ status: 'success', images: [] }) };
           }
@@ -1069,11 +1097,14 @@ test('VF-09 各类错误都触发平台切换（502/429/401/空结果/网络异�
         json: async () => ({ status: 'success', images: [{ url: '/ok.png', width: 1, height: 1 }] }),
       };
     };
-    const result = await panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
-    assert.equal(posts, 2, `${item.label}: 必须切换到下一个平台`);
-    assert.equal(result.images.length, 1, `${item.label}: 切换后必须出图`);
-    assert.equal(result.failed.length, 0, `${item.label}: 切换后不应残留失败`);
-    assert.equal(message.images.length, 1, `${item.label}: 图片必须写入 message.images`);
+    await assert.rejects(panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] }), /图片生成失败/);
+    assert.equal(posts, 1, `${item.label}: 不得切换到下一个平台`);
+    assert.equal(message.images.length, 0, `${item.label}: 不得写入图片`);
+    assert.equal(message.generatingImages[0].status, 'failed');
+    assert.deepEqual(message.activity.map(event => event.type), ['image_model_attempt']);
+    const unknown = true; // No case carries explicit failure evidence; even empty success needs original-ID verification.
+    assert.equal(message.backgroundJobs.length, unknown ? 1 : 0, `${item.label}: 未知任务保留，已知空 success 清理`);
+    assert.equal(panel.backgroundJobs.get('s').size, unknown ? 1 : 0);
   }
 });
 

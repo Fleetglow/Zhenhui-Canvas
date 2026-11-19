@@ -96,9 +96,16 @@ function fixture() {
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 async function environment(run) {
   const oldDocument = globalThis.document, oldFetch = globalThis.fetch;
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  // bind() subscribes to host settings events; isolate listeners per test.
+  globalThis.window = new EventTarget();
   globalThis.document = documentFixture;
   documentFixture.listeners = {}; documentFixture.activeElement = null;
-  try { await run(); } finally { globalThis.document = oldDocument; globalThis.fetch = oldFetch; }
+  try { await run(); } finally {
+    globalThis.document = oldDocument; globalThis.fetch = oldFetch;
+    if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow);
+    else delete globalThis.window;
+  }
 }
 const response = skills => ({ ok: true, json: async () => ({ skills }) });
 const skill = { id: 'poster', name: '<img src=x onerror=bad()> & 海报', description: '<script>bad()</script>' };

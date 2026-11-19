@@ -1,5 +1,6 @@
 // Independent conversation client. No canvas state, project selection, or AgentPanel dependency.
 import { calculateGenerationDimensions } from './generationRatioResolver.js';
+import { ConversationAgent } from './ConversationAgent.js';
 import { IMAGE_TIMEOUT_PARAMS, planImageCandidates } from './agentGenerationPolicy.js';
 const MUTABLE = new Set(['title', 'pinned', 'messages', 'generationLogs', 'attachments', 'jobIds', 'dismissedJobIds', 'mode', 'draft']);
 const TERMINAL = new Set(['success', 'error', 'cancelled', 'interrupted']);
@@ -157,6 +158,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   let submitting = false;
   const runners = new Map();
   const agentControllers = new Map();
+  const agents = new Map();
   const stopVersions = new Map();
   const unresolved = (job) => job.clientStatus === 'unconfirmed' || !TERMINAL.has(job.status);
   const busy = () => selecting || submitting || jobs.some(unresolved);
@@ -261,6 +263,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
     submitting = false;
     runners.clear();
     agentControllers.clear();
+    agents.clear();
     stopVersions.clear();
     const scope = scopeNow();
     emit(scope);
@@ -369,82 +372,27 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       return null;
     }
   }
-  async function executeImages(operation, options, scope, parentJobId) {
-    const args = operation.args || {};
-    const refs = args.referenceImages || [];
-    if (!Array.isArray(refs)) throw new Error('Agent 参考图格式无效');
-    const previousImages = (current.generationLogs || []).flatMap((log) => log.outputs || []);
-    const referenceUrls = refs.map((url) => typeof url === 'string' && url.startsWith('agent-image:')
-      ? previousImages.find((image) => `agent-image:${image.id}` === url)?.url || url : url);
-    const parameters = { ...(args.params || {}), ...args };
-    const automatic = options.ratioAuto !== false;
-    const resolution = automatic ? parameters.resolution : options.resolution;
-    const ratio = automatic ? parameters.ratio : options.ratio;
-    const payload = imageRequest({ ...options, ...parameters,
-      resolution: ['1K', '2K', '4K'].includes(resolution) ? resolution : '1K',
-      ratio: SIZES[ratio] || ['自动', '21:9', '9:21'].includes(ratio) ? ratio : '自动',
-      width: undefined, height: undefined, size: undefined, customSize: false, fitImage: false,
-      platformId: imageCandidates(options)[0]?.platformId, model: imageCandidates(options)[0]?.model,
-      prompt: args.prompt || args.text || '',
-      attachments: [...(options.attachments || []), ...referenceUrls.map((url) => ({ url }))] }, scope);
-    const candidates = imageCandidates(options);
-    if (!candidates.length) throw new Error('请先选择图片平台和模型');
-    const deadline = Date.now() + TOTAL_TIMEOUT;
-    const images = [], failed = [];
-    // One paid job per slot/candidate; partial successes are never regenerated.
-    for (let index = 0; index < payload.count; index += 1) {
-      let result;
-      for (const candidate of candidates) {
-        if (Date.now() >= deadline) throw new Error('整批生图超时，已停止；请核对原任务');
-        const jobId = uid();
-        const requestBody = { ...payload, ...candidate, count: 1 };
-        await serialize(scope, (latest) => ({ jobIds: [...new Set([...latest.jobIds, jobId])], draft: { ...latest.draft, clientTasks: {
-          ...latest.draft?.clientTasks, [jobId]: { kind: 'image', parentJobId, operationId: operation.operationId, index, candidate, options, context: context(scope.id) },
-        } } }));
-        updateJob({ jobId, kind: 'image', parentJobId, conversationId: scope.id, status: 'generating', expectedCount: 1, request: requestBody, startedAt: Date.now() }, scope);
-        try {
-          result = await request(path('image', jobId), scope, 'POST', requestBody);
-          let delay = 1000, progress = '', lastProgress = Date.now();
-          while (true) {
-            adoptJob(result, 'image', scope);
-            if (TERMINAL.has(result.status)) break;
-            if (result.status !== 'generating') throw new Error(`未知图片任务状态：${result.status}`);
-            const next = JSON.stringify([result.images, result.failed, result.events, result.progress]);
-            if (next !== progress) { progress = next; lastProgress = Date.now(); }
-            if (Date.now() >= deadline || Date.now() - lastProgress >= IDLE_TIMEOUT) throw new Error('图片生成超时或停滞，请核对原任务');
-            await wait(delay, scope);
-            delay = Math.min(5000, delay * 2);
-            result = await request(path('image', jobId), scope);
-          }
-        } catch (error) {
-          if (live(scope)) {
-            const checked = await markUnconfirmed('image', jobId, scope, error);
-            if (checked && !TERMINAL.has(checked.status)) updateJob({ jobId, clientStatus: 'unconfirmed', clientError: error.message }, scope);
-          }
-          throw error;
-        }
-        await refresh(scope);
-        if (result.images?.length || result.status !== 'error' || result.retrySafe !== true) break;
-      }
-      images.push(...(result?.images || []).map((image) => ({ ...image, index })));
-      if (!result?.images?.length) failed.push({ index, reason: result?.error || '图片生成失败' });
-      if (['cancelled', 'interrupted'].includes(result?.status)) throw new Error('图片任务已停止，未继续生成');
-    }
-    return { images, failed, ...(failed.length ? { error: failed.map((item) => item.reason).join('；') } : {}) };
-  }
   function metadata(jobId) {
     return current?.draft?.clientTasks?.[jobId] || current?.messages?.find((message) => message.jobId === jobId && message.clientTask)?.clientTask;
   }
   async function run(kind, jobId, scope, initial, recovered = false) {
+    if (kind === 'agent') {
+      let agent = agents.get(jobId);
+      if (!agent || agent.scope.signal.aborted) {
+        agent = new ConversationAgent({ metadata, live, check, serialize, request, updateJob, source, adoptJob, refresh, context,
+          dimensions: conversationImageDimensions, previousImages: () => (current.generationLogs || []).flatMap(log => log.outputs || []), onQuestion }, jobId, scope);
+        agents.set(jobId, agent);
+      }
+      return agent.run(initial, recovered);
+    }
     let payload = initial;
     let delay = 1000;
     const started = Date.now();
     let lastProgress = started, progress = '';
-    const notified = new Set();
     while (live(scope)) {
       payload ||= await request(path(kind, jobId), scope);
       source(payload, scope);
-      const state = adoptJob(payload, kind, scope);
+      adoptJob(payload, kind, scope);
       const next = JSON.stringify([payload.status, payload.step, payload.images, payload.failed, payload.events, payload.progress]);
       if (next !== progress) { progress = next; lastProgress = Date.now(); }
       if (TERMINAL.has(payload.status)) {
@@ -452,57 +400,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         if (['error', 'interrupted'].includes(payload.status)) throw new Error(payload.error || '任务失败，请手动重试');
         return;
       }
-      if (kind === 'agent') {
-        const operations = payload.result?.operations || [];
-        state.plan = operations.find((operation) => operation.tool === 'plan_update')?.args?.items || state.plan || [];
-        if (payload.status === 'waiting_user') {
-          const question = operations.find((operation) => operation.tool === 'ask_user')?.args;
-          if (!question?.question) throw new Error('Agent 等待回答，但缺少问题内容');
-          const questionId = operations.find((operation) => operation.tool === 'ask_user')?.operationId || '';
-          if (state.questionRecord && state.questionRecord.questionId !== questionId) state.questionRecord = null;
-          state.question = { conversationId: scope.id, jobId, ...copy(question) };
-          emit(scope);
-          onQuestion?.(copy(state.question));
-          return;
-        }
-        if (payload.status === 'waiting_client') {
-          if (recovered) throw new Error('已核对待执行任务；未自动授权或生图。请查看生成记录，必要时停止任务');
-          const writes = operations.filter((operation) => !['plan_update', 'ask_user'].includes(operation.tool));
-          if (!writes.length) throw new Error('Agent 缺少可执行操作，请取消后重试');
-          for (const operation of writes) {
-            check(scope);
-            if (operation.tool !== 'generate_images') throw new Error(`独立会话不执行工具：${operation.tool}。请取消任务后重试`);
-            if (!operation.operationId || notified.has(operation.operationId)) throw new Error('操作执行状态未确认，已停止；请勿重复生图');
-            const options = metadata(jobId)?.options;
-            if (!options || !imageCandidates(options).length) throw new Error('缺少本任务的图片模型配置，请取消后重新发送');
-            // Authorization is one-shot. A recovered executing operation yields 409, never a paid replay.
-            let permit;
-            try {
-              permit = await request(`${path(kind, jobId)}/operations`, scope, 'POST', {
-                operationId: operation.operationId, approved: true, canvasContext: context(scope.id),
-              });
-            } catch (error) {
-              check(scope);
-              throw new Error(`操作授权未确认：${error.message}。已停止，绝不重复执行；请检查生成记录或取消任务`);
-            }
-            if (permit.ok !== true || !permit.executionId || permit.operation?.tool !== 'generate_images') throw new Error('服务端操作授权无效，已停止执行');
-            notified.add(operation.operationId);
-            let result;
-            try { result = await executeImages(permit.operation, options, scope, jobId); }
-            catch (error) {
-              check(scope);
-              // Network uncertainty must not be reported as a known generation failure.
-              throw new Error(`图片操作结果未确认：${error.message}。已停止自动执行；请查看会话图片记录，勿重复付费`);
-            }
-            check(scope);
-            await request(`${path(kind, jobId)}/operations/result`, scope, 'POST', {
-              operationId: operation.operationId, executionId: permit.executionId,
-              success: result.images.length > 0 || !result.error, result, canvasContext: context(scope.id),
-            });
-          }
-          // Last receipt schedules continuation on server; no extra /chat or client continuation POST.
-        } else if (payload.status !== 'generating') throw new Error(`未知 Agent 任务状态：${payload.status}`);
-      } else if (payload.status !== 'generating') throw new Error(`未知图片任务状态：${payload.status}`);
+      if (payload.status !== 'generating') throw new Error(`未知图片任务状态：${payload.status}`);
       emit(scope);
       if (Date.now() - started >= TOTAL_TIMEOUT || Date.now() - lastProgress >= IDLE_TIMEOUT) throw new Error('任务超时或停滞，已停止轮询，请核对原任务');
       await wait(delay, scope);
@@ -539,10 +437,20 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
     for (const jobId of ids) {
       check(scope);
       if ((current.dismissedJobIds || []).includes(jobId)) continue;
+      const task = current.draft?.clientTasks?.[jobId];
+      // Legacy composer snapshots could leak options-only entries into the runtime ledger.
+      // Ignore only unlinked image editing metadata; submitted/missing jobs remain GET-only.
+      if (task?.kind === 'image' && !task.request && Object.keys(task).every((key) => ['kind', 'options'].includes(key))
+        && !(current.jobIds || []).includes(jobId)
+        && !current.messages?.some((message) => message.jobId === jobId)
+        && !current.generationLogs?.some((log) => log.jobId === jobId || log.id === `job-${jobId}`)
+        && !jobs.some((job) => job.jobId === jobId)) continue;
       const stopVersion = stopVersions.get(jobId);
       const canRestore = () => stopVersion === stopVersions.get(jobId) && !jobs.some((job) => job.jobId === jobId
         && (['submitting', 'stopping'].includes(job.clientStatus) || job.status === 'cancelled'));
       if (!canRestore()) continue;
+      // Active core owns its child polling; reconciliation must not create a second runner.
+      if (runners.has(jobId) || metadata(jobId)?.parentJobId && runners.has(metadata(jobId).parentJobId)) continue;
       let kind = metadata(jobId)?.kind;
       if (!kind && current.generationLogs?.some((log) => log.jobId === jobId || log.id === `job-${jobId}`)) kind = 'image';
       if (!kind && current.messages?.some((message) => message.jobId === jobId)) kind = 'agent';
@@ -562,7 +470,10 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         if (!canRestore()) continue;
         source(payload, scope);
         adoptJob(payload, kind, scope);
-        if (canRestore() && !TERMINAL.has(payload.status)) void launch(kind, jobId, scope, payload, true);
+        if (canRestore() && (!TERMINAL.has(payload.status) || kind === 'agent' && metadata(jobId)?.pendingSync?.length)) {
+          // Recovered children remain GET-only observers; never authorize or regenerate their parent operation.
+          void launch(kind, jobId, scope, payload, true);
+        }
       } catch (error) {
         check(scope);
         if (!canRestore()) continue;
@@ -692,15 +603,16 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         if (kind === 'agent') updateJob(job, scope);
         else emit(scope);
         // Durable kind/model metadata supports safe GET-only recovery; never clear composer draft here.
-        const clientTask = { kind, context: { ...context(scope.id), ...(kind === 'agent' ? { history: requestBody.history } : {}) }, options: Object.fromEntries(['textPlatformId', 'textModel', 'fallbackTextModels', 'imagePlatformId', 'imageModel', 'imageCandidates', 'skillId', 'ratioAuto', 'autoModel', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16', 'quality', 'background', 'count', 'attachments']
+        const clientTask = { kind, request: requestBody, context: { ...context(scope.id), ...(kind === 'agent' ? { history: requestBody.history } : {}) }, options: Object.fromEntries(['textPlatformId', 'textModel', 'fallbackTextModels', 'imagePlatformId', 'imageModel', 'imageCandidates', 'skillId', 'ratioAuto', 'autoModel', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16', 'quality', 'background', 'count', 'attachments']
           .filter((key) => options[key] !== undefined).map((key) => [key, options[key]])) };
         // Let an in-flight CAS finish so cancellation can remove any metadata it wrote.
         check(scope);
         await serialize(conversationScope, (latest) => ({ jobIds: [...new Set([...latest.jobIds, jobId])], dismissedJobIds: (latest.dismissedJobIds || []).filter((id) => id !== jobId),
+          draft: { ...latest.draft, clientTasks: { ...latest.draft?.clientTasks, [jobId]: clientTask } },
           ...(kind === 'agent' ? { messages: [...latest.messages, {
             id: `job-${jobId}-user`, jobId, role: 'user', content: prompt, createdAt: Date.now(),
             attachments: options.attachments || [], skillId: options.skillId || '', clientTask,
-          }] } : { draft: { ...latest.draft, clientTasks: { ...latest.draft?.clientTasks, [jobId]: clientTask } } }),
+          }] } : {}),
         }));
         check(scope);
         if (kind === 'image') updateJob({ ...job, request: requestBody }, scope);
@@ -786,7 +698,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       // Persist deduplication before POST so reopening cannot replay an uncertain answer.
       try {
         await serialize(scope, (latest) => ({ draft: { ...latest.draft, clientTasks: {
-          ...latest.draft?.clientTasks, [job.jobId]: { ...metadata(job.jobId), kind: 'agent', questionRecord },
+          ...latest.draft?.clientTasks, [job.jobId]: { ...(latest.draft?.clientTasks?.[job.jobId] || latest.messages?.find(message => message.jobId === job.jobId && message.clientTask)?.clientTask), kind: 'agent', questionRecord },
         } } }));
       } catch (error) {
         // No answer POST was sent, so the same question may be answered again.
@@ -821,6 +733,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       epoch += 1;
       runners.clear();
       agentControllers.clear();
+      agents.clear();
       stopVersions.clear();
       jobs = [];
       selecting = false;

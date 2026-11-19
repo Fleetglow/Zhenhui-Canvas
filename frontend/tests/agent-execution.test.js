@@ -28,7 +28,10 @@ const operation = (id, tool = 'create_node') => ({ operationId: id, tool, args: 
 
 function element(tag) {
   return {
-    tag, children: [], dataset: {},
+    tag, children: [], dataset: {}, className: '',
+    get classList() {
+      return { add: (...tokens) => { this.className = [...new Set([...this.className.split(/\s+/).filter(Boolean), ...tokens])].join(' '); } };
+    },
     get childElementCount() { return this.children.length; },
     append(...items) { this.children.push(...items); },
     appendChild(item) { this.children.push(item); return item; },

@@ -1,0 +1,236 @@
+{
+  "baseline": {
+    "tests": 246,
+    "pass": 211,
+    "fail": 35
+  },
+  "final": {
+    "tests": 292,
+    "pass": 292,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0
+  },
+  "comparison": [
+    {
+      "name": "model request total excludes user waiting and tools across repeated payloads and reload",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "legacy message age is not displayed as model request time without measured events",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "首选平台失败后自动切换到下一个平台并成功出图",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "切换到第二及第三平台时，执行状态与生成卡片使用当前候选，历史保留旧→新",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "并行生图：图1切换 B 后成功，状态回到仍在 A 生成的图2，全部结束后清除提示",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "并行生图：图1切换 B 后失败，状态回到仍在 A 生成的图2，全部结束后清除提示",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "一次生图最多尝试 3 个平台，全部失败才停止并列出每个平台与原因",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "maxPlatforms 可注入：上限改成 2 时只尝试两个平台",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "批量生图每张图状态独立：成功的立即出图，失败的立即写 failed",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "模型请求记录不聚合：文本/生图/技能/工具逐条独立，并按时间正序混排",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "D6 切换成功后，迟到到达的旧候选成功结果被丢弃",
+      "finalName": "D6 超时保留原任务且不切换，迟到成功结果不得写入",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "D12 取消失败（DELETE 500 / DELETE 抛异常）只告警，不抛异常、不中断切换，切换仍成功",
+      "finalName": "D12 DELETE 500/网络异常只告警不 reject、404 静默；未知生成结果不 fallback",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "VF-01 fetch 超时后确实切到下一个平台并成功出图（整链路）",
+      "finalName": "VF-01 fetch 超时仅一次 POST，恢复仅 GET 同一 job 并出图",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "VF-09 各类错误都触发平台切换（502/429/401/空结果/网络异常/JSON 解析失败）",
+      "finalName": "VF-09 HTTP/空结果/网络/JSON 错误不 fallback，未知任务保留",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "VF-33 工具次数统计只算真实工具步数，不被模型/技能/生图条目虚增",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "回归：询问卡片与工具步 / 模型事件按归一化时间混排，顺序不乱",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "footer skill button opens safe text choices and removable chip above textarea",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "search matches name and description case-insensitively, resets on reopen, reports loading and empty states",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "skill keyboard navigation preserves native activation and returns focus on Escape",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "skill menu is mutually exclusive and closes on inside/outside pointer and panel close",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "refresh failure, missing selection and empty catalog never silently clear selected ID",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "HTTP and unreadable catalog errors remain visible, do not reset selection",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "catalog warnings are bounded safe text, including empty root warnings without absolute paths",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "overlapping directory refresh ignores stale success and stale failure",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "every open refreshes catalog; unawaited open failure is caught internally",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "send freezes ID before async save; later selection and cancel affect only next sends",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "send moves selected skill into user message, clears draft, and restores safe label without catalog",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "continuation uses captured request ID, never current picker",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "public skill events render safe name/version, success folded and failures expanded even after complete",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "skill read uses server page only, safe Chinese display, no canvas, authorization or receipt",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "request evidence requires real event, keeps skill chronology and actual model metadata",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "composer only shows upload notice across task states, skill choices and restored sessions",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "answer resumes same job and frozen skill after picker changes",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "failed skill read shows failure and requested text path without fabricated range or execution",
+      "baseline": "FAIL",
+      "final": "PASS"
+    },
+    {
+      "name": "no skill or unknown skill event creates no skill record or fake progress",
+      "baseline": "FAIL",
+      "final": "PASS"
+    }
+  ],
+  "newFailures": [],
+  "resolvedFailures": [
+    "model request total excludes user waiting and tools across repeated payloads and reload",
+    "legacy message age is not displayed as model request time without measured events",
+    "首选平台失败后自动切换到下一个平台并成功出图",
+    "切换到第二及第三平台时，执行状态与生成卡片使用当前候选，历史保留旧→新",
+    "并行生图：图1切换 B 后成功，状态回到仍在 A 生成的图2，全部结束后清除提示",
+    "并行生图：图1切换 B 后失败，状态回到仍在 A 生成的图2，全部结束后清除提示",
+    "一次生图最多尝试 3 个平台，全部失败才停止并列出每个平台与原因",
+    "maxPlatforms 可注入：上限改成 2 时只尝试两个平台",
+    "批量生图每张图状态独立：成功的立即出图，失败的立即写 failed",
+    "模型请求记录不聚合：文本/生图/技能/工具逐条独立，并按时间正序混排",
+    "D6 切换成功后，迟到到达的旧候选成功结果被丢弃",
+    "D12 取消失败（DELETE 500 / DELETE 抛异常）只告警，不抛异常、不中断切换，切换仍成功",
+    "VF-01 fetch 超时后确实切到下一个平台并成功出图（整链路）",
+    "VF-09 各类错误都触发平台切换（502/429/401/空结果/网络异常/JSON 解析失败）",
+    "VF-33 工具次数统计只算真实工具步数，不被模型/技能/生图条目虚增",
+    "回归：询问卡片与工具步 / 模型事件按归一化时间混排，顺序不乱",
+    "footer skill button opens safe text choices and removable chip above textarea",
+    "search matches name and description case-insensitively, resets on reopen, reports loading and empty states",
+    "skill keyboard navigation preserves native activation and returns focus on Escape",
+    "skill menu is mutually exclusive and closes on inside/outside pointer and panel close",
+    "refresh failure, missing selection and empty catalog never silently clear selected ID",
+    "HTTP and unreadable catalog errors remain visible, do not reset selection",
+    "catalog warnings are bounded safe text, including empty root warnings without absolute paths",
+    "overlapping directory refresh ignores stale success and stale failure",
+    "every open refreshes catalog; unawaited open failure is caught internally",
+    "send freezes ID before async save; later selection and cancel affect only next sends",
+    "send moves selected skill into user message, clears draft, and restores safe label without catalog",
+    "continuation uses captured request ID, never current picker",
+    "public skill events render safe name/version, success folded and failures expanded even after complete",
+    "skill read uses server page only, safe Chinese display, no canvas, authorization or receipt",
+    "request evidence requires real event, keeps skill chronology and actual model metadata",
+    "composer only shows upload notice across task states, skill choices and restored sessions",
+    "answer resumes same job and frozen skill after picker changes",
+    "failed skill read shows failure and requested text path without fabricated range or execution",
+    "no skill or unknown skill event creates no skill record or fake progress"
+  ],
+  "verificationLog": ".pi/agent-single-core-review/debt-frontend-final.tap",
+  "note": "原未知结果自动切换断言已改为保留原任务、不再付费；明确预检失败的安全切换断言保留。"
+}

@@ -664,16 +664,11 @@ html {
   background: var(--Colors-Neutral-Neutral-Alpha-3);
   font-size: 13px;
 }
-.agent-result-generating i {
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--Colors-Neutral-Neutral-Alpha-5);
-  border-top-color: var(--Text-Second);
-  border-radius: 50%;
-  animation: agent-status-spin 800ms linear infinite;
+.agent-result-generating .generation-loader-boxes {
+  flex-shrink: 0;
 }
 /* 「生成中」文案（含平台 / 模型）：长模型名允许折行，不撑破卡片。 */
-.agent-result-generating > span {
+.agent-result-generating > .agent-result-generating-label {
   max-width: 100%;
   overflow-wrap: anywhere;
   text-align: center;
@@ -1144,7 +1139,6 @@ html {
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-message-status i,
-  .agent-result-generating i,
   #agent-entry.has-agent-task::after {
     animation: none;
   }

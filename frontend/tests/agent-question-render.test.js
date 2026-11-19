@@ -31,7 +31,10 @@ class Element {
   get classList() {
     return {
       contains: (name) => String(this.className || '').split(' ').includes(name),
-      add() {},
+      // renderModelEvent adds its classification without replacing step classes.
+      add: (...names) => {
+        this.className = [...new Set([...String(this.className || '').split(/\s+/).filter(Boolean), ...names])].join(' ');
+      },
       remove() {},
       toggle() {},
     };

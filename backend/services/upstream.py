@@ -60,6 +60,7 @@ from utils import (
     upstream_error_message,
 )
 from utils.file_utils import is_safe_basename
+from utils.error_handlers import AgentCandidatePreflightRejected, ConfirmedImageFailure
 
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ def build_agent_context(request, system, image_urls, capacity=None, *, skill_sna
     output = min(2048, max_output) if max_output else 2048
     safety = (window * 15 + 99) // 100
     if source != "unknown" and window <= output + safety:
-        raise HTTPException(status_code=400, detail="Agent 已知模型容量不足，无法容纳输出及安全预算")
+        raise AgentCandidatePreflightRejected(status_code=400, detail="Agent 已知模型容量不足，无法容纳输出及安全预算")
     limit = window - output - safety
     scope = request.readScope
     allowed = scope.allowedNodeIds
@@ -159,7 +160,7 @@ def build_agent_context(request, system, image_urls, capacity=None, *, skill_sna
     base_context["omittedNodeIds"] = [node["id"] for node in context["nodes"]]
     messages = [head, current_message(base_context)]
     if source != "unknown" and estimate_agent_tokens(messages)[0] > limit:
-        raise HTTPException(status_code=400, detail="Agent 已知模型容量不足：上下文必留项（系统、当前输入、Skill、附件或本任务工具结果）超过输入预算；请减少附件或新建任务")
+        raise AgentCandidatePreflightRejected(status_code=400, detail="Agent 已知模型容量不足：上下文必留项（系统、当前输入、Skill、附件或本任务工具结果）超过输入预算；请减少附件或新建任务")
     # Explicit scoped rereads may displace optional history, never mandatory task results.
     wanted = set()
     if request.toolContext:
@@ -849,7 +850,7 @@ class UpstreamService:
                 raise HTTPException(status_code=502, detail="无法识别图片URL格式")
             if status in {"FAILED", "CANCELED", "TIMEOUT", "REJECTED", "EXPIRED"}:
                 error_msg = data.get("error", {}).get("message") if isinstance(data.get("error"), dict) else "生成失败"
-                raise HTTPException(status_code=502, detail=f"上游任务失败：{error_msg}")
+                raise ConfirmedImageFailure(status_code=502, detail=f"上游任务失败：{error_msg}")
             await asyncio.sleep(POLL_INTERVAL)
     
         raise HTTPException(status_code=504, detail=f"生成超时（已等待 {GENERATION_TIMEOUT} 秒），task_id={task_id}")

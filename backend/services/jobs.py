@@ -22,6 +22,7 @@ from upstream.adapt import convert_size_to_apimart, image_model_capabilities
 from services.common import _job_error_text, _snapshot_job, job_expired, number_or_none
 from services.agent_runtime import MAX_AGENT_ROUNDS, READ_ONLY_TOOLS, WRITE_TOOLS, prepare_canvas_commands, scope_agent_request
 from services.persistence import JobStore
+from utils.error_handlers import AgentCandidatePreflightRejected, ConfirmedImageFailure
 from services.agent_skills import AgentSkills, SkillError, validate_skill_snapshot, validate_skill_read_args
 
 logger = logging.getLogger(__name__)
@@ -246,7 +247,6 @@ class JobService:
                 job.setdefault("events", []).append({"type": "model_switch" if len(seen) > 1 else "model_attempt", "platformId": platform_id, "model": model, "at": time.time()})
                 job["events"] = job["events"][-240:]
                 await self.persist_agent_chat_job(job_id)
-            upstream_started = False
             try:
                 text_request = TextGenerateRequest(projectId=request.projectId, platformId=platform_id, model=model, prompt=request.message)
                 platform = self.upstream.resolve_text_platform(text_request, self.settings.load_settings(self.config.settings_file))
@@ -256,7 +256,6 @@ class JobService:
                     skill_kwargs["skill_request_recorder"] = record_skill_request
                 if job_id and skill_snapshot is not None and skill_snapshot["schemaVersion"] == 2 and job["request"].get("protocolVersion") == 3:
                     skill_kwargs["skill_reader"] = lambda args: self._read_job_skill_file(job_id, args)
-                upstream_started = True
                 result = await self.upstream.request_openai_agent(platform, attempt, **skill_kwargs)
                 result = {**result, "model": {"platformId": platform_id, "model": model}}
                 if job_id:
@@ -273,8 +272,8 @@ class JobService:
                     }), "elapsedMs": round((time.monotonic() - started) * 1000), "at": time.time()})
                     self.runtime.agent_chat_jobs[job_id]["events"] = self.runtime.agent_chat_jobs[job_id]["events"][-240:]
                     await self.persist_agent_chat_job(job_id)
-                # Only local preflight failures can safely try another candidate.
-                if upstream_started:
+                # Only structured local budget rejection can safely try another candidate.
+                if not isinstance(error, AgentCandidatePreflightRejected):
                     raise
         if last_error:
             raise last_error
@@ -554,7 +553,9 @@ class JobService:
             else:
                 results.append(outcome)
         if failed and not results:
-            first_error = next((item for item in completed if isinstance(item, Exception)), None)
+            errors = [item for item in completed if isinstance(item, Exception)]
+            # A batch is confirmed failed only when every member has terminal evidence.
+            first_error = next((item for item in errors if not isinstance(item, ConfirmedImageFailure)), errors[0] if errors else None)
             raise first_error if first_error is not None else HTTPException(status_code=502, detail="图片生成失败")
         return {"success": True, "images": sorted(results, key=lambda image: image["index"]), "failed": failed, "actualPrompt": prompt}
 
@@ -677,7 +678,7 @@ class JobService:
 
 
     async def run_generation_job(self, job_id: str, request: ImageGenerateRequest, resume_tasks=None):
-        preflight = True
+        preflight = resume_tasks is None
         try:
             self.upstream.resolve_image_platform(request, self.settings.load_settings(self.config.settings_file))
             preflight = False
@@ -717,11 +718,13 @@ class JobService:
                 logger.error(f"CancelledError写盘失败 job={job_id}: {write_error}")
             raise
         except Exception as error:
+            retry_safe = preflight and isinstance(error, HTTPException) and error.status_code in (400, 404)
             self.runtime.generation_jobs[job_id].update({
                 "success": False,
                 "status": "error",
                 "error": _job_error_text(error),
-                "retrySafe": preflight and isinstance(error, HTTPException) and error.status_code in (400, 404),
+                "retrySafe": retry_safe,
+                "failureConfirmed": isinstance(error, ConfirmedImageFailure),
             })
         finally:
             if self.runtime.generation_jobs[job_id].get("status") != "generating":

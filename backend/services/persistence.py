@@ -301,7 +301,7 @@ class JobStore:
         # 两类任务共有
         "jobId", "projectId", "conversationId", "sourceType", "sourceId", "status", "request", "startedAt", "completedAt", "error",
         # 图片生成任务
-        "success", "images", "upstreamTasks", "result", "count", "actualPrompt",
+        "success", "images", "upstreamTasks", "result", "count", "actualPrompt", "failureConfirmed",
         # Agent 对话任务
         "reply", "operations", "model", "interruptedAt", "confirmedReceipts",
         "readScope", "toolContext", "contextMeta", "currentRequest", "sessionId", "runId",

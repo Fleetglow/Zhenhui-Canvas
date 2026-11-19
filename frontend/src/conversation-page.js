@@ -1,6 +1,5 @@
 import { icons } from './icons.js';
 import { renderAgentExecution } from './AgentExecution.js';
-import { agentContextLabel } from './agentGenerationPolicy.js';
 import { mountCreationComposer } from './creation-composer.js';
 import { createConversationStore, normalizeConversationAttachments } from './conversation-store.js';
 import { ImageLightbox } from './ImageLightbox.js';
@@ -322,13 +321,20 @@ export function mountConversationPage(container) {
     entries = items;
     renderList();
   }
+  function editableDraft(value = {}) {
+    const fields = ['prompt', 'mode', 'platformId', 'model', 'count', 'resolution', 'ratio', 'quality', 'background',
+      'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16',
+      'textPlatformId', 'textModel', 'fallbackTextModels', 'imagePlatformId', 'imageModel', 'imageCandidates',
+      'ratioAuto', 'autoModel', 'skillId'];
+    return Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
+  }
   function draftValue(data) {
     const restore = data?.id && initializedConversations.has(data.id);
-    return { prompt: '', count: 1, ratio: '自动', fitImage: false, customRatioWidth: 3, customRatioHeight: 4, customWidth: 1008, customHeight: 1344, customSize: false, alignTo16: true, background: 'opaque', skillId: '', ...(restore ? data.draft : {}), mode: restore ? data.mode : 'image', attachments: restore ? normalizeConversationAttachments(data.attachments) : [] };
+    return { prompt: '', count: 1, ratio: '自动', fitImage: false, customRatioWidth: 3, customRatioHeight: 4, customWidth: 1008, customHeight: 1344, customSize: false, alignTo16: true, background: 'opaque', skillId: '', ...editableDraft(restore ? data.draft : {}), mode: restore ? data.mode : 'image', attachments: restore ? normalizeConversationAttachments(data.attachments) : [] };
   }
   function persistedDraft(value) {
     const attachments = normalizeConversationAttachments(value.attachments.filter((item) => !pendingFiles.has(item.id)));
-    return { draft: { ...value, attachments }, mode: value.mode, attachments };
+    return { draft: { ...editableDraft(value), attachments }, mode: value.mode, attachments };
   }
   function editDraft(value) {
     clearPendingFiles(value.attachments);
@@ -389,7 +395,7 @@ export function mountConversationPage(container) {
         request, refs: previous.refs || request.referenceImages || [],
         outputs: job.images?.length > (previous.outputs?.length || 0) ? job.images : previous.outputs || [],
         status: ['success', 'error', 'cancelled', 'interrupted'].includes(previous.status) ? previous.status : job.status || previous.status,
-        error: job.clientError || job.error || previous.error,
+        error: job.error || previous.error,
         failed: job.failed || previous.failed || [],
       };
       if (position >= 0) logs[position] = record;
@@ -413,7 +419,7 @@ export function mountConversationPage(container) {
         const attachment = attachments.find((item) => (item.imageUrls || [item.url]).includes(url));
         return { ...(attachment || {}), ...(typeof ref === 'object' ? ref : {}), id: (typeof ref === 'object' && ref.id) || attachment?.id || url, url,
           imageUrls: url ? [url] : [], name: (typeof ref === 'object' && (ref.name || ref.label)) || attachment?.name || attachment?.label || `参考图 ${index + 1}` };
-      }), parentJobId: metadata?.parentJobId
+      }), parentJobId: record.parentJobId || metadata?.parentJobId
         || jobs.find((job) => job.jobId === record.jobId)?.parentJobId
         || (record.outputs || []).map((image) => imageParents.get(image.url)).find(Boolean) };
     });
@@ -504,7 +510,7 @@ export function mountConversationPage(container) {
         // Do not erase text typed while the request was in flight.
         if (composer.getValue().prompt === value.prompt) {
           composer.setValue({ prompt: '', attachments: [], ...(value.mode === 'agent' && composer.getValue().skillId === value.skillId ? { skillId: '' } : {}) });
-          await store.save({ draft: composer.getValue(), attachments: [] });
+          await store.save(persistedDraft(composer.getValue()));
         }
         await refreshList(); bottom();
       } finally { submitting = false; if (active) updateComposerBusy(); }
@@ -555,6 +561,28 @@ export function mountConversationPage(container) {
     }
   }
 
+  function groupedBlocks(blocks) {
+    const sorted = [...blocks].sort((a, b) => a.time - b.time);
+    const children = new Map();
+    const parents = new Set(sorted.filter(({ kind, record }) => kind === 'message' && record.role === 'assistant').map(({ record }) => record.jobId).filter(Boolean));
+    for (const block of sorted) {
+      if (block.kind !== 'image' || !parents.has(block.record.parentJobId)) continue;
+      const group = children.get(block.record.parentJobId) || [];
+      group.push(block);
+      children.set(block.record.parentJobId, group);
+    }
+    return sorted.filter((block) => block.kind !== 'image' || !children.has(block.record.parentJobId)).map((block) => {
+      const group = block.kind === 'message' && block.record.role === 'assistant' ? children.get(block.record.jobId) || [] : [];
+      if (block.kind === 'message' && block.record.role === 'assistant') children.delete(block.record.jobId);
+      return [block, ...group.map((child) => ({ ...child, time: block.time }))];
+    });
+  }
+  function imageFooterError(record, slots, generating) {
+    if (!record.error) return '';
+    const visible = !generating && slots.some((image, index) => !image
+      && ((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error) === record.error);
+    return visible ? '' : record.error;
+  }
   function render() {
     root.querySelector('.conversation-title').textContent = conversation?.title || '新对话';
     if (conversation && !conversation.pending) {
@@ -591,20 +619,19 @@ export function mountConversationPage(container) {
     closeReferencePreview();
     const stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     const expandedSteps = new Map([...records.querySelectorAll('[data-execution-key]')].map((detail) => [detail.dataset.executionKey, detail.open]));
-    const blocks = [
-      ...logs.map((record) => ({ kind: 'image', record, time: Math.max(timestamp(record.createdAt),
-        ...messages.filter((message) => record.parentJobId && message.role === 'assistant' && message.jobId === record.parentJobId).map((message) => timestamp(message.createdAt) + 1)) })),
+    const groups = groupedBlocks([
+      ...logs.map((record) => ({ kind: 'image', record, time: timestamp(record.createdAt) })),
       ...messages.filter((record) => record.clientTask?.kind !== 'image').map((record) => ({ kind: 'message', record, time: timestamp(record.createdAt) })),
-    ].sort((a, b) => a.time - b.time);
-    const matchingBlocks = query ? blocks.filter(({ kind, record }) => matchesSearch(record, query, kind)) : blocks;
-    hasEarlier = matchingBlocks.length > visibleCount;
+    ]);
+    const matchingGroups = query ? groups.filter((group) => group.some(({ kind, record }) => matchesSearch(record, query, kind))) : groups;
+    hasEarlier = matchingGroups.length > visibleCount;
     let date = '';
-    records.innerHTML = matchingBlocks.slice(-visibleCount).map(({ kind, record, time }) => {
+    records.innerHTML = matchingGroups.slice(-visibleCount).flatMap((group) => group.map((block) => ({ ...block, groupId: group[0].record.id }))).map(({ kind, record, time, groupId }) => {
       const day = new Date(time).toLocaleDateString('zh-CN');
       const today = new Date().toLocaleDateString('zh-CN');
       const heading = day !== date ? `<h2 class="conversation-date">${day === today ? '今天' : escape(new Date(time).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' }))}</h2>` : '';
       date = day;
-      if (kind === 'message') return `${heading}<article class="conversation-message is-${record.role === 'user' ? 'user' : 'assistant'}" data-job="${escape(record.jobId || '')}"><div class="conversation-message-content">${escape(record.content)}</div>${messageAttachments(record.attachments)}${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}${record.status ? `<small>${escape(statusLabel(record.status))}</small>` : ''}</article>`;
+      if (kind === 'message') return `${heading}<article class="conversation-message is-${record.role === 'user' ? 'user' : 'assistant'}" data-group="${escape(groupId)}" data-job="${escape(record.jobId || '')}"><div class="conversation-message-content">${escape(record.content)}</div>${messageAttachments(record.attachments)}${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}${record.status ? `<small>${escape(statusLabel(record.status))}</small>` : ''}</article>`;
       const outputs = (record.outputs || []).filter((image) => safeImage(image.url));
       const request = record.request || {};
       const selection = record.selection;
@@ -619,9 +646,10 @@ export function mountConversationPage(container) {
       const indexedOutputs = (record.outputs || []).map((image, position) => ({ ...image, index: image.index ?? position })).filter((image) => safeImage(image.url));
       const slots = Array.from({ length: count }, (_, index) => indexedOutputs.find((image) => image.index === index));
       const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
-      return `${heading}<article class="conversation-generation" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape(record.prompt)}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape(record.prompt)} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.platform, record.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
+      const footerError = imageFooterError(record, slots, generating);
+      return `${heading}<article class="conversation-generation" data-group="${escape(groupId)}" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape(record.prompt)}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape(record.prompt)} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.platform, record.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
         <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
-        ${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}<div class="conversation-generation-actions">${button('edit', '重新编辑', 'edit')}${outputs.length ? button('retry', '再次生成', 'template-replace') : ''}${generating ? '' : button('delete', '删除本批次', 'delete')}</div></article>`;
+        ${footerError ? `<p class="conversation-error">${escape(footerError)}</p>` : ''}<div class="conversation-generation-actions">${button('edit', '重新编辑', 'edit')}${outputs.length ? button('retry', '再次生成', 'template-replace') : ''}${generating ? '' : button('delete', '删除本批次', 'delete')}</div></article>`;
     }).join('');
     for (const message of messages.filter((item) => item.role === 'assistant')) {
       const liveJob = jobs.find((job) => job.kind === 'agent' && job.jobId === message.jobId);
@@ -629,13 +657,6 @@ export function mountConversationPage(container) {
       if (!execution) continue;
       const article = [...records.querySelectorAll('.conversation-message.is-assistant')].find((item) => item.dataset.job === message.jobId);
       if (!article) continue;
-      const meta = execution.contextMeta || execution.result?.contextMeta || message.contextMeta;
-      if (meta?.version === 1) {
-        const contextLabel = document.createElement('small');
-        contextLabel.className = 'conversation-context-meta';
-        contextLabel.textContent = agentContextLabel(meta, composer?.getValue());
-        article.append(contextLabel);
-      }
       const steps = renderAgentExecution({ ...execution, jobId: message.jobId }, (id) => composer?.platformName(id) || id || '未知平台', {
         onAnswer: guard((answer) => store.answer(answer)), onCancel: guard(() => store.cancel()),
         questionDrafts, onQuestionDraftChange: (key, value) => questionDrafts.set(key, value),
@@ -659,7 +680,8 @@ export function mountConversationPage(container) {
       if (['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError) continue;
       const block = document.createElement('section');
       block.className = 'conversation-job';
-      block.textContent = job.clientError || '';
+      const record = logs.find((item) => item.jobId === job.jobId);
+      block.textContent = job.clientError && job.clientError !== record?.error ? job.clientError : '';
       if (job.clientError) {
         block.classList.add('conversation-error');
         const reconcile = document.createElement('button');
@@ -718,7 +740,7 @@ export function mountConversationPage(container) {
         expression.lastIndex = 0;
         if (expression.test(node.data)) nodes.push(node);
       }
-      if (!nodes.length) { block.remove(); continue; }
+      if (!nodes.length && !block.dataset.group) { block.remove(); continue; }
       matches += 1;
       if (heading) headings.set(heading, true);
       const fullPrompt = block.querySelector('.conversation-prompt-full');

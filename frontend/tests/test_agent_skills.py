@@ -495,7 +495,14 @@ class SkillTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(503, json={}) if len(posts) == 1 else httpx.Response(200, json={
                 'choices': [{'message': {'content': '{"reply":"ok","operations":[]}'}}]})
         upstream.request.side_effect = network
-        await service.request_agent_with_fallback(req, 'job-1234')
+        with self.assertRaises(HTTPException):
+            await service.request_agent_with_fallback(req, 'job-1234')
+        evidence = [event for event in job['events'] if event['type'] == 'skill_request']
+        self.assertEqual(posts, ['small'])
+        self.assertEqual([(event['platformId'], event['model']) for event in evidence], [('platform', 'small')])
+        # Evidence survives failure, but cannot authorize another paid attempt.
+        await service.request_agent_with_fallback(req.model_copy(update={'platformId': 'second', 'model': 'large'}), 'job-1234')
+        self.assertEqual(posts, ['small', 'large'])
         evidence = [event for event in job['events'] if event['type'] == 'skill_request']
         self.assertEqual([(event['platformId'], event['model']) for event in evidence],
                          [('platform', 'small'), ('second', 'large')])
@@ -525,16 +532,21 @@ class SkillTests(unittest.IsolatedAsyncioTestCase):
         service, _, upstream = self.job_service(request(skillId='draw', fallbackTextModels=[{'platformId': 'platform', 'model': 'large'}]))
         bodies = []
         upstream.request_openai_agent = AsyncMock(wraps=upstream.request_openai_agent)
+        async def capacity(_, model):
+            if model == 'small':
+                self.write_skill(data=b'---\nname: Changed\ndescription: changed\n---\nCHANGED_BODY')
+            return {'contextWindow': 500 if model == 'small' else 128000, 'source': 'api'}
+        upstream.get_agent_model_capacity.side_effect = capacity
         async def network(*args, **kwargs):
             bodies.append(json.dumps(kwargs['json']))
-            if len(bodies) == 1:
-                self.write_skill(data=b'---\nname: Changed\ndescription: changed\n---\nCHANGED_BODY')
-                return httpx.Response(503, json={})
             return httpx.Response(200, json={'choices': [{'message': {'content': '{"reply":"ok","operations":[]}'}}]})
         upstream.request.side_effect = network
         result = await service.request_agent_with_fallback(request(skillId='draw', fallbackTextModels=[{'platformId': 'platform', 'model': 'large'}]))
         self.assertEqual(result['model']['model'], 'large')
-        self.assertEqual(len(bodies), 2)
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual([call.args[1].model for call in upstream.request_openai_agent.await_args_list], ['small', 'large'])
+        snapshots = [call.kwargs['skill_snapshot'] for call in upstream.request_openai_agent.await_args_list]
+        self.assertIs(snapshots[0], snapshots[1])
         self.assertTrue(all('SKILL_BODY_MARKER' in body and 'CHANGED_BODY' not in body for body in bodies))
         self.assertTrue(all('skill_request_recorder' not in call.kwargs
                             for call in upstream.request_openai_agent.await_args_list))
