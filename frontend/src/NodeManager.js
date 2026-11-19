@@ -3,7 +3,7 @@
 
 import { icons as svgIcons } from './icons.js';
 import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
-import { clearMarkdownFormatting, createMarkdownEditor, readMarkdownSource, renderMarkdownReadonly, supportsMarkdownWysiwyg, toggleMarkdownList } from './MarkdownEditor.js';
+import { clearMarkdownFormatting, createMarkdownEditor, readMarkdownSource, renderMarkdownReadonly, supportsMarkdownWysiwyg, toggleMarkdownHeading, toggleMarkdownList } from './MarkdownEditor.js';
 import { NodeEventHandler } from './NodeEventHandler.js';
 import { NodeRenderer, themeInlineSvg } from './NodeRenderer.js';
 import { NodeSerializer, cloneSerializable, numericAttr, clampPromptHeight, PROMPT_HEIGHT_MIN } from './NodeSerializer.js';
@@ -566,32 +566,16 @@ export class NodeManager {
     if (!persistedUrl) throw new Error('裁剪图片保存失败，请重试');
     const node = this.nodes.get(nodeId);
     if (!node || !isGenerationNode(node)) throw new Error('原图片节点已不存在');
-    if (source.kind === 'result' && source.successCount > 1) {
-      await this.createPreviewDerivedNode({ ...source.result, id: `crop-${globalThis.crypto?.randomUUID?.() || Date.now()}`, url: persistedUrl, width, height }, 'split');
+    this.state.beginHistoryBatch?.();
+    try {
+      const derivedId = await this.createPreviewDerivedNode({ ...source.result, id: `crop-${globalThis.crypto?.randomUUID?.() || Date.now()}`, url: persistedUrl, width, height }, 'split');
+      if (!this.state.connectionManager?.createConnection(nodeId, derivedId, false)) throw new Error('裁剪图片连接失败，请重试');
+      this.scheduleHistory();
       await this.state.saveProject?.(true);
       return true;
+    } finally {
+      this.state.endHistoryBatch?.();
     }
-    const data = this.ensureGenerationData(node);
-    if (source.kind === 'result') {
-      const result = data.results[source.resultIndex];
-      if (!result) throw new Error('原图片结果已不存在');
-      data.results[source.resultIndex] = { ...result, url: persistedUrl, width, height, status: 'success' };
-      data.status = 'success';
-      this.applyGenerationRatio(node);
-    } else {
-      const size = this.getIdleGenerationSize(width, height, node.w);
-      data.image = persistedUrl;
-      data.idleImageWidth = width;
-      data.idleImageHeight = height;
-      data.idleImageRatio = size.ratio;
-      node.w = size.width;
-      node.h = size.height;
-    }
-    this.clearGenerationParameters(data);
-    this.refreshGenerationNode(node);
-    this.scheduleHistory();
-    await this.state.saveProject?.(true);
-    return true;
   }
   async openImageExpand(nodeId) {
     const node = this.nodes.get(nodeId);
@@ -630,7 +614,7 @@ export class NodeManager {
       }
       const sourceNode = this.nodes.get(sourceId);
       if (!sourceNode) throw new Error('原图片节点已不存在');
-      const size = this.getIdleGenerationSize(width, height, sourceNode.w);
+      const size = this.getIdleGenerationSize(width, height, width > height ? undefined : sourceNode.w);
       const inputId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x, sourceNode.y + sourceNode.h + 80);
       const inputNode = this.nodes.get(inputId);
       const inputData = this.ensureGenerationData(inputNode);
@@ -669,7 +653,8 @@ export class NodeManager {
       this.reconcilePlatformData(targetData, 'image');
       this.refreshGenerationNode(target);
 
-      if (!this.state.connectionManager?.createConnection(inputId, targetId, false)) throw new Error('扩图节点连接失败，请重试');
+      if (!this.state.connectionManager?.createConnection(sourceId, inputId, false)
+        || !this.state.connectionManager.createConnection(inputId, targetId, false)) throw new Error('扩图节点连接失败，请重试');
       this.selectNode(targetId);
       this.state.focusSelection?.();
       this.scheduleHistory();
@@ -717,7 +702,7 @@ export class NodeManager {
       }
       const sourceNode = this.nodes.get(sourceId);
       if (!sourceNode) throw new Error('原图节点已不存在');
-      const sourceSize = this.getIdleGenerationSize(width, height, sourceNode.w);
+      const sourceSize = this.getIdleGenerationSize(width, height, width > height ? undefined : sourceNode.w);
       const maskNodeId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x, sourceNode.y + sourceNode.h + 80);
       const maskNode = this.nodes.get(maskNodeId);
       const maskData = this.ensureGenerationData(maskNode);
@@ -788,39 +773,22 @@ export class NodeManager {
     const node = this.nodes.get(nodeId);
     if (!node || !isGenerationNode(node)) throw new Error('原图片节点已不存在');
 
-    if (source.kind === 'result' && source.successCount > 1) {
-      await this.createPreviewDerivedNode({
+    this.state.beginHistoryBatch?.();
+    try {
+      const derivedId = await this.createPreviewDerivedNode({
         ...source.result,
         id: `annotation-${globalThis.crypto?.randomUUID?.() || Date.now()}`,
         url: persistedUrl,
         width,
         height,
       }, 'split');
+      if (!this.state.connectionManager?.createConnection(nodeId, derivedId, false)) throw new Error('标注图片连接失败，请重试');
+      this.scheduleHistory();
       await this.state.saveProject?.(true);
       return true;
+    } finally {
+      this.state.endHistoryBatch?.();
     }
-
-    const data = this.ensureGenerationData(node);
-    if (source.kind === 'result') {
-      const result = data.results[source.resultIndex];
-      if (!result) throw new Error('原图片结果已不存在');
-      data.results[source.resultIndex] = { ...result, url: persistedUrl, width, height, status: 'success' };
-      data.status = 'success';
-      this.applyGenerationRatio(node);
-    } else {
-      const size = this.getIdleGenerationSize(width, height, node.w);
-      data.image = persistedUrl;
-      data.idleImageWidth = width;
-      data.idleImageHeight = height;
-      data.idleImageRatio = size.ratio;
-      node.w = size.width;
-      node.h = size.height;
-    }
-    this.clearGenerationParameters(data);
-    this.refreshGenerationNode(node);
-    this.scheduleHistory();
-    await this.state.saveProject?.(true);
-    return true;
   }
 
   async downloadImagesAsZip(items, filename = `images-${Date.now()}.zip`) {
@@ -2070,7 +2038,7 @@ export class NodeManager {
     const data = this.ensureGenerationData(node);
     data.localReferences = [...new Set([...(data.localReferences || []), url])];
     this.refreshGenerationNode(node);
-    void this.fitGenerationRatioToFirstImage(node.id);
+    void this.fitGenerationRatioToFirstImage(node.id, { automatic: true });
     this.scheduleHistory();
   }
 
@@ -2094,8 +2062,9 @@ export class NodeManager {
 
   getIdleGenerationSize(imageWidth, imageHeight, currentWidth) {
     const ratio = Math.max(1, Number(imageWidth)) / Math.max(1, Number(imageHeight));
-    const minWidth = this.getGenerationImageMinWidth(ratio);
-    const width = currentWidth != null ? Math.max(minWidth, Number(currentWidth) || NODE_W) : minWidth;
+    const width = currentWidth != null
+      ? Math.max(1, Number(currentWidth) || NODE_W)
+      : this.getGenerationImageMinWidth(ratio);
     return { width, height: width / ratio, ratio };
   }
 
@@ -2163,7 +2132,7 @@ export class NodeManager {
       data.elapsed = 0;
     }
     data.image = image.url;
-    // 新设置图片时使用最小尺寸，更新现有图片时保持宽度
+    // 新图片使用默认显示尺寸，更新现有图片时保持宽度
     const size = this.getIdleGenerationSize(image.width, image.height, hadImage ? node.w : undefined);
     data.idleImageRatio = size.ratio;
     data.idleImageWidth = image.width;
@@ -2263,15 +2232,17 @@ export class NodeManager {
     return { width, height };
   }
 
-  fitGenerationRatioToFirstImage(id) {
+  fitGenerationRatioToFirstImage(id, { automatic = false } = {}) {
     const node = this.nodes.get(id);
     const input = node && this.getGenerationInputs(node).find((item) => item.kind === 'image' && item.value);
-    if (!node || !input) return Promise.resolve(false);
+    if (!node || !input || (automatic && node.data?.ratioManuallySet)) return Promise.resolve(false);
     return new Promise((resolve) => {
       const image = new Image();
       image.onload = () => {
         const parts = this.ratioPartsFromDimensions(image.naturalWidth, image.naturalHeight);
         const data = this.ensureGenerationData(node);
+        if (automatic && data.ratioManuallySet) { resolve(false); return; }
+        data.ratioManuallySet = false;
         data.fitImage = true;
         data.ratio = '自定义';
         data.customRatioWidth = parts.width;
@@ -2307,6 +2278,7 @@ export class NodeManager {
   }
 
   getGenerationImageMinWidth(ratio) {
+    if (ratio > 1) return NODE_W;
     const longSideWidth = GENERATION_MIN_LONG_SIDE * Math.min(1, ratio);
     const shortSideWidth = GENERATION_MIN_SHORT_SIDE * Math.max(1, ratio);
     return Math.max(longSideWidth, shortSideWidth);
@@ -2337,7 +2309,7 @@ export class NodeManager {
   getGenerationHeight(node, width, ratio, layout) {
     const resultCount = this.getGenerationLayoutCount(node);
     if (resultCount > 1) {
-      const tileWidth = (width - 2 - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
+      const tileWidth = Math.max(0, width - 2 - GENERATION_MULTI_GRID_HORIZONTAL_SPACE) / GENERATION_MULTI_COLUMNS;
       const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
       return 2 + rows * (tileWidth / ratio) + (rows - 1) * 8;
     }
@@ -2349,9 +2321,8 @@ export class NodeManager {
     const data = this.ensureGenerationData(node);
     const isMulti = this.getGenerationLayoutCount(node) > 1;
     const ratio = this.getGenerationDisplayRatio(node);
-    const targetWidth = isMulti
-      ? this.getGenerationMultiMinWidth(node, ratio)
-      : Math.max(this.getGenerationSingleMinWidth(ratio), Number(data.generationDisplayWidth) || 0);
+    const targetWidth = Math.max(1, Number(data.generationDisplayWidth)
+      || (isMulti ? this.getGenerationMultiMinWidth(node, ratio) : this.getGenerationSingleMinWidth(ratio)));
     node.w = targetWidth;
     node.h = this.getGenerationHeight(node, targetWidth, ratio);
     if (node.container) {
@@ -3375,7 +3346,8 @@ export class NodeManager {
   }
 
   _heading(level) {
-    this.generationFullscreen?.tiptapEditor?.chain().focus().toggleHeading({ level }).run();
+    const editor = this.generationFullscreen?.tiptapEditor;
+    if (editor) toggleMarkdownHeading(editor, level);
   }
 
   _toolbarDropdownButton(icon, title, items) {
@@ -3594,6 +3566,7 @@ export class NodeManager {
       if (['customWidth', 'customHeight'].includes(key) && data.alignTo16) value = alignGenerationDimension(value);
       data[key] = value;
     }
+    if (['ratio', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight'].includes(key)) data.ratioManuallySet = true;
     if (['background', 'platformId', 'model'].includes(key)) data.backgroundNotice = '';
     if (key === 'alignTo16' && value) {
       data.customWidth = alignGenerationDimension(data.customWidth);
@@ -4052,7 +4025,8 @@ export class NodeManager {
     const dx = point.x - resize.anchor.x;
     const dy = point.y - resize.anchor.y;
     const denominator = resize.vector.x ** 2 + resize.vector.y ** 2;
-    const scale = Math.max(0.2, (dx * resize.vector.x + dy * resize.vector.y) / denominator);
+    const minScale = Math.max(...resize.nodes.flatMap((node) => [1 / node.w, 1 / node.h]));
+    const scale = Math.max(minScale, (dx * resize.vector.x + dy * resize.vector.y) / denominator);
     resize.nodes.forEach((original) => {
       const node = this.nodes.get(original.id);
       if (!node) return;
@@ -4240,16 +4214,9 @@ export class NodeManager {
     const isGeneration = isGenerationNode(node);
     const ratio = this.resizing.ratio;
     const members = isCollectionNode(node) ? memberIdsOf(node.data).map((memberId) => this.nodes.get(memberId)).filter(Boolean) : [];
-    const minW = isPreviewNode(node)
-      ? (node.data.images?.length ? this.getPreviewWidth(PREVIEW_MIN_COLUMNS) : 512)
-      : isGeneration && ratio
-        ? this.resizing.hasOutputLayout
-          ? this.getGenerationLayoutCount(node) > 1
-            ? this.getGenerationMultiMinWidth(node, ratio)
-            : this.getGenerationSingleMinWidth(ratio)
-          : this.getGenerationImageMinWidth(ratio)
-        : isCollectionNode(node) ? Math.max(node.minW || NODE_CONFIG.collection.w, ...members.map((member) => member.x + member.w - node.x + 12))
-          : isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minW || NODE_W);
+    const minW = isCollectionNode(node)
+      ? Math.max(1, ...members.map((member) => member.x + member.w - node.x + 12))
+      : ratio ? Math.max(1, ratio) : 1;
     let newW;
     let newH;
     if (ratio) {
@@ -4264,8 +4231,9 @@ export class NodeManager {
         : newW / ratio;
     } else {
       newW = Math.max(minW, nodeW + (pointerX - px));
-      const minH = isCollectionNode(node) ? Math.max(node.minH || NODE_CONFIG.collection.h, ...members.map((member) => member.y + member.h - node.y + 12))
-        : isGeneration ? GENERATION_MIN_SHORT_SIDE : (node.minH || NODE_H);
+      const minH = isCollectionNode(node)
+        ? Math.max(1, ...members.map((member) => member.y + member.h - node.y + 12))
+        : 1;
       newH = Math.max(minH, nodeH + (pointerY - py));
       if (this.state.snapEnabled) {
         const grid = this.state.gridSize;
@@ -4274,21 +4242,15 @@ export class NodeManager {
         newW = Math.max(minW, newW);
         newH = Math.max(minH, newH);
       }
-      if (isGeneration && Math.max(newW, newH) < GENERATION_MIN_LONG_SIDE) {
-        const scale = GENERATION_MIN_LONG_SIDE / Math.max(newW, newH);
-        newW *= scale;
-        newH *= scale;
-      }
     }
     node.w = newW;
     node.h = newH;
-    if (isGeneration && node.data.status === 'generating' && this.getGenerationLayoutCount(node) === 1) node.data.generationDisplayWidth = newW;
+    if (isGeneration && this.resizing.hasOutputLayout) node.data.generationDisplayWidth = newW;
     if (isPreviewNode(node)) {
       node.data.columns = Math.max(PREVIEW_MIN_COLUMNS, Math.floor((newW - PREVIEW_PADDING * 2 + PREVIEW_GAP) / (PREVIEW_TILE_SIZE + PREVIEW_GAP)));
       node.container.querySelector('.preview-columns-value').textContent = String(node.data.columns);
       const grid = node.container.querySelector('.preview-image-grid');
       if (grid) grid.style.gridTemplateColumns = `repeat(${node.data.columns}, ${PREVIEW_TILE_SIZE}px)`;
-      newH = Math.max(newH, this.getPreviewHeight(node));
     }
     node.container.style.width = `${newW}px`;
     node.container.style.height = `${newH}px`;
@@ -4781,8 +4743,8 @@ export class NodeManager {
         container.x = Math.min(container.x, ...members.map((node) => node.x - 12));
         container.y = Math.min(container.y, ...members.map((node) => node.y - 52));
       }
-      container.w = Math.max(cfg.w, right - container.x, ...members.map((node) => node.x + node.w - container.x + 12));
-      container.h = Math.max(cfg.h, bottom - container.y, ...members.map((node) => node.y + node.h - container.y + 12));
+      container.w = Math.max(1, right - container.x, ...members.map((node) => node.x + node.w - container.x + 12));
+      container.h = Math.max(1, bottom - container.y, ...members.map((node) => node.y + node.h - container.y + 12));
     } else if (members.length) {
       const left = Math.min(...members.map((node) => node.x));
       const top = Math.min(...members.map((node) => node.y));

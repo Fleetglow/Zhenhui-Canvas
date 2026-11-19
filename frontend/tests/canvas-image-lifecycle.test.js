@@ -113,7 +113,7 @@ test('all generated template paths use display-only attributes and isolate natur
 
 test('real response loader reads headers and decodes derived blob rather than probing original', async () => {
   const f = setup();
-  const before = { fetch: globalThis.fetch, Image: globalThis.Image, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+  const before = { fetch: globalThis.fetch, Image: globalThis.Image, document: Object.getOwnPropertyDescriptor(globalThis, 'document'), create: URL.createObjectURL, revoke: URL.revokeObjectURL };
   const requests = [], decoded = [], revoked = [];
   try {
     globalThis.fetch = async (url, options) => {
@@ -121,12 +121,18 @@ test('real response loader reads headers and decodes derived blob rather than pr
       return { ok: true, headers: new Headers({ 'X-Image-Width': '8000', 'X-Image-Height': '100', 'X-Image-Version': 'v2', 'X-Thumbnail-Original': '0' }), blob: async () => new Blob(['fixture']) };
     };
     URL.createObjectURL = () => 'blob:owned'; URL.revokeObjectURL = (url) => revoked.push(url);
-    globalThis.Image = class {
-      naturalWidth = 512; naturalHeight = 6;
-      set src(value) { this.value = value; queueMicrotask(() => this.onload?.()); }
-      async decode() { decoded.push(this.value); }
-      removeAttribute() {}
-    };
+    globalThis.Image = class { constructor() { throw new Error('window.Image may be replaced by an extension'); } };
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      createElement(tagName) {
+        assert.equal(tagName, 'img');
+        return {
+          naturalWidth: 512, naturalHeight: 6,
+          set src(value) { this.value = value; queueMicrotask(() => this.onload?.()); },
+          async decode() { decoded.push(this.value); },
+          removeAttribute(name) { if (name === 'src') delete this.value; },
+        };
+      },
+    } });
     const resource = await f.manager.loadResource({ url: '/api/assets/images/x.png', edge: 512, epoch: f.manager.epoch, controller: new AbortController() });
     assert.deepEqual(requests, [['/api/assets/images/x.png/thumbnail?edge=512', 'no-store']]);
     assert.deepEqual(decoded, ['blob:owned']);
@@ -137,7 +143,10 @@ test('real response loader reads headers and decodes derived blob rather than pr
     assert.deepEqual(revoked, ['blob:owned']);
   } finally {
     f.finish();
-    globalThis.fetch = before.fetch; globalThis.Image = before.Image; URL.createObjectURL = before.create; URL.revokeObjectURL = before.revoke;
+    globalThis.fetch = before.fetch; globalThis.Image = before.Image;
+    if (before.document) Object.defineProperty(globalThis, 'document', before.document);
+    else delete globalThis.document;
+    URL.createObjectURL = before.create; URL.revokeObjectURL = before.revoke;
   }
 });
 

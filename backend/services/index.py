@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import threading
 from datetime import datetime
 
 from fastapi import HTTPException
@@ -15,6 +16,48 @@ class ProjectIndex:
     def __init__(self, config, runtime):
         self.config = config
         self.runtime = runtime
+        self._preview_cache = {}
+        self._preview_lock = threading.Lock()
+
+    def project_preview(self, project_id):
+        path = self._require_indexed_project(project_id) / "project.json"
+        with self._preview_lock:
+            if not path.exists():
+                return {"nodeCount": 0, "images": []}
+            stat = path.stat()
+            version = (stat.st_mtime_ns, stat.st_size)
+            cached = self._preview_cache.get(project_id)
+            if cached and cached[0] == version:
+                return cached[1]
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("项目数据不是 JSON 对象")
+            nodes = payload.get("nodes", [])
+            if not isinstance(nodes, list):
+                raise ValueError("项目 nodes 不是数组")
+            candidates = []
+
+            def timestamp(value, fallback):
+                try:
+                    return float(value) if value else fallback
+                except (TypeError, ValueError):
+                    return fallback
+
+            for position, node in enumerate(nodes, 1):
+                if not isinstance(node, dict):
+                    raise ValueError("项目节点不是 JSON 对象")
+                data = node.get("data") or {}
+                if data.get("image"):
+                    candidates.append((timestamp(data.get("imageReceivedAt") or data.get("createdAt"), position), data["image"]))
+                for offset, result in enumerate(data.get("results") or [], 1):
+                    if result and result.get("url"):
+                        candidates.append((timestamp(result.get("receivedAt") or (result.get("meta") or {}).get("createdAt"), position + offset / 100), result["url"]))
+            images = list(dict.fromkeys(url for _, url in sorted(candidates, key=lambda item: item[0], reverse=True)))[:4]
+            preview = {"nodeCount": len(nodes), "images": images}
+            if len(self._preview_cache) >= 256:
+                self._preview_cache.pop(next(iter(self._preview_cache)))
+            self._preview_cache[project_id] = (version, preview)
+            return preview
 
     def _mutate_index(self, mutator):
         """

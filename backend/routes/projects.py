@@ -165,6 +165,15 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
         return {"success": True, "activeProjectId": index["activeProjectId"]}
 
 
+    @router.get("/api/projects/{project_id}/preview")
+    async def project_preview(project_id: str):
+        try:
+            return await asyncio.to_thread(index_service.project_preview, project_id)
+        except (OSError, ValueError, TypeError, AttributeError):
+            logger.exception("画布封面读取失败: %s", project_id)
+            raise HTTPException(status_code=500, detail="画布封面读取失败")
+
+
     @router.get("/api/projects/{project_id}")
     async def load_project_by_id(project_id: str):
         path = index_service._require_indexed_project(project_id) / "project.json"

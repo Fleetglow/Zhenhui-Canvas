@@ -1,5 +1,6 @@
 import { icons } from './icons.js';
 import { escapeHtml } from './utils.js';
+import { thumbnailUrl } from './CanvasImageManager.js';
 
 export function mountProjectHome(container) {
 const root = document.createElement('div');
@@ -23,9 +24,15 @@ let active = true;
 let refreshVersion = 0;
 let index;
 let workspaceId;
+const workspaceStorageKey = 'zhenhui:projects:active-workspace';
+try { workspaceId = sessionStorage.getItem(workspaceStorageKey) || undefined; } catch {}
 let editingWorkspaceId;
 let editingProjectId;
 let renderVersion = 0;
+let previewController;
+let previewObserver;
+let previewQueue = [];
+let previewLoads = 0;
 
 function assertActive() {
   if (!active) throw new DOMException('Project home unmounted', 'AbortError');
@@ -59,7 +66,8 @@ function listen(target, type, handler) {
 
 const api = async (url, options) => {
   assertActive();
-  const response = await fetch(url, { ...options, signal: controller.signal });
+  const signal = options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+  const response = await fetch(url, { ...options, signal });
   assertActive();
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || `HTTP ${response.status}`);
   const result = await response.json();
@@ -83,18 +91,44 @@ const formatTime = (value) => {
 
 const projectAssetUrl = (url, projectId) => String(url || '').replace(/^\/api\/assets\//, `/api/projects/${projectId}/assets/`);
 
-const recentCanvasImages = (project, projectId) => {
-  const candidates = [];
-  (project.nodes || []).forEach((node, nodeIndex) => {
-    const fallback = nodeIndex + 1;
-    if (node.data?.image) candidates.push({ url: node.data.image, time: Number(node.data.imageReceivedAt || node.data.createdAt) || fallback });
-    (node.data?.results || []).forEach((result, resultIndex) => {
-      if (result?.url) candidates.push({ url: result.url, time: Number(result.receivedAt || result.meta?.createdAt) || fallback + (resultIndex + 1) / 100 });
-    });
-  });
-  const seen = new Set();
-  return candidates.sort((a, b) => b.time - a.time).filter(({ url }) => !seen.has(url) && seen.add(url)).slice(0, 4).map(({ url }) => projectAssetUrl(url, projectId));
-};
+function applyPreview(card, meta, preview) {
+  const images = preview.images.map((url) => projectAssetUrl(url, meta.id))
+    .filter((url) => url.startsWith('/api/projects/') || url.startsWith('/api/assets/'));
+  const target = card.querySelector('.project-home-preview');
+  target.className = `project-home-preview image-count-${images.length}`;
+  target.replaceChildren(...images.map((url) => {
+    const span = document.createElement('span');
+    const image = document.createElement('img');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    const thumbnail = thumbnailUrl(url, 256);
+    if (thumbnail) image.onerror = () => {
+      image.onerror = null;
+      image.src = url;
+    };
+    image.src = thumbnail || url;
+    span.append(image);
+    return span;
+  }));
+  card.querySelector('p').textContent = `${preview.nodeCount}个节点 · ${formatTime(meta.updatedAt || meta.createdAt)} 修改`;
+}
+
+function loadPreviews() {
+  while (active && previewLoads < 3 && previewQueue.length) {
+    const { card, meta, version, signal } = previewQueue.shift();
+    if (signal.aborted || version !== renderVersion) continue;
+    previewLoads++;
+    void api(`/api/projects/${meta.id}/preview`, { signal }).then((preview) => {
+      if (signal.aborted || !active || version !== renderVersion) return;
+      applyPreview(card, meta, preview);
+    }).catch((error) => {
+      if (signal.aborted || !active || version !== renderVersion) return;
+      card.querySelector('p').textContent = `${formatTime(meta.updatedAt || meta.createdAt)} 修改`;
+      card.querySelector('.project-home-preview').title = error.message;
+    }).finally(() => { previewLoads--; loadPreviews(); });
+  }
+}
 
 const openCanvas = async (projectId, isNew = false) => {
   await api(`/api/projects/${projectId}/activate`, { method: 'POST' });
@@ -119,10 +153,19 @@ const orderedWorkspaces = () => index.workspaces
 async function render() {
   if (!active) return;
   const version = ++renderVersion;
+  previewController?.abort();
+  previewObserver?.disconnect();
+  previewQueue = [];
+  previewController = new AbortController();
+  const signal = previewController.signal;
   const current = index.projects.find((project) => project.id === index.activeProjectId);
-  workspaceId ||= current?.workspaceId || index.workspaces[0]?.id;
-  const workspace = index.workspaces.find((item) => item.id === workspaceId) || index.workspaces[0];
+  const workspace = index.workspaces.find((item) => item.id === workspaceId)
+    || index.workspaces.find((item) => item.id === current?.workspaceId) || index.workspaces[0];
   workspaceId = workspace?.id;
+  try {
+    if (workspaceId) sessionStorage.setItem(workspaceStorageKey, workspaceId);
+    else sessionStorage.removeItem(workspaceStorageKey);
+  } catch {}
 
   const workspaces = root.querySelector('#project-home-workspaces');
   workspaces.replaceChildren(...orderedWorkspaces().map((item) => {
@@ -178,35 +221,21 @@ async function render() {
       const bOpened = Date.parse(b.lastOpenedAt) || 0;
       return bOpened - aOpened || a.position - b.position;
     });
-  let projects;
-  try {
-    projects = await Promise.all(metas.map((meta) => api(`/api/projects/${meta.id}`)));
-  } catch (error) {
-    if (active && version === renderVersion) showError(error);
-    return;
-  }
-  if (!active || version !== renderVersion) return;
   status.hidden = true;
 
   const newCard = document.createElement('button');
   newCard.className = 'project-home-card project-home-card-new';
   newCard.dataset.action = 'new-project';
   newCard.innerHTML = `<span class="project-home-preview-clip"><span class="project-home-preview">${icons['template-add']}</span></span><span class="project-home-card-info"><span class="project-home-card-copy"><h3>新建画布</h3></span></span>`;
-  const cards = projects.map((project, position) => {
-    const meta = metas[position];
+  const pending = new Map();
+  const cards = metas.map((meta) => {
     const card = document.createElement('article');
     card.className = 'project-home-card';
     card.draggable = true;
     card.dataset.projectId = meta.id;
-    const images = recentCanvasImages(project, meta.id)
-      .filter((url) => url.startsWith('/api/projects/') || url.startsWith('/api/assets/'));
-    card.innerHTML = `<div class="project-home-preview-clip"><div class="project-home-preview image-count-${images.length}"></div></div><div class="project-home-card-info"><div class="project-home-card-copy"><h3></h3><p>${project.nodes?.length || 0}个节点 · ${formatTime(meta.updatedAt || meta.createdAt)} 修改</p></div><button class="project-home-card-more" data-action="project-menu" aria-label="画布菜单">${icons.more}</button></div>`;
-    const preview = card.querySelector('.project-home-preview');
-    for (const url of images) {
-      const span = document.createElement('span');
-      span.style.backgroundImage = `url(${JSON.stringify(url)})`;
-      preview.append(span);
-    }
+    card.innerHTML = `<div class="project-home-preview-clip"><div class="project-home-preview image-count-0"></div></div><div class="project-home-card-info"><div class="project-home-card-copy"><h3></h3><p>${formatTime(meta.updatedAt || meta.createdAt)} 修改</p></div><button class="project-home-card-more" data-action="project-menu" aria-label="画布菜单">${icons.more}</button></div>`;
+    // updatedAt has second precision; revalidate visible summaries on every render.
+    pending.set(card, meta);
     const title = card.querySelector('h3');
     if (meta.id === editingProjectId) {
       const input = document.createElement('input');
@@ -221,6 +250,16 @@ async function render() {
     return card;
   });
   root.querySelector('#project-home-grid').replaceChildren(newCard, ...cards);
+  previewObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !pending.has(entry.target)) continue;
+      previewQueue.push({ card: entry.target, meta: pending.get(entry.target), version, signal });
+      pending.delete(entry.target);
+      previewObserver?.unobserve(entry.target);
+    }
+    loadPreviews();
+  }, { root: root.querySelector('.project-home-main'), rootMargin: '200px' });
+  pending.forEach((meta, card) => previewObserver.observe(card));
   queueMicrotask(() => {
     if (!active || version !== renderVersion) return;
     const input = root.querySelector('.project-home-project-name');
@@ -556,6 +595,9 @@ return function unmountProjectHome() {
   ++renderVersion;
   ++refreshVersion;
   controller.abort();
+  previewController?.abort();
+  previewObserver?.disconnect();
+  previewQueue = [];
   closeOverlays();
   editingWorkspaceId = undefined;
   editingProjectId = undefined;

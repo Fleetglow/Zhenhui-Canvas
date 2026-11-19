@@ -107,11 +107,35 @@ export function mountConversationPage(container) {
       prompt.classList.toggle('is-truncated', prompt.getBoundingClientRect().height > 41);
     }
   }
+  let bottomPinned = true;
+  let revealFrame;
+  function alignBottom() {
+    scroll.scrollTop = scroll.scrollHeight;
+    previousScrollTop = scroll.scrollTop;
+  }
+  const bottomObserver = new ResizeObserver(() => {
+    if (active && bottomPinned && !loadingEarlier) alignBottom();
+  });
+  bottomObserver.observe(scroll);
+  bottomObserver.observe(records);
+  const expandedMessages = new Set();
+  function layoutMessages() {
+    for (const message of records.querySelectorAll('.conversation-message.is-user[data-message]')) {
+      const content = message.querySelector('.conversation-message-content');
+      const toggle = message.querySelector('[data-action="toggle-message"]');
+      const expanded = expandedMessages.has(message.dataset.message);
+      content.classList.toggle('is-expanded', expanded);
+      toggle.hidden = content.scrollHeight <= 120;
+      toggle.textContent = expanded ? '收起' : '展开';
+      toggle.setAttribute('aria-expanded', String(expanded));
+    }
+  }
   let promptWidth = 0;
   const promptObserver = new ResizeObserver(([entry]) => {
     if (Math.abs(entry.contentRect.width - promptWidth) < 0.5) return;
     promptWidth = entry.contentRect.width;
     layoutPrompts();
+    layoutMessages();
   });
   promptObserver.observe(records);
   const notice = root.querySelector('.conversation-notice');
@@ -215,9 +239,9 @@ export function mountConversationPage(container) {
   function bottom() {
     composerExpanded = false;
     expandedScrollDistance = 0;
+    bottomPinned = true;
     setReading(false);
-    scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'instant' });
-    previousScrollTop = scroll.scrollTop;
+    alignBottom();
     acknowledgeProgress();
     renderProgress();
   }
@@ -354,17 +378,32 @@ export function mountConversationPage(container) {
     await flushDraft();
     const version = ++selectedVersion;
     clearPendingFiles();
-    await store.open(id);
-    if (!active || version !== selectedVersion) return;
-    composer.setValue(draftValue(store.current), { reset: true });
-    initializedConversations.add(id);
-    rememberConversation(id);
-    notice.hidden = true;
-    bottom();
+    cancelAnimationFrame(revealFrame);
+    root.classList.add('is-switching');
+    bottomPinned = true;
+    try {
+      await store.open(id);
+      if (!active || version !== selectedVersion) return;
+      composer.setValue(draftValue(store.current), { reset: true });
+      initializedConversations.add(id);
+      rememberConversation(id);
+      notice.hidden = true;
+      bottom();
+    } finally {
+      if (active && version === selectedVersion) {
+        revealFrame = requestAnimationFrame(() => {
+          if (!active || version !== selectedVersion) return;
+          bottom();
+          root.classList.remove('is-switching');
+        });
+      }
+    }
   }
   async function newConversation() {
     await flushDraft();
     ++selectedVersion;
+    cancelAnimationFrame(revealFrame);
+    root.classList.remove('is-switching');
     clearPendingFiles();
     store.reset();
     rememberConversation('new');
@@ -470,7 +509,7 @@ export function mountConversationPage(container) {
       busy = Boolean(state.busy);
       agentBusy = Boolean(state.agentBusy);
       updateComposerBusy();
-      if (conversation?.id !== previousId) { progressTasks.clear(); questionDrafts.clear(); rendered = ''; if (!creating) composer?.setValue(draftValue(conversation), { reset: true }); }
+      if (conversation?.id !== previousId) { progressTasks.clear(); questionDrafts.clear(); expandedMessages.clear(); rendered = ''; if (!creating) composer?.setValue(draftValue(conversation), { reset: true }); }
       trackProgress();
       render();
     },
@@ -631,7 +670,7 @@ export function mountConversationPage(container) {
       const today = new Date().toLocaleDateString('zh-CN');
       const heading = day !== date ? `<h2 class="conversation-date">${day === today ? '今天' : escape(new Date(time).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' }))}</h2>` : '';
       date = day;
-      if (kind === 'message') return `${heading}<article class="conversation-message is-${record.role === 'user' ? 'user' : 'assistant'}" data-group="${escape(groupId)}" data-job="${escape(record.jobId || '')}"><div class="conversation-message-content">${escape(record.content)}</div>${messageAttachments(record.attachments)}${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}${record.status ? `<small>${escape(statusLabel(record.status))}</small>` : ''}</article>`;
+      if (kind === 'message') return `${heading}<article class="conversation-message is-${record.role === 'user' ? 'user' : 'assistant'}" data-message="${escape(record.id)}" data-group="${escape(groupId)}" data-job="${escape(record.jobId || '')}"><div class="conversation-message-content">${escape(record.content)}</div>${messageAttachments(record.attachments)}${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}${record.status ? `<small>${escape(statusLabel(record.status))}</small>` : ''}${record.role === 'user' ? `<div class="conversation-message-actions"><button type="button" data-action="toggle-message" hidden>展开</button>${button('copy-message', '复制', 'template-copy')}</div>` : ''}</article>`;
       const outputs = (record.outputs || []).filter((image) => safeImage(image.url));
       const request = record.request || {};
       const selection = record.selection;
@@ -641,14 +680,19 @@ export function mountConversationPage(container) {
       const specLabel = selection?.customSize ? `自定义 · ${selection.customWidth}×${selection.customHeight}`
         : selection?.resolution ? `${selection.resolution} · ${ratioLabel}`
           : [request.width && request.height ? `${request.width}×${request.height}` : '', ratioLabel].filter(Boolean).join(' · ');
+      const placeholderParts = selection?.customSize ? [selection.customWidth, selection.customHeight]
+        : selection?.ratio === '自定义' ? [selection.customRatioWidth, selection.customRatioHeight]
+          : selection?.ratio && selection.ratio !== '自动' ? selection.ratio.split(':') : [request.width, request.height];
+      const placeholderRatio = placeholderParts.every((side) => Number.isFinite(Number(side)) && Number(side) > 0)
+        ? Number(placeholderParts[0]) / Number(placeholderParts[1]) : 3 / 4;
       const generating = !['success', 'error', 'cancelled', 'interrupted'].includes(record.status || (outputs.length ? 'success' : 'generating'));
       const count = Math.min(4, Math.max(1, Number(request.count || record.count) || 1, ...(record.outputs || []).map((image, position) => Number(image.index ?? position) + 1), ...(record.failed || []).map((failure) => Number(failure.index) + 1)));
       const indexedOutputs = (record.outputs || []).map((image, position) => ({ ...image, index: image.index ?? position })).filter((image) => safeImage(image.url));
       const slots = Array.from({ length: count }, (_, index) => indexedOutputs.find((image) => image.index === index));
       const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
       const footerError = imageFooterError(record, slots, generating);
-      return `${heading}<article class="conversation-generation" data-group="${escape(groupId)}" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape(record.prompt)}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape(record.prompt)} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.platform, record.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
-        <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
+      return `${heading}<article class="conversation-generation" data-group="${escape(groupId)}" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.platform, record.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
+        <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" style="--placeholder-ratio:${placeholderRatio}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
         ${footerError ? `<p class="conversation-error">${escape(footerError)}</p>` : ''}<div class="conversation-generation-actions">${button('edit', '重新编辑', 'edit')}${outputs.length ? button('retry', '再次生成', 'template-replace') : ''}${generating ? '' : button('delete', '删除本批次', 'delete')}</div></article>`;
     }).join('');
     for (const message of messages.filter((item) => item.role === 'assistant')) {
@@ -700,6 +744,7 @@ export function mountConversationPage(container) {
     }
     updateGenerationTimes();
     layoutPrompts();
+    layoutMessages();
     if (!loadingEarlier && (startAtBottom || stick)) bottom();
     else { acknowledgeProgress(); renderProgress(); }
   }
@@ -807,6 +852,21 @@ export function mountConversationPage(container) {
     const action = target.dataset.action;
     const id = target.dataset.id;
     const record = generationRecords().find((item) => item.id === target.closest('[data-record]')?.dataset.record);
+    if (action === 'toggle-message' || action === 'copy-message') {
+      const message = target.closest('[data-message]');
+      const messageId = message?.dataset.message;
+      if (action === 'toggle-message') {
+        if (expandedMessages.has(messageId)) expandedMessages.delete(messageId);
+        else expandedMessages.add(messageId);
+        layoutMessages();
+      } else {
+        const content = conversation?.messages?.find((item) => String(item.id) === messageId)?.content;
+        if (content == null) return;
+        await navigator.clipboard.writeText(content);
+        if (active && target.isConnected) target.querySelector('span').textContent = '已复制';
+      }
+      return;
+    }
     if (action === 'load-earlier') { loadEarlier(); return; }
     if (action === 'clear-search') {
       event.preventDefault(); search.value = ''; render(); search.focus(); return;
@@ -940,16 +1000,37 @@ export function mountConversationPage(container) {
     composer.focus();
   }, { signal });
   root.querySelector('.conversation-composer').addEventListener('focusin', expandComposer, { signal });
+  const releaseBottom = () => { bottomPinned = false; };
+  scroll.addEventListener('wheel', releaseBottom, { signal, passive: true });
+  scroll.addEventListener('touchstart', releaseBottom, { signal, passive: true });
+  scroll.addEventListener('pointerdown', releaseBottom, { signal, passive: true });
+  scroll.addEventListener('pointerup', () => {
+    if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 2) bottomPinned = true;
+  }, { signal, passive: true });
+  root.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') releaseBottom();
+  }, { signal });
+  scroll.addEventListener('focusin', (event) => {
+    releaseBottom();
+    const bounds = scroll.getBoundingClientRect();
+    const target = event.target.getBoundingClientRect();
+    if (target.top < bounds.top || target.bottom > bounds.bottom) event.target.scrollIntoView({ block: 'nearest' });
+  }, { signal });
+  scroll.addEventListener('keydown', (event) => {
+    if (['Tab', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) releaseBottom();
+  }, { signal });
   scroll.addEventListener('scroll', () => {
     const delta = scroll.scrollTop - previousScrollTop;
     const movingUp = delta < 0;
     previousScrollTop = scroll.scrollTop;
     if (composerExpanded && !loadingEarlier) expandedScrollDistance += Math.abs(delta);
+    if (bottomPinned) { alignBottom(); return; }
     if (movingUp && scroll.scrollTop <= 160 && !loadingEarlier) loadEarlier();
     const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
     // 收起时视口变高会自行上移滚动位置，不把这当作用户滑到底部。
     const clampedByResize = root.classList.contains('is-resizing') && delta <= 0;
     if (distance <= 2 && !clampedByResize) {
+      bottomPinned = true;
       composerExpanded = false;
       expandedScrollDistance = 0;
       setReading(false);
@@ -1001,6 +1082,8 @@ export function mountConversationPage(container) {
     clearTimeout(draftTimer);
     clearTimeout(startupRetryTimer);
     clearTimeout(resizeTimer);
+    cancelAnimationFrame(revealFrame);
+    bottomObserver.disconnect();
     promptObserver.disconnect();
     closeReferencePreview();
     const value = composer.getValue();

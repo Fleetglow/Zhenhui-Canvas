@@ -475,7 +475,8 @@ export class CanvasImageManager {
             throw error;
           }
         }
-        const candidate = new Image();
+        // 使用原生元素创建，避免图片采集扩展改写 window.Image 后干扰加载取消。
+        const candidate = document.createElement('img');
         candidate.decoding = 'async';
         let rejectLoad, finished = false;
         const abort = () => { candidate.removeAttribute('src'); rejectLoad?.(aborted()); };

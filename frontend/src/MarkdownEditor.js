@@ -251,7 +251,7 @@ export function createMarkdownEditor(element, content, onUpdate, editable = true
       handleKeyDown(view, event) {
         if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[1-6]$/.test(event.key)) {
           event.preventDefault();
-          editor.chain().focus().toggleHeading({ level: Number(event.key) }).run();
+          toggleMarkdownHeading(editor, Number(event.key));
           return true;
         }
         return false;
@@ -293,8 +293,8 @@ export function clearMarkdownFormatting(editor) {
   editor.view.dispatch(closeHistory(editor.state.tr));
 }
 
-// Split explicit lines only when creating a list. Keep existing list structure native.
-export function toggleMarkdownList(editor, listType) {
+// Split selected explicit lines before applying block formatting.
+function selectedLineChain(editor, skipLists = false) {
   return editor.chain().focus().command(({ tr }) => {
     closeHistory(tr);
     const { from, to, empty } = tr.selection;
@@ -304,7 +304,7 @@ export function toggleMarkdownList(editor, listType) {
       ? TextSelection.near(tr.doc.resolve(last), -1).to : to;
     const breaks = [];
     tr.doc.nodesBetween(from, to, (node, pos) => {
-      if (node.type.name === 'bulletList' || node.type.name === 'orderedList') return false;
+      if (skipLists && (node.type.name === 'bulletList' || node.type.name === 'orderedList')) return false;
       if (!node.isTextblock || node.type.spec.code) return;
       const contentStart = pos + 1;
       const contentEnd = contentStart + node.content.size;
@@ -325,16 +325,32 @@ export function toggleMarkdownList(editor, listType) {
       breaks.push(...lines.filter(p => p >= lineStart && p <= lineEnd));
       return false;
     });
+    // Keep a blank line's cursor between its two splits instead of spanning both neighbors.
+    let cursor = start === end ? start : null;
     // Descending positions stay valid; split preserves inline nodes and their marks.
     for (const pos of breaks.reverse()) {
+      const mapFrom = tr.mapping.maps.length;
       tr.delete(pos, pos + 1).split(pos);
+      if (cursor !== null) {
+        cursor = tr.mapping.slice(mapFrom).map(cursor, cursor === pos ? -1 : 1);
+      }
     }
     if (breaks.length || start !== from || end !== to) {
-      tr.setSelection(TextSelection.between(tr.doc.resolve(tr.mapping.map(start, 1)),
-        tr.doc.resolve(tr.mapping.map(end, -1))));
+      tr.setSelection(cursor !== null ? TextSelection.create(tr.doc, cursor)
+        : TextSelection.between(tr.doc.resolve(tr.mapping.map(start, 1)),
+          tr.doc.resolve(tr.mapping.map(end, -1))));
     }
     return true;
-  }).toggleList(listType, 'listItem').run();
+  });
+}
+
+export function toggleMarkdownHeading(editor, level) {
+  return selectedLineChain(editor).toggleHeading({ level }).run();
+}
+
+// Keep existing list structure native.
+export function toggleMarkdownList(editor, listType) {
+  return selectedLineChain(editor, true).toggleList(listType, 'listItem').run();
 }
 
 export function markdownToHTML(markdown) {
