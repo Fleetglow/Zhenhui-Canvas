@@ -18,15 +18,84 @@
 .settings-general-group { display: flex; flex-direction: column; gap: 12px; }
 .settings-general-group h2 { margin: 0; color: var(--Text-Main); font-size: 16px; line-height: 24px; font-weight: 600; }
 .settings-general-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 448px)); gap: 16px; }
-.settings-option { height: 80px; padding: 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); background: var(--Panel-solid); display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
-.settings-option > span { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.settings-option { position: relative; height: 80px; padding: 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); background: var(--Panel-solid); display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+.settings-option > span:first-child { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .settings-option strong { font-size: 16px; line-height: 24px; font-weight: 500; }
 .settings-option small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--Text-Second); font-size: 12px; line-height: 16px; }
-.settings-option input { position: absolute; opacity: 0; pointer-events: none; }
-.settings-option i { position: relative; width: 42px; height: 24px; flex: 0 0 auto; border-radius: var(--Radius-9999); background: var(--Colors-Neutral-Neutral-Alpha-5); transition: background .15s; }
-.settings-option i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--Colors-Neutral-Neutral-1); box-shadow: 0 1px 2px var(--Colors-Neutral-Neutral-Alpha-5); transition: transform .15s; }
-.settings-option input:checked + i { background: var(--Colors-Accent-Accent-9, #0090ff); }
-.settings-option input:checked + i::after { transform: translateX(18px); }
+.settings-option input { position: absolute; right: 16px; opacity: 0; pointer-events: none; }
+.settings-option input:focus-visible + .liq-well { outline: 2px solid var(--Colors-Accent-Accent-9); outline-offset: 3px; }
+
+/* ── 1 · liquid toggle ─────────────────────────────────────
+   Both the animated rail and the loading fallback use the
+   original settings switch footprint. */
+.liq-well {
+  --liq-off: var(--Colors-Neutral-Neutral-Alpha-5);
+  --liq-on: var(--Colors-Accent-Accent-9, #0090ff);
+  --liq-dot: var(--Colors-Neutral-Neutral-1);
+  --liq-pill: var(--Radius-9999);
+  position: relative;
+  width: 42px;
+  height: 24px;
+  flex: 0 0 auto;
+  border-radius: var(--liq-pill);
+}
+
+/* On the bench the track inverted from slab to ink, replacing
+   a green wash. Here the track still carries the state, using
+   the same neutral and accent colours as the other settings. */
+.liq-sw,
+.liq-well:empty::before {
+  border-radius: var(--liq-pill);
+  background: var(--liq-off);
+}
+.liq-sw[data-on="true"],
+.settings-option input:checked + .liq-well:empty::before { background: var(--liq-on); }
+.liq-sw {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* ── ALWAYS A PILL ────────────────────────────────────────
+     The track's corner follows its height, not a Corner knob.
+     The thumb stays round: it is a droplet. */
+  /* The rail slides horizontally, and a vertical swipe can scroll. */
+  touch-action: pan-y;
+  transition: background .15s;
+}
+.liq-sw-blobs { position: absolute; inset: 0; pointer-events: none; }
+
+/* ── the droplet, and it is the ONLY body ───────────────────
+   There was a second, smaller blob on a lagging spring. The
+   goo between them necked into a thread: a trail. One body
+   stretches now; see the note in LiquidToggle.tsx.
+
+   `left: 0` is not optional. With `left: auto` the inline
+   element's static position came from the parent's line box.
+   The size comes from LiquidToggle.tsx, which needs the same
+   number for the length of the crossing. */
+.liq-thumb {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: var(--liq-thumb);
+  height: var(--liq-thumb);
+  margin-top: calc(var(--liq-thumb) / -2);
+  /* Framer writes one transform every frame. A CSS transition
+     on it would ease every frame again and hide the spring. */
+}
+.liq-thumb,
+.liq-well:empty::after {
+  border-radius: 50%;
+  background: var(--liq-dot);
+  box-shadow: 0 1px 2px var(--liq-off);
+}
+
+/* The native switch still has a visible state while Motion loads. */
+.liq-well:empty::before,
+.liq-well:empty::after { content: ''; position: absolute; }
+.liq-well:empty::before { inset: 0; }
+.liq-well:empty::after { left: 3px; top: 3px; width: 18px; height: 18px; }
+.settings-option input:checked + .liq-well:empty::after { left: 21px; }
 .settings-api-page { width: 100%; height: 868px; padding: 16px; }
 .settings-tabs { width: 100%; height: 40px; display: flex; align-items: stretch; gap: 0; border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); }
 .settings-tabs button { height: 40px; padding: 0 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--Text-Second); font: inherit; font-size: 14px; cursor: pointer; }

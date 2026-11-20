@@ -8,6 +8,7 @@ import { mergePrompt } from './promptTemplateState.js';
 import { normalizeRatio } from './generationRatioResolver.js';
 import { readSetting } from './settingsStore.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
+import { mountEyeTracker } from './mount-eye-tracker.js';
 import progressLoading from './assets/navigation/progress-loading.svg';
 import progressDownSvg from './assets/navigation/progress-down.svg?raw';
 
@@ -66,13 +67,14 @@ export function mountConversationPage(container) {
     <label class="conversation-search">${icon('search')}<input type="search" placeholder="搜索" aria-label="搜索当前对话内容" maxlength="200">${button('clear-search', '清空搜索', 'template-close', 'class="conversation-search-clear" hidden')}</label></header>
     <div class="conversation-notice" role="status" hidden></div>
     <div class="conversation-workspace"><div class="conversation-scroll" tabindex="0" aria-label="对话内容"><div class="conversation-records"></div></div>
-      <div class="conversation-welcome"><div class="conversation-glow" aria-hidden="true"></div><div class="app-greeting-eyes" aria-hidden="true"><i></i><i></i></div><h2>你好，今天想要创作什么？</h2></div>
+      <div class="conversation-welcome"><div class="conversation-glow" aria-hidden="true"></div><div class="conversation-eye-tracker greeting-eye-tracker"><div class="app-greeting-eyes" aria-hidden="true"><i></i><i></i></div></div><h2>你好，今天想要创作什么？</h2></div>
       <div class="conversation-bottom"><div class="conversation-progress-tools"><button type="button" class="conversation-progress" data-action="bottom" hidden></button></div><div class="conversation-composer"></div></div>
     </div><div class="conversation-dialog" hidden></div>
   </section>`;
   container.append(root);
   const controller = new AbortController();
   const { signal } = controller;
+  const unmountEyeTracker = mountEyeTracker(root.querySelector('.conversation-eye-tracker'), '.conversation-workspace');
   const list = root.querySelector('.conversation-list');
   const scroll = root.querySelector('.conversation-scroll');
   const records = root.querySelector('.conversation-records');
@@ -1090,6 +1092,7 @@ export function mountConversationPage(container) {
     active = false; closeMenu(); controller.abort();
     void store.dispose(conversation ? persistedDraft(value) : undefined).catch((cause) => console.error('离开对话页时草稿保存失败', cause));
     composer.destroy();
+    unmountEyeTracker();
     clearPendingFiles();
     sharedLightbox?.close(); sharedTemplates?.close(); templateHost = null; lightboxHost = null;
     root.remove();

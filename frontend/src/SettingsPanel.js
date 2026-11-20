@@ -404,11 +404,11 @@ export class SettingsPanel {
     this.returnFocus = trigger || document.activeElement;
     // 上一轮的告警不带进这一次会话视图：它描述的是当时那次写入，不是当前状态。
     this.generalNotice = '';
+    this.root.classList.add('is-open');
     this.render();
     loadGeneralSettings().then(() => this.render());
     this.loadApiSettings();
     this.loadStorage();
-    this.root.classList.add('is-open');
     // [7.6 / WCAG 2.4.3 A] 让 aria-modal="true" 名副其实：背景 inert + Tab 圈在面板内。
     // 赞助弹窗渲染在 this.root 之内，同一层陷阱即可覆盖。
     // restoreFocus:false —— 本类已用 returnFocus 归还焦点。
@@ -424,6 +424,8 @@ export class SettingsPanel {
     this.storageConfirmation = null;
     this.closeModelSelector();
     this.root.classList.remove('is-open');
+    this.unmountLiquidToggles?.();
+    this.unmountLiquidToggles = null;
     this.focusTrap?.release();
     this.focusTrap = null;
     this.returnFocus?.focus?.();
@@ -1282,7 +1284,7 @@ export class SettingsPanel {
   }
 
   switchRow(name, title, description) {
-    return `<label class="settings-option"><span><strong>${title}</strong><small>${description}</small></span><input type="checkbox" data-setting="${name}" ${readSetting(name) ? 'checked' : ''}><i></i></label>`;
+    return `<label class="settings-option"><span><strong>${title}</strong><small>${description}</small></span><input type="checkbox" role="switch" data-setting="${name}" ${readSetting(name) ? 'checked' : ''}><span class="liq-well" aria-hidden="true"></span></label>`;
   }
 
   renderGeneral() {
@@ -1428,11 +1430,23 @@ export class SettingsPanel {
     const nav = [['general', 'settings', '通用'], ['api', 'settings-api', 'API配置'], ['data', 'settings-data', '数据保存'], ['about', 'settings-about', '关于']]
       .map(([page, icon, label]) => `<button data-action="page" data-page="${page}" class="${this.page === page ? 'is-active' : ''}">${this.icon(icon)}<span>${label}</span></button>`).join('');
     const sponsor = this.sponsorOpen ? `<div class="settings-sponsor-backdrop" data-action="close-sponsor-backdrop"><div class="settings-sponsor-dialog" role="dialog" aria-modal="true" aria-label="赞助作者"><header><h2>赞助作者</h2><button class="settings-close" data-action="close-sponsor" aria-label="关闭">${this.icon('template-close')}</button></header><main><figure><img src="/settings-assets/支付宝.png" alt="支付宝二维码"><figcaption>支付宝</figcaption></figure><figure><img src="/settings-assets/微信.png" alt="微信二维码"><figcaption>微信</figcaption></figure></main><footer>感谢支持</footer></div></div>` : '';
+    this.unmountLiquidToggles?.();
+    this.unmountLiquidToggles = null;
     this.root.innerHTML = `<div class="settings-backdrop" data-action="backdrop"></div><div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav>${nav}</nav><main>${pages[this.page]}</main></div></div>${this.renderDeleteConfirmation()}${this.renderStorageConfirmation()}${sponsor}`;
     if (preserveScroll) this.root.querySelector('.settings-main > main').scrollTop = scrollTop;
+    const general = this.root.querySelector('.settings-general-page');
+    if (general && this.root.classList.contains('is-open')) {
+      import('./LiquidToggle.tsx').then(({ mountLiquidToggles }) => {
+        if (general.isConnected && this.root.classList.contains('is-open')) {
+          this.unmountLiquidToggles = mountLiquidToggles(general);
+        }
+      }).catch((cause) => console.error('液态开关加载失败', cause));
+    }
   }
 
   destroy() {
+    this.unmountLiquidToggles?.();
+    this.unmountLiquidToggles = null;
     this.unsubscribeSettingsNotice?.();
     this.unsubscribeSettingsNotice = null;
     this.root.remove();

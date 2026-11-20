@@ -1,3 +1,5 @@
+@import './eye-tracker.css';
+
 .conversation-page { display:flex; height:100%; min-height:0; font-size:14px; line-height:20px; }
 .conversation-page button { color:inherit; cursor:pointer; }
 .conversation-page svg { display:block; width:16px; height:16px; flex:none; }
@@ -56,8 +58,10 @@
 .conversation-page.is-switching .creation-composer { transition:none; }
 .conversation-records { width:min(100%,1024px); margin:0 auto; padding-bottom:16px; }
 .conversation-welcome { position:relative; display:flex; flex:none; flex-direction:column; align-items:center; gap:32px; padding:0 24px 32px; }
-.conversation-welcome .app-greeting-eyes { z-index:1; flex:none; gap:11px; margin:0; }
-.conversation-welcome .app-greeting-eyes i { width:11px; }
+.conversation-eye-tracker { z-index:1; }
+.conversation-eye-tracker .eyt-say { top:auto; bottom:calc(100% + 8px); left:50%; translate:-50%; border-radius:14px; transform-origin:bottom center; }
+.conversation-eye-tracker .app-greeting-eyes { gap:11px; margin:0; }
+.conversation-eye-tracker .app-greeting-eyes i { width:11px; }
 .conversation-welcome h2 { position:relative; margin:0; font-size:28px; line-height:36px; font-weight:400; color:var(--Text-Main); text-align:center; }
 .conversation-glow { position:absolute; z-index:0; bottom:-120px; left:50%; width:min(100%,840px); height:600px; transform:translateX(-50%); background:radial-gradient(ellipse at 30% 40%,var(--Colors-Blue-3),transparent 48%),radial-gradient(ellipse at 65% 58%,var(--Colors-Yellow-3),transparent 45%); filter:blur(60px); opacity:.65; pointer-events:none; }
 .conversation-bottom { position:relative; flex:none; width:min(calc(100% - 48px),1024px); margin:0 auto; transition:width 220ms ease; }

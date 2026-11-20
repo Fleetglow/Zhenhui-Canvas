@@ -1,0 +1,54 @@
+/* ══ Eye tracker ═══════════════════════════════════════════
+   See EyeTracker.tsx. The frame holds the largest ball the
+   Size knob allows, so the wall never rescales it. Both greetings
+   use a 100 × 60 capsule instead. */
+.eyt { position:relative; display:grid; place-items:center; width:200px; height:200px; }
+.eyt-control { position:relative; display:block; width:var(--eyt-size,100px); height:var(--eyt-size,100px); padding:0; border:0; border-radius:999px; background:transparent; }
+.eyt-control[data-poke] { cursor:pointer; }
+.eyt-control:focus-visible { outline:2px solid var(--Text-Main); outline-offset:3px; }
+.eyt .eyt-ball { position:absolute; inset:50% auto auto 50%; width:var(--eyt-size,100px); height:var(--eyt-size,100px); overflow:visible; transform:translate(-50%,-50%); pointer-events:none; }
+.greeting-eye-tracker { display:grid; place-items:center; flex:none; width:100px; height:60px; }
+.greeting-eye-tracker .eyt { width:var(--eyt-size); height:100%; }
+.greeting-eye-tracker .eyt-control { height:100%; }
+.greeting-eye-tracker .eyt-body { stroke:var(--Colors-Neutral-Neutral-5); stroke-width:1; }
+
+/* the ball is the Fill's own slab and the eyes its ink: white
+   with dark eyes on a light fill, near-black with light eyes on
+   a dark one */
+.eyt-body { fill:var(--Colors-Neutral-Neutral-1); }
+.eyt-eye { fill:var(--Text-Main); }
+
+/* a press on the toy opens a chat bubble off its lower right: the
+   pet's bubble, its square corner pointing back at the face */
+.eyt-say {
+  position:absolute;
+  left:calc(50% + var(--eyt-size,100px) * .36);
+  top:calc(50% + var(--eyt-size,100px) * .3);
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  min-height:34px;
+  padding:0 16px;
+  border:1px solid var(--Colors-Neutral-Neutral-5);
+  border-radius:6px 14px 14px 14px;
+  background:var(--Panel-solid);
+  color:var(--eyt-tint,var(--Text-Main));
+  font:400 13px/20px var(--font);
+  white-space:nowrap;
+  transform-origin:top left;
+  opacity:0;
+  pointer-events:none;
+}
+.eyt-say[data-on] { opacity:1; }
+.eyt-caret { width:1.5px; height:13px; border-radius:1px; background:currentColor; }
+.eyt-announcement { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* a press gives a little under the finger and springs back out */
+  .eyt-control[data-poke] { transform-origin:center; transition:scale 420ms cubic-bezier(.24,1.34,.38,1); -webkit-tap-highlight-color:transparent; }
+  .eyt-control[data-poke]:active { scale:.96; transition-duration:160ms; transition-timing-function:ease; }
+  .eyt-say { scale:.85; transition:opacity 160ms ease,scale 220ms cubic-bezier(.24,1.34,.38,1); }
+  .eyt-say[data-on] { scale:1; }
+  .eyt-say[data-on] .eyt-caret { animation:eyt-caret 1s steps(1) infinite; }
+}
+@keyframes eyt-caret { 50% { opacity:0; } }

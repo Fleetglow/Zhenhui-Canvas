@@ -9,6 +9,7 @@ import { MAX_REFERENCE_IMAGES } from "./constants.js";
 import { icons as sharedIcons } from "./icons.js";
 import { agentCanvasMethods } from "./AgentCanvasOperations.js";
 import { localizeGenerationError } from "./ErrorHandler.js";
+import { mountEyeTracker } from "./mount-eye-tracker.js";
 
 const SKILL_BOOK_ICON = sharedIcons.skill;
 // 等待节点生成结束的上限：后端重启/任务丢失时节点状态不会回写，没有超时就会永久 busy。
@@ -589,6 +590,7 @@ export class AgentPanel extends AgentCore {
 
   close() {
     this.root.hidden = true;
+    this.clearEmptyEye();
     this.closeSessionMenu();
     this.ratioMenuOpen = this.modelMenuOpen = false;
     this.closeSkillsMenu();
@@ -2647,17 +2649,24 @@ export class AgentPanel extends AgentCore {
     );
   }
 
+  clearEmptyEye() {
+    this.unmountEmptyEye?.();
+    this.unmountEmptyEye = null;
+  }
+
   renderMessages() {
     const session = this.session();
     const messages = session?.messages || [];
     if (!messages.length) {
+      if (this.unmountEmptyEye) return;
       const empty = document.createElement("div");
       empty.className = "agent-empty";
-      empty.innerHTML =
-        `<span class="agent-svg-icon" aria-hidden="true">${this.state.nodeManager.inlineIcon('agent')}</span><strong>和Agent聊聊你的想法</strong>`;
+      empty.innerHTML = `<div class="greeting-eye-tracker"><span class="agent-svg-icon" aria-hidden="true">${this.state.nodeManager.inlineIcon('agent')}</span></div><strong>和Agent聊聊你的想法</strong>`;
       this.messagesEl.replaceChildren(empty);
+      this.unmountEmptyEye = mountEyeTracker(empty.querySelector(".greeting-eye-tracker"), "#agent-panel");
       return;
     }
+    this.clearEmptyEye();
     this.messagesEl.replaceChildren(
       ...messages.map((message) => {
         const item = document.createElement("article");

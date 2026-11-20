@@ -79,3 +79,6 @@ AGENTS.md
 
 # 损坏版本库的留档（含对象索引与日志，不入库）
 .git-broken-*/
+
+# 本机 Pi Web 启动脚本
+/pi.py
