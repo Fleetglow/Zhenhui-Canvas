@@ -226,6 +226,10 @@ export function createMarkdownEditor(element, content, onUpdate, { onUnsupported
   let source = String(content || '');
   const snapshots = new Map();
   let revision = 0;
+  const syncPlaceholder = ({ state: { doc } }) => {
+    // An empty list item still displays a marker. Show the hint only in a blank paragraph.
+    element.classList.toggle('is-empty', doc.childCount === 1 && doc.firstChild.type.name === 'paragraph' && doc.firstChild.content.size === 0);
+  };
   const editor = new Editor({
     element,
     extensions: [...extensions(), Markdown, SourceHistory],
@@ -277,14 +281,14 @@ export function createMarkdownEditor(element, content, onUpdate, { onUnsupported
     },
     onUpdate({ editor, transaction }) {
       const doc = editor.state.doc;
-      const snapshot = isHistoryTransaction(transaction) && snapshots.get(doc.attrs.sourceRevision);
+      const snapshot = isHistoryTransaction(transaction) ? snapshots.get(doc.attrs.sourceRevision) : undefined;
       source = snapshot?.content.eq(doc.content) ? snapshot.source : editor.getMarkdown();
-      element.classList.toggle('is-empty', editor.isEmpty);
+      syncPlaceholder(editor);
       onUpdate?.(source);
     },
   });
   editor.getMarkdown = () => manager.serialize(editor.getJSON());
-  element.classList.toggle('is-empty', editor.isEmpty);
+  syncPlaceholder(editor);
   editor.getSourceMarkdown = () => source;
   editor.setSourceMarkdown = (value, { undoable = false } = {}) => {
     const next = String(value ?? '');
@@ -305,7 +309,7 @@ export function createMarkdownEditor(element, content, onUpdate, { onUnsupported
     editor.view.dispatch(transaction);
     editor.view.dispatch(closeHistory(editor.state.tr));
     source = next;
-    element.classList.toggle('is-empty', editor.isEmpty);
+    syncPlaceholder(editor);
     onUpdate?.(source);
     return true;
   };
