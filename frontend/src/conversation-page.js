@@ -9,6 +9,7 @@ import { normalizeRatio } from './generationRatioResolver.js';
 import { readSetting } from './settingsStore.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 import { mountEyeTracker } from './mount-eye-tracker.js';
+import { mountConversationBackground } from './conversation-background.js';
 import progressLoading from './assets/navigation/progress-loading.svg';
 import progressDownSvg from './assets/navigation/progress-down.svg?raw';
 
@@ -66,15 +67,19 @@ export function mountConversationPage(container) {
     <header class="conversation-header"><div class="conversation-title-bar">${button('expand', '展开对话列表', 'agent-sidebar', 'class="conversation-expand"')}<span class="conversation-title">新对话</span></div>
     <label class="conversation-search">${icon('search')}<input type="search" placeholder="搜索" aria-label="搜索当前对话内容" maxlength="200">${button('clear-search', '清空搜索', 'template-close', 'class="conversation-search-clear" hidden')}</label></header>
     <div class="conversation-notice" role="status" hidden></div>
-    <div class="conversation-workspace"><div class="conversation-scroll" tabindex="0" aria-label="对话内容"><div class="conversation-records"></div></div>
-      <div class="conversation-welcome"><div class="conversation-glow" aria-hidden="true"></div><div class="conversation-eye-tracker greeting-eye-tracker"><div class="app-greeting-eyes" aria-hidden="true"><i></i><i></i></div></div><h2>你好，今天想要创作什么？</h2></div>
+    <div class="conversation-workspace">
+      <canvas class="conversation-background" aria-hidden="true"></canvas>
+      <div class="conversation-scroll" tabindex="0" aria-label="对话内容"><div class="conversation-records"></div></div>
+      <div class="conversation-welcome"><div class="conversation-eye-tracker greeting-eye-tracker"><div class="app-greeting-eyes" aria-hidden="true"><i></i><i></i></div></div><h2>你好，今天想要创作什么？</h2></div>
       <div class="conversation-bottom"><div class="conversation-progress-tools"><button type="button" class="conversation-progress" data-action="bottom" hidden></button></div><div class="conversation-composer"></div></div>
+      <button type="button" class="conversation-background-toggle" aria-label="暂停背景动画" title="暂停背景动画" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 3h3v10H4zM9 3h3v10H9z"/></svg></button>
     </div><div class="conversation-dialog" hidden></div>
   </section>`;
   container.append(root);
   const controller = new AbortController();
   const { signal } = controller;
   const unmountEyeTracker = mountEyeTracker(root.querySelector('.conversation-eye-tracker'), '.conversation-workspace');
+  const showBackground = mountConversationBackground(root.querySelector('.conversation-background'), root.querySelector('.conversation-background-toggle'), signal);
   const list = root.querySelector('.conversation-list');
   const scroll = root.querySelector('.conversation-scroll');
   const records = root.querySelector('.conversation-records');
@@ -650,6 +655,7 @@ export function mountConversationPage(container) {
     }
     const hasContent = logs.length || messages.length || jobs.length;
     root.classList.toggle('has-content', Boolean(hasContent));
+    showBackground(!hasContent);
     const nextHistoryKey = `${conversation?.id || ''}:${query}`;
     const startAtBottom = nextHistoryKey !== historyKey;
     if (startAtBottom) { historyKey = nextHistoryKey; visibleCount = HISTORY_BATCH; }
