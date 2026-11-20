@@ -14,6 +14,7 @@ import { CanvasImageManager, canvasImageAttributes } from './CanvasImageManager.
 import { GenerationResultManager } from './GenerationResultManager.js';
 import { escapeHtml } from './utils.js';
 import { readSetting } from './settingsStore.js';
+import { STORAGE_KEYS } from './storageKeys.js';
 import { trapFocus } from './focusTrap.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
@@ -204,6 +205,13 @@ export class NodeManager {
     this.textGenerationTimers = new Map();
     this.openGenerationMenu = null;
     this.generationFullscreen = null;
+    this.fullscreenEditorZoom = 100;
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_KEYS.fullscreenEditorZoom));
+      if (Number.isInteger(saved) && saved >= 50 && saved <= 200) this.fullscreenEditorZoom = saved;
+    } catch {
+      // 本地存储不可用时，仍可在当前页面记忆缩放。
+    }
     this.openGenerationParamsNodeId = null;
     this.forceOpenGenerationParams = false;
     this.openTextMenu = null;
@@ -2803,7 +2811,7 @@ export class NodeManager {
         ${stage}
         <div class="generation-node-params-panel" data-generation-node-id="${node.id}">
           <div class="generation-panel-top-actions">
-            <button class="generation-panel-expand" type="button" aria-label="全屏编辑" title="全屏编辑" aria-pressed="false"${hasConnectedText ? ' style="display:none"' : ''}>${this.inlineIcon('fullscreen')}</button>
+            <button class="generation-panel-expand" type="button" aria-label="全屏编辑" title="全屏编辑"${hasConnectedText ? ' style="display:none"' : ''}>${this.inlineIcon('fullscreen')}</button>
           </div>
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
           <div class="generation-prompt-box" style="height:${Number(data.promptHeight) || 120}px">
@@ -3041,9 +3049,6 @@ export class NodeManager {
     const panel = node.container?.querySelector('.generation-node-params-panel');
     if (!panel) return;
     this.generationFullscreen.overlay.replaceChildren(panel);
-    const button = panel.querySelector('.generation-panel-expand');
-    button?.setAttribute('title', '退出全屏');
-    button?.setAttribute('aria-pressed', 'true');
     const menu = panel.querySelector('.generation-param-menu');
     if (menu) {
       const rect = menu.getBoundingClientRect();
@@ -3090,23 +3095,32 @@ export class NodeManager {
     const isText = node.type === 'text';
     const editorEl = overlay.querySelector(isText ? '.canvas-text-editor' : '.generation-prompt-editor');
     if (!editorEl) return;
-    const contentWrapper = editorEl.closest(isText ? '.canvas-text-node-content' : '.generation-prompt-box');
-    const toolbar = this._createMarkdownToolbar(node);
+    const contentWrapper = editorEl.closest(isText ? '.canvas-text-wrapper' : '.generation-prompt-box');
+    const toolbar = this._createMarkdownToolbar();
     contentWrapper.prepend(toolbar);
-    let zoomPercent = 100;
     const zoomIndicator = toolbar.querySelector('.markdown-toolbar-zoom');
-    const setZoom = (percent) => {
-      zoomPercent = percent;
-      editorEl.style.setProperty('--text-editor-zoom', String(percent / 100));
-      zoomIndicator.textContent = `${percent}%`;
+    const renderZoom = () => {
+      editorEl.style.setProperty('--text-editor-zoom', String(this.fullscreenEditorZoom / 100));
+      zoomIndicator.textContent = `${this.fullscreenEditorZoom}%`;
     };
+    const setZoom = (percent) => {
+      if (percent === this.fullscreenEditorZoom) return;
+      this.fullscreenEditorZoom = percent;
+      renderZoom();
+      try {
+        localStorage.setItem(STORAGE_KEYS.fullscreenEditorZoom, String(percent));
+      } catch {
+        // 本地存储不可用时，保留当前页面的缩放。
+      }
+    };
+    renderZoom();
     const { signal } = this.generationFullscreen.toolbarController;
     zoomIndicator.addEventListener('click', () => setZoom(100), { signal });
     overlay.addEventListener('wheel', (event) => {
       if (!event.ctrlKey) return;
       event.preventDefault();
       event.stopPropagation();
-      if (event.deltaY) setZoom(Math.max(50, Math.min(200, zoomPercent + (event.deltaY < 0 ? 10 : -10))));
+      if (event.deltaY) setZoom(Math.max(50, Math.min(200, this.fullscreenEditorZoom + (event.deltaY < 0 ? 10 : -10))));
     }, { passive: false, capture: true, signal });
     this._setFullscreenMarkdownMode('markdown');
     this.updateParamPanels();
@@ -3139,14 +3153,15 @@ export class NodeManager {
       notice?.remove();
     }
     fullscreen.markdownMode = mode;
-    toolbar?.querySelectorAll('[data-markdown-mode]').forEach((button) => {
-      const active = button.dataset.markdownMode === mode;
-      button.setAttribute('aria-pressed', String(active));
-      button.classList.toggle('is-active', active);
-      button.disabled = locked;
-    });
+    const sourceButton = toolbar?.querySelector('[data-markdown-mode="source"]');
+    if (sourceButton) {
+      const active = mode === 'source';
+      sourceButton.setAttribute('aria-pressed', String(active));
+      sourceButton.classList.toggle('is-active', active);
+      sourceButton.disabled = locked;
+    }
     for (const control of toolbar?.children || []) {
-      if (control.matches('.markdown-toolbar-modes, .markdown-toolbar-zoom, .markdown-toolbar-fullscreen')) continue;
+      if (control === sourceButton || control.matches('.markdown-toolbar-zoom')) continue;
       if (control.matches('button')) control.disabled = mode === 'source';
       control.querySelectorAll('button').forEach((button) => { button.disabled = mode === 'source'; });
     }
@@ -3310,7 +3325,8 @@ export class NodeManager {
     editor.contentEditable = String(!locked);
     editor.dataset.placeholder = locked ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供';
     editor.classList.toggle('is-empty', !source.trim());
-    overlay.querySelectorAll('[data-markdown-mode]').forEach((button) => { button.disabled = locked; });
+    const sourceButton = overlay.querySelector('[data-markdown-mode="source"]');
+    if (sourceButton) sourceButton.disabled = locked;
     if (locked) overlay.querySelector('.markdown-source-notice')?.remove();
   }
 
@@ -3366,9 +3382,6 @@ export class NodeManager {
     fullscreen.focusTrap?.release();
     fullscreen.overlay.remove();
     this.generationFullscreen = null;
-    const button = fullscreen.node.container?.querySelector('.generation-panel-expand');
-    button?.setAttribute('title', '全屏编辑');
-    button?.setAttribute('aria-pressed', 'false');
     if (fullscreen.node.type === 'text') {
       this.updateParamPanels();
       if (restoreFocus && this.nodes.get(fullscreen.node.id) === fullscreen.node) {
@@ -3380,11 +3393,11 @@ export class NodeManager {
       this.openGenerationParamsNodeId = fullscreen.node.id;
       this.forceOpenGenerationParams = true;
       this.updateParamPanels();
-      button?.focus();
+      fullscreen.node.container?.querySelector('.generation-panel-expand')?.focus();
     }
   }
 
-  _createMarkdownToolbar(node) {
+  _createMarkdownToolbar() {
     const toolbar = document.createElement('div');
     toolbar.className = 'markdown-toolbar';
     toolbar.setAttribute('role', 'toolbar');
@@ -3433,28 +3446,12 @@ export class NodeManager {
     zoomIndicator.textContent = '100%';
     zoomIndicator.setAttribute('aria-label', '重置编辑视图缩放为 100%');
     zoomIndicator.title = '点击重置为 100%；Ctrl + 滚轮缩放编辑视图';
-    const modes = document.createElement('div');
-    modes.className = 'markdown-toolbar-modes';
-    modes.setAttribute('role', 'group');
-    modes.setAttribute('aria-label', '编辑显示模式');
-    for (const [mode, icon, label] of [
-      ['markdown', 'markdown-view', 'Markdown显示'],
-      ['source', 'markdown-source', '源码显示'],
-    ]) {
-      const button = this._toolbarButton(icon, label, () => this._setFullscreenMarkdownMode(mode));
-      button.dataset.markdownMode = mode;
-      button.setAttribute('aria-pressed', String(mode === 'markdown'));
-      button.classList.toggle('is-active', mode === 'markdown');
-      modes.appendChild(button);
-    }
-    toolbar.append(headingBtn, listBtn, boldBtn, varBtn, clearBtn, modes, zoomIndicator);
-    if (node.type === 'text') {
-      const fullscreenBtn = this._toolbarButton('fullscreen', '全屏编辑', () => this.closeGenerationFullscreen());
-      fullscreenBtn.classList.add('markdown-toolbar-fullscreen');
-      fullscreenBtn.setAttribute('aria-pressed', 'true');
-      fullscreenBtn.title = '退出全屏';
-      toolbar.append(fullscreenBtn);
-    }
+    const sourceButton = this._toolbarButton('markdown-source', '源码', () => {
+      this._setFullscreenMarkdownMode(this.generationFullscreen.markdownMode === 'source' ? 'markdown' : 'source');
+    });
+    sourceButton.dataset.markdownMode = 'source';
+    sourceButton.setAttribute('aria-pressed', 'false');
+    toolbar.append(headingBtn, listBtn, boldBtn, varBtn, clearBtn, sourceButton, zoomIndicator);
     return toolbar;
   }
 
@@ -3936,7 +3933,7 @@ export class NodeManager {
           this.syncInlineGenerationMarkdown(node, editor, hasConnectedText, generationParamsOpen);
         }
         const expandButton = panelRoot?.querySelector('.generation-panel-expand');
-        if (expandButton) expandButton.style.display = hasConnectedText && !fullscreen ? 'none' : '';
+        if (expandButton) expandButton.style.display = hasConnectedText ? 'none' : '';
         panelRoot?.querySelectorAll('.generation-prompt-tools [data-translation-action], .generation-prompt-tools [data-action="open-prompt-library"]').forEach((button) => {
           if (!button.hasAttribute('data-translation-action')) button.disabled = hasConnectedText;
         });

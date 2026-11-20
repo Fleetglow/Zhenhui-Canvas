@@ -51,6 +51,7 @@ export const STORAGE_KEYS = {
 
   // ---- 面板视图状态 ----
   agentPanelWidth: 'zhenhui-agent-panel-width',
+  fullscreenEditorZoom: 'zhenhui-fullscreen-editor-zoom',
   promptTemplateView: 'zhenhui-prompt-template-view',
 };
 
