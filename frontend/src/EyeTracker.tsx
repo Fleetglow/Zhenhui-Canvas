@@ -104,7 +104,32 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
    tints — types one short line into it a letter at a time,
    holds it to be read, and folds it away. Never the same line
    twice running. */
-const LINES = ['嘿，看见你了。', '戳！', '有点痒。', '你好呀！', '别戳啦。', '我在看你。', '又来？好吧。', '被你发现啦。'];
+const LINES = [
+  '嘿，看见你了。',
+  '戳！',
+  '有点痒。',
+  '你好呀！',
+  '别戳啦。',
+  '我在看你。',
+  '又来？好吧。',
+  '被你发现啦。',
+  '来比谁先眨眼？',
+  '糟糕，我先眨了。',
+  '这算眼神交流吗？',
+  '我眨眼，不放电。',
+  '让我转个眼珠先。',
+  '嘘，灵感在打盹。',
+  '给灵感留个位。',
+  '今天画点离谱的。',
+  '先画一片会飞的云。',
+  '我看这主意行。',
+  '我的强项是眼神。',
+  '眼珠差点没跟上。',
+  '我刚才在假装深沉。',
+  '给你一个眼神。',
+  '你负责画，我负责看。',
+  '别急，灵感在路上。',
+];
 const TINTS = ['--Colors-Blue-11', '--Colors-Green-11', '--Colors-Pink-11'];
 const KEY_MS = 38;
 const HOLD_MS = 1500;
