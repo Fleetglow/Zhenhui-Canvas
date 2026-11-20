@@ -564,7 +564,11 @@ export class EventRouter {
     });
 
     // 主题切换
-    this.on(document.querySelector('[data-action="toggle-theme"]'), 'click', this.callbacks.toggleTheme);
+    this.on(document.querySelector('[data-action="toggle-theme"]'), 'click', (event) => {
+      Promise.resolve(this.callbacks.toggleTheme?.(event)).catch((error) => {
+        console.error('主题切换失败', error);
+      });
+    });
 
     // 生成日志按钮
     this.on(document.querySelector('[data-action="open-generation-log"]'), 'click', (event) => {

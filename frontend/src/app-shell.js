@@ -2,6 +2,7 @@ import { icons } from './icons.js';
 import { STORAGE_KEYS } from './storageKeys.js';
 import { SettingsPanel } from './SettingsPanel.js';
 import { connectGeneralSettingsSync } from './settingsStore.js';
+import { switchThemeWithReveal } from './theme-reveal.js';
 import inspirationOutline from './assets/navigation/inspiration-outline.svg?raw';
 import inspirationFilled from './assets/navigation/inspiration-filled.svg?raw';
 import chatOutline from './assets/navigation/chat-outline.svg?raw';
@@ -52,13 +53,12 @@ export function createAppShell(root) {
     themeButton.setAttribute('aria-pressed', String(dark));
     themeButton.title = themeButton.ariaLabel = dark ? '亮色模式' : '暗色模式';
   };
-  themeButton.addEventListener('click', () => {
-    const dark = document.documentElement.dataset.theme !== 'dark';
-    if (dark) document.documentElement.dataset.theme = 'dark';
+  themeButton.addEventListener('click', () => switchThemeWithReveal(themeButton, (next) => {
+    if (next === 'dark') document.documentElement.dataset.theme = 'dark';
     else delete document.documentElement.dataset.theme;
-    localStorage.setItem(STORAGE_KEYS.theme, dark ? 'dark' : 'light');
+    localStorage.setItem(STORAGE_KEYS.theme, next);
     updateThemeButton();
-  });
+  }).catch((error) => console.error('主题切换失败', error)));
   root.querySelector('[data-action="open-settings"]').addEventListener('click', (event) => settingsPanel.open(event.currentTarget));
   window.addEventListener('storage', (event) => {
     if (event.key !== STORAGE_KEYS.theme && event.key !== null) return;

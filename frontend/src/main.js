@@ -27,6 +27,7 @@ import { AgentPanel } from './AgentPanel.js';
 import { errorHandler } from './ErrorHandler.js';
 import { EventRouter } from './EventRouter.js';
 import { escapeHtml, migrateLegacyStorageKeys } from './utils.js';
+import { switchThemeWithReveal } from './theme-reveal.js';
 
 migrateLegacyStorageKeys();
 
@@ -1646,23 +1647,22 @@ function updateThemeButton() {
   if (!button) return;
   const isDark = document.documentElement.dataset.theme === 'dark';
   button.setAttribute('aria-pressed', String(isDark));
-  button.title = isDark ? '亮色模式' : '暗色模式';
+  button.title = button.ariaLabel = isDark ? '亮色模式' : '暗色模式';
 }
 
-function toggleTheme() {
-  const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  if (nextTheme === 'dark') {
-    document.documentElement.dataset.theme = 'dark';
-    localStorage.setItem(STORAGE_KEYS.theme, 'dark');
-  } else {
-    delete document.documentElement.dataset.theme;
-    localStorage.setItem(STORAGE_KEYS.theme, 'light');
-  }
-  updateThemeButton();
-  state.nodeManager?.refreshTheme();
-  state.connectionManager?.redraw();
-  applyThemeToCanvas();
-  updateColorPanel();
+function toggleTheme(event) {
+  return switchThemeWithReveal(event.currentTarget, (next) => {
+    if (next === 'dark') document.documentElement.dataset.theme = 'dark';
+    else delete document.documentElement.dataset.theme;
+    localStorage.setItem(STORAGE_KEYS.theme, next);
+    updateThemeButton();
+    state.nodeManager?.refreshTheme();
+    state.connectionManager?.redraw();
+    applyThemeToCanvas();
+    updateColorPanel();
+    // The new snapshot needs the repainted grid and connections in this frame.
+    state.app.render();
+  }).catch((error) => console.error('主题切换失败', error));
 }
 
 // ===== 地图控件按钮 =====
