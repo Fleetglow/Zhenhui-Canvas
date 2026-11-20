@@ -11,7 +11,7 @@ html {
   position: relative;
   z-index: 48;
   flex: 0 0 auto;
-  width: 420px;
+  width: var(--agent-panel-width, 420px);
   min-width: 360px;
   max-width: 720px;
   margin: 0;
@@ -25,6 +25,18 @@ html {
   overflow: visible;
 }
 #agent-panel[hidden] {
+  display: none;
+}
+body #agent-panel.is-fullscreen {
+  --agent-content-width: 860px;
+  position: fixed;
+  inset: 0;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  border: 0;
+}
+#agent-panel.is-fullscreen .agent-resize-handle {
   display: none;
 }
 .agent-resize-handle {
@@ -72,7 +84,6 @@ html {
 }
 .agent-conversation-trigger {
   min-width: 0;
-  max-width: calc(100% - 76px);
   height: 32px;
   display: inline-flex;
   align-items: center;
@@ -105,6 +116,7 @@ html {
 }
 .agent-header-actions {
   display: flex;
+  flex: 0 0 auto;
   gap: 4px;
 }
 .agent-icon-button {
@@ -124,6 +136,9 @@ html {
 }
 .agent-icon-button:hover {
   background: var(--Colors-Neutral-Neutral-Alpha-3);
+}
+.agent-icon-button[data-agent-action="fullscreen"][aria-pressed="true"] {
+  background: var(--Colors-Neutral-Neutral-Alpha-4);
 }
 .agent-icon-button:active {
   transform: translateY(1px);
@@ -267,6 +282,11 @@ html {
   padding: 16px;
   overflow: auto;
   overflow-x: hidden;
+}
+#agent-panel.is-fullscreen :is(.agent-messages, .agent-compose) {
+  inline-size: min(calc(100% - 32px), var(--agent-content-width));
+  margin-inline: auto;
+  padding-inline: 0;
 }
 .agent-empty {
   flex: 1;
@@ -1174,6 +1194,15 @@ html {
   }
   .agent-page-toast {
     right: 8px;
+  }
+}
+
+@media (min-width: 721px) {
+  #agent-panel.is-fullscreen .agent-ratio-popover {
+    inset-inline-start: max(16px, calc((100% - var(--agent-content-width)) / 2));
+  }
+  #agent-panel.is-fullscreen .agent-model-popover {
+    inset-inline-end: max(16px, calc((100% - var(--agent-content-width)) / 2));
   }
 }
 

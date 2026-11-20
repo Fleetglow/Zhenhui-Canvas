@@ -211,14 +211,17 @@ export class AgentPanel extends AgentCore {
     const root = document.createElement("aside");
     root.id = "agent-panel";
     root.hidden = true;
-    root.style.width = `${this.panelWidth}px`;
+    root.style.setProperty("--agent-panel-width", `${this.panelWidth}px`);
     root.innerHTML = `
       <button class="agent-resize-handle" type="button" aria-label="调整 Agent 面板宽度"></button>
       <header class="agent-header">
         <button class="agent-conversation-trigger" type="button" data-agent-action="sessions" aria-haspopup="menu" aria-expanded="false"><span class="agent-conversation-title">未命名对话</span><i></i></button>
         <div class="agent-header-actions">
           <button class="agent-icon-button" type="button" data-agent-action="new-session" aria-label="新对话" title="新对话"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-new-chat')}</span></button>
-          <button class="agent-icon-button" type="button" data-agent-action="close" aria-label="收起侧边栏" title="收起侧边栏"><span class="agent-svg-icon">${this.state.nodeManager.inlineIcon('agent-sidebar')}</span></button>
+          <button class="agent-icon-button" type="button" data-agent-action="fullscreen" aria-label="全屏" aria-pressed="false" title="全屏">
+            <span class="agent-svg-icon" aria-hidden="true">${this.state.nodeManager.inlineIcon('fullscreen')}</span>
+          </button>
+          <button class="agent-icon-button" type="button" data-agent-action="close" aria-label="关闭 Agent 面板" title="关闭 Agent 面板"><span class="agent-svg-icon" aria-hidden="true">${this.state.nodeManager.inlineIcon('template-cancel')}</span></button>
         </div>
       </header>
       <div class="agent-session-menu" role="menu" hidden></div>
@@ -267,6 +270,7 @@ export class AgentPanel extends AgentCore {
       </section>`;
     document.getElementById("app-shell")?.appendChild(root);
     this.root = root;
+    this.fullscreenButton = root.querySelector('[data-agent-action="fullscreen"]');
     this.messagesEl = root.querySelector(".agent-messages");
     this.attachmentsEl = root.querySelector(".agent-attachments");
     this.input = root.querySelector(".agent-input");
@@ -313,18 +317,18 @@ export class AgentPanel extends AgentCore {
       buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
     });
     this.root.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       const modelSelect = event.target.closest(".agent-model-select[open]");
-      if (event.key === "Escape" && modelSelect) {
+      if (modelSelect) {
         event.preventDefault();
         event.stopPropagation();
         modelSelect.open = false;
         modelSelect.querySelector("summary").focus();
-        return;
+      } else if (this.skillsMenuOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeSkillsMenu(true);
       }
-      if (event.key !== "Escape" || !this.skillsMenuOpen) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.closeSkillsMenu(true);
     });
     this.root.addEventListener("pointerdown", (event) => {
       event.stopPropagation();
@@ -589,16 +593,39 @@ export class AgentPanel extends AgentCore {
   }
 
   close() {
+    const returnFocus = this.root.contains(document.activeElement);
     this.root.hidden = true;
+    if (this.isFullscreen) this.setFullscreen(false);
     this.clearEmptyEye();
     this.closeSessionMenu();
     this.ratioMenuOpen = this.modelMenuOpen = false;
     this.closeSkillsMenu();
     document.body.classList.remove("agent-panel-open");
-    document
-      .querySelector('[data-action="toggle-agent"]')
-      ?.classList.remove("is-active");
+    const entry = document.getElementById("agent-entry");
+    entry?.classList.remove("is-active");
+    if (returnFocus) {
+      entry?.focus();
+      if (document.activeElement !== entry) document.querySelector('#project-controls .logo-icon')?.focus();
+    }
     this.syncCanvasLayout();
+  }
+
+  get isFullscreen() {
+    return this.root.classList.contains("is-fullscreen");
+  }
+
+  setFullscreen(fullscreen) {
+    const messages = this.messagesEl;
+    const atBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 2;
+    this.root.classList.toggle("is-fullscreen", fullscreen);
+    this.fullscreenButton.setAttribute("aria-pressed", String(fullscreen));
+    this.fullscreenButton.title = fullscreen ? "退出全屏" : "全屏";
+    document.body.classList.toggle("agent-panel-fullscreen", fullscreen);
+    document.getElementById("canvas-workspace")?.toggleAttribute("inert", fullscreen);
+    if (!this.root.hidden) {
+      if (atBottom) messages.scrollTop = messages.scrollHeight;
+      this.syncCanvasLayout();
+    }
   }
 
   toggle() {
@@ -620,7 +647,7 @@ export class AgentPanel extends AgentCore {
         360,
         Math.min(720, window.innerWidth - moveEvent.clientX - 8),
       );
-      this.root.style.width = `${this.panelWidth}px`;
+      this.root.style.setProperty("--agent-panel-width", `${this.panelWidth}px`);
       if (this.session()?.messages.some((message) => message.generatingImages?.length))
         this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
       localStorage.setItem(
@@ -2379,6 +2406,7 @@ export class AgentPanel extends AgentCore {
 
     const actions = {
       close: () => this.close(),
+      fullscreen: () => this.setFullscreen(!this.isFullscreen),
       'skills-menu': () => {
         const open = !this.skillsMenuOpen;
         this.closeSessionMenu();
@@ -2540,8 +2568,12 @@ export class AgentPanel extends AgentCore {
       'locate-node': () => {
         const id = Number(getDataset(event, "[data-node-id]")?.nodeId);
         if (this.state.nodeManager.nodes.has(id)) {
+          const fullscreen = this.isFullscreen;
+          if (window.innerWidth <= 720) this.close();
+          else if (fullscreen) this.setFullscreen(false);
           this.state.nodeManager.restoreSelection([id]);
-          this.state.focusSelection?.();
+          if (fullscreen) requestAnimationFrame(() => this.state.focusSelection?.());
+          else this.state.focusSelection?.();
         }
       },
       'open-result': () => {

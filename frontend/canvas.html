@@ -636,6 +636,9 @@
     .floating-toolbar.is-visible {
       display: flex;
     }
+    body.agent-panel-fullscreen .floating-toolbar {
+      display: none;
+    }
     body.is-panning .floating-toolbar.is-visible,
     body.is-panning .canvas-node.params-open .generation-node-params-panel,
     body.is-panning .canvas-node.generation-params-open .generation-node-params-panel,
@@ -749,9 +752,6 @@
       background: currentColor;
       -webkit-mask: var(--edit-menu-icon) center / contain no-repeat;
       mask: var(--edit-menu-icon) center / contain no-repeat;
-    }
-    .floating-toolbar-btn[data-action="text-fullscreen"] {
-      --edit-menu-icon: url('/edit-menu-icons/expand.svg');
     }
     .canvas-node.selected {
       z-index: 16;
@@ -1979,12 +1979,10 @@
       outline: 2px solid var(--Text-Sub);
       outline-offset: 2px;
     }
-    .generation-panel-expand > span {
+    .generation-panel-expand > svg {
+      display: block;
       width: 16px;
       height: 16px;
-      background: currentColor;
-      mask: url('/edit-menu-icons/expand.svg') center / contain no-repeat;
-      -webkit-mask: url('/edit-menu-icons/expand.svg') center / contain no-repeat;
     }
     .generation-fullscreen-overlay {
       position: fixed;
@@ -2083,6 +2081,10 @@
     .markdown-toolbar-btn:hover {
       background: var(--Colors-Neutral-Neutral-Alpha-3);
     }
+    .generation-panel-expand[aria-pressed="true"],
+    .markdown-toolbar-fullscreen[aria-pressed="true"] {
+      background: var(--Colors-Neutral-Neutral-Alpha-4);
+    }
     .markdown-toolbar-btn.is-active {
       background: var(--Colors-Accent-Accent-3);
       color: var(--Colors-Accent-Accent-11);
@@ -2101,7 +2103,7 @@
     .canvas-text-editor h4,
     .canvas-text-editor h5,
     .canvas-text-editor h6 { font-size: 1em; font-weight: 600; margin: 0.2em 0; }
-    .canvas-text-editor .markdown-code-block {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-block {
       width: 100%;
       max-width: 100%;
       box-sizing: border-box;
@@ -2116,7 +2118,7 @@
       line-height: 1.5;
       white-space: normal;
     }
-    .canvas-text-editor .markdown-code-header {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -2128,13 +2130,13 @@
       user-select: none;
       cursor: default;
     }
-    .canvas-text-editor .markdown-code-language {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-language {
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .canvas-text-editor .markdown-code-copy {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-copy {
       flex-shrink: 0;
       padding: 0;
       border: 0;
@@ -2143,14 +2145,14 @@
       font: inherit;
       cursor: pointer;
     }
-    .canvas-text-editor .markdown-code-copy:hover {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-copy:hover {
       color: var(--Text-Main);
     }
-    .canvas-text-editor .markdown-code-copy:focus-visible {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-copy:focus-visible {
       outline: 2px solid var(--Colors-Accent-Accent-8);
       outline-offset: 3px;
     }
-    .canvas-text-editor .markdown-code-block > pre {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-block > pre {
       margin: 0;
       padding: 0.75em;
       background: var(--Colors-Neutral-Neutral-Alpha-2);
@@ -2160,7 +2162,7 @@
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
-    .canvas-text-editor .markdown-code-block > pre > code {
+    :is(.canvas-text-editor, .generation-prompt-editor) .markdown-code-block > pre > code {
       padding: 0;
       background: transparent;
       color: inherit;
@@ -2168,7 +2170,7 @@
       line-height: inherit;
       white-space: inherit;
     }
-    .canvas-text-editor hr {
+    :is(.canvas-text-editor, .markdown-editor-content) hr {
       border: 0;
       border-top: 1px solid var(--Colors-Neutral-Neutral-Alpha-5);
       margin: 1em 0;
@@ -2178,19 +2180,21 @@
     .canvas-text-editor ol { padding-left: 1.2em; margin: 0.2em 0; }
 
     /* Tiptap 编辑内容样式 */
-    .text-fullscreen-overlay .canvas-text-editor .tiptap {
+    .generation-fullscreen-overlay .markdown-editor-content {
       min-height: 120px;
-      outline: none;
       padding: 4px 0;
     }
-    .text-fullscreen-overlay .canvas-text-editor .tiptap h1 { font-size: 1.6em; font-weight: 700; margin: 0.5em 0; }
-    .text-fullscreen-overlay .canvas-text-editor .tiptap h2 { font-size: 1.3em; font-weight: 600; margin: 0.5em 0; }
-    .text-fullscreen-overlay .canvas-text-editor .tiptap h3 { font-size: 1.1em; font-weight: 600; margin: 0.4em 0; }
-    .text-fullscreen-overlay .canvas-text-editor .tiptap p { margin: 0.3em 0; }
-    .text-fullscreen-overlay .canvas-text-editor .tiptap ul,
-    .text-fullscreen-overlay .canvas-text-editor .tiptap ol { padding-left: 1.5em; margin: 0.3em 0; }
-    .text-fullscreen-overlay .canvas-text-editor .tiptap strong { font-weight: 700; }
-    .text-fullscreen-overlay .canvas-text-editor .tiptap em { font-style: italic; }
+    .markdown-editor-content { outline: none; }
+    .canvas-node .generation-prompt-editor > .markdown-editor-content { min-height: 100%; }
+    .canvas-node .generation-prompt-editor > .markdown-editor-content > :first-child { margin-top: 0; }
+    .markdown-editor-content h1 { font-size: 1.6em; font-weight: 700; margin: 0.5em 0; }
+    .markdown-editor-content h2 { font-size: 1.3em; font-weight: 600; margin: 0.5em 0; }
+    .markdown-editor-content h3 { font-size: 1.1em; font-weight: 600; margin: 0.4em 0; }
+    .markdown-editor-content :is(h4, h5, h6) { font-size: 1em; font-weight: 600; margin: 0.2em 0; }
+    .markdown-editor-content p { margin: 0.3em 0; }
+    .markdown-editor-content :is(ul, ol) { padding-left: 1.5em; margin: 0.3em 0; }
+    .markdown-editor-content strong { font-weight: 700; }
+    .markdown-editor-content em { font-style: italic; }
     .text-fullscreen-overlay .canvas-text-wrapper {
       height: auto;
       padding: 0;
@@ -2252,6 +2256,21 @@
       grid-area: 2 / 1 / 3 / -1;
       height: auto !important;
       min-height: 0;
+      flex-direction: column;
+      padding: 0;
+    }
+    .generation-fullscreen-overlay .generation-prompt-box > .markdown-toolbar {
+      flex-wrap: wrap;
+    }
+    .generation-fullscreen-overlay .generation-prompt-editor {
+      flex: 1 1 auto;
+      box-sizing: border-box;
+      padding: 10px 10px 36px;
+      font-size: calc(14px * var(--text-editor-zoom, 1));
+      line-height: 1.5;
+    }
+    .generation-fullscreen-overlay .generation-prompt-editor.is-empty::before {
+      inset: 10px auto auto 10px;
     }
     .generation-fullscreen-overlay .generation-prompt-resize {
       display: none;

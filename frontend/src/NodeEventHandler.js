@@ -95,8 +95,9 @@ export class NodeEventHandler {
     }, { signal });
 
     // Capture before ProseMirror/canvas handlers; keep the existing text selection intact.
+    const markdownEditor = textEditor || generationPromptEditor;
     ['pointerdown', 'mousedown', 'dblclick'].forEach(type => {
-      textEditor?.addEventListener(type, event => {
+      markdownEditor?.addEventListener(type, event => {
         if (!event.target.closest('.markdown-code-header')) return;
         event.preventDefault();
         event.stopPropagation();
@@ -104,7 +105,7 @@ export class NodeEventHandler {
     });
     const copyingBlocks = new WeakSet();
     const copyFeedbackTimers = new WeakMap();
-    textEditor?.addEventListener('click', async event => {
+    markdownEditor?.addEventListener('click', async event => {
       if (!event.target.closest('.markdown-code-header')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -409,6 +410,15 @@ export class NodeEventHandler {
       this.nm.scheduleHistory(400);
     }, { signal });
 
+    const saveGenerationPrompt = () => {
+      const node = this.nm.getNode(id);
+      if (!node || this.nm.hasConnectedTextInput(node)) return;
+      const source = generationPromptEditor.dataset.markdownSource === 'true';
+      const value = source ? textEditorValue(generationPromptEditor) : (generationPromptEditor.innerText || generationPromptEditor.textContent);
+      const prompt = source ? (generationPromptEditor.markdownSourceSnapshots?.get(value) ?? value) : value;
+      this.nm.onGenerationPromptInput(node, prompt);
+      generationPromptEditor.classList.toggle('is-empty', !prompt.trim());
+    };
     generationPromptEditor?.addEventListener('paste', (event) => {
       if (generationPromptEditor.contentEditable !== 'true') return;
       event.preventDefault();
@@ -427,13 +437,7 @@ export class NodeEventHandler {
         selection.removeAllRanges();
         selection.addRange(range);
       }
-      const node = this.nm.getNode(id);
-      if (node) {
-        node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
-        this.nm.syncOptimizationButton(node);
-      }
-      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
-      this.nm.scheduleHistory(400);
+      saveGenerationPrompt();
     }, { signal });
     generationPromptEditor?.addEventListener('drop', (event) => {
       event.preventDefault();
@@ -441,16 +445,7 @@ export class NodeEventHandler {
     }, { signal });
 
     generationPromptEditor?.addEventListener('input', () => {
-      const node = this.nm.getNode(id);
-      if (node && this.nm.hasConnectedTextInput(node)) {
-        node.data.prompt = '';
-        generationPromptEditor.textContent = '';
-      } else if (node) {
-        node.data.prompt = generationPromptEditor.innerText || generationPromptEditor.textContent;
-      }
-      if (node) this.nm.syncOptimizationButton(node);
-      generationPromptEditor.classList.toggle('is-empty', !generationPromptEditor.textContent.trim());
-      this.nm.scheduleHistory(400);
+      if (generationPromptEditor.contentEditable === 'true') saveGenerationPrompt();
     }, { signal });
 
     paramsPanel?.addEventListener('pointerdown', (e) => e.stopPropagation(), { signal });

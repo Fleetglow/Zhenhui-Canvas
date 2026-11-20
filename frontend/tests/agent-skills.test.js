@@ -4,7 +4,10 @@ import { AgentPanel } from '../src/AgentPanel.js';
 
 // Local lightweight DOM, following agent-execution.test.js; no browser/service needed.
 class Element {
-  constructor(tag) { this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {}; this.listeners = {}; this.style = {}; this.value = ''; }
+  constructor(tag) {
+    this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {}; this.listeners = {}; this.value = '';
+    this.style = { setProperty(name, value) { this[name] = String(value); } };
+  }
   get classList() { return { contains: name => (this.className || '').split(' ').includes(name), add() {}, remove() {}, toggle() {} }; }
   get childElementCount() { return this.children.length; }
   get textContent() { return (this.content || '') + this.children.map(child => child.textContent).join(''); }

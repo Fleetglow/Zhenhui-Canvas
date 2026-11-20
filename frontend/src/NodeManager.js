@@ -905,7 +905,7 @@ export class NodeManager {
     const allButtons = [
       { action: 'send-to-agent', icon: 'agent-new-chat', title: '发送到对话', types: ['text', 'empty', 'uploaded', 'generated', 'preview', 'multiple'], multiFixed: true, minCount: 2 },
       { separatorFor: 'text-fullscreen' },
-      { action: 'text-fullscreen', iconClass: 'floating-edit-menu-icon', title: '全屏编辑', types: ['text'] },
+      { action: 'text-fullscreen', icon: 'fullscreen', title: '全屏编辑', types: ['text'] },
       { action: 'group-selection', icon: 'folder', title: '群组', types: ['multiple'], multiFixed: true, minCount: 2 },
       { action: 'collect-selection', icon: 'collection-outline', title: '收纳', types: ['multiple'], multiFixed: true, minCount: 2 },
       { action: 'collection-color-menu', icon: 'color-settings', title: '颜色', types: ['collection'] },
@@ -935,7 +935,7 @@ export class NodeManager {
         toolbar.appendChild(separator);
         return;
       }
-      const { action, icon, iconClass, title, types } = config;
+      const { action, icon, title, types } = config;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'floating-toolbar-btn';
@@ -954,7 +954,7 @@ export class NodeManager {
       }
       
       const iconEl = document.createElement('span');
-      iconEl.className = iconClass || 'floating-toolbar-icon';
+      iconEl.className = 'floating-toolbar-icon';
       if (icon) iconEl.innerHTML = this.inlineIcon(icon);
       button.appendChild(iconEl);
       
@@ -1633,6 +1633,7 @@ export class NodeManager {
 
   restoreNodes(savedNodes = []) {
     this.closeGenerationFullscreen(false);
+    for (const node of this.nodes.values()) this.destroyInlineGenerationMarkdown(node);
     this.serializer.restoreNodes(savedNodes);
   }
 
@@ -2769,7 +2770,7 @@ export class NodeManager {
   renderGenerationBody(node) {
     const data = this.ensureGenerationData(node);
     const hasConnectedText = this.hasConnectedTextInput(node);
-    const promptEmptyClass = data.prompt?.trim() ? '' : ' is-empty';
+    const promptEmptyClass = hasConnectedText || !data.prompt?.trim() ? ' is-empty' : '';
     const ratioLabel = data.ratio === '自定义' ? `${data.customRatioWidth}:${data.customRatioHeight}` : data.ratio;
     let stage;
     if (data.status === 'idle') {
@@ -2802,11 +2803,11 @@ export class NodeManager {
         ${stage}
         <div class="generation-node-params-panel" data-generation-node-id="${node.id}">
           <div class="generation-panel-top-actions">
-            <button class="generation-panel-expand" type="button" aria-label="展开参数面板" title="展开参数面板" aria-expanded="false"${hasConnectedText ? ' style="display:none"' : ''}><span aria-hidden="true"></span></button>
+            <button class="generation-panel-expand" type="button" aria-label="全屏编辑" title="全屏编辑" aria-pressed="false"${hasConnectedText ? ' style="display:none"' : ''}>${this.inlineIcon('fullscreen')}</button>
           </div>
           <div class="generation-input-list">${this.renderGenerationInputs(node)}</div>
           <div class="generation-prompt-box" style="height:${Number(data.promptHeight) || 120}px">
-            <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${escapeHtmlWithBreaks(data.prompt)}</div>
+            <div class="generation-prompt-editor${promptEmptyClass}" contenteditable="${hasConnectedText ? 'false' : 'true'}" data-markdown-source="true" data-placeholder="${hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供'}">${hasConnectedText ? '' : escapeHtml(data.prompt)}</div>
             <div class="generation-prompt-tools">
               <button class="generation-param-icon-button" type="button" data-action="open-prompt-library" aria-label="提示词模板库" title="提示词模板库"${hasConnectedText ? ' disabled' : ''}>${this.inlineIcon('template')}</button>
               ${this.renderOptimizationButton(node, 'generation-param-icon-button', hasConnectedText)}
@@ -3041,9 +3042,8 @@ export class NodeManager {
     if (!panel) return;
     this.generationFullscreen.overlay.replaceChildren(panel);
     const button = panel.querySelector('.generation-panel-expand');
-    button?.setAttribute('aria-label', '还原参数面板');
-    button?.setAttribute('title', '还原参数面板');
-    button?.setAttribute('aria-expanded', 'true');
+    button?.setAttribute('title', '退出全屏');
+    button?.setAttribute('aria-pressed', 'true');
     const menu = panel.querySelector('.generation-param-menu');
     if (menu) {
       const rect = menu.getBoundingClientRect();
@@ -3070,6 +3070,10 @@ export class NodeManager {
     overlay.classList.toggle('text-fullscreen-overlay', node.type === 'text');
     document.body.appendChild(overlay);
     this.generationFullscreen = { node, overlay, focusTrap: null, toolbarController: new AbortController() };
+    if (node.generationPromptMarkdown) {
+      this.generationFullscreen.tiptapEditor = node.generationPromptMarkdown;
+      delete node.generationPromptMarkdown;
+    }
     // 优化原来由画布层捕获委托；portal 后保留相同入口。
     overlay.addEventListener('pointerdown', (event) => {
       const button = event.target.closest('[data-translation-action]');
@@ -3083,54 +3087,45 @@ export class NodeManager {
     });
     this.portalGenerationPanel(node);
     this.generationFullscreen.focusTrap = trapFocus(overlay, { restoreFocus: false });
-    if (node.type === 'text') {
-      // 构建全屏工具栏 + Tiptap 编辑区
-      const contentWrapper = overlay.querySelector('.canvas-text-node-content');
-      if (contentWrapper) {
-        // 先清除可能存在的旧工具栏（防止重复）
-        contentWrapper.querySelector('.markdown-toolbar')?.remove();
-        const toolbar = this._createMarkdownToolbar(node);
-        contentWrapper.insertBefore(toolbar, contentWrapper.firstChild);
-      }
-      const editorEl = overlay.querySelector('.canvas-text-editor');
-      if (editorEl) {
-        let zoomPercent = 100;
-        editorEl.style.setProperty('--text-editor-zoom', '1');
-        const zoomIndicator = contentWrapper?.querySelector('.markdown-toolbar-zoom');
-        zoomIndicator?.addEventListener('click', () => {
-          zoomPercent = 100;
-          editorEl.style.setProperty('--text-editor-zoom', '1');
-          zoomIndicator.textContent = '100%';
-        }, { signal: this.generationFullscreen.toolbarController.signal });
-        overlay.addEventListener('wheel', (event) => {
-          if (!event.ctrlKey) return;
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.deltaY) return;
-          zoomPercent = Math.max(50, Math.min(200, zoomPercent + (event.deltaY < 0 ? 10 : -10)));
-          editorEl.style.setProperty('--text-editor-zoom', String(zoomPercent / 100));
-          const indicator = contentWrapper?.querySelector('.markdown-toolbar-zoom');
-          if (indicator) indicator.textContent = `${zoomPercent}%`;
-        }, { passive: false, capture: true, signal: this.generationFullscreen.toolbarController.signal });
-        this._setFullscreenMarkdownMode('markdown');
-      }
-      this.updateParamPanels();
-    }
+    const isText = node.type === 'text';
+    const editorEl = overlay.querySelector(isText ? '.canvas-text-editor' : '.generation-prompt-editor');
+    if (!editorEl) return;
+    const contentWrapper = editorEl.closest(isText ? '.canvas-text-node-content' : '.generation-prompt-box');
+    const toolbar = this._createMarkdownToolbar(node);
+    contentWrapper.prepend(toolbar);
+    let zoomPercent = 100;
+    const zoomIndicator = toolbar.querySelector('.markdown-toolbar-zoom');
+    const setZoom = (percent) => {
+      zoomPercent = percent;
+      editorEl.style.setProperty('--text-editor-zoom', String(percent / 100));
+      zoomIndicator.textContent = `${percent}%`;
+    };
+    const { signal } = this.generationFullscreen.toolbarController;
+    zoomIndicator.addEventListener('click', () => setZoom(100), { signal });
+    overlay.addEventListener('wheel', (event) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.deltaY) setZoom(Math.max(50, Math.min(200, zoomPercent + (event.deltaY < 0 ? 10 : -10))));
+    }, { passive: false, capture: true, signal });
+    this._setFullscreenMarkdownMode('markdown');
+    this.updateParamPanels();
   }
 
-  _setFullscreenMarkdownMode(mode, unsupported = false) {
+  _setFullscreenMarkdownMode(mode, unsupported = false, focus = true) {
     const fullscreen = this.generationFullscreen;
-    if (fullscreen?.node.type !== 'text') return;
+    if (!fullscreen) return;
     const { node, overlay } = fullscreen;
-    const editorEl = overlay.querySelector('.canvas-text-editor');
+    const isText = node.type === 'text';
+    const key = isText ? 'text' : 'prompt';
+    const editorEl = overlay.querySelector(isText ? '.canvas-text-editor' : '.generation-prompt-editor');
     if (!editorEl) return;
-    this.flushTextMarkdown();
-    if (mode === 'markdown' && !supportsMarkdownWysiwyg(node.data.text)) {
-      mode = 'source';
-      unsupported = true;
-    }
-
-    unsupported = unsupported || (mode === 'source' && !supportsMarkdownWysiwyg(node.data.text));
+    if (isText) this.flushTextMarkdown();
+    const locked = !isText && this.hasConnectedTextInput(node);
+    if (locked) mode = 'source';
+    const canRender = !locked && supportsMarkdownWysiwyg(node.data[key]);
+    if (mode === 'markdown' && !canRender) mode = 'source';
+    unsupported = !locked && (unsupported || (mode === 'source' && !canRender));
     const toolbar = overlay.querySelector('.markdown-toolbar');
     let notice = overlay.querySelector('.markdown-source-notice');
     if (unsupported) {
@@ -3148,9 +3143,10 @@ export class NodeManager {
       const active = button.dataset.markdownMode === mode;
       button.setAttribute('aria-pressed', String(active));
       button.classList.toggle('is-active', active);
+      button.disabled = locked;
     });
     for (const control of toolbar?.children || []) {
-      if (control.matches('.markdown-toolbar-modes, .markdown-toolbar-zoom')) continue;
+      if (control.matches('.markdown-toolbar-modes, .markdown-toolbar-zoom, .markdown-toolbar-fullscreen')) continue;
       if (control.matches('button')) control.disabled = mode === 'source';
       control.querySelectorAll('button').forEach((button) => { button.disabled = mode === 'source'; });
     }
@@ -3162,8 +3158,17 @@ export class NodeManager {
         const rich = fullscreen.tiptapEditor;
         fullscreen.tiptapEditor = null;
         rich.unmount();
-        fullscreen.suspendedMarkdown = { editor: rich, sourceAtEntry: null };
+        fullscreen.suspendedMarkdown = { editor: rich };
         editorEl.replaceChildren();
+      }
+      if (!isText) {
+        if (editorEl.dataset.markdownSource !== 'true') {
+          editorEl.dataset.markdownSource = 'true';
+          editorEl.textContent = locked ? '' : node.data.prompt || '';
+        }
+        this.syncGenerationFullscreenPrompt(node, locked);
+        if (focus && !locked) editorEl.focus();
+        return;
       }
       if (editorEl.dataset.markdownSource !== 'true') {
         if (this.editingTextNodeId === node.id) this.editingTextNodeId = null;
@@ -3171,20 +3176,23 @@ export class NodeManager {
       } else {
         editorEl.focus();
       }
-      if (fullscreen.suspendedMarkdown?.sourceAtEntry === null) {
-        fullscreen.suspendedMarkdown.sourceAtEntry = readMarkdownSource(editorEl);
-      }
       return;
     }
     if (!fullscreen.tiptapEditor) {
-      if (this.editingTextNodeId === node.id) this.editingTextNodeId = null;
-      node.container.classList.remove('text-editing');
-      editorEl.contentEditable = 'false';
+      if (isText) {
+        if (this.editingTextNodeId === node.id) this.editingTextNodeId = null;
+        node.container.classList.remove('text-editing');
+        editorEl.contentEditable = 'false';
+        editorEl.dataset.placeholder = '编辑文本';
+      } else {
+        // Tiptap owns its inner editable element; native prompt handlers stay outside it.
+        editorEl.removeAttribute('contenteditable');
+        editorEl.dataset.placeholder = '可直接文字生图，或由上游节点提供';
+      }
       delete editorEl.dataset.markdownSource;
       delete editorEl.markdownSourceSnapshots;
-      editorEl.dataset.placeholder = '编辑文本';
-      editorEl.innerHTML = '';
-      const value = node.data.text || '';
+      editorEl.replaceChildren();
+      const value = node.data[key] || '';
       const suspended = fullscreen.suspendedMarkdown;
       let rich = suspended?.editor;
       try {
@@ -3194,29 +3202,127 @@ export class NodeManager {
             if (!rich.setSourceMarkdown(value, { undoable: true })) {
               throw new Error('Markdown source replacement rejected');
             }
-          } else {
-            node.data.text = rich.getSourceMarkdown();
           }
         } else {
-          rich = createMarkdownEditor(editorEl, value, (markdown) => {
+          rich = isText ? createMarkdownEditor(editorEl, value, markdown => {
             node.data.text = markdown;
             this.syncOptimizationButton(node);
             this.scheduleHistory();
-          });
+          }, {
+            onUnsupportedPaste: source => this.setNodeText(node.id, source, { undoable: true }),
+          }) : this.createGenerationPromptMarkdown(node, editorEl, value);
         }
         fullscreen.tiptapEditor = rich;
         fullscreen.suspendedMarkdown = null;
       } catch (error) {
         // Keep the source editable if parsing, mounting or replacement fails.
         rich?.unmount();
-        node.data.text = value;
+        node.data[key] = value;
         editorEl.replaceChildren();
         console.warn('Unable to resume Markdown editor', error);
-        this._setFullscreenMarkdownMode('source');
+        this._setFullscreenMarkdownMode('source', false, focus);
         return;
       }
     }
-    fullscreen.tiptapEditor.commands.focus();
+    if (focus) fullscreen.tiptapEditor.commands.focus();
+  }
+
+  createGenerationPromptMarkdown(node, editor, value) {
+    return createMarkdownEditor(editor, value, markdown => this.onGenerationPromptInput(node, markdown), {
+      onUnsupportedPaste: source => this.setNodePrompt(node.id, source, { undoable: true }),
+    });
+  }
+
+  destroyInlineGenerationMarkdown(node) {
+    node.generationPromptMarkdown?.destroy();
+    delete node.generationPromptMarkdown;
+  }
+
+  setInlineGenerationSource(node, editor, locked = false) {
+    this.destroyInlineGenerationMarkdown(node);
+    const value = locked ? '' : String(node.data.prompt ?? '');
+    const current = editor.dataset.markdownSource === 'true' ? readMarkdownSource(editor) : null;
+    if ((editor.markdownSourceSnapshots?.get(current) ?? current) !== value) {
+      editor.textContent = value;
+      delete editor.markdownSourceSnapshots;
+    }
+    editor.dataset.markdownSource = 'true';
+    editor.contentEditable = String(!locked);
+    editor.dataset.placeholder = locked ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供';
+    editor.classList.toggle('is-empty', !value.trim());
+  }
+
+  syncInlineGenerationMarkdown(node, editor, locked, open) {
+    if (locked) {
+      this.setInlineGenerationSource(node, editor, true);
+      return;
+    }
+    const value = String(node.data.prompt ?? '');
+    const rich = node.generationPromptMarkdown;
+    if (rich) {
+      if (!rich.setSourceMarkdown(value)) {
+        editor.unsupportedMarkdown = value;
+        this.setInlineGenerationSource(node, editor);
+      }
+      return;
+    }
+    if (!open || document.activeElement === editor || editor.markdownSourceSnapshots?.size > 1) {
+      this.setInlineGenerationSource(node, editor);
+      return;
+    }
+    if (editor.unsupportedMarkdown === value || !supportsMarkdownWysiwyg(value)) {
+      editor.unsupportedMarkdown = value;
+      this.setInlineGenerationSource(node, editor);
+      return;
+    }
+    delete editor.unsupportedMarkdown;
+    delete editor.dataset.markdownSource;
+    delete editor.markdownSourceSnapshots;
+    editor.removeAttribute('contenteditable');
+    editor.dataset.placeholder = '可直接文字生图，或由上游节点提供';
+    editor.replaceChildren();
+    try {
+      node.generationPromptMarkdown = this.createGenerationPromptMarkdown(node, editor, value);
+    } catch (error) {
+      console.warn('Unable to mount image prompt Markdown editor', error);
+      editor.unsupportedMarkdown = value;
+      this.setInlineGenerationSource(node, editor);
+    }
+  }
+
+  syncGenerationFullscreenPrompt(node, locked) {
+    const { overlay, tiptapEditor, markdownMode } = this.generationFullscreen;
+    if (!markdownMode) return;
+    const value = node.data.prompt || '';
+    if (tiptapEditor) {
+      if (locked || !tiptapEditor.setSourceMarkdown(value)) {
+        this._setFullscreenMarkdownMode('source', false, false);
+      }
+      return;
+    }
+    const editor = overlay.querySelector('.generation-prompt-editor');
+    const source = locked ? '' : value;
+    const current = readMarkdownSource(editor);
+    if ((editor.markdownSourceSnapshots?.get(current) ?? current) !== source) {
+      editor.textContent = source;
+      delete editor.markdownSourceSnapshots;
+    }
+    editor.contentEditable = String(!locked);
+    editor.dataset.placeholder = locked ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供';
+    editor.classList.toggle('is-empty', !source.trim());
+    overlay.querySelectorAll('[data-markdown-mode]').forEach((button) => { button.disabled = locked; });
+    if (locked) overlay.querySelector('.markdown-source-notice')?.remove();
+  }
+
+  onGenerationPromptInput(node, value) {
+    node.data.prompt = value;
+    this.syncOptimizationButton(node);
+    const button = this.getGenerationPanelRoot(node)?.querySelector('.generation-panel-run');
+    if (button) {
+      button.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
+    }
+    this.updateFloatingToolbar();
+    this.scheduleHistory(400);
   }
 
   closeGenerationFullscreen(restoreFocus = true) {
@@ -3229,17 +3335,16 @@ export class NodeManager {
     this.hideInputTextPreview();
     this.flushTextMarkdown();
     fullscreen.toolbarController?.abort();
+    if (isGenerationNode(fullscreen.node) && fullscreen.tiptapEditor) {
+      fullscreen.node.generationPromptMarkdown = fullscreen.tiptapEditor;
+    } else {
+      fullscreen.tiptapEditor?.destroy();
+    }
+    fullscreen.suspendedMarkdown?.editor.destroy();
+    fullscreen.overlay.querySelector('.markdown-toolbar')?.remove();
+    fullscreen.overlay.querySelector('.markdown-source-notice')?.remove();
     this.restoreGenerationPanelForRender(fullscreen.node);
     if (fullscreen.node.type === 'text') {
-      // 销毁 Tiptap 实例，内容已经通过 onUpdate 回调实时保存
-      fullscreen.tiptapEditor?.destroy();
-      fullscreen.suspendedMarkdown?.editor.destroy();
-      fullscreen.tiptapEditor = null;
-      fullscreen.suspendedMarkdown = null;
-      // 关闭时删除工具栏，防止工具栏随内容返回节点
-      fullscreen.overlay.querySelector('.markdown-toolbar')?.remove();
-      fullscreen.node.container?.querySelector('.markdown-toolbar')?.remove();
-      fullscreen.node.container?.querySelector('.markdown-source-notice')?.remove();
       // 恢复节点内的只读渲染
       const container = fullscreen.node.container;
       const staticEditor = container?.querySelector('.canvas-text-editor');
@@ -3255,14 +3360,15 @@ export class NodeManager {
       fullscreen.node.container?.classList.remove('text-editing');
       if (this.editingTextNodeId === fullscreen.node.id) this.editingTextNodeId = null;
       this.scheduleHistory();
+    } else {
+      fullscreen.node.container?.querySelector('.generation-prompt-editor')?.style.removeProperty('--text-editor-zoom');
     }
     fullscreen.focusTrap?.release();
     fullscreen.overlay.remove();
     this.generationFullscreen = null;
     const button = fullscreen.node.container?.querySelector('.generation-panel-expand');
-    button?.setAttribute('aria-label', '展开参数面板');
-    button?.setAttribute('title', '展开参数面板');
-    button?.setAttribute('aria-expanded', 'false');
+    button?.setAttribute('title', '全屏编辑');
+    button?.setAttribute('aria-pressed', 'false');
     if (fullscreen.node.type === 'text') {
       this.updateParamPanels();
       if (restoreFocus && this.nodes.get(fullscreen.node.id) === fullscreen.node) {
@@ -3342,6 +3448,13 @@ export class NodeManager {
       modes.appendChild(button);
     }
     toolbar.append(headingBtn, listBtn, boldBtn, varBtn, clearBtn, modes, zoomIndicator);
+    if (node.type === 'text') {
+      const fullscreenBtn = this._toolbarButton('fullscreen', '全屏编辑', () => this.closeGenerationFullscreen());
+      fullscreenBtn.classList.add('markdown-toolbar-fullscreen');
+      fullscreenBtn.setAttribute('aria-pressed', 'true');
+      fullscreenBtn.title = '退出全屏';
+      toolbar.append(fullscreenBtn);
+    }
     return toolbar;
   }
 
@@ -3606,7 +3719,7 @@ export class NodeManager {
 
   refreshAllNodeVisuals() {
     for (const [, node] of this.nodes) {
-      if (this.generationFullscreen?.node === node) {
+      if (this.generationFullscreen?.node === node || isGenerationNode(node)) {
         this.renderer.refreshNode(node);
         continue;
       }
@@ -3815,20 +3928,15 @@ export class NodeManager {
       }
       if (isImageGenerationNode) {
         const hasConnectedText = this.hasConnectedTextInput(node, incomingByNode);
+        const fullscreen = this.generationFullscreen?.node === node;
         const editor = panelRoot?.querySelector('.generation-prompt-editor');
-        editor?.classList.toggle('is-empty', hasConnectedText || !node.data.prompt?.trim());
-        // 有上游文本时只清空编辑器**显示**，刻意保留 node.data.prompt：
-        // 生成取值 getGenerationPrompt 优先连接文本，断开后旧 prompt 可恢复显示并继续生效；
-        // （连接建立时的清空逻辑见 ConnectionManager，applyImageGenerationSettings 仍处理显式清除）
-        if (hasConnectedText && editor?.hasChildNodes()) editor.textContent = '';
-        else if (!hasConnectedText && editor?.contentEditable === 'false' && this.generationFullscreen?.node === node) {
-          // 全屏局部刷新不重建 editor；断开上游后恢复保留的本地 prompt。
-          editor.textContent = node.data.prompt || '';
+        if (fullscreen) {
+          this.syncGenerationFullscreenPrompt(node, hasConnectedText);
+        } else if (editor) {
+          this.syncInlineGenerationMarkdown(node, editor, hasConnectedText, generationParamsOpen);
         }
-        editor?.setAttribute('contenteditable', String(!hasConnectedText));
         const expandButton = panelRoot?.querySelector('.generation-panel-expand');
-        if (expandButton) expandButton.style.display = hasConnectedText ? 'none' : '';
-        editor?.setAttribute('data-placeholder', hasConnectedText ? '当前提示词已由上游节点提供' : '可直接文字生图，或由上游节点提供');
+        if (expandButton) expandButton.style.display = hasConnectedText && !fullscreen ? 'none' : '';
         panelRoot?.querySelectorAll('.generation-prompt-tools [data-translation-action], .generation-prompt-tools [data-action="open-prompt-library"]').forEach((button) => {
           if (!button.hasAttribute('data-translation-action')) button.disabled = hasConnectedText;
         });
@@ -3836,19 +3944,6 @@ export class NodeManager {
         const runButton = panelRoot?.querySelector('.generation-panel-run');
         if (runButton) {
           runButton.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
-        }
-        // 提示词输入实时更新
-        const promptEditor = panelRoot?.querySelector('.generation-prompt-editor');
-        if (promptEditor && !promptEditor.dataset.inputSetup) {
-          promptEditor.dataset.inputSetup = '1';
-          promptEditor.addEventListener('input', () => {
-            const runBtn = this.getGenerationPanelRoot(node)?.querySelector('.generation-panel-run');
-            if (runBtn) {
-              runBtn.disabled = node.data.status === 'generating' || this.generationController?.timers.has(node.id) || !this.hasGenerationContent(node.id);
-            }
-            // 更新浮层工具条
-            this.updateFloatingToolbar();
-          });
         }
         const limitError = panelRoot?.querySelector('.text-node-image-limit-error');
         if (limitError) limitError.hidden = this.getGenerationInputs(node, incomingByNode).filter((input) => input.kind === 'image' && input.value).length <= MAX_REFERENCE_IMAGES;
@@ -3951,6 +4046,7 @@ export class NodeManager {
 
   removeNodeRecord(node, refresh = true) {
     if (this.generationFullscreen?.node === node) this.closeGenerationFullscreen(false);
+    this.destroyInlineGenerationMarkdown(node);
     const id = node.id;
     const parents = this.detachMember(id);
     this.generationController?.clearGenerationTimer(id);
@@ -4623,17 +4719,39 @@ export class NodeManager {
     if (!node?.container) return false;
     const prompt = String(value ?? '');
     const editor = this.getGenerationPanelRoot(node)?.querySelector('.text-node-prompt-editor, .generation-prompt-editor');
+    const fullscreen = isGenerationNode(node) && this.generationFullscreen?.node === node;
+    const rich = fullscreen ? this.generationFullscreen.tiptapEditor : node.generationPromptMarkdown;
+    if (undoable && this.hasConnectedTextInput(node)) return false;
+    if (rich) {
+      if (rich.setSourceMarkdown(prompt, { undoable })) {
+        if (undoable) rich.commands.focus();
+        return true;
+      }
+      if (fullscreen) this._setFullscreenMarkdownMode('source', true, undoable);
+      else if (editor) this.setInlineGenerationSource(node, editor);
+    }
+    const sourceMode = editor?.dataset.markdownSource === 'true';
     if (undoable) {
       const selection = window.getSelection();
-      if (!node.container.isConnected || !editor?.isConnected || !selection
-        || !editor.isContentEditable || this.hasConnectedTextInput(node)) return false;
+      if (!node.container.isConnected || !editor?.isConnected || !selection || !editor.isContentEditable) return false;
       editor.focus();
       if (document.activeElement !== editor) return false;
-      if ((editor.innerText || editor.textContent || '') === prompt) return true;
+      if ((sourceMode ? node.data.prompt : (editor.innerText || editor.textContent || '')) === prompt) return true;
       const range = document.createRange();
       range.selectNodeContents(editor);
       selection.removeAllRanges();
       selection.addRange(range);
+      if (sourceMode) {
+        const snapshots = editor.markdownSourceSnapshots ??= new Map();
+        snapshots.set(readMarkdownSource(editor), node.data.prompt || '');
+        if (!prompt || !document.execCommand('insertText', false, prompt)) {
+          if (prompt || !document.execCommand('delete')) return false;
+        }
+        snapshots.set(readMarkdownSource(editor), prompt);
+        this.onGenerationPromptInput(node, prompt);
+        editor.classList.toggle('is-empty', !prompt.trim());
+        return true;
+      }
       if (!document.execCommand('insertHTML', false, escapeHtmlWithBreaks(prompt))) return false;
       node.data.prompt = editor.innerText || editor.textContent || '';
       this.syncOptimizationButton(node);
@@ -4644,7 +4762,7 @@ export class NodeManager {
     }
     node.data.prompt = prompt;
     this.syncOptimizationButton(node);
-    if (editor) {
+    if (editor && !sourceMode) {
       editor.innerHTML = escapeHtmlWithBreaks(prompt);
       editor.classList.toggle('is-empty', !prompt.trim());
     }

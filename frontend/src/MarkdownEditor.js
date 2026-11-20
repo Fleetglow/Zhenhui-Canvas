@@ -1,10 +1,10 @@
-import { Editor, Mark, generateHTML, getSchema, mergeAttributes } from '@tiptap/core';
+import { Editor, Extension, Mark, generateHTML, getSchema, mergeAttributes } from '@tiptap/core';
 import { DOMParser as ProseMirrorDOMParser, DOMSerializer } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import Paragraph from '@tiptap/extension-paragraph';
 import Link from '@tiptap/extension-link';
 import { Markdown, MarkdownManager } from '@tiptap/markdown';
-import { closeHistory } from '@tiptap/pm/history';
+import { closeHistory, isHistoryTransaction } from '@tiptap/pm/history';
 import { TextSelection } from '@tiptap/pm/state';
 import DOMPurify from 'dompurify';
 
@@ -203,7 +203,7 @@ const manager = new CanvasMarkdownManager({ extensions: extensions() });
 export function supportsMarkdownWysiwyg(source) {
   const supported = new Set(['space', 'heading', 'paragraph', 'text', 'escape', 'strong',
     'em', 'del', 'codespan', 'code', 'br', 'hr', 'blockquote', 'list', 'list_item',
-    'link', 'def', 'variable']);
+    'link', 'variable']);
   const check = tokens => tokens.every(token => (supported.has(token.type) || isHardBreakHTML(token))
     && !token.task
     && (!token.tokens || check(token.tokens))
@@ -211,15 +211,26 @@ export function supportsMarkdownWysiwyg(source) {
   return check(manager.instance.lexer(String(source || '')));
 }
 
+// Keep exact source at both ends of a template replacement, even if two
+// spellings parse to the same document. The history step restores the key.
+const SourceHistory = Extension.create({
+  name: 'markdownSourceHistory',
+  addGlobalAttributes: () => [{
+    types: ['doc'],
+    attributes: { sourceRevision: { default: null, rendered: false } },
+  }],
+});
+
 /** Source remains byte-for-byte unchanged until a document transaction changes it. */
-export function createMarkdownEditor(element, content, onUpdate, editable = true) {
+export function createMarkdownEditor(element, content, onUpdate, { onUnsupportedPaste } = {}) {
   let source = String(content || '');
+  const snapshots = new Map();
+  let revision = 0;
   const editor = new Editor({
     element,
-    extensions: [...extensions(), Markdown],
+    extensions: [...extensions(), Markdown, SourceHistory],
     content: source,
     contentType: 'markdown',
-    editable,
     editorProps: {
       attributes: { class: 'markdown-editor-content' },
       clipboardSerializer: new DOMSerializer({
@@ -243,6 +254,13 @@ export function createMarkdownEditor(element, content, onUpdate, editable = true
           view.dispatch(view.state.tr.insertText(text.replace(/\r\n?/g, '\n')).scrollIntoView());
         } else if (supportsMarkdownWysiwyg(text)) {
           editor.commands.insertContent(text, { contentType: 'markdown' });
+        } else if (onUnsupportedPaste) {
+          // The source editor shares this host and must not handle this paste again.
+          event.stopPropagation();
+          const { doc, selection: { from, to } } = view.state;
+          const before = from <= 1 ? '' : from >= doc.content.size - 1 ? source : manager.serialize(doc.cut(0, from).toJSON());
+          const after = to >= doc.content.size - 1 ? '' : to <= 1 ? source : manager.serialize(doc.cut(to).toJSON());
+          onUnsupportedPaste([before.trimEnd(), text, after.trimStart()].filter(Boolean).join('\n\n'));
         } else {
           editor.commands.insertContent({ type: 'text', text });
         }
@@ -257,8 +275,10 @@ export function createMarkdownEditor(element, content, onUpdate, editable = true
         return false;
       },
     },
-    onUpdate({ editor }) {
-      source = editor.getMarkdown();
+    onUpdate({ editor, transaction }) {
+      const doc = editor.state.doc;
+      const snapshot = isHistoryTransaction(transaction) && snapshots.get(doc.attrs.sourceRevision);
+      source = snapshot?.content.eq(doc.content) ? snapshot.source : editor.getMarkdown();
       element.classList.toggle('is-empty', editor.isEmpty);
       onUpdate?.(source);
     },
@@ -272,11 +292,20 @@ export function createMarkdownEditor(element, content, onUpdate, editable = true
     if (!supportsMarkdownWysiwyg(next)) return false;
     // One ProseMirror transaction retains the existing undo stack for template replacement.
     const doc = editor.schema.nodeFromJSON(editor.markdown.parse(next));
-    const transaction = closeHistory(editor.state.tr).replaceWith(0, editor.state.doc.content.size, doc.content);
+    if (undoable) {
+      snapshots.set(++revision, { content: editor.state.doc.content, source });
+      editor.view.dispatch(editor.state.tr.setDocAttribute('sourceRevision', revision)
+        .setMeta('preventUpdate', true).setMeta('addToHistory', false));
+      snapshots.set(++revision, { content: doc.content, source: next });
+      while (snapshots.size > 202) snapshots.delete(snapshots.keys().next().value);
+    }
+    const transaction = closeHistory(editor.state.tr).replaceWith(0, editor.state.doc.content.size, doc.content)
+      .setDocAttribute('sourceRevision', undoable ? revision : null).setMeta('preventUpdate', true);
     if (!undoable) transaction.setMeta('addToHistory', false);
     editor.view.dispatch(transaction);
     editor.view.dispatch(closeHistory(editor.state.tr));
     source = next;
+    element.classList.toggle('is-empty', editor.isEmpty);
     onUpdate?.(source);
     return true;
   };

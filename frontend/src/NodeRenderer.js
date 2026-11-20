@@ -143,11 +143,12 @@ export class NodeRenderer {
     this.nm.requestMinimapRender();
   }
 
-  refreshImageFullscreen(node) {
+  refreshImagePanel(node) {
     const container = node.container;
     const root = this.nm.getGenerationPanelRoot(node);
+    const panel = root.querySelector('.generation-node-params-panel');
     const active = document.activeElement;
-    const focusedControl = root.contains(active) && active.matches('.generation-param-input')
+    const focusedControl = panel.contains(active) && active.matches('.generation-param-input')
       ? `.generation-param-input[data-key="${active.dataset.key}"]` : null;
     const candidate = document.createElement('template');
     candidate.innerHTML = this.nm.renderNodeBody(node);
@@ -157,20 +158,20 @@ export class NodeRenderer {
       const next = candidate.content.querySelector(selector);
       if (current && next) current.replaceWith(next);
     }
-    const editor = root.querySelector('.generation-prompt-editor');
-    const prompt = node.data.prompt || '';
-    if (editor && !this.nm.hasConnectedTextInput(node)
-      && (editor.innerText || editor.textContent || '') !== prompt) {
-      // 仅外部正文变化才同步，菜单刷新不得重写原生编辑事务。
-      editor.textContent = prompt;
-    }
     const promptBox = root.querySelector('.generation-prompt-box');
     if (promptBox) promptBox.style.height = `${Number(node.data.promptHeight) || 120}px`;
     const content = container.querySelector('.canvas-gen-node-content');
     const nextContent = candidate.content.querySelector('.canvas-gen-node-content');
     if (content && nextContent) {
       nextContent.querySelector('.generation-node-params-panel')?.remove();
-      content.replaceChildren(...nextContent.childNodes);
+      if (panel.parentElement === content) {
+        for (const child of [...content.childNodes]) {
+          if (child !== panel) child.remove();
+        }
+        panel.before(...nextContent.childNodes);
+      } else {
+        content.replaceChildren(...nextContent.childNodes);
+      }
     }
     container.classList.toggle('has-image-data', Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
     container.classList.toggle('has-multiple-images', node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
@@ -182,12 +183,12 @@ export class NodeRenderer {
     this.nm.syncNodeCanvasVisibility(node);
     this.nm.bindEvents(container, node.id, root);
     this.nm.canvasImages?.rebind(container);
-    this.nm.canvasImages?.rebind(root);
+    if (root !== container) this.nm.canvasImages?.rebind(root);
     this.nm.syncOptimizationButton(node);
     this.nm.updateParamPanels();
     if (focusedControl) root.querySelector(focusedControl)?.focus({ preventScroll: true });
-    const menu = root.querySelector('.generation-param-menu');
-    if (menu) {
+    const menu = panel.querySelector('.generation-param-menu');
+    if (menu && this.nm.generationFullscreen?.node === node) {
       const rect = menu.getBoundingClientRect();
       const shift = Math.max(16 - rect.left, Math.min(0, window.innerWidth - 16 - rect.right));
       menu.style.transform = `translateX(${shift}px)`;
@@ -198,8 +199,9 @@ export class NodeRenderer {
 
   refreshNode(node) {
     if (!node?.container) return;
-    if (isGenerationNode(node) && this.nm.generationFullscreen?.node === node) {
-      this.refreshImageFullscreen(node);
+    if (isGenerationNode(node) && (this.nm.generationFullscreen?.node === node || node.generationPromptMarkdown
+      || node.container.classList.contains('generation-params-open'))) {
+      this.refreshImagePanel(node);
       return;
     }
     if (node.type === 'text' && this.nm.generationFullscreen?.node === node) {

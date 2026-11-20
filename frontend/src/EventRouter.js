@@ -312,9 +312,12 @@ export class EventRouter {
 
   // ===== 键盘快捷键 =====
   bindKeyboardShortcuts() {
+    const canvasShortcutsBlocked = () =>
+      this.state.nodeManager?.generationFullscreen || this.state.agentPanel?.isFullscreen;
+
     // Ctrl+\ 切换 UI
     this.on(document, 'keydown', (e) => {
-      if (this.state.nodeManager?.generationFullscreen) return;
+      if (canvasShortcutsBlocked()) return;
       if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'Backslash') {
         e.preventDefault();
         this.callbacks.toggleCanvasUi();
@@ -323,7 +326,7 @@ export class EventRouter {
 
     // 主快捷键：撤销/重做/全选/删除/空格/模式切换
     this.on(document, 'keydown', (e) => {
-      if (this.state.nodeManager?.generationFullscreen || this.state.isKnifeCutting) return;
+      if (canvasShortcutsBlocked() || this.state.isKnifeCutting) return;
       if (this.callbacks.isTextEditingTarget(e.target) || this.callbacks.isTextEditingTarget(document.activeElement)) return;
 
       const modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
@@ -411,7 +414,7 @@ export class EventRouter {
 
     // Alt+AWSDQHV 对齐/分布
     this.on(document, 'keydown', (e) => {
-      if (this.state.nodeManager?.generationFullscreen) return;
+      if (canvasShortcutsBlocked()) return;
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
       if (this.callbacks.isTextEditingTarget(e.target) || this.callbacks.isTextEditingTarget(document.activeElement)) return;
       const action = {
@@ -430,7 +433,7 @@ export class EventRouter {
 
     // F 聚焦
     this.on(document, 'keydown', (e) => {
-      if (this.state.nodeManager?.generationFullscreen) return;
+      if (canvasShortcutsBlocked()) return;
       if (e.key === 'Escape') {
         this.state.connectionManager?.cancelDrawConnection();
         this.callbacks.closeContextMenu();
@@ -501,6 +504,7 @@ export class EventRouter {
 
     // 复制粘贴
     this.on(document, 'copy', (event) => {
+      if (this.state.agentPanel?.isFullscreen) return;
       if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
       if (!event.clipboardData || !this.state.nodeManager?.copySelectedNodes()) return;
       const serialized = this.state.nodeManager.serializeCopiedNodes();
@@ -515,6 +519,7 @@ export class EventRouter {
     });
 
     this.on(document, 'paste', async (event) => {
+      if (this.state.agentPanel?.isFullscreen) return;
       if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
       const transfer = event.clipboardData;
       const hasFiles = [...(transfer?.files || [])].length > 0 || [...(transfer?.items || [])].some((item) => item.kind === 'file');
