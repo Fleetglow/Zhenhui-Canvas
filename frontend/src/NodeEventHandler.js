@@ -718,7 +718,8 @@ export class NodeEventHandler {
         if (!nextKey) return;
         event.preventDefault();
         event.stopPropagation();
-        this.nm.setGenerationOption(id, input.dataset.key, input.value);
+        // 失焦会触发 change 并刷新菜单；再手动保存会在替换输入框时重复刷新。
+        input.blur();
         this.nm.getGenerationPanelRoot(this.nm.getNode(id))?.querySelector(`.generation-param-input[data-key="${nextKey}"]`)?.focus();
       }, { signal });
       input.addEventListener('change', (event) => {

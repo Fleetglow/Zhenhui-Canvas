@@ -10,6 +10,7 @@ import { readSetting } from './settingsStore.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 import { mountEyeTracker } from './mount-eye-tracker.js';
 import { mountConversationBackground } from './conversation-background.js';
+import { generationDisplayNames } from './PlatformResolver.js';
 import progressLoading from './assets/navigation/progress-loading.svg';
 import progressDownSvg from './assets/navigation/progress-down.svg?raw';
 
@@ -35,9 +36,10 @@ let sharedLightbox;
 let sharedTemplates;
 let templateHost;
 let lightboxHost;
+let lightboxPlatforms;
 
 function lightbox() {
-  return sharedLightbox ||= new ImageLightbox({ icons, allowedActions: ['rerun', 'img2img'], onAction: (action, payload) => lightboxHost?.(action, payload) ?? false });
+  return sharedLightbox ||= new ImageLightbox({ icons, getPlatforms: () => lightboxPlatforms?.() || [], allowedActions: ['rerun', 'img2img'], onAction: (action, payload) => lightboxHost?.(action, payload) ?? false });
 }
 function templates() {
   return sharedTemplates ||= new PromptTemplateLibrary({
@@ -156,8 +158,9 @@ export function mountConversationPage(container) {
   let agentBusy = false;
   let searchVersion = 0;
   let draftTimer;
+  let draftConversationId;
+  let restoringDraft = false;
   let selectedVersion = 0;
-  const initializedConversations = new Set();
   const selectionStorageKey = 'zhenhui:chat:active-conversation';
   let rememberedConversation;
   try { rememberedConversation = sessionStorage.getItem(selectionStorageKey); } catch {}
@@ -357,11 +360,14 @@ export function mountConversationPage(container) {
       'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16',
       'textPlatformId', 'textModel', 'fallbackTextModels', 'imagePlatformId', 'imageModel', 'imageCandidates',
       'ratioAuto', 'autoModel', 'skillId'];
-    return Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
+    const draft = Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
+    for (const key of ['imageSpec', 'agentSpec']) {
+      if (value[key]) draft[key] = { resolution: value[key].resolution, ratio: value[key].ratio };
+    }
+    return draft;
   }
   function draftValue(data) {
-    const restore = data?.id && initializedConversations.has(data.id);
-    return { prompt: '', count: 1, ratio: '自动', fitImage: false, customRatioWidth: 3, customRatioHeight: 4, customWidth: 1008, customHeight: 1344, customSize: false, alignTo16: true, background: 'opaque', skillId: '', ...editableDraft(restore ? data.draft : {}), mode: restore ? data.mode : 'image', attachments: restore ? normalizeConversationAttachments(data.attachments) : [] };
+    return { ...editableDraft(data?.draft), mode: data?.mode || 'image', attachments: normalizeConversationAttachments(data?.attachments || []) };
   }
   function persistedDraft(value) {
     const attachments = normalizeConversationAttachments(value.attachments.filter((item) => !pendingFiles.has(item.id)));
@@ -370,13 +376,13 @@ export function mountConversationPage(container) {
   function editDraft(value) {
     clearPendingFiles(value.attachments);
     clearTimeout(draftTimer);
-    if (!conversation || submitting) return;
+    if (!conversation || conversation.id !== draftConversationId || submitting) return;
     const id = conversation.id;
     draftTimer = setTimeout(() => { if (active && conversation?.id === id) void store.save(persistedDraft(value)).catch(error); }, 450);
   }
   async function flushDraft() {
     clearTimeout(draftTimer);
-    if (conversation) {
+    if (conversation && conversation.id === draftConversationId) {
       const value = composer.getValue();
       await store.save(persistedDraft(value));
     }
@@ -391,8 +397,6 @@ export function mountConversationPage(container) {
     try {
       await store.open(id);
       if (!active || version !== selectedVersion) return;
-      composer.setValue(draftValue(store.current), { reset: true });
-      initializedConversations.add(id);
       rememberConversation(id);
       notice.hidden = true;
       bottom();
@@ -415,7 +419,7 @@ export function mountConversationPage(container) {
     store.reset();
     rememberConversation('new');
     if (!active) return;
-    composer.setValue({ ...draftValue(), prompt: '', attachments: [] }, { reset: true });
+    composer.setValue(draftValue(), { reset: true });
     notice.hidden = true;
     bottom();
     composer.focus();
@@ -423,7 +427,7 @@ export function mountConversationPage(container) {
   async function ensureConversation() {
     if (!conversation) {
       creating = true;
-      try { await store.create(); initializedConversations.add(store.current.id); rememberConversation('new'); }
+      try { await store.create(); rememberConversation('new'); }
       finally { creating = false; }
       if (active) await refreshList();
     }
@@ -460,7 +464,7 @@ export function mountConversationPage(container) {
       const attachments = [...(metadata?.options?.attachments || []),
         ...(conversation?.messages || []).flatMap((message) => message.attachments || []),
         ...(conversation?.attachments || [])];
-      return { ...record, selection: metadata?.options, refs: (record.refs || []).map((ref, index) => {
+      return { ...record, displayNames: generationDisplayNames(composer?.getPlatforms() || [], record), selection: metadata?.options, refs: (record.refs || []).map((ref, index) => {
         const url = typeof ref === 'string' ? ref : ref.url || ref.imageUrls?.[0];
         const attachment = attachments.find((item) => (item.imageUrls || [item.url]).includes(url));
         return { ...(attachment || {}), ...(typeof ref === 'object' ? ref : {}), id: (typeof ref === 'object' && ref.id) || attachment?.id || url, url,
@@ -493,8 +497,15 @@ export function mountConversationPage(container) {
       } else return false;
       return true;
     };
-    const viewer = lightbox();
-    viewer.open({ imageId, images, trigger });
+    lightboxPlatforms = composer.getPlatforms;
+    const conversationId = conversation?.id;
+    const returnFocusFallback = () => {
+      if (!active || conversation?.id !== conversationId) return null;
+      if (attachments) return root.querySelector('.creation-composer__prompt');
+      const record = records.querySelector(`[data-record="${CSS.escape(recordId || '')}"]`);
+      return record?.querySelector(`[data-action="preview"][data-id="${CSS.escape(String(imageId))}"]`) || scroll;
+    };
+    lightbox().open({ imageId, images, trigger, returnFocusFallback });
 
   }
   async function openTemplates(trigger) {
@@ -516,7 +527,16 @@ export function mountConversationPage(container) {
       busy = Boolean(state.busy);
       agentBusy = Boolean(state.agentBusy);
       updateComposerBusy();
-      if (conversation?.id !== previousId) { progressTasks.clear(); questionDrafts.clear(); expandedMessages.clear(); rendered = ''; if (!creating) composer?.setValue(draftValue(conversation), { reset: true }); }
+      if (conversation?.id !== previousId) { progressTasks.clear(); questionDrafts.clear(); expandedMessages.clear(); rendered = ''; }
+      // Opening may emit several revisions before task recovery finishes.
+      if (state.selecting) {
+        restoringDraft = true;
+        draftConversationId = undefined;
+      } else if (restoringDraft || conversation?.id !== draftConversationId) {
+        restoringDraft = false;
+        draftConversationId = conversation?.id;
+        if (!creating) composer?.setValue(draftValue(conversation), { reset: true });
+      }
       trackProgress();
       render();
     },
@@ -527,6 +547,7 @@ export function mountConversationPage(container) {
     composer?.setBusy(agentBusy, { submitting: submitting || uploading });
   }
   composer = mountCreationComposer(root.querySelector('.conversation-composer'), {
+    onConfig() { render(); sharedLightbox?.refreshGenerationNames(); },
     onChange: editDraft,
     onSubmit: guard(async (value, options = {}) => {
       if (options.cancel) { if (value.mode === 'agent') await store.cancel(); return; }
@@ -699,7 +720,7 @@ export function mountConversationPage(container) {
       const slots = Array.from({ length: count }, (_, index) => indexedOutputs.find((image) => image.index === index));
       const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
       const footerError = imageFooterError(record, slots, generating);
-      return `${heading}<article class="conversation-generation" data-group="${escape(groupId)}" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.platform, record.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
+      return `${heading}<article class="conversation-generation" data-group="${escape(groupId)}" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.displayNames.platform, record.displayNames.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
         <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" style="--placeholder-ratio:${placeholderRatio}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
         ${footerError ? `<p class="conversation-error">${escape(footerError)}</p>` : ''}<div class="conversation-generation-actions">${button('edit', '重新编辑', 'edit')}${outputs.length ? button('retry', '再次生成', 'template-replace') : ''}${generating ? '' : button('delete', '删除本批次', 'delete')}</div></article>`;
     }).join('');
@@ -758,7 +779,7 @@ export function mountConversationPage(container) {
   }
   function matchesSearch(record, query, kind) {
     const text = [record.content, record.error, ...(record.attachments || []).map((item) => item.name || item.label)];
-    if (kind === 'image' && !record.parentJobId) text.push(record.prompt, record.platform, record.model,
+    if (kind === 'image' && !record.parentJobId) text.push(record.prompt, record.platform, record.model, record.displayNames?.platform, record.displayNames?.model,
       record.selection?.resolution, record.selection?.ratio, ...(record.refs || []).map((item) => item.name || item.label));
     const job = jobs.find((item) => item.kind === 'agent' && item.jobId === record.jobId);
     const execution = job && !['success', 'error', 'cancelled', 'interrupted'].includes(job.status) ? job : record.execution || job;
@@ -906,7 +927,6 @@ export function mountConversationPage(container) {
           if (!active) return;
           await refreshList();
           if (!conversation && entries.length) await select(entries[0].id);
-          else if (!conversation) composer.setValue(draftValue());
         });
       }
       return;
@@ -937,7 +957,7 @@ export function mountConversationPage(container) {
     if ((action === 'edit' || action === 'retry') && record) {
       const request = record.request || {};
       const refs = normalizeConversationAttachments((record.refs || []).map((ref, i) => typeof ref === 'string' ? { url: ref, name: `参考图${i + 1}` } : ref));
-      const value = { ...composer.getValue(), ...(record.selection || {}), prompt: record.prompt || '', mode: 'image', platformId: request.platformId || record.platform, model: request.model || record.model, count: request.count || 1, quality: request.quality || 'auto', background: request.background || 'opaque', fitImage: false, customSize: record.selection?.customSize || false, attachments: refs };
+      const value = { ...composer.getValue(), ...(record.selection || {}), prompt: record.prompt || '', mode: 'image', platformId: request.platformId || record.platformId || record.platform, model: request.model || record.model, count: request.count || record.count || 1, quality: request.quality || 'auto', background: request.background || 'opaque', fitImage: false, customSize: record.selection?.customSize || false, attachments: refs };
       if (action === 'retry') {
         if (submitting || uploading) throw new Error('请等待当前提交或上传完成');
         submitting = true; updateComposerBusy();
@@ -1094,13 +1114,13 @@ export function mountConversationPage(container) {
     bottomObserver.disconnect();
     promptObserver.disconnect();
     closeReferencePreview();
-    const value = composer.getValue();
+    const draft = conversation && conversation.id === draftConversationId ? persistedDraft(composer.getValue()) : undefined;
     active = false; closeMenu(); controller.abort();
-    void store.dispose(conversation ? persistedDraft(value) : undefined).catch((cause) => console.error('离开对话页时草稿保存失败', cause));
+    void store.dispose(draft).catch((cause) => console.error('离开对话页时草稿保存失败', cause));
     composer.destroy();
     unmountEyeTracker();
     clearPendingFiles();
-    sharedLightbox?.close(); sharedTemplates?.close(); templateHost = null; lightboxHost = null;
+    sharedLightbox?.close(); sharedTemplates?.close(); templateHost = null; lightboxHost = null; lightboxPlatforms = null;
     root.remove();
   };
 }

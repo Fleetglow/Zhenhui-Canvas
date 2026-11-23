@@ -1,5 +1,21 @@
 import { isGenerationNode } from './constants.js';
 
+export function modelDisplayName(platform, model) {
+  return (Object.hasOwn(platform?.modelNames || {}, model) && platform.modelNames[model]) || model;
+}
+
+export function generationDisplayNames(platforms, meta) {
+  const modelId = meta.model || meta.request?.model || '';
+  const platformId = meta.platformId || meta.request?.platformId;
+  const platform = platforms.find((item) => item.id === (platformId || meta.platform))
+    || (!platformId && platforms.find((item) => item.name === meta.platform));
+  return {
+    platform: platform?.name || meta.platform || platformId || '',
+    model: modelDisplayName(platform, modelId),
+    modelId,
+  };
+}
+
 export class PlatformResolver {
   constructor(nodeManager) {
     this.nm = nodeManager;
@@ -76,7 +92,7 @@ export class PlatformResolver {
   }
 
   modelDisplayName(platformId, model) {
-    return this.platformById(platformId)?.modelNames?.[model] || model;
+    return modelDisplayName(this.platformById(platformId), model);
   }
 
   modelLabel(data, kind) {

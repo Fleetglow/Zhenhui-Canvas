@@ -3,24 +3,39 @@ import { planImageCandidates } from './agentGenerationPolicy.js';
 import { bindAttachmentSorting } from './attachmentSorting.js';
 import { alignGenerationDimension, normalizeRatio } from './generationRatioResolver.js';
 import { conversationImageDimensions, normalizeConversationAttachments } from './conversation-store.js';
+import { GENERATION_DEFAULTS } from './constants.js';
+import { STORAGE_KEYS } from './storageKeys.js';
+import { modelDisplayName } from './PlatformResolver.js';
 
 const MAX_FILES = 32;
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp']);
+const IMAGE_SETTING_KEYS = ['platformId', 'model', 'quality', 'resolution', 'ratio', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16'];
+const pick = (value, keys) => Object.fromEntries(keys.filter((key) => value?.[key] !== undefined).map((key) => [key, value[key]]));
 const DEFAULT_VALUE = {
-  prompt: '', mode: 'image', platformId: '', model: '', count: 1, resolution: '1K', ratio: '自动', quality: 'auto', background: 'opaque',
-  fitImage: false, customRatioWidth: 3, customRatioHeight: 4, customWidth: 1008, customHeight: 1344, customSize: false, alignTo16: true,
+  ...pick(GENERATION_DEFAULTS, IMAGE_SETTING_KEYS),
+  count: GENERATION_DEFAULTS.count, background: GENERATION_DEFAULTS.background, fitImage: GENERATION_DEFAULTS.fitImage,
+  prompt: '', mode: 'image', quality: 'auto', customSize: false,
   textPlatformId: '', textModel: '', imagePlatformId: '', imageModel: '', ratioAuto: true, autoModel: true, skillId: '', attachments: [],
 };
+const modeSpec = ({ resolution, ratio }) => ({ resolution, ratio });
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
-export function mountCreationComposer(container, { onChange, onSubmit, onFiles, onPreview, onTemplates, onError } = {}) {
+export function mountCreationComposer(container, { onChange, onSubmit, onFiles, onPreview, onTemplates, onError, onConfig } = {}) {
   if (!container?.replaceChildren) throw new TypeError('container must be a DOM element');
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
-  const value = { ...DEFAULT_VALUE, attachments: [] };
+  let recentImageSettings = {};
+  try { recentImageSettings = pick(JSON.parse(sessionStorage.getItem(STORAGE_KEYS.conversationImageSettings)), IMAGE_SETTING_KEYS); } catch {}
+  const value = { ...DEFAULT_VALUE, ...recentImageSettings, attachments: [] };
+  const rememberImage = () => {
+    if (value.mode !== 'image') return;
+    recentImageSettings = pick(value, IMAGE_SETTING_KEYS);
+    try { sessionStorage.setItem(STORAGE_KEYS.conversationImageSettings, JSON.stringify(recentImageSettings)); } catch {}
+  };
   let platforms = [];
+  let activePlatformId = '';
   let loading = true;
   let fitVersion = 0;
   const supplied = new Set();
@@ -154,7 +169,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
   listen(optimizeButton, 'pointerenter', () => syncOptimization(true));
   listen(optimizeButton, 'pointerleave', () => syncOptimization(false));
   signal.addEventListener('abort', cancelOptimization, { once: true });
-  const change = () => { syncOptimization(); updateSubmit(); if (!signal.aborted) onChange?.(snapshot()); };
+  const change = (remember = false) => { if (remember) rememberImage(); syncOptimization(); updateSubmit(); if (!signal.aborted) onChange?.(snapshot()); };
   let skills = [];
   let skillsLoading = false;
   let skillsError = '';
@@ -242,8 +257,10 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
     const ratioLabel = value.ratio === '自定义' ? `${value.customRatioWidth}:${value.customRatioHeight}` : value.ratio;
     root.querySelector('.creation-composer__spec-label').textContent = value.mode === 'agent' ? (value.ratioAuto ? '自动' : `${value.resolution} · ${ratioLabel}`) : `${value.quality === 'auto' ? '自动' : value.quality}·${value.resolution}·${ratioLabel}`;
     for (const input of root.querySelectorAll('[data-setting]')) input.checked = value[input.dataset.setting] !== false;
-    const size = conversationImageDimensions(value);
-    value.customWidth = size.width; value.customHeight = size.height;
+    if (value.mode === 'image') {
+      const size = conversationImageDimensions(value);
+      value.customWidth = size.width; value.customHeight = size.height;
+    }
     for (const input of root.querySelectorAll('[data-dimension]')) {
       input.value = value[input.dataset.dimension];
       if (['customWidth', 'customHeight'].includes(input.dataset.dimension)) input.step = value.alignTo16 ? '16' : '1';
@@ -255,7 +272,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
     const align = root.querySelector('[data-align]');
     align.classList.toggle('is-on', value.alignTo16);
     align.setAttribute('aria-pressed', String(value.alignTo16));
-    root.querySelector('.creation-composer__count-label').textContent = `${value.count}张${value.background === 'transparent' ? '·透明' : ''}`;
+    root.querySelector('.creation-composer__count-label').textContent = `${value.count}张·${value.background === 'transparent' ? '透明' : '默认'}`;
     root.querySelector('.creation-composer__skills').hidden = value.mode !== 'agent';
     renderSkills(); updateSubmit();
     for (const button of root.querySelectorAll('[data-choice]')) {
@@ -268,13 +285,19 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
   const modelsFor = (platformId, kind) => platforms.find((item) => item.id === platformId)?.[kind === 'text' ? 'textModels' : 'imageModels'] || [];
   const platformOptions = (kind) => platforms.filter((item) => modelsFor(item.id, kind).length).map((item) => ({ value: item.id, label: item.name || item.id }));
   const renderModels = (kind, platformField, modelField) => {
-    const options = modelsFor(value[platformField], kind).map((model) => ({ value: model, label: platforms.find((item) => item.id === value[platformField])?.modelNames?.[model] || model }));
+    const platform = platforms.find((item) => item.id === value[platformField]);
+    const options = modelsFor(value[platformField], kind).map((model) => ({ value: model, label: modelDisplayName(platform, model) }));
     value[modelField] = selectOptions(fields[modelField], options, value[modelField], '无可用模型');
   };
   const renderConfig = () => {
     if (loading) return;
     const imagePlatforms = platformOptions('image');
     const textPlatforms = platformOptions('text');
+    if (!supplied.has('platformId') && !modelsFor(value.platformId, 'image').length) {
+      value.platformId = imagePlatforms.find((option) => option.value === activePlatformId)?.value || imagePlatforms[0]?.value || '';
+      value.model = '';
+    }
+    if (!supplied.has('model') && !modelsFor(value.platformId, 'image').includes(value.model)) value.model = '';
     const configuredIds = [['platformId', 'image'], ['textPlatformId', 'text'], ['imagePlatformId', 'image']];
     const invalidPlatform = configuredIds.find(([field, kind]) => value[field] && !platformOptions(kind).some((option) => option.value === value[field]));
     value.platformId = selectOptions(fields.platformId, imagePlatforms, value.platformId, loading ? '正在读取配置' : '无可用图片平台');
@@ -316,10 +339,24 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
   const sync = (next, notify = false) => {
     fitVersion += 1;
     const input = next && typeof next === 'object' ? next : {};
+    const previousMode = value.mode;
+    const nextMode = input.mode || previousMode;
     const previousPrompt = value.prompt;
+    if (nextMode === 'agent' && previousMode !== 'agent') {
+      value.imageSpec = modeSpec(value);
+      const saved = pick(value.agentSpec, ['resolution', 'ratio']);
+      for (const key of Object.keys(saved)) supplied.add(key);
+      Object.assign(value, { resolution: DEFAULT_VALUE.resolution, ratio: '自动' }, pick(agentDefaults, ['resolution', 'ratio']), saved);
+    } else if (nextMode === 'image' && previousMode === 'agent') {
+      value.agentSpec = modeSpec(value);
+      Object.assign(value, pick(value.imageSpec, ['resolution', 'ratio']));
+    }
     Object.assign(value, Object.fromEntries(Object.entries(input).filter(([, content]) => content !== undefined)));
-    value.attachments = normalizeConversationAttachments(Array.isArray(value.attachments) ? value.attachments : []).slice(0, MAX_FILES);
     if (!['image', 'agent'].includes(value.mode)) value.mode = 'image';
+    if (value.mode === 'image') delete value.imageSpec;
+    else delete value.agentSpec;
+    if (value.quality === '自动') value.quality = 'auto';
+    value.attachments = normalizeConversationAttachments(Array.isArray(value.attachments) ? value.attachments : []).slice(0, MAX_FILES);
     if (![1, 2, 4].includes(Number(value.count))) value.count = 1;
     value.count = Number(value.count);
     if (!['opaque', 'transparent'].includes(value.background)) value.background = 'opaque';
@@ -347,7 +384,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       const ratio = normalizeRatio(value.customWidth, value.customHeight);
       value.customRatioWidth = ratio.width; value.customRatioHeight = ratio.height;
     }
-    renderMenus(); change();
+    renderMenus(); change(true);
   });
   listen(root.querySelector('[data-align]'), 'click', () => {
     fitVersion += 1; value.alignTo16 = !value.alignTo16;
@@ -356,7 +393,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       const ratio = normalizeRatio(value.customWidth, value.customHeight);
       value.customRatioWidth = ratio.width; value.customRatioHeight = ratio.height;
     }
-    renderMenus(); change();
+    renderMenus(); change(true);
   });
   listen(root.querySelector('.generation-fit-image'), 'click', () => {
     const attachment = value.attachments.find((item) => item.url);
@@ -368,7 +405,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       const ratio = normalizeRatio(image.naturalWidth, image.naturalHeight);
       supplied.add('ratio');
       value.ratio = '自定义'; value.customRatioWidth = ratio.width; value.customRatioHeight = ratio.height;
-      value.fitImage = true; value.customSize = false; renderMenus(); change();
+      value.fitImage = true; value.customSize = false; renderMenus(); change(true);
     };
     image.onerror = () => { if (!signal.aborted && version === fitVersion) reportError(new Error('无法读取参考图片尺寸')); };
     image.src = attachment.url;
@@ -381,14 +418,15 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
   });
   for (const [field, select] of Object.entries(fields)) listen(select, 'change', () => {
     supplied.add(field);
-    if (field === 'mode') fitVersion += 1;
+    if (field === 'mode') {
+      supplied.delete('resolution'); supplied.delete('ratio');
+      sync({ mode: select.value }, true); return;
+    }
     value[field] = field === 'count' ? Number(select.value) : select.value;
     if (field === 'platformId') { value.model = ''; renderModels('image', 'platformId', 'model'); }
     if (field === 'textPlatformId') { value.textModel = ''; renderModels('text', 'textPlatformId', 'textModel'); }
     if (field === 'imagePlatformId') { value.imageModel = ''; renderModels('image', 'imagePlatformId', 'imageModel'); }
-    root.classList.toggle('is-agent', value.mode === 'agent');
-    root.querySelector('.creation-composer__agent-fields').hidden = value.mode !== 'agent';
-    renderMenus(); change();
+    renderMenus(); change(IMAGE_SETTING_KEYS.includes(field) || field === 'count');
   });
   listen(root, 'click', (event) => {
     const skill = event.target.closest('[data-skill]');
@@ -410,7 +448,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       dropdown.querySelector('summary').focus();
     } else {
       const field = option.dataset.choice;
-      if (field === 'ratio' || field === 'resolution') {
+      if (value.mode === 'image' && (field === 'ratio' || field === 'resolution')) {
         fitVersion += 1; value.customSize = false;
         if (field === 'ratio') {
           value.fitImage = false;
@@ -420,7 +458,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       }
       supplied.add(field); value[field] = field === 'count' ? Number(option.dataset.value) : option.dataset.value;
       if (field === 'count') fields.count.value = String(value.count);
-      renderMenus(); change();
+      renderMenus(); change(IMAGE_SETTING_KEYS.includes(field) || field === 'count' || field === 'background');
     }
   });
   listen(document, 'pointerdown', (event) => {
@@ -562,22 +600,23 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       if (!agentResponse.ok) throw Object.assign(new Error(`读取 Agent 配置失败（HTTP ${agentResponse.status}）`), { status: agentResponse.status });
       const [settings, agent] = await Promise.all([settingsResponse.json(), agentResponse.json()]);
       if (signal.aborted || version !== configVersion) return;
+      activePlatformId = settings.activePlatformId;
       platforms = Array.isArray(settings.platforms) ? settings.platforms : [];
-      agentDefaults = { ...Object.fromEntries(agentKeys.filter((key) => agent[key] !== undefined).map((key) => [key, agent[key]])), ...agentDefaults };
-      const imageFallback = platforms.find((item) => item.id === settings.activePlatformId && item.imageModels?.length) || platforms.find((item) => item.imageModels?.length);
-      const textFallback = platforms.find((item) => item.id === settings.activePlatformId && item.textModels?.length) || platforms.find((item) => item.textModels?.length);
-      if (!value.platformId && imageFallback) value.platformId = imageFallback.id;
+      agentDefaults = { ...pick(agent, agentKeys), ...agentDefaults };
+      const imageFallback = platforms.find((item) => item.id === activePlatformId && item.imageModels?.length) || platforms.find((item) => item.imageModels?.length);
+      const textFallback = platforms.find((item) => item.id === activePlatformId && item.textModels?.length) || platforms.find((item) => item.textModels?.length);
       for (const key of ['textPlatformId', 'textModel', 'imagePlatformId', 'imageModel']) if (!value[key] && agent[key]) value[key] = agent[key];
       if (!value.textPlatformId && textFallback) value.textPlatformId = textFallback.id;
       if (!value.imagePlatformId && imageFallback) value.imagePlatformId = imageFallback.id;
-      if (!supplied.has('resolution') && agent.resolution) value.resolution = agent.resolution;
+      if (value.mode === 'agent' && !supplied.has('resolution') && agent.resolution) value.resolution = agent.resolution;
       if (value.mode === 'agent' && !supplied.has('ratio') && agent.ratio) value.ratio = agent.ratio;
       for (const key of ['ratioAuto', 'autoModel']) if (!supplied.has(key) && typeof agent[key] === 'boolean') value[key] = agent[key];
       loading = false;
       configRetryDelay = 1000;
       if (errorBox.textContent === configError) errorBox.textContent = '';
       configError = '';
-      sync(value);
+      sync();
+      onConfig?.();
       if (skillsError) void loadSkills();
     } catch (error) {
       if (signal.aborted || version !== configVersion || error.name === 'AbortError') return;
@@ -593,12 +632,13 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
     }
   };
   listen(window, 'api-settings-changed', loadConfig);
-  sync(value);
+  sync();
   loadConfig();
   void loadSkills();
 
   return {
     getValue: snapshot,
+    getPlatforms: () => platforms,
     platformName: (id) => platforms.find((item) => item.id === id)?.name || id || '未知平台',
     setValue(next, { reset = false } = {}) {
       if (signal.aborted) return;
@@ -606,7 +646,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
         cancelOptimization(); optimizationOriginal = null; optimizationText = DEFAULT_VALUE.prompt;
         supplied.clear();
         for (const key of Object.keys(value)) delete value[key];
-        Object.assign(value, DEFAULT_VALUE, Object.fromEntries(agentKeys.filter((key) => agentDefaults[key] !== undefined).map((key) => [key, agentDefaults[key]])), { attachments: [] });
+        Object.assign(value, DEFAULT_VALUE, recentImageSettings, pick(agentDefaults, agentKeys.slice(2)), { attachments: [] });
       }
       for (const key of Object.keys(next || {})) if (next[key] !== undefined) supplied.add(key);
       errorBox.textContent = ''; sync(next);

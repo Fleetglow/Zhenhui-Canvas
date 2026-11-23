@@ -2,6 +2,7 @@ import { escapeHtml } from './utils.js';
 import { errorHandler } from './ErrorHandler.js';
 import { trapFocus } from './focusTrap.js';
 import { imageDownloadExtension } from './imageDownload.js';
+import { generationDisplayNames } from './PlatformResolver.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -46,11 +47,11 @@ function themedIcon(svgText) {
 }
 
 export class ImageLightbox {
-  constructor({ icons, onAction, state, allowedActions }) {
+  constructor({ icons, onAction, state, getPlatforms, allowedActions }) {
     this.allowedActions = allowedActions;
     this.icons = icons;
     this.onAction = onAction;
-    this.state = state;
+    this.getPlatforms = getPlatforms || (() => state?.nodeManager?.apiSettings?.platforms || []);
     this.root = null;
     this.nodeId = null;
     this.images = [];
@@ -69,21 +70,19 @@ export class ImageLightbox {
     this.deleteConfirmation = false;
   }
 
-  getModelDisplayName(meta) {
-    if (!meta || !this.state?.nodeManager) return '';
-    const modelId = meta.model;
-    if (!modelId) return '';
-    
-    // 优先用 platformId（真实ID），回退用 platform（名称，兼容旧数据）
-    // 注意：按名称反查仅当存在多个同名平台时有歧义，只会取第一个匹配项
-    let platformId = meta.platformId;
-    if (!platformId && meta.platform) {
-      const platform = this.state.nodeManager.apiSettings.platforms.find((p) => p.name === meta.platform);
-      platformId = platform?.id;
+  updateGenerationNames(meta) {
+    const { platform, model, modelId } = generationDisplayNames(this.getPlatforms(), meta);
+    for (const [key, value] of Object.entries({ platform, model })) {
+      const element = this.elements[key];
+      element.textContent = value;
+      element.parentElement.hidden = !value;
+      element.title = key === 'model' && model && model !== modelId ? `${model} (${modelId})` : value;
     }
-    if (!platformId) return '';
-    
-    return this.state.nodeManager.platforms.modelDisplayName(platformId, modelId) || '';
+    return Boolean(platform || model);
+  }
+
+  refreshGenerationNames() {
+    if (this.root?.classList.contains('is-open')) this.updateGenerationNames(this.currentImage()?.meta || {});
   }
 
   icon(name) {
@@ -232,12 +231,13 @@ export class ImageLightbox {
     document.addEventListener('keydown', (event) => this.handleKeydown(event), true);
   }
 
-  open({ nodeId, imageId, images, compare = false, trigger = null }) {
+  open({ nodeId, imageId, images, compare = false, trigger = null, returnFocusFallback = null }) {
     this.ensureRoot();
     this.nodeId = nodeId;
     this.images = Array.isArray(images) ? images : [];
     this.index = Math.max(0, this.images.findIndex((image) => String(image.id) === String(imageId)));
     this.returnFocus = trigger;
+    this.returnFocusFallback = returnFocusFallback;
     this.root.classList.add('is-open');
     // [7.6 / WCAG 2.4.3 A] 让 aria-modal="true" 名副其实：背景 inert + Tab 圈在模态内。
     // restoreFocus:false —— 本类已用 returnFocus 归还焦点。
@@ -262,8 +262,10 @@ export class ImageLightbox {
     this.original.alt = '';
     this.originalWrap.hidden = true;
     this.rail.hidden = true;
-    this.returnFocus?.focus?.();
+    const focusTarget = this.returnFocus?.isConnected ? this.returnFocus : this.returnFocusFallback?.();
     this.returnFocus = null;
+    this.returnFocusFallback = null;
+    focusTarget?.focus?.();
     this.renderVersion++;
   }
 
@@ -337,7 +339,7 @@ export class ImageLightbox {
     this.compareButton.hidden = !refs.length;
     
     // 上传的图片没有生成参数，不显示"再次运行"和"发送到画布"按钮
-    const hasGenerationMeta = Boolean(meta.platform || meta.model);
+    const hasGenerationMeta = Boolean(meta.platform || meta.model || meta.request?.platformId || meta.request?.model);
     if (this.rerunButton) this.rerunButton.hidden = !hasGenerationMeta;
     if (this.sendButton) this.sendButton.hidden = !hasGenerationMeta;
     if (this.allowedActions) {
@@ -345,9 +347,8 @@ export class ImageLightbox {
         button.hidden ||= !this.allowedActions.includes(button.dataset.action);
       }
     }
+    const hasGenerationNames = this.updateGenerationNames(meta);
     const params = {
-      platform: meta.platform || '',
-      model: this.getModelDisplayName(meta) || meta.model || '',
       quality: meta.request?.quality || meta.quality || '',
       format: image.format || '',
     };
@@ -355,14 +356,6 @@ export class ImageLightbox {
       const element = this.elements[key];
       element.textContent = value;
       element.parentElement.hidden = !value;
-      // 平台和模型，hover 显示完整名称和真实ID
-      if ((key === 'platform' || key === 'model') && value) {
-        let title = value;
-        if (key === 'model' && meta.model) {
-          title = `${value} (${meta.model})`;
-        }
-        element.title = title;
-      }
     });
     
     // 尺寸和比例
@@ -382,7 +375,7 @@ export class ImageLightbox {
       this.elements.size.parentElement.hidden = true;
       this.elements.ratio.parentElement.hidden = true;
     }
-    this.paramsSection.hidden = !Object.values(params).some(Boolean) && !width && !height;
+    this.paramsSection.hidden = !hasGenerationNames && !Object.values(params).some(Boolean) && !width && !height;
     const created = formatCreatedAt(meta.createdAt || image.receivedAt);
     const elapsed = Number(image.elapsed) > 0 ? `耗时${formatDuration(image.elapsed)}` : '';
     this.elements.created.textContent = [created && `创建于 ${created}`, elapsed].filter(Boolean).join(' · ');

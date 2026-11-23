@@ -183,7 +183,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   function emit(scope) {
     if (scope && !live(scope) || disposed) return;
     const snapshot = copy(current);
-    onChange?.({ conversation: snapshot, current: snapshot, jobs: copy(jobs), busy: busy(), agentBusy: agentBusy() });
+    onChange?.({ conversation: snapshot, current: snapshot, jobs: copy(jobs), selecting, busy: busy(), agentBusy: agentBusy() });
   }
   function report(error, scope) {
     if (error?.name !== 'AbortError' && (!scope || live(scope)) && !disposed) onError?.(error);
