@@ -7,7 +7,7 @@ export class GenerationResultManager {
     this.generationResultMenu = null;
   }
 
-  openGenerationResult(nodeId, resultIndex, trigger) {
+  openGenerationResult(nodeId, resultIndex, trigger, resolveTrigger) {
     const node = this.nm.nodes.get(nodeId);
     if (!isGenerationNode(node)) return false;
     const data = this.nm.ensureGenerationData(node);
@@ -31,12 +31,22 @@ export class GenerationResultManager {
         meta: result.meta || fallbackMeta,
       }));
     if (!images.some((image) => String(image.id) === String(selected.id))) return false;
+    const currentTrigger = () => {
+      const current = this.nm.nodes.get(nodeId);
+      if (current !== node) return null;
+      const index = current.data.results?.findIndex((result) => result?.id === selected.id && result.status === 'success' && result.url === selected.url);
+      if (!(index >= 0)) return null;
+      if (resolveTrigger) return resolveTrigger();
+      return current.container?.querySelector(`.generation-tile-success[data-result-index="${index}"]`);
+    };
     this.nm.state.imageLightbox?.open({
       nodeId,
       imageId: selected.id,
       images,
       compare: false,
       trigger,
+      resolveTrigger: trigger ? currentTrigger : undefined,
+      returnFocusFallback: currentTrigger,
     });
     return true;
   }

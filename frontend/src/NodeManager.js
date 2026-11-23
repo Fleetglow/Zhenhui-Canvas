@@ -2,7 +2,6 @@
 // Nodes are rendered as HTML and inline SVG so text/icons stay sharp at any zoom.
 
 import { icons as svgIcons } from './icons.js';
-import { ImageAnnotationEditor } from './ImageAnnotationEditor.js';
 import { clearMarkdownFormatting, createMarkdownEditor, readMarkdownSource, renderMarkdownReadonly, supportsMarkdownWysiwyg, toggleMarkdownHeading, toggleMarkdownList } from './MarkdownEditor.js';
 import { NodeEventHandler } from './NodeEventHandler.js';
 import { NodeRenderer, themeInlineSvg } from './NodeRenderer.js';
@@ -18,7 +17,7 @@ import { STORAGE_KEYS } from './storageKeys.js';
 import { trapFocus } from './focusTrap.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
-import { zip } from 'fflate';
+import { createZipArchive } from './zip-archive.js';
 import { imageDownloadExtension } from './imageDownload.js';
 import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
@@ -238,13 +237,12 @@ export class NodeManager {
     }, true);
     document.addEventListener('keydown', (event) => {
       if (!this.generationFullscreen || event.key !== 'Escape') return;
-      if (this.state.promptTemplateLibrary?.root?.classList.contains('is-open') || this.generationFullscreen.overlay.closest('[inert]')) return;
+      if (this.state.promptTemplateLibrary?.isOpen || this.generationFullscreen.overlay.closest('[inert]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       this.closeGenerationFullscreen();
     }, true);
     this.floatingToolbar = this.createFloatingToolbar();
-    this.imageAnnotationEditor = new ImageAnnotationEditor({ icon: (name) => this.inlineIcon(name) });
     this.updateTransform();
   }
 
@@ -539,25 +537,36 @@ export class NodeManager {
   }
 
   async openImageEditMode(nodeId, mode) {
-    if (mode === 'annotation') return this.openImageAnnotation(nodeId);
-    if (mode === 'local-redraw') return this.openLocalRedraw(nodeId);
-    if (mode === 'crop') return this.openImageCrop(nodeId);
-    if (mode === 'expand') return this.openImageExpand(nodeId);
-    const label = { expand: '扩图' }[mode];
-    return false;
-  }
-
-  async openImageCrop(nodeId) {
+    if (!['annotation', 'local-redraw', 'crop', 'expand'].includes(mode)) return false;
     const node = this.nodes.get(nodeId);
     const source = this.annotationSource(node);
     if (!source) return false;
-    if (this.imageAnnotationEditor.opened) {
-      this.imageAnnotationEditor.setMode('crop');
+    let editor = this.imageAnnotationEditor;
+    if (!editor) {
+      const request = this.imageEditRequest = {};
+      const pending = this.imageEditorImport ||= import('./ImageAnnotationEditor.js');
+      try {
+        const { ImageAnnotationEditor } = await pending;
+        if (this.imageEditRequest !== request || this.nodes.get(nodeId) !== node || this.selectedId !== nodeId
+          || this.annotationSource(node)?.url !== source.url || this.floatingToolbar.closest('[inert]')) return false;
+        editor = this.imageAnnotationEditor = new ImageAnnotationEditor({ icon: (name) => this.inlineIcon(name) });
+      } catch (error) {
+        if (this.imageEditRequest === request) {
+          console.error('图片编辑器加载失败', error);
+          errorHandler.show('图片编辑器加载失败，请稍后重试');
+        }
+        return false;
+      } finally {
+        if (this.imageEditorImport === pending) this.imageEditorImport = null;
+      }
+    }
+    if (editor.opened && mode !== 'annotation') {
+      editor.setMode(mode);
       return true;
     }
     this.hideFloatingToolbar();
-    return this.imageAnnotationEditor.open({
-      mode: 'crop',
+    return editor.open({
+      mode,
       url: source.url,
       onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
       onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
@@ -585,27 +594,6 @@ export class NodeManager {
       this.state.endHistoryBatch?.();
     }
   }
-  async openImageExpand(nodeId) {
-    const node = this.nodes.get(nodeId);
-    const source = this.annotationSource(node);
-    if (!source) return false;
-    if (this.imageAnnotationEditor.opened) {
-      this.imageAnnotationEditor.setMode('expand');
-      return true;
-    }
-    this.hideFloatingToolbar();
-    return this.imageAnnotationEditor.open({
-      mode: 'expand',
-      url: source.url,
-      onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
-      onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
-      onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
-      onApplyExpand: (output) => this.applyImageExpand(nodeId, source, output),
-      onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
-      onClose: () => this.updateFloatingToolbar(),
-    });
-  }
-
   async applyImageExpand(nodeId, source, { dataUrl, width, height, mode }) {
     if (mode !== 'expand') return false;
     const persistedUrl = await this.state.persistAsset?.(dataUrl, 'input', `expand-${Date.now()}.png`);
@@ -673,27 +661,6 @@ export class NodeManager {
     }
   }
 
-  async openLocalRedraw(nodeId) {
-    const node = this.nodes.get(nodeId);
-    const source = this.annotationSource(node);
-    if (!source) return false;
-    if (this.imageAnnotationEditor.opened) {
-      this.imageAnnotationEditor.setMode('local-redraw');
-      return true;
-    }
-    this.hideFloatingToolbar();
-    return this.imageAnnotationEditor.open({
-      mode: 'local-redraw',
-      url: source.url,
-      onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
-      onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
-      onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
-      onApplyExpand: (output) => this.applyImageExpand(nodeId, source, output),
-      onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
-      onClose: () => this.updateFloatingToolbar(),
-    });
-  }
-
   async applyLocalRedraw(nodeId, source, { dataUrl, width, height, mode }) {
     if (mode !== 'local-redraw') return false;
     const maskUrl = await this.state.persistAsset?.(dataUrl, 'input', `redraw-mask-${Date.now()}.png`);
@@ -757,22 +724,6 @@ export class NodeManager {
     } finally {
       this.state.endHistoryBatch?.();
     }
-  }
-
-  async openImageAnnotation(nodeId) {
-    const node = this.nodes.get(nodeId);
-    const source = this.annotationSource(node);
-    if (!source) return false;
-    this.hideFloatingToolbar();
-    return this.imageAnnotationEditor.open({
-      url: source.url,
-      onApplyAnnotation: (output) => this.applyImageAnnotation(nodeId, source, output),
-      onApplyLocalRedraw: (output) => this.applyLocalRedraw(nodeId, source, output),
-      onApplyCrop: (output) => this.applyImageCrop(nodeId, source, output),
-      onApplyExpand: (output) => this.applyImageExpand(nodeId, source, output),
-      onModeChange: (mode) => this.openImageEditMode(nodeId, mode),
-      onClose: () => this.updateFloatingToolbar(),
-    });
   }
 
   async applyImageAnnotation(nodeId, source, { dataUrl, width, height }) {
@@ -885,9 +836,7 @@ export class NodeManager {
     }
     
     try {
-      const archive = await new Promise((resolve, reject) => 
-        zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data))
-      );
+      const archive = await createZipArchive(files);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
       link.download = filename;
@@ -1849,12 +1798,12 @@ export class NodeManager {
     return this.preview.removePreviewImage(id, index);
   }
 
-  openPreviewImage(nodeId, imageId, compare, trigger) {
-    return this.preview.openPreviewImage(nodeId, imageId, compare, trigger);
+  openPreviewImage(nodeId, imageId, compare, trigger, resolveTrigger) {
+    return this.preview.openPreviewImage(nodeId, imageId, compare, trigger, resolveTrigger);
   }
 
-  openGenerationResult(nodeId, resultIndex, trigger) {
-    return this.results.openGenerationResult(nodeId, resultIndex, trigger);
+  openGenerationResult(nodeId, resultIndex, trigger, resolveTrigger) {
+    return this.results.openGenerationResult(nodeId, resultIndex, trigger, resolveTrigger);
   }
 
   getGenerationSnapshot(node, data, createdAt) {
@@ -3345,7 +3294,7 @@ export class NodeManager {
     const fullscreen = this.generationFullscreen;
     if (!fullscreen) return;
     // 嵌套模板库先释放自己的 inert，再释放面板的背景锁。
-    if (this.state.promptTemplateLibrary?.root?.classList.contains('is-open')) this.state.promptTemplateLibrary.close();
+    this.state.promptTemplateLibrary?.close({ restoreFocus: false });
     this.closeGenerationMenu();
     this.closeTextMenu();
     this.hideInputTextPreview();

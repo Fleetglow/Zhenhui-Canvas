@@ -1,7 +1,7 @@
 import { icons } from './icons.js';
 import { STORAGE_KEYS } from './storageKeys.js';
-import { SettingsPanel } from './SettingsPanel.js';
-import { connectGeneralSettingsSync } from './settingsStore.js';
+import { createSettingsPanelLoader } from './settings-panel-loader.js';
+import { connectGeneralSettingsSync, loadGeneralSettings } from './settingsStore.js';
 import { switchThemeWithReveal } from './theme-reveal.js';
 import inspirationOutline from './assets/navigation/inspiration-outline.svg?raw';
 import inspirationFilled from './assets/navigation/inspiration-filled.svg?raw';
@@ -42,11 +42,16 @@ export function createAppShell(root) {
 
   const content = root.querySelector('#app-content');
   const themeButton = root.querySelector('[data-action="toggle-theme"]');
-  const settingsPanel = new SettingsPanel({ icons,
+  const onChange = (name, enabled) => window.dispatchEvent(new CustomEvent('general-setting-changed', { detail: { name, enabled } }));
+  const settingsPanel = createSettingsPanelLoader({ icons, onChange,
     onApiSettingsChange: () => window.dispatchEvent(new Event('api-settings-changed')),
-    onChange: (name, enabled) => window.dispatchEvent(new CustomEvent('general-setting-changed', { detail: { name, enabled } })),
+    onLoadError: (message) => window.alert(message),
   });
-  connectGeneralSettingsSync((settings) => settingsPanel.applyGeneralSettings(settings));
+  void loadGeneralSettings();
+  connectGeneralSettingsSync((settings) => {
+    Object.entries(settings || {}).forEach(([name, value]) => onChange(name, Boolean(value)));
+    settingsPanel.refreshGeneral();
+  });
 
   const updateThemeButton = () => {
     const dark = document.documentElement.dataset.theme === 'dark';

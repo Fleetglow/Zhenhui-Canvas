@@ -1,12 +1,7 @@
-import { zip } from 'fflate';
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
 import { trapFocus } from './focusTrap.js';
-
-function clone(value) {
-  return typeof structuredClone === 'function'
-    ? structuredClone(value)
-    : JSON.parse(JSON.stringify(value));
-}
+import { appendGenerationLog } from './generation-log-loader.js';
+import { createZipArchive } from './zip-archive.js';
 
 function formatDuration(milliseconds) {
   const totalSeconds = Math.max(0, Math.round(Number(milliseconds) || 0) / 1000);
@@ -38,18 +33,17 @@ async function copyText(text) {
 }
 
 export class GenerationLog {
-  constructor({ logs, icons, imageLightbox, onImageAction, onDeleteImage, onDeleteLog }) {
+  constructor({ logs, icons, imageLightbox, onDeleteLog }) {
     this.logs = logs;
     this.icons = icons;
     this.imageLightbox = imageLightbox;
-    this.onImageAction = onImageAction;
-    this.onDeleteImage = onDeleteImage;
     this.onDeleteLog = onDeleteLog;
     this.batchMode = false;
     this.selectedLogIds = new Set();
     this.returnFocus = null;
     this.confirmation = null;
     this.sequence = 0;
+    this.openVersion = 0;
     this.dragSelection = null;
     this.ignoreCardClick = false;
     this.renderLimit = 100;
@@ -71,24 +65,7 @@ export class GenerationLog {
   }
 
   add(record) {
-    const entry = clone({
-      id: `generation-log-${Date.now()}-${this.sequence++}`,
-      createdAt: Date.now(),
-      status: record.error ? 'failed' : 'success',
-      platform: '',
-      nodeType: '',
-      model: '',
-      request: {},
-      prompt: '',
-      refs: [],
-      runMs: 0,
-      error: '',
-      outputs: [],
-      run: null,
-      ...record,
-    });
-    entry.outputs = (entry.outputs || []).filter((output) => output?.url);
-    this.logs.unshift(entry);
+    const entry = appendGenerationLog(this.logs, record, this.sequence++);
     if (this.root.classList.contains('is-open')) this.render();
     return entry;
   }
@@ -105,6 +82,7 @@ export class GenerationLog {
 
   close() {
     if (!this.root.classList.contains('is-open')) return;
+    ++this.openVersion;
     this.batchMode = false;
     this.selectedLogIds.clear();
     this.root.classList.remove('is-open');
@@ -159,7 +137,7 @@ export class GenerationLog {
         const extension = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'png';
         files[`generation-${index + 1}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
       }));
-      const archive = await new Promise((resolve, reject) => zip(files, { level: 0 }, (error, data) => error ? reject(error) : resolve(data)));
+      const archive = await createZipArchive(files);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([archive], { type: 'application/zip' }));
       link.download = `generation-${Date.now()}.zip`;
@@ -521,31 +499,20 @@ export class GenerationLog {
         meta,
       }));
     });
+    const version = this.openVersion;
+    const logId = trigger?.dataset.logId;
+    const resolveTrigger = () => {
+      if (version !== this.openVersion || !this.root.classList.contains('is-open')) return null;
+      return this.root.querySelector(`[data-action="open-image"][data-log-id="${CSS.escape(logId)}"][data-output-id="${CSS.escape(outputId)}"]`);
+    };
     this.imageLightbox.open({
       nodeId: null,
       imageId: outputId,
       images,
       compare: false,
       trigger,
-    });
-  }
-
-  async handleImageAction(action, context) {
-    const log = this.logs.find((item) => item.id === context.image?.logId);
-    if (!log) return false;
-    if (action === 'delete') {
-      const completed = await this.onDeleteImage?.(context.image);
-      if (completed === false) return false;
-      if (!this.onDeleteImage) {
-        log.outputs = log.outputs.filter((output) => String(output.id) !== String(context.image.logOutputId));
-        if (!log.outputs.length) this.logs.splice(this.logs.indexOf(log), 1);
-      }
-      this.render();
-      this.close();
-      return true;
-    }
-    const completed = await this.onImageAction(action, context);
-    if (completed !== false) this.close();
-    return completed;
+      resolveTrigger: trigger ? resolveTrigger : undefined,
+      returnFocusFallback: resolveTrigger,
+    }, () => version === this.openVersion && this.root.classList.contains('is-open'));
   }
 }

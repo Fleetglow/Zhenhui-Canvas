@@ -97,10 +97,14 @@ export class PromptTemplateLibrary {
     // 补上可见反馈（保留日志，便于与后端日志对齐排查）。
     this.persistQueue = this.persistQueue
       .catch(() => {})
-      .then(() => this.onPersistState?.(snapshot))
+      .then(async () => {
+        await this.onPersistState?.(snapshot);
+        return true;
+      })
       .catch((error) => {
         console.warn('模板库保存失败：', error);
         errorHandler.show('提示词模板保存失败，本次改动可能未被保存，请稍后重试', 6000);
+        return false;
       });
   }
 

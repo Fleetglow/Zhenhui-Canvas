@@ -1,4 +1,4 @@
-import { escapeHtml } from './utils.js';
+import { escapeHtml, isVisibleImageTrigger } from './utils.js';
 import { errorHandler } from './ErrorHandler.js';
 import { trapFocus } from './focusTrap.js';
 import { imageDownloadExtension } from './imageDownload.js';
@@ -231,7 +231,12 @@ export class ImageLightbox {
     document.addEventListener('keydown', (event) => this.handleKeydown(event), true);
   }
 
+  isOpen() {
+    return Boolean(this.root?.classList.contains('is-open'));
+  }
+
   open({ nodeId, imageId, images, compare = false, trigger = null, returnFocusFallback = null }) {
+    if (this.isOpen()) return;
     this.ensureRoot();
     this.nodeId = nodeId;
     this.images = Array.isArray(images) ? images : [];
@@ -243,7 +248,7 @@ export class ImageLightbox {
     // restoreFocus:false —— 本类已用 returnFocus 归还焦点。
     this.focusTrap = trapFocus(this.root, { restoreFocus: false });
     this.renderCurrent(compare);
-    requestAnimationFrame(() => this.root.querySelector('.il-close')?.focus());
+    requestAnimationFrame(() => { if (this.isOpen()) this.root.querySelector('.il-close')?.focus(); });
   }
 
   close() {
@@ -262,10 +267,10 @@ export class ImageLightbox {
     this.original.alt = '';
     this.originalWrap.hidden = true;
     this.rail.hidden = true;
-    const focusTarget = this.returnFocus?.isConnected ? this.returnFocus : this.returnFocusFallback?.();
+    const focusTarget = isVisibleImageTrigger(this.returnFocus) ? this.returnFocus : this.returnFocusFallback?.();
     this.returnFocus = null;
     this.returnFocusFallback = null;
-    focusTarget?.focus?.();
+    if (isVisibleImageTrigger(focusTarget)) focusTarget.focus();
     this.renderVersion++;
   }
 

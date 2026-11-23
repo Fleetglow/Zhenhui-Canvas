@@ -11,10 +11,11 @@ import { NodeManager } from './NodeManager.js';
 import { ConnectionManager } from './ConnectionManager.js';
 import { GenerationController } from './GenerationController.js';
 import { icons as svgIcons } from './icons.js';
-import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
-import { ImageLightbox } from './ImageLightbox.js';
-import { GenerationLog } from './GenerationLog.js';
-import { SettingsPanel } from './SettingsPanel.js';
+import { createPromptTemplateLibraryLoader } from './prompt-template-library-loader.js';
+import { createImageLightboxLoader } from './image-lightbox-loader.js';
+import { createGenerationLogLoader } from './generation-log-loader.js';
+import { createSettingsPanelLoader } from './settings-panel-loader.js';
+import { apiSettingsSnapshot, fetchApiSettings } from './api-settings-runtime.js';
 import { connectGeneralSettingsSync, loadGeneralSettings, readSetting, setSettingsErrorHandler } from './settingsStore.js';
 import * as projectDraftStore from './projectDraftStore.js';
 import { createSaveRetryScheduler, SAVE_RETRY_SLOW_DELAY } from './projectSaveRetry.js';
@@ -474,16 +475,6 @@ async function loadProjectIndex() {
   const current = state.projectIndex.projects?.find((item) => item.id === state.projectId);
   const label = document.querySelector('.project-name-display');
   if (label && current) label.textContent = current.name;
-}
-
-async function loadPromptTemplates() {
-  try {
-    const response = await fetch('/api/prompt-templates');
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.promptTemplateLibrary?.restoreState(await response.json());
-  } catch (error) {
-    console.warn('模板库恢复失败，将使用内置模板：', error);
-  }
 }
 
 async function savePromptTemplates(payload) {
@@ -1267,7 +1258,7 @@ async function init() {
   const generationController = new GenerationController({ nodeManager: state.nodeManager, state });
   state.nodeManager.generationController = generationController;
   state.connectionManager = new ConnectionManager(state);
-  state.imageLightbox = new ImageLightbox({
+  state.imageLightbox = createImageLightboxLoader({
     icons: {
       ...svgIcons,
       previewArrowLeft: state.nodeManager.inlineIcon('previewArrowLeft'),
@@ -1277,17 +1268,22 @@ async function init() {
       ? state.generationLog?.handleImageAction(action, context)
       : state.nodeManager.handlePreviewImageAction(action, context),
     state,
+  }, (error) => {
+    console.error('图片预览加载失败', error);
+    errorHandler.show('图片预览加载失败，请稍后重试');
   });
-  state.generationLog = new GenerationLog({
+  state.generationLog = createGenerationLogLoader({
     logs: state.generationLogs,
     icons: svgIcons,
     imageLightbox: state.imageLightbox,
     onDeleteImage: deleteImageEverywhere,
     onDeleteLog: deleteLogEverywhere,
     onImageAction: (action, context) => state.nodeManager.handlePreviewImageAction(action, context),
+    onLoadError: (message) => errorHandler.show(message),
   });
-  state.promptTemplateLibrary = new PromptTemplateLibrary({
+  state.promptTemplateLibrary = createPromptTemplateLibraryLoader({
     icons: svgIcons,
+    onLoadError: (message) => errorHandler.show(message),
     onPersistImage: persistTemplateImage,
     onPersistState: savePromptTemplates,
     onApplyPrompt: ({ nodeId, content, mode }) => {
@@ -1304,22 +1300,32 @@ async function init() {
   });
 
   state.agentPanel = new AgentPanel(state, svgIcons);
-  state.settingsPanel = new SettingsPanel({
+  const onApiSettingsChange = (settings) => {
+    state.nodeManager?.updateApiSettings(settings);
+    state.agentPanel?.updateApiSettings(settings);
+  };
+  const onGeneralSettingChange = (name, enabled) => {
+    if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
+    if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);
+    if (name === 'nodeCardRadius') updateNodeCardRadius(enabled);
+    if (name === 'connectionFlow') state.connectionManager?.setAnimationEnabled(enabled);
+  };
+  let apiSettingsFromPanel = false;
+  state.settingsPanel = createSettingsPanelLoader({
     icons: svgIcons,
     onApiSettingsChange: (settings) => {
-      state.nodeManager?.updateApiSettings(settings);
-      state.agentPanel?.updateApiSettings(settings);
+      apiSettingsFromPanel = true;
+      onApiSettingsChange(settings);
     },
-    onChange: (name, enabled) => {
-      if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
-      if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);
-      if (name === 'nodeCardRadius') updateNodeCardRadius(enabled);
-      if (name === 'connectionFlow') state.connectionManager?.setAnimationEnabled(enabled);
-    },
+    onChange: onGeneralSettingChange,
+    onLoadError: (message) => errorHandler.show(message),
   });
+  // 保留启动时的模型配置加载，且不覆盖后来从面板收到的配置。
+  void fetchApiSettings().then((settings) => {
+    if (!apiSettingsFromPanel) onApiSettingsChange(apiSettingsSnapshot(settings));
+  }).catch((error) => console.warn('API 配置读取失败', error));
 
   try { await loadProjectIndex(); } catch (error) { console.warn('项目索引恢复失败：', error); }
-  await loadPromptTemplates();
   await loadProject();
   resetCanvasHistory();
   startProjectAutosave();
@@ -1329,7 +1335,10 @@ async function init() {
   // 界面一致性由 SettingsPanel 自己订阅 settingsStore 的回滚事件处理（两个宿主都覆盖），
   // 这里只负责「告诉用户」，不再越权整块重渲染面板。
   setSettingsErrorHandler((message) => errorHandler.show(message, 6000));
-  connectGeneralSettingsSync((settings) => state.settingsPanel?.applyGeneralSettings(settings));
+  connectGeneralSettingsSync((settings) => {
+    Object.entries(settings || {}).forEach(([name, value]) => onGeneralSettingChange(name, Boolean(value)));
+    state.settingsPanel.refreshGeneral();
+  });
 
   // 绘制网格
   drawGrid();

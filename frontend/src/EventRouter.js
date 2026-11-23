@@ -497,8 +497,13 @@ export class EventRouter {
       e.stopPropagation();
       const owner = templateButton.closest('[data-generation-node-id], .canvas-node');
       const nodeId = Number(owner?.dataset.generationNodeId ?? owner?.dataset.nodeId);
-      if (Number.isFinite(nodeId)) {
-        this.state.promptTemplateLibrary.open({ target: { nodeId }, trigger: templateButton });
+      const node = this.state.nodeManager?.nodes.get(nodeId);
+      if (node) {
+        this.state.promptTemplateLibrary?.open({
+          target: { nodeId },
+          trigger: templateButton,
+          isCurrent: () => this.state.nodeManager?.nodes.get(nodeId) === node,
+        });
       }
     });
 

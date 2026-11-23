@@ -861,12 +861,18 @@ export class NodeEventHandler {
           const idleNode = this.nm.getNode(id);
           const idleData = idleNode ? this.nm.ensureGenerationData(idleNode) : null;
           if (idleData?.image) {
+            const url = idleData.image;
+            const resolveTrigger = () => {
+              const current = this.nm.getNode(id);
+              return current === idleNode && current.data.image === url && current.container?.querySelector('.generation-idle-shell')
+                ? current.container : null;
+            };
             this.state.imageLightbox?.open({
               nodeId: id,
               imageId: 'idle',
               images: [{
                 id: 'idle',
-                url: idleData.image,
+                url,
                 width: Number(idleData.idleImageWidth) || 1,
                 height: Number(idleData.idleImageHeight) || 1,
                 elapsed: 0,
@@ -874,6 +880,8 @@ export class NodeEventHandler {
               }],
               compare: false,
               trigger: e.currentTarget,
+              resolveTrigger,
+              returnFocusFallback: resolveTrigger,
             });
           } else {
             setTimeout(() => idleFileInput?.click(), 0);

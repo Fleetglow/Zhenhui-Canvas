@@ -121,17 +121,25 @@ export class NodePreview {
     this.nm.scheduleHistory();
   }
 
-  openPreviewImage(nodeId, imageId, compare, trigger) {
+  openPreviewImage(nodeId, imageId, compare, trigger, resolveTrigger) {
     const node = this.nm.nodes.get(nodeId);
     if (!isPreviewNode(node)) return false;
     const image = node.data.images?.find((item) => String(item.id) === String(imageId));
     if (!image?.url) return false;
+    const currentTrigger = () => {
+      const current = this.nm.nodes.get(nodeId);
+      if (current !== node || !current.data.images?.some((item) => String(item.id) === String(imageId))) return null;
+      if (resolveTrigger) return resolveTrigger();
+      return current.container?.querySelector(`.preview-image-tile[data-image-id="${CSS.escape(String(imageId))}"]`);
+    };
     this.nm.state.imageLightbox?.open({
       nodeId,
       imageId,
       images: node.data.images,
       compare: Boolean(compare && (image.compareUrl || image.meta?.refs?.[0]?.url)),
       trigger,
+      resolveTrigger: trigger ? currentTrigger : undefined,
+      returnFocusFallback: currentTrigger,
     });
     return true;
   }

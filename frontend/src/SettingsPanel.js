@@ -1,5 +1,6 @@
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
-import { applyGeneralSettings, loadGeneralSettings, readSetting, subscribeGeneralSettingsNotice, writeSetting } from './settingsStore.js';
+import { loadGeneralSettings, readSetting, subscribeGeneralSettingsNotice, writeSetting } from './settingsStore.js';
+import { apiSettingsSnapshot, fetchApiSettings } from './api-settings-runtime.js';
 import { trapFocus } from './focusTrap.js';
 
 // 与 NodeManager.PARAM_ICONS.platform 相同；共享图标 registry 尚未收录此图标。
@@ -32,6 +33,8 @@ export class SettingsPanel {
     this.apiSettings = defaultApiSettings();
     this.persistedPlatformIds = new Set();
     this.apiLoaded = false;
+    this.apiLoading = false;
+    this.apiLoadError = '';
     this.apiNotice = '';
     this.apiNoticeType = '';
     this.apiNoticeTimer = null;
@@ -93,16 +96,6 @@ export class SettingsPanel {
       this.generalNotice = message || '';
       if (this.page === 'general' && this.root.classList.contains('is-open')) this.render({ preserveScroll: true });
     });
-    this.render();
-    loadGeneralSettings().then(() => this.render());
-    this.loadApiSettings();
-    this.loadStorage();
-  }
-
-  applyGeneralSettings(settings) {
-    applyGeneralSettings(settings);
-    Object.entries(settings || {}).forEach(([name, value]) => this.onChange?.(name, Boolean(value)));
-    this.render();
   }
 
   icon(name) {
@@ -121,34 +114,13 @@ export class SettingsPanel {
       || null;
   }
 
-  apiSettingsSnapshot() {
-    const platforms = this.apiSettings.platforms
-      .filter((platform) => this.persistedPlatformIds.has(platform.id))
-      .map(({ id, name, imageModels, textModels, modelSettings, baseURL, hasApiKey, imageCapabilities }) => ({
-        id,
-        name,
-        imageModels: (imageModels || []).filter((model) => /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey)),
-        textModels: (textModels || []).filter((model) => /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey)),
-        modelNames: Object.fromEntries(Object.entries(modelSettings || {}).map(([model, config]) => [model, config.name || model])),
-        imageCapabilities: imageCapabilities || {},
-      })).filter((platform) => platform.imageModels.length || platform.textModels.length);
-    const translation = this.apiSettings.translationPlatform;
-    return {
-      activePlatformId: platforms.some((platform) => platform.id === this.apiSettings.activePlatformId)
-        ? this.apiSettings.activePlatformId
-        : platforms[0]?.id || "",
-      platforms,
-      translationConfigured: Boolean(translation?.textModels?.[0]?.trim() && (translation.modelSettings?.[translation.textModels[0]]?.hasApiKey || translation.hasApiKey) && /^https?:\/\//.test(translation.modelSettings?.[translation.textModels[0]]?.baseURL || translation.baseURL || '')),
-    };
-  }
-
   notifyApiSettingsChange(changed = false) {
     if (changed) {
       if (this.apiModelVerification) this.cancelApiVerification();
       this.apiSaveVersion += 1;
       this.refreshModelTestButtons();
     }
-    this.onApiSettingsChange?.(this.apiSettingsSnapshot());
+    this.onApiSettingsChange?.(apiSettingsSnapshot(this.apiSettings, this.persistedPlatformIds));
   }
 
   async loadStorage() {
@@ -254,25 +226,42 @@ export class SettingsPanel {
     }
   }
   async loadApiSettings() {
+    if (this.apiLoading) return;
+    this.apiLoading = true;
+    this.apiLoadError = '';
+    const renderApi = () => {
+      if (!this.root.classList.contains('is-open') || this.page !== 'api') return;
+      const restoreFocus = this.root.contains(document.activeElement);
+      this.render({ preserveScroll: true });
+      if (restoreFocus && !this.root.contains(document.activeElement)) {
+        (this.root.querySelector('[data-action="retry-api-load"]') || this.root.querySelector('.settings-close'))?.focus();
+      }
+    };
+    renderApi();
     const version = this.apiSaveVersion;
     try {
-      const response = await fetch('/api/settings');
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const settings = await response.json();
+      await this.apiSaveQueue;
+      const settings = await fetchApiSettings();
       if (version !== this.apiSaveVersion) return;
       settings.platforms = (settings.platforms || []).map((platform) => this.editablePlatform(platform));
       settings.translationPlatform = settings.translationPlatform ? this.editablePlatform(settings.translationPlatform) : null;
       this.cancelApiVerification();
-      this.apiSettings = settings.platforms.length ? settings : defaultApiSettings();
+      const defaults = defaultApiSettings();
+      this.apiSettings = settings.platforms.length ? settings : {
+        ...settings,
+        platforms: defaults.platforms,
+        activePlatformId: defaults.activePlatformId,
+      };
       this.persistedPlatformIds = new Set(settings.platforms.map((platform) => platform.id));
       this.apiLoaded = true;
       this.apiNotice = '';
       this.notifyApiSettingsChange();
-      if (this.root.classList.contains('is-open') && this.page === 'api') this.render();
     } catch (error) {
       if (version !== this.apiSaveVersion) return;
-      this.apiNotice = `配置读取失败：${error.message}`;
-      if (this.root.classList.contains('is-open') && this.page === 'api') this.render();
+      this.apiLoadError = `配置读取失败：${error.message}`;
+    } finally {
+      this.apiLoading = false;
+      renderApi();
     }
   }
 
@@ -335,6 +324,7 @@ export class SettingsPanel {
   }
 
   saveApiSettings() {
+    if (!this.apiLoaded || this.apiLoading || this.apiLoadError) return;
     if (this.apiModelVerification) this.cancelApiVerification();
     clearTimeout(this.apiNoticeTimer);
     this.apiNoticeTimer = null;
@@ -471,6 +461,7 @@ export class SettingsPanel {
       'export-storage': () => this.exportStorage(),
       'import-storage': () => this.root.querySelector('[data-storage-import]')?.click(),
       'page': () => { this.cancelApiVerification(); this.page = target.dataset.page; this.generalNotice = ''; this.render(); },
+      'retry-api-load': () => this.loadApiSettings(),
       'api-tab': () => { this.cancelApiVerification(); this.cancelModelEdits(); this.apiTab = target.dataset.tab; this.render(); },
       'select-platform': () => {
         this.cancelApiVerification();
@@ -1306,6 +1297,12 @@ export class SettingsPanel {
   }
 
   renderApi() {
+    if (!this.apiLoaded || this.apiLoading || this.apiLoadError) {
+      return `<div class="settings-sections"><section class="settings-api-card settings-api-fields">
+        <p role="status">${escapeHtml(this.apiLoadError || '正在读取 API 配置…')}</p>
+        ${this.apiLoadError ? '<button type="button" class="settings-outline-button" data-action="retry-api-load">重试</button>' : ''}
+      </section></div>`;
+    }
     return this.apiTab === 'translate' ? this.renderTranslationApi() : this.renderGenerateApi();
   }
 

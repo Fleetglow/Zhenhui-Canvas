@@ -2,8 +2,8 @@ import { icons } from './icons.js';
 import { renderAgentExecution } from './AgentExecution.js';
 import { mountCreationComposer } from './creation-composer.js';
 import { createConversationStore, normalizeConversationAttachments } from './conversation-store.js';
-import { ImageLightbox } from './ImageLightbox.js';
-import { PromptTemplateLibrary } from './PromptTemplateLibrary.js';
+import { createImageLightboxLoader } from './image-lightbox-loader.js';
+import { createPromptTemplateLibraryLoader } from './prompt-template-library-loader.js';
 import { mergePrompt } from './promptTemplateState.js';
 import { normalizeRatio } from './generationRatioResolver.js';
 import { readSetting } from './settingsStore.js';
@@ -37,14 +37,19 @@ let sharedTemplates;
 let templateHost;
 let lightboxHost;
 let lightboxPlatforms;
+let lightboxError;
 
 function lightbox() {
-  return sharedLightbox ||= new ImageLightbox({ icons, getPlatforms: () => lightboxPlatforms?.() || [], allowedActions: ['rerun', 'img2img'], onAction: (action, payload) => lightboxHost?.(action, payload) ?? false });
+  return sharedLightbox ||= createImageLightboxLoader({ icons, getPlatforms: () => lightboxPlatforms?.() || [], allowedActions: ['rerun', 'img2img'], onAction: (action, payload) => lightboxHost?.(action, payload) ?? false }, (cause) => {
+    console.error('图片预览加载失败', cause);
+    lightboxError?.(new Error('图片预览加载失败，请稍后重试'));
+  });
 }
 function templates() {
-  return sharedTemplates ||= new PromptTemplateLibrary({
+  return sharedTemplates ||= createPromptTemplateLibraryLoader({
     icons,
-    onApplyPrompt: ({ content, mode }) => templateHost?.apply(content, mode),
+    onLoadError: (message) => templateHost?.report(new Error(message)),
+    onApplyPrompt: ({ content, mode }) => templateHost?.apply(content, mode) ?? false,
     onPersistState: async (payload) => {
       const response = await fetch('/api/prompt-templates', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       if (!response.ok) throw new Error('模板保存失败');
@@ -161,6 +166,7 @@ export function mountConversationPage(container) {
   let draftConversationId;
   let restoringDraft = false;
   let selectedVersion = 0;
+  let flushingSelection = false;
   const selectionStorageKey = 'zhenhui:chat:active-conversation';
   let rememberedConversation;
   try { rememberedConversation = sessionStorage.getItem(selectionStorageKey); } catch {}
@@ -387,9 +393,18 @@ export function mountConversationPage(container) {
       await store.save(persistedDraft(value));
     }
   }
-  async function select(id) {
-    await flushDraft();
+  async function flushBeforeSelection() {
+    sharedLightbox?.cancelPending();
+    sharedTemplates?.close({ restoreFocus: false });
     const version = ++selectedVersion;
+    flushingSelection = true;
+    try { await flushDraft(); }
+    finally { if (version === selectedVersion) flushingSelection = false; }
+    return version;
+  }
+  async function select(id) {
+    const version = await flushBeforeSelection();
+    if (!active || version !== selectedVersion) return;
     clearPendingFiles();
     cancelAnimationFrame(revealFrame);
     root.classList.add('is-switching');
@@ -411,8 +426,8 @@ export function mountConversationPage(container) {
     }
   }
   async function newConversation() {
-    await flushDraft();
-    ++selectedVersion;
+    const version = await flushBeforeSelection();
+    if (!active || version !== selectedVersion) return;
     cancelAnimationFrame(revealFrame);
     root.classList.remove('is-switching');
     clearPendingFiles();
@@ -498,25 +513,38 @@ export function mountConversationPage(container) {
       return true;
     };
     lightboxPlatforms = composer.getPlatforms;
+    lightboxError = error;
     const conversationId = conversation?.id;
-    const returnFocusFallback = () => {
-      if (!active || conversation?.id !== conversationId) return null;
-      if (attachments) return root.querySelector('.creation-composer__prompt');
+    const version = selectedVersion;
+    const isCurrent = () => active && version === selectedVersion && conversation?.id === conversationId
+      && !flushingSelection && !restoringDraft && !root.classList.contains('is-switching');
+    const resolveTrigger = () => {
+      if (attachments) return composer.getValue().attachments.some((image) => image.id === imageId) ? trigger : null;
       const record = records.querySelector(`[data-record="${CSS.escape(recordId || '')}"]`);
-      return record?.querySelector(`[data-action="preview"][data-id="${CSS.escape(String(imageId))}"]`) || scroll;
+      return record?.querySelector(`[data-action="preview"][data-id="${CSS.escape(String(imageId))}"]`);
     };
-    lightbox().open({ imageId, images, trigger, returnFocusFallback });
-
+    const returnFocusFallback = () => active && conversation?.id === conversationId
+      ? resolveTrigger() || (attachments ? root.querySelector('.creation-composer__prompt') : scroll)
+      : null;
+    lightbox().open({ imageId, images, trigger, resolveTrigger, returnFocusFallback }, isCurrent);
   }
-  async function openTemplates(trigger) {
-    const library = templates();
-    const response = await fetch('/api/prompt-templates', { signal });
-    if (!response.ok) throw new Error('模板库加载失败');
-    const payload = await response.json();
-    if (!active) return;
-    library.restoreState(payload);
-    templateHost = { apply(content, mode) { if (!active) return; const value = composer.getValue(); composer.setValue({ prompt: mergePrompt(value.prompt, content, mode) }); editDraft(composer.getValue()); } };
-    library.open({ target: { nodeId: 'conversation' }, trigger });
+  function openTemplates(trigger) {
+    const version = selectedVersion;
+    const conversationId = conversation?.id;
+    const isCurrent = () => active && version === selectedVersion && conversation?.id === conversationId
+      && !flushingSelection && !restoringDraft && !root.classList.contains('is-switching');
+    if (!isCurrent()) return;
+    templateHost = {
+      report: error,
+      apply(content, mode) {
+        if (!isCurrent()) return false;
+        const value = composer.getValue();
+        composer.setValue({ prompt: mergePrompt(value.prompt, content, mode) });
+        editDraft(composer.getValue());
+        return true;
+      },
+    };
+    return templates().open({ target: { nodeId: 'conversation' }, trigger, isCurrent });
   }
   const store = createConversationStore({
     onChange(state) {
@@ -1120,7 +1148,7 @@ export function mountConversationPage(container) {
     composer.destroy();
     unmountEyeTracker();
     clearPendingFiles();
-    sharedLightbox?.close(); sharedTemplates?.close(); templateHost = null; lightboxHost = null; lightboxPlatforms = null;
+    sharedLightbox?.close(); sharedTemplates?.close({ restoreFocus: false }); templateHost = null; lightboxHost = null; lightboxPlatforms = null; lightboxError = null;
     root.remove();
   };
 }

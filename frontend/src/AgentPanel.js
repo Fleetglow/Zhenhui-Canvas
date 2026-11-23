@@ -2578,23 +2578,26 @@ export class AgentPanel extends AgentCore {
       },
       'open-result': () => {
         const id = getDataset(event, "[data-message-id]")?.messageId;
+        const sessionId = this.session()?.id;
         const message = id && this.session()?.messages.find((item) => item.id === id);
         const trigger = event.target.closest("[data-image-id]");
         if (!trigger) return;
         const imageId = trigger.dataset.imageId;
         const image = message?.images?.find((item) => String(item.id) === imageId);
         if (!image) return;
-        if (image.meta || !Number.isFinite(Number(image.nodeId))) {
-          this.state.imageLightbox?.open({ nodeId: image.nodeId, imageId: image.id, images: message.images, trigger });
-          return;
+        const resolveTrigger = () => {
+          if (this.root.hidden || this.session()?.id !== sessionId) return null;
+          return this.messagesEl.querySelector(`[data-message-id="${CSS.escape(id)}"] [data-agent-action="open-result"][data-image-id="${CSS.escape(imageId)}"]`);
+        };
+        if (!image.meta && Number.isFinite(Number(image.nodeId))) {
+          const node = this.state.nodeManager?.nodes.get(Number(image.nodeId));
+          if (node?.type === "image-generation") {
+            const index = (node.data.results || []).findIndex((item) => String(item.id) === imageId);
+            if (index >= 0 && this.state.nodeManager.openGenerationResult(node.id, index, trigger, resolveTrigger)) return;
+          }
+          if (node?.type === "preview" && this.state.nodeManager.openPreviewImage(node.id, image.id, false, trigger, resolveTrigger)) return;
         }
-        const node = this.state.nodeManager?.nodes.get(Number(image.nodeId));
-        if (node?.type === "image-generation") {
-          const index = (node.data.results || []).findIndex((item) => String(item.id) === String(image.id));
-          if (index >= 0 && this.state.nodeManager.openGenerationResult(node.id, index, trigger)) return;
-        }
-        if (node?.type === "preview" && this.state.nodeManager.openPreviewImage(node.id, image.id, false, trigger)) return;
-        this.state.imageLightbox?.open({ nodeId: image.nodeId, imageId: image.id, images: message.images, trigger });
+        this.state.imageLightbox?.open({ nodeId: image.nodeId, imageId: image.id, images: message.images, trigger, resolveTrigger, returnFocusFallback: resolveTrigger });
       }
     };
 

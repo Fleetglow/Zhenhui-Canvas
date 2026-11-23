@@ -1,3 +1,8 @@
+export function isVisibleImageTrigger(element) {
+  return Boolean(element?.isConnected && !element.closest('[hidden], [inert]')
+    && (element.checkVisibility?.({ visibilityProperty: true }) ?? element.getClientRects().length));
+}
+
 export function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
