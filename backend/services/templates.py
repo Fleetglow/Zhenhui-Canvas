@@ -15,6 +15,18 @@ class TemplateService:
         self.config = config
         self.index = index
 
+    @staticmethod
+    def _normalize_templates(payload):
+        if not isinstance(payload, dict):
+            return payload
+        templates = payload.get("templates")
+        if isinstance(templates, list):
+            for item in templates:
+                if isinstance(item, dict):
+                    item.setdefault("favorite", False)
+                    item.setdefault("source", "")
+        return payload
+
     def _read_prompt_templates(self):
         for path in (self.config.prompt_templates_file, self.config.data_dir / "prompt-templates.json"):
             if not path.is_file():
@@ -24,7 +36,7 @@ class TemplateService:
             except (OSError, ValueError):
                 continue
             if isinstance(candidate, dict):
-                return upgrade_prompt_templates(candidate)  # [R5] 模板走独立迁移入口，防项目迁移误伤
+                return self._normalize_templates(upgrade_prompt_templates(candidate))  # [R5] 模板走独立迁移入口，防项目迁移误伤
         try:
             index = self.index._read_index()
         except (OSError, ValueError):
@@ -41,7 +53,7 @@ class TemplateService:
                 continue
             templates = project_payload.get("promptTemplates")
             if isinstance(templates, dict):
-                return upgrade_prompt_templates(templates)  # [R5] 模板走独立迁移入口
+                return self._normalize_templates(upgrade_prompt_templates(templates))  # [R5] 模板走独立迁移入口
         return None
 
 

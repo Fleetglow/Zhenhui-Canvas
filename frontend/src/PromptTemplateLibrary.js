@@ -99,6 +99,7 @@ export class PromptTemplateLibrary {
       .catch(() => {})
       .then(async () => {
         await this.onPersistState?.(snapshot);
+        window.dispatchEvent(new CustomEvent('prompt-templates-changed', { detail: { state: snapshot } }));
         return true;
       })
       .catch((error) => {

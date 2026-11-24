@@ -1,6 +1,7 @@
 import { createAppShell, pages, renderPlaceholder } from './app-shell.js';
 import { mountProjectHome } from './project-home.js';
 import { mountConversationPage } from './conversation-page.js';
+import { mountInspirationPage } from './inspiration-page.js';
 import { migrateLegacyStorageKeys } from './utils.js';
 
 migrateLegacyStorageKeys();
@@ -26,6 +27,7 @@ function route() {
   unmountPage = undefined;
   if (page.id === 'projects') unmountPage = mountProjectHome(shell.content);
   else if (page.id === 'chat') unmountPage = mountConversationPage(shell.content);
+  else if (page.id === 'inspiration') unmountPage = mountInspirationPage(shell.content);
   else renderPlaceholder(shell.content, page);
   if (activePage) shell.content.focus({ preventScroll: true });
   activePage = page.id;

@@ -53,6 +53,7 @@ export const STORAGE_KEYS = {
   agentPanelWidth: 'zhenhui-agent-panel-width',
   fullscreenEditorZoom: 'zhenhui-fullscreen-editor-zoom',
   conversationImageSettings: 'zhenhui:chat:image-settings',
+  inspirationFavorites: 'zhenhui:inspiration:favorites',
   promptTemplateView: 'zhenhui-prompt-template-view',
 };
 

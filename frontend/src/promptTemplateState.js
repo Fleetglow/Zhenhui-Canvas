@@ -45,6 +45,8 @@ export function restorePromptTemplateState(payload) {
       content: String(template.content).trim(),
       image: String(template.image || ''),
       updatedAt: Number(template.updatedAt) || 0,
+      favorite: Boolean(template.favorite),
+      source: String(template.source ?? '').trim(),
     }));
   const nextId = (items, prefix) => Math.max(99, ...items.map((item) => Number(String(item.id).match(new RegExp(`^${prefix}-(\\d+)$`))?.[1]) || 0)) + 1;
   return {
@@ -77,13 +79,16 @@ function ensureUniqueGroupName(state, name, exceptId = null) {
   }
 }
 
-export function filterTemplates(state, { groupId = 'all', query = '' } = {}) {
+export function filterTemplates(state, { groupId = 'all', query = '', favoriteOnly = false, source = 'all' } = {}) {
   const normalized = String(query).trim().toLocaleLowerCase('zh-CN');
   const groupOrder = new Map(state.groups.map((group) => [group.id, group.order]));
   return state.templates.filter((template) => {
     const inGroup = groupId === 'all' || template.groupId === groupId;
+    const matchesFavorite = !favoriteOnly || Boolean(template.favorite);
+    const templateSource = template.source || 'custom';
+    const matchesSource = source === 'all' || templateSource === source;
     const searchable = `${template.name}\n${template.content}`.toLocaleLowerCase('zh-CN');
-    return inGroup && (!normalized || searchable.includes(normalized));
+    return inGroup && matchesFavorite && matchesSource && (!normalized || searchable.includes(normalized));
   }).sort((a, b) => (groupOrder.get(a.groupId) ?? Infinity) - (groupOrder.get(b.groupId) ?? Infinity) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
 }
 
@@ -105,17 +110,20 @@ export function saveTemplate(state, input) {
   if (Object.keys(errors).length) throw new Error(Object.values(errors)[0]);
   requireGroup(state, input.groupId);
 
+  const existing = input.id ? state.templates.find((template) => template.id === input.id) : null;
+  if (input.id && !existing) throw new Error('模板不存在');
+
   const values = {
     name: input.name.trim(),
     groupId: input.groupId,
     content: input.content.trim(),
     image: String(input.image ?? ''),
     updatedAt: Date.now(),
+    favorite: input.favorite !== undefined ? Boolean(input.favorite) : Boolean(existing?.favorite),
+    source: input.source !== undefined ? String(input.source ?? '').trim() : (existing?.source || 'custom'),
   };
 
-  if (input.id) {
-    const existing = state.templates.find((template) => template.id === input.id);
-    if (!existing) throw new Error('模板不存在');
+  if (existing) {
     Object.assign(existing, values);
     return existing;
   }
@@ -133,7 +141,16 @@ export function duplicateTemplate(state, templateId) {
     groupId: source.groupId,
     content: source.content,
     image: source.image,
+    favorite: false,
+    source: 'custom',
   });
+}
+
+export function toggleTemplateFavorite(state, templateId, favorite) {
+  const template = state.templates.find((item) => item.id === templateId);
+  if (!template) throw new Error('模板不存在');
+  template.favorite = favorite === undefined ? !template.favorite : Boolean(favorite);
+  return template;
 }
 
 export function deleteTemplate(state, templateId) {

@@ -385,6 +385,8 @@ class PromptTemplateItemModel(BaseModel):
     content: str = Field(min_length=1)
     image: str = ""
     updatedAt: int = 0
+    favorite: bool = False
+    source: str = ""
 
 
 class PromptTemplatesPayloadModel(BaseModel):
