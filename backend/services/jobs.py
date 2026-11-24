@@ -669,7 +669,8 @@ class JobService:
 
 
     def running_job_count(self):
-        return sum(1 for task in (*self.runtime.generation_tasks.values(), *self.runtime.agent_chat_tasks.values()) if task and not task.done())
+        active_tasks = sum(1 for task in (*self.runtime.generation_tasks.values(), *self.runtime.agent_chat_tasks.values()) if task and not task.done())
+        return active_tasks + len(getattr(self.runtime, "reserved_job_slots", ()))
 
 
     def ensure_job_slot(self):

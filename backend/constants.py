@@ -31,7 +31,7 @@ MAX_IMPORT_MEMBERS = 10000
 
 MAX_IMPORT_META_BYTES = 16 * 1024 * 1024
 
-MAX_RUNNING_JOBS = 8
+MAX_RUNNING_JOBS = 16
 
 MULTI_IMAGE_OUTPUT_INSTRUCTION = "多图默认输出格式（仅在用户没有指定冲突格式时生效）：按图片顺序分别描述，每张图片单独输出一段，段落之间空一行；不要合并成一段，不要输出共同总结，不加标题、编号或解释。如果用户提示词明确要求其他输出格式，优先遵循用户提示词。"
 

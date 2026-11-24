@@ -25,6 +25,7 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
         _app.state.load_generation_job = jobs.generation_store.load
         _app.state.ensure_job_slot = jobs.ensure_job_slot
         _app.state.running_job_count = jobs.running_job_count
+        _app.state.reserved_job_slots = runtime.reserved_job_slots
         _app.state.persist_generation_job = jobs.persist_generation_job
         _app.state.run_generation_job = jobs.run_generation_job
         _app.state.public_generation_job = jobs.generation_store.public

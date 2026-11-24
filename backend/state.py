@@ -35,6 +35,7 @@ class RuntimeState:
         # Monotonic for this application lifetime: actual discarded intermediate snapshots.
         self.sse_dropped_snapshots = 0
 
+        self.reserved_job_slots: set = set()
         self.generation_jobs: Dict[str, Dict[str, Any]] = {}
         self.generation_tasks: Dict[str, asyncio.Task] = {}
         # [independent-review-High] 取消预约表：用户在前端任务「受理前」（POST 还在途中）就点了停止，

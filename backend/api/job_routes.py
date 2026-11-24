@@ -123,31 +123,43 @@ def create_job_routes(spec: JobRouteSpec, *, tags: list | None = None) -> APIRou
             if validate_source:
                 validate_source(request)
             ensure_slot()
-            payload = request.model_dump()
-            jobs[job_id] = spec.build_job(job_id, payload)
-            if request.conversationId:
-                jobs[job_id].update(conversationId=request.conversationId, sourceType="conversation", sourceId=request.conversationId)
-            elif request.projectId:
-                jobs[job_id].update(sourceType="project", sourceId=request.projectId)
-            # [independent-review-High] 取消预约：用户在任务创建前就点了停止，DELETE 已按
-            # jobId 记入 `reservations`。这里一旦建任务就先看有没有预约 —— 有则立即标记取消、
-            # 不启动执行器，避免上游额度被消耗、结果写回一个无人轮询的任务。`reservations.pop`
-            # 是同步操作，与下面的 `persist` / `create_task` 之间仍有 await，但本函数「check 与
-            # act 之间无 await」的并发保证不受影响：此刻 `jobs[job_id]` 已写入，第二个并发 POST
-            # 会因 `if not job` 不成立而走幂等分支，不会再进入这里。
-            reservations = getattr(req.app.state, spec.cancel_reservations_key)
-            if reservations.pop(job_id, None) is not None:
-                jobs[job_id].update(spec.cancel_update())
+            reserved = getattr(req.app.state, "reserved_job_slots", None)
+            slot_key = (spec.jobs_key, job_id)
+            if reserved is not None:
+                reserved.add(slot_key)
             try:
-                await persist(job_id)
-            except Exception as write_error:
-                # 写盘失败就不能留一个「看起来在跑」的任务在内存里
-                jobs.pop(job_id, None)
-                logger.error(f"创建{spec.label}写盘失败 job={job_id}: {write_error}")
-                raise HTTPException(status_code=500, detail="保存任务失败")
-            # 仅当任务仍处于 generating（未被预约取消）才启动执行器
-            if jobs[job_id].get("status") == "generating":
-                tasks[job_id] = asyncio.create_task(run(job_id, request))
+                payload = request.model_dump()
+                jobs[job_id] = spec.build_job(job_id, payload)
+                if request.conversationId:
+                    jobs[job_id].update(conversationId=request.conversationId, sourceType="conversation", sourceId=request.conversationId)
+                elif request.projectId:
+                    jobs[job_id].update(sourceType="project", sourceId=request.projectId)
+                # [independent-review-High] 取消预约：用户在任务创建前就点了停止，DELETE 已按
+                # jobId 记入 `reservations`。这里一旦建任务就先看有没有预约 —— 有则立即标记取消、
+                # 不启动执行器，避免上游额度被消耗、结果写回一个无人轮询的任务。`reservations.pop`
+                # 是同步操作，与下面的 `persist` / `create_task` 之间仍有 await，但本函数「check 与
+                # act 之间无 await」的并发保证不受影响：此刻 `jobs[job_id]` 已写入，第二个并发 POST
+                # 会因 `if not job` 不成立而走幂等分支，不会再进入这里。
+                reservations = getattr(req.app.state, spec.cancel_reservations_key)
+                if reservations.pop(job_id, None) is not None:
+                    jobs[job_id].update(spec.cancel_update())
+                try:
+                    await persist(job_id)
+                except BaseException as write_error:
+                    # 写盘失败或协程被取消就不能留一个「看起来在跑」的任务在内存里
+                    jobs.pop(job_id, None)
+                    if isinstance(write_error, asyncio.CancelledError):
+                        raise
+                    logger.error(f"创建{spec.label}写盘失败 job={job_id}: {write_error}")
+                    raise HTTPException(status_code=500, detail="保存任务失败")
+                # 仅当任务仍处于 generating（未被预约取消）才启动执行器
+                if jobs[job_id].get("status") == "generating":
+                    if reserved is not None:
+                        reserved.discard(slot_key)
+                    tasks[job_id] = asyncio.create_task(run(job_id, request))
+            finally:
+                if reserved is not None:
+                    reserved.discard(slot_key)
         return public(jobs[job_id])
 
     @router.get(f"{spec.jobs_path}/{{job_id}}")

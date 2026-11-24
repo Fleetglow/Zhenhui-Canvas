@@ -160,6 +160,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   const agentControllers = new Map();
   const agents = new Map();
   const stopVersions = new Map();
+  const pendingCleanups = new Map();
   const unresolved = (job) => job.clientStatus === 'unconfirmed' || !TERMINAL.has(job.status);
   const busy = () => selecting || submitting || jobs.some(unresolved);
   const agentBusy = () => jobs.some((job) => job.kind === 'agent' && unresolved(job));
@@ -207,11 +208,21 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         timer = setTimeout(() => { transport.abort(); reject(new Error('请求超时，任务结果未确认，请核对原任务')); }, REQUEST_TIMEOUT);
       })]);
     } catch (error) {
+      if (!scope.flush && !live(scope)) {
+        const abortedError = aborted();
+        if (response && !response.ok) abortedError.serverStatus = response.status;
+        throw abortedError;
+      }
       check(scope);
       throw new Error(error.message || '网络连接失败；任务可能仍在后台运行，请核对原任务');
     } finally {
       clearTimeout(timer);
       scope.signal.removeEventListener('abort', abort);
+    }
+    if (!scope.flush && !live(scope)) {
+      const abortedError = aborted();
+      if (response && !response.ok) abortedError.serverStatus = response.status;
+      throw abortedError;
     }
     check(scope);
     if (!response.ok) {
@@ -227,10 +238,14 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   function adopt(value, scope) {
     check(scope);
     if (value.id !== scope.id || !Number.isInteger(value.revision)) throw new Error('会话响应来源或版本无效');
-    if (!current || value.revision >= current.revision) current = { ...value,
-      attachments: normalizeConversationAttachments(value.attachments),
-      draft: { ...value.draft, ...(value.draft?.attachments ? { attachments: normalizeConversationAttachments(value.draft.attachments) } : {}) },
-    };
+    if (!current || value.revision >= current.revision) {
+      current = { ...value,
+        attachments: normalizeConversationAttachments(value.attachments),
+        draft: { ...value.draft, ...(value.draft?.attachments ? { attachments: normalizeConversationAttachments(value.draft.attachments) } : {}) },
+      };
+      const dismissed = new Set(current.dismissedJobIds || []);
+      if (dismissed.size) jobs = jobs.filter((job) => !dismissed.has(job.jobId));
+    }
     emit(scope);
     return copy(current);
   }
@@ -252,6 +267,43 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
     saving = operation;
     return operation;
   }
+  function cleanupUncreatedJob(conversationScope, jobId, kind) {
+    const conversationId = conversationScope.id;
+    const cleanupScope = { id: conversationId, signal: new AbortController().signal, flush: true };
+    const operation = saving.catch(() => {}).then(async () => {
+      let latest = await request(conversationPath(conversationId), cleanupScope);
+      if (latest.id !== conversationId || !Number.isInteger(latest.revision)) return;
+      const hasJob = (latest.jobIds || []).includes(jobId)
+        || Boolean(latest.draft?.clientTasks?.[jobId])
+        || (kind === 'agent' && (latest.messages || []).some((message) => message.jobId === jobId));
+      if (!hasJob) return;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          const patch = {
+            jobIds: (latest.jobIds || []).filter((id) => id !== jobId),
+            dismissedJobIds: [...new Set([...(latest.dismissedJobIds || []), jobId])],
+            draft: { ...latest.draft, clientTasks: Object.fromEntries(Object.entries(latest.draft?.clientTasks || {}).filter(([id]) => id !== jobId)) },
+            ...(kind === 'agent' ? { messages: (latest.messages || []).filter((message) => message.jobId !== jobId) } : {}),
+          };
+          const value = await request(conversationPath(conversationId), cleanupScope, 'PUT', { ...patch, revision: latest.revision });
+          if (live(conversationScope)) adopt(value, conversationScope);
+          return;
+        } catch (cause) {
+          if (cause.status !== 409 || attempt === 3) throw cause;
+          latest = await request(conversationPath(conversationId), cleanupScope);
+        }
+      }
+    });
+    saving = operation;
+    const entry = pendingCleanups.get(conversationId) || new Set();
+    entry.add(operation);
+    pendingCleanups.set(conversationId, entry);
+    operation.catch(() => {}).finally(() => {
+      entry.delete(operation);
+      if (!entry.size) pendingCleanups.delete(conversationId);
+    });
+    return operation;
+  }
   function switchScope() {
     if (disposed) throw new Error('会话客户端已关闭');
     controller.abort();
@@ -271,6 +323,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   }
   function updateJob(job, scope) {
     check(scope);
+    if ((current?.dismissedJobIds || []).includes(job.jobId)) return null;
     const position = jobs.findIndex((item) => item.jobId === job.jobId);
     if (position < 0) jobs.push(job);
     else jobs[position] = { ...jobs[position], ...job };
@@ -360,14 +413,17 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   }
   async function markUnconfirmed(kind, jobId, scope, error) {
     check(scope);
+    if ((current?.dismissedJobIds || []).includes(jobId)) return null;
     updateJob({ jobId, kind, conversationId: scope.id, status: 'unconfirmed', clientStatus: 'unconfirmed', clientError: error.message }, scope);
     try {
       const payload = await request(path(kind, jobId), scope);
+      if ((current?.dismissedJobIds || []).includes(jobId)) return null;
       adoptJob(payload, kind, scope);
       // GET confirms server state only; never resumes paid client operations here.
       return payload;
     } catch (lookupError) {
       check(scope);
+      if ((current?.dismissedJobIds || []).includes(jobId)) return null;
       updateJob({ jobId, clientStatus: 'unconfirmed', clientError: `${error.message}；核对未完成：${lookupError.message}` }, scope);
       return null;
     }
@@ -446,8 +502,10 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         && !current.generationLogs?.some((log) => log.jobId === jobId || log.id === `job-${jobId}`)
         && !jobs.some((job) => job.jobId === jobId)) continue;
       const stopVersion = stopVersions.get(jobId);
-      const canRestore = () => stopVersion === stopVersions.get(jobId) && !jobs.some((job) => job.jobId === jobId
-        && (['submitting', 'stopping'].includes(job.clientStatus) || job.status === 'cancelled'));
+      const canRestore = () => stopVersion === stopVersions.get(jobId)
+        && !(current?.dismissedJobIds || []).includes(jobId)
+        && !jobs.some((job) => job.jobId === jobId
+          && (['submitting', 'stopping'].includes(job.clientStatus) || job.status === 'cancelled'));
       if (!canRestore()) continue;
       // Active core owns its child polling; reconciliation must not create a second runner.
       if (runners.has(jobId) || metadata(jobId)?.parentJobId && runners.has(metadata(jobId).parentJobId)) continue;
@@ -482,7 +540,11 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
           updateJob({ jobId, kind: kind || 'unknown', conversationId: scope.id, status: permanent.status, clientStatus: permanent.status, clientError: '' }, scope);
           continue;
         }
-        updateJob({ jobId, kind: kind || 'unknown', conversationId: scope.id, status: 'unconfirmed', clientStatus: 'unconfirmed', clientError: error.message }, scope);
+        const meta = metadata(jobId);
+        updateJob({ jobId, kind: kind || 'unknown', conversationId: scope.id, status: 'unconfirmed', clientStatus: 'unconfirmed', clientError: error.message,
+          ...(meta?.startedAt ? { startedAt: meta.startedAt } : {}),
+          ...(meta?.request ? { request: meta.request } : {}),
+        }, scope);
         report(error, scope);
       }
     }
@@ -515,6 +577,11 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       const scope = switchScope();
       scope.id = id;
       try {
+        const cleanups = pendingCleanups.get(id);
+        if (cleanups?.size) {
+          await Promise.allSettled([...cleanups]);
+          check(scope);
+        }
         await refresh(scope);
         await restore(scope);
         return copy(current);
@@ -531,6 +598,47 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       for (const key of Object.keys(value)) if (!MUTABLE.has(key)) throw new Error(`不能保存会话字段：${key}`);
       const base = copy(current);
       return serialize(scope, (latest) => rebasePatch(value, base, latest));
+    }); },
+    deleteGeneration(recordId, jobId) { return guarded(async () => {
+      const scope = selected();
+      const log = (current.generationLogs || []).find((item) => item.id === recordId);
+      const trackedJob = jobId ? jobs.find((item) => item.jobId === jobId) : null;
+      const needsVerify = Boolean(jobId) && (
+        !log || !TERMINAL.has(log.status)
+        || trackedJob?.status === 'unconfirmed'
+        || trackedJob?.clientStatus === 'unconfirmed'
+      );
+      if (needsVerify) {
+        let payload = null;
+        try {
+          payload = await request(path('image', jobId), scope);
+        } catch (error) {
+          if (error.status !== 404) throw error;
+        }
+        if (payload) {
+          source(payload, scope);
+          if (!TERMINAL.has(payload.status)) {
+            adoptJob(payload, 'image', scope);
+            void launch('image', jobId, scope, payload, true);
+            throw new Error('该任务仍在后台运行，已恢复状态跟踪，请等待完成后再删除');
+          }
+        }
+      }
+      if (jobId) stopVersions.set(jobId, (stopVersions.get(jobId) || 0) + 1);
+      return serialize(scope, (latest) => {
+        const next = {
+          generationLogs: (latest.generationLogs || []).filter((item) => item.id !== recordId),
+        };
+        if (jobId) {
+          next.jobIds = (latest.jobIds || []).filter((id) => id !== jobId);
+          next.dismissedJobIds = [...new Set([...(latest.dismissedJobIds || []), jobId])];
+          next.draft = {
+            ...latest.draft,
+            clientTasks: Object.fromEntries(Object.entries(latest.draft?.clientTasks || {}).filter(([id]) => id !== jobId)),
+          };
+        }
+        return next;
+      });
     }); },
     update(id, patch) { return guarded(async () => {
       if (!patch || Object.keys(patch).some((key) => !['title', 'pinned'].includes(key))) throw new Error('只能修改对话名称和置顶状态');
@@ -597,20 +705,23 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       if (kind === 'agent') scope = agentScope(scope, jobId);
       submitting = true;
       let postStarted = false;
+      let writeAttempted = false;
       try {
+        const startedAt = Date.now();
         const job = { jobId, kind, conversationId: scope.id, status: 'generating', clientStatus: 'submitting',
-          startedAt: Date.now(), expectedCount: kind === 'image' ? requestBody.count : 1 };
+          startedAt, expectedCount: kind === 'image' ? requestBody.count : 1 };
         if (kind === 'agent') updateJob(job, scope);
         else emit(scope);
         // Durable kind/model metadata supports safe GET-only recovery; never clear composer draft here.
-        const clientTask = { kind, request: requestBody, context: { ...context(scope.id), ...(kind === 'agent' ? { history: requestBody.history } : {}) }, options: Object.fromEntries(['textPlatformId', 'textModel', 'fallbackTextModels', 'imagePlatformId', 'imageModel', 'imageCandidates', 'skillId', 'ratioAuto', 'autoModel', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16', 'quality', 'background', 'count', 'attachments']
+        const clientTask = { kind, startedAt, request: requestBody, context: { ...context(scope.id), ...(kind === 'agent' ? { history: requestBody.history } : {}) }, options: Object.fromEntries(['textPlatformId', 'textModel', 'fallbackTextModels', 'imagePlatformId', 'imageModel', 'imageCandidates', 'skillId', 'ratioAuto', 'autoModel', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'customSize', 'alignTo16', 'quality', 'background', 'count', 'attachments']
           .filter((key) => options[key] !== undefined).map((key) => [key, options[key]])) };
         // Let an in-flight CAS finish so cancellation can remove any metadata it wrote.
         check(scope);
+        writeAttempted = true;
         await serialize(conversationScope, (latest) => ({ jobIds: [...new Set([...latest.jobIds, jobId])], dismissedJobIds: (latest.dismissedJobIds || []).filter((id) => id !== jobId),
           draft: { ...latest.draft, clientTasks: { ...latest.draft?.clientTasks, [jobId]: clientTask } },
           ...(kind === 'agent' ? { messages: [...latest.messages, {
-            id: `job-${jobId}-user`, jobId, role: 'user', content: prompt, createdAt: Date.now(),
+            id: `job-${jobId}-user`, jobId, role: 'user', content: prompt, createdAt: startedAt,
             attachments: options.attachments || [], skillId: options.skillId || '', clientTask,
           }] } : {}),
         }));
@@ -625,15 +736,17 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         void launch(kind, jobId, scope, payload);
         return copy(payload);
       } catch (error) {
-        if (kind === 'agent' && !postStarted && live(conversationScope)) {
-          if (live(scope)) {
+        const status = error?.status ?? error?.serverStatus;
+        const notCreated = !postStarted || (Number.isInteger(status) && status >= 400 && status < 500 && status !== 408 && status !== 409);
+        if (notCreated) {
+          if (live(conversationScope)) {
             jobs = jobs.filter((job) => job.jobId !== jobId);
-            agentControllers.delete(jobId);
-          } else {
-            // Remove the saved message and prevent a late CAS from restoring this unsent job.
-            await serialize(conversationScope, (latest) => ({ jobIds: latest.jobIds.filter((id) => id !== jobId),
-              dismissedJobIds: [...new Set([...(latest.dismissedJobIds || []), jobId])],
-              messages: latest.messages.filter((message) => message.jobId !== jobId) })).catch((cause) => report(cause, conversationScope));
+            if (kind === 'agent') agentControllers.delete(jobId);
+            if (!live(scope)) emit(conversationScope);
+          }
+          if (writeAttempted) {
+            // Remove metadata for jobs the server definitively did not create even if the user switched/left.
+            await cleanupUncreatedJob(conversationScope, jobId, kind).catch((cause) => report(cause, conversationScope));
           }
         } else if (live(scope) && jobs.some((job) => job.jobId === jobId)) {
           const payload = await markUnconfirmed(kind, jobId, scope, error);

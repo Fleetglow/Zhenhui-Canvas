@@ -24,8 +24,14 @@ const thumbnail = (url, edge = 512) => thumbnailUrl(safeImage(url), edge) || '';
 const HISTORY_BATCH = 12;
 const SCROLL_CHANGE_DISTANCE = 400;
 const timestamp = (value) => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return 0;
   const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? (number < 1e12 ? number * 1000 : number) : Date.parse(value) || 0;
+  if (Number.isFinite(number)) {
+    if (number <= 0) return 0;
+    const ms = number < 1e12 ? number * 1000 : number;
+    return ms <= 8.64e15 ? ms : 0;
+  }
+  return Math.max(0, Date.parse(value) || 0);
 };
 const messageAttachments = (attachments = [], inline = false) => attachments.length ? `<${inline ? 'span' : 'div'} class="conversation-message-attachments${inline ? ' is-inline' : ''}">${attachments.map((attachment) => {
   const urls = (attachment.imageUrls || [attachment.url]).map(safeImage).filter(Boolean);
@@ -73,7 +79,7 @@ export function mountConversationPage(container) {
   </aside><section class="conversation-main">
     <header class="conversation-header"><div class="conversation-title-bar">${button('expand', '展开对话列表', 'agent-sidebar', 'class="conversation-expand"')}<span class="conversation-title">新对话</span></div>
     <label class="conversation-search">${icon('search')}<input type="search" placeholder="搜索" aria-label="搜索当前对话内容" maxlength="200">${button('clear-search', '清空搜索', 'template-close', 'class="conversation-search-clear" hidden')}</label></header>
-    <div class="conversation-notice" role="status" hidden></div>
+    <div class="conversation-notice" role="alert" hidden><span class="conversation-notice-text"></span>${button('close-notice', '关闭提示', 'template-close', 'class="conversation-notice-close"')}</div>
     <div class="conversation-workspace">
       <canvas class="conversation-background" aria-hidden="true"></canvas>
       <div class="conversation-scroll" tabindex="0" aria-label="对话内容"><div class="conversation-records"></div></div>
@@ -153,6 +159,10 @@ export function mountConversationPage(container) {
   });
   promptObserver.observe(records);
   const notice = root.querySelector('.conversation-notice');
+  const noticeText = notice.querySelector('.conversation-notice-text');
+  let noticeTimer;
+  let startupError = '';
+  let startupDismissed = false;
   const search = root.querySelector('input[type="search"]');
   const dialog = root.querySelector('.conversation-dialog');
   let active = true;
@@ -246,10 +256,28 @@ export function mountConversationPage(container) {
     popover.querySelector('.cancel').focus();
   }
 
+  function hideNotice(manual = false) {
+    clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    if (manual && startupError && noticeText.textContent === startupError) startupDismissed = true;
+    if (!manual && startupError && !startupDismissed) {
+      noticeText.textContent = startupError;
+      notice.hidden = false;
+      return;
+    }
+    notice.hidden = true;
+    noticeText.textContent = '';
+  }
+  function showNotice(message, autoHide = true) {
+    clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    noticeText.textContent = message;
+    notice.hidden = false;
+    if (autoHide) noticeTimer = setTimeout(hideNotice, 5000);
+  }
   function error(error) {
     if (!active || error?.name === 'AbortError') return;
-    notice.textContent = error?.message || String(error);
-    notice.hidden = false;
+    showNotice(error?.message || String(error));
   }
   function guard(fn) { return (...args) => { try { return Promise.resolve(fn(...args)).catch(error); } catch (cause) { error(cause); } }; }
   function bottom() {
@@ -261,16 +289,23 @@ export function mountConversationPage(container) {
     acknowledgeProgress();
     renderProgress();
   }
+  const isJobRunning = (job) => !['success', 'error', 'cancelled', 'interrupted', 'unconfirmed'].includes(job.status)
+    && job.clientStatus !== 'unconfirmed'
+    && !job.clientError;
   function trackProgress() {
+    const activeIds = new Set(jobs.map((job) => job.jobId));
+    const dismissed = new Set(conversation?.dismissedJobIds || []);
+    for (const id of [...progressTasks.keys()]) {
+      if (!activeIds.has(id) || dismissed.has(id)) progressTasks.delete(id);
+    }
     for (const job of jobs) {
-      const running = !['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError;
-      if (running || progressTasks.has(job.jobId)) progressTasks.set(job.jobId, job);
+      if (isJobRunning(job) || progressTasks.has(job.jobId)) progressTasks.set(job.jobId, job);
     }
   }
   function acknowledgeProgress() {
     const viewport = scroll.getBoundingClientRect();
     for (const [id, job] of progressTasks) {
-      if (!['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError) continue;
+      if (isJobRunning(job)) continue;
       const result = [...records.querySelectorAll('[data-record],.conversation-message.is-assistant[data-job]')].find((element) => element.dataset.record === `job-${id}` || element.dataset.job === id);
       if (!result) continue;
       const bounds = result.getBoundingClientRect();
@@ -285,6 +320,7 @@ export function mountConversationPage(container) {
     let completed = 0;
     let thumbnail = '';
     let running = false;
+    let unconfirmed = false;
     for (const job of tasks) {
       const record = conversation?.generationLogs?.find((item) => item.jobId === job.jobId || item.id === `job-${job.jobId}`);
       const images = record?.outputs || job.images || [];
@@ -292,15 +328,16 @@ export function mountConversationPage(container) {
       total += count;
       completed += job.kind === 'image' ? images.filter((image) => safeImage(image.url)).length : Number(job.status === 'success');
       thumbnail ||= images.map((image) => thumbnailUrl(safeImage(image.url), 256)).find(Boolean) || '';
-      running ||= !['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError;
+      running ||= isJobRunning(job);
+      unconfirmed ||= job.status === 'unconfirmed' || job.clientStatus === 'unconfirmed';
     }
-    const state = running ? 'generating' : tracked.length ? 'complete' : 'bottom';
+    const state = running ? 'generating' : tracked.length ? (unconfirmed ? 'unconfirmed' : 'complete') : 'bottom';
     progress.hidden = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= SCROLL_CHANGE_DISTANCE;
     progress.dataset.state = state;
     const media = state === 'generating' ? `<span class="conversation-progress-media"><img src="${progressLoading}" alt=""><span class="conversation-progress-spinner"></span></span>` : state === 'complete' && thumbnail ? `<span class="conversation-progress-media"><img src="${escape(thumbnail)}" alt="首张生成图片"></span>` : '';
-    const status = state === 'bottom' ? '' : `<span class="conversation-progress-status"><span>${completed}/${total}</span>${state === 'generating' ? '<span>生成中...</span>' : ''}</span>`;
+    const status = state === 'bottom' ? '' : `<span class="conversation-progress-status"><span>${completed}/${total}</span>${state === 'generating' ? '<span>生成中...</span>' : state === 'unconfirmed' ? '<span>状态未确认</span>' : ''}</span>`;
     progress.innerHTML = `${media}<span class="conversation-progress-pill">${status}<span class="conversation-progress-link">回到底部${progressDown}</span></span>`;
-    progress.setAttribute('aria-label', `${state === 'bottom' ? '' : `${completed}/${total}${state === 'generating' ? '生成中，' : '已完成，'}`}回到底部`);
+    progress.setAttribute('aria-label', `${state === 'bottom' ? '' : `${completed}/${total}${state === 'generating' ? '生成中，' : state === 'unconfirmed' ? '状态未确认，' : '已完成，'}`}回到底部`);
   }
   function renderList() {
     if (editingTitle?.isConnected) return;
@@ -413,7 +450,7 @@ export function mountConversationPage(container) {
       await store.open(id);
       if (!active || version !== selectedVersion) return;
       rememberConversation(id);
-      notice.hidden = true;
+      hideNotice();
       bottom();
     } finally {
       if (active && version === selectedVersion) {
@@ -435,7 +472,7 @@ export function mountConversationPage(container) {
     rememberConversation('new');
     if (!active) return;
     composer.setValue(draftValue(), { reset: true });
-    notice.hidden = true;
+    hideNotice();
     bottom();
     composer.focus();
   }
@@ -453,9 +490,11 @@ export function mountConversationPage(container) {
       const position = logs.findIndex((record) => record.jobId === job.jobId || record.id === `job-${job.jobId}`);
       const previous = position >= 0 ? logs[position] : {};
       if (position < 0 && ['success', 'error', 'cancelled', 'interrupted'].includes(job.status) && !job.clientError) continue;
-      const request = job.request || previous.request || {};
+      const taskMeta = conversation?.draft?.clientTasks?.[job.jobId]
+        || conversation?.messages?.find((message) => message.jobId === job.jobId)?.clientTask;
+      const request = job.request || previous.request || taskMeta?.request || {};
       const record = { ...previous, id: previous.id || `job-${job.jobId}`, jobId: job.jobId,
-        createdAt: previous.createdAt || job.startedAt, prompt: previous.prompt ?? request.prompt ?? '',
+        createdAt: previous.createdAt || job.startedAt || taskMeta?.startedAt, prompt: previous.prompt ?? request.prompt ?? '',
         platform: previous.platform || request.platformId, model: previous.model || request.model,
         request, refs: previous.refs || request.referenceImages || [],
         outputs: job.images?.length > (previous.outputs?.length || 0) ? job.images : previous.outputs || [],
@@ -723,9 +762,9 @@ export function mountConversationPage(container) {
     hasEarlier = matchingGroups.length > visibleCount;
     let date = '';
     records.innerHTML = matchingGroups.slice(-visibleCount).flatMap((group) => group.map((block) => ({ ...block, groupId: group[0].record.id }))).map(({ kind, record, time, groupId }) => {
-      const day = new Date(time).toLocaleDateString('zh-CN');
+      const day = time > 0 ? new Date(time).toLocaleDateString('zh-CN') : 'unknown';
       const today = new Date().toLocaleDateString('zh-CN');
-      const heading = day !== date ? `<h2 class="conversation-date">${day === today ? '今天' : escape(new Date(time).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' }))}</h2>` : '';
+      const heading = day !== date ? (time > 0 ? `<h2 class="conversation-date">${day === today ? '今天' : escape(new Date(time).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' }))}</h2>` : '<h2 class="conversation-date">时间未知</h2>') : '';
       date = day;
       if (kind === 'message') return `${heading}<article class="conversation-message is-${record.role === 'user' ? 'user' : 'assistant'}" data-message="${escape(record.id)}" data-group="${escape(groupId)}" data-job="${escape(record.jobId || '')}"><div class="conversation-message-content">${escape(record.content)}</div>${messageAttachments(record.attachments)}${record.error ? `<p class="conversation-error">${escape(record.error)}</p>` : ''}${record.status ? `<small>${escape(statusLabel(record.status))}</small>` : ''}${record.role === 'user' ? `<div class="conversation-message-actions"><button type="button" data-action="toggle-message" hidden>展开</button>${button('copy-message', '复制', 'template-copy')}</div>` : ''}</article>`;
       const outputs = (record.outputs || []).filter((image) => safeImage(image.url));
@@ -742,14 +781,14 @@ export function mountConversationPage(container) {
           : selection?.ratio && selection.ratio !== '自动' ? selection.ratio.split(':') : [request.width, request.height];
       const placeholderRatio = placeholderParts.every((side) => Number.isFinite(Number(side)) && Number(side) > 0)
         ? Number(placeholderParts[0]) / Number(placeholderParts[1]) : 3 / 4;
-      const generating = !['success', 'error', 'cancelled', 'interrupted'].includes(record.status || (outputs.length ? 'success' : 'generating'));
+      const generating = !['success', 'error', 'cancelled', 'interrupted', 'unconfirmed'].includes(record.status || (outputs.length ? 'success' : 'generating'));
       const count = Math.min(4, Math.max(1, Number(request.count || record.count) || 1, ...(record.outputs || []).map((image, position) => Number(image.index ?? position) + 1), ...(record.failed || []).map((failure) => Number(failure.index) + 1)));
       const indexedOutputs = (record.outputs || []).map((image, position) => ({ ...image, index: image.index ?? position })).filter((image) => safeImage(image.url));
       const slots = Array.from({ length: count }, (_, index) => indexedOutputs.find((image) => image.index === index));
       const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
       const footerError = imageFooterError(record, slots, generating);
       return `${heading}<article class="conversation-generation" data-group="${escape(groupId)}" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.displayNames.platform, record.displayNames.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
-        <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" style="--placeholder-ratio:${placeholderRatio}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
+        <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" style="--placeholder-ratio:${placeholderRatio}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : record.status === 'unconfirmed' ? '任务状态未确认' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : record.status === 'unconfirmed' ? '任务状态未确认' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
         ${footerError ? `<p class="conversation-error">${escape(footerError)}</p>` : ''}<div class="conversation-generation-actions">${button('edit', '重新编辑', 'edit')}${outputs.length ? button('retry', '再次生成', 'template-replace') : ''}${generating ? '' : button('delete', '删除本批次', 'delete')}</div></article>`;
     }).join('');
     for (const message of messages.filter((item) => item.role === 'assistant')) {
@@ -883,7 +922,7 @@ export function mountConversationPage(container) {
     records.append(notice);
   }
   function statusLabel(status) {
-    return ({ generating: '正在生成…', running: '正在思考…', queued: '等待中…', waiting_client: '正在处理任务…', waiting_user: '等待补充信息', success: '已完成任务', error: '任务失败', cancelled: '已停止', interrupted: '任务已中断' })[status] || status || '';
+    return ({ generating: '正在生成…', running: '正在思考…', queued: '等待中…', waiting_client: '正在处理任务…', waiting_user: '等待补充信息', unconfirmed: '任务状态未确认', success: '已完成任务', error: '任务失败', cancelled: '已停止', interrupted: '任务已中断' })[status] || status || '';
   }
   function confirm(title, callback, initial) {
     const trigger = document.activeElement;
@@ -924,6 +963,7 @@ export function mountConversationPage(container) {
       }
       return;
     }
+    if (action === 'close-notice') { hideNotice(true); return; }
     if (action === 'load-earlier') { loadEarlier(); return; }
     if (action === 'clear-search') {
       event.preventDefault(); search.value = ''; render(); search.focus(); return;
@@ -1003,18 +1043,18 @@ export function mountConversationPage(container) {
       }
     }
     if (action === 'delete' && record) {
-      if (['generating', 'waiting_client', 'waiting_user', 'unconfirmed'].includes(record.status)) throw new Error('请等待本批次任务结束后删除记录');
+      if (['generating', 'waiting_client', 'waiting_user'].includes(record.status)) throw new Error('请等待本批次任务结束后删除记录');
       const conversationId = conversation.id;
+      const recordId = record.id;
       const jobId = record.jobId;
       showDeletePopover(target.getBoundingClientRect(), target, async () => {
         if (conversation?.id !== conversationId) return;
-        const patch = { generationLogs: conversation.generationLogs.filter((item) => item.id !== record.id) };
-        if (jobId) {
-          patch.jobIds = conversation.jobIds.filter((id) => id !== jobId);
-          patch.dismissedJobIds = [...(conversation.dismissedJobIds || []), jobId];
-          patch.draft = { ...conversation.draft, clientTasks: Object.fromEntries(Object.entries(conversation.draft?.clientTasks || {}).filter(([id]) => id !== jobId)) };
+        try {
+          await store.deleteGeneration(recordId, jobId);
+        } catch (cause) {
+          if (jobId && jobs.some((job) => job.jobId === jobId && isJobRunning(job))) closeMenu(true);
+          throw cause;
         }
-        await store.save(patch);
       }, '删除本批次', '确认删除本批次的生成记录和全部图片？');
     }
   }), { signal });
@@ -1104,7 +1144,6 @@ export function mountConversationPage(container) {
   const initialSelectionVersion = selectedVersion;
   let startupRetryTimer;
   let startupRetryDelay = 1000;
-  let startupError = '';
   const loadInitialConversations = async () => {
     if (!active || selectedVersion !== initialSelectionVersion) return;
     try {
@@ -1113,13 +1152,16 @@ export function mountConversationPage(container) {
       if (!active || selectedVersion !== initialSelectionVersion || cause.name === 'AbortError') return;
       if (cause.status && cause.status < 500 && ![408, 429].includes(cause.status)) { error(cause); return; }
       startupError = `${cause.message}，正在等待后端就绪，稍后自动重试…`;
-      notice.textContent = startupError; notice.hidden = false;
+      if (!noticeTimer && !startupDismissed) showNotice(startupError, false);
       startupRetryTimer = setTimeout(() => { void loadInitialConversations().catch(error); }, startupRetryDelay);
       startupRetryDelay = Math.min(startupRetryDelay * 2, 10000);
       return;
     }
     if (!active || selectedVersion !== initialSelectionVersion) return;
-    if (notice.textContent === startupError) notice.hidden = true;
+    const resolvedStartup = startupError;
+    startupError = '';
+    startupDismissed = false;
+    if (resolvedStartup && noticeText.textContent === resolvedStartup) hideNotice();
     if (!entries.length || rememberedConversation === 'new') return;
     const entry = entries.find((item) => item.id === rememberedConversation) || entries[0];
     await select(entry.id);
@@ -1136,6 +1178,7 @@ export function mountConversationPage(container) {
   return () => {
     clearInterval(generationTimeTimer);
     clearTimeout(draftTimer);
+    clearTimeout(noticeTimer);
     clearTimeout(startupRetryTimer);
     clearTimeout(resizeTimer);
     cancelAnimationFrame(revealFrame);
