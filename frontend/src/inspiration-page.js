@@ -29,14 +29,23 @@ const SOURCE_LABELS = {
 
 const icon = (name) => String(icons[name] || '').replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"').replace(/#(?:1C2024|1F2533|FCFCFD)/gi, 'currentColor');
 
-function createPlaceholderArtwork(a, b, c, accent, variant = 0) {
+function ratioDimensions(ratioText, base = 240) {
+  const parts = String(ratioText || '').split('/').map((part) => Number(part.trim()));
+  if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+    return { width: base, height: Math.max(120, Math.round((base * parts[1]) / parts[0])) };
+  }
+  return { width: base, height: base };
+}
+
+function createPlaceholderArtwork(a, b, c, accent, variant = 0, ratio = '1 / 1') {
+  const { width, height } = ratioDimensions(ratio);
   const shapes = [
     `<circle cx="72" cy="68" r="54" fill="${c}" opacity=".75"/><circle cx="150" cy="148" r="68" fill="${accent}" opacity=".48"/><path d="M0 155 Q70 95 140 135 T240 110 L240 240 L0 240 Z" fill="${b}" opacity=".55"/>`,
     `<path d="M-20 120 C50 40, 140 180, 260 65 L260 260 L-20 260 Z" fill="${c}" opacity=".7"/><circle cx="168" cy="72" r="40" fill="${accent}" opacity=".62"/>`,
     `<rect x="28" y="34" width="144" height="144" rx="72" fill="${c}" opacity=".6"/><circle cx="148" cy="148" r="56" fill="${accent}" opacity=".55"/>`,
     `<path d="M0 80 Q90 20 160 95 T240 60 L240 240 L0 240 Z" fill="${b}" opacity=".65"/><path d="M0 150 Q110 110 240 170 L240 240 L0 240 Z" fill="${accent}" opacity=".45"/>`,
   ];
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${a}"/><stop offset="55%" stop-color="${b}"/><stop offset="100%" stop-color="${c}"/></linearGradient></defs><rect width="240" height="240" fill="url(#g)"/>${shapes[variant % shapes.length]}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 240 240" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${a}"/><stop offset="55%" stop-color="${b}"/><stop offset="100%" stop-color="${c}"/></linearGradient></defs><rect width="240" height="240" fill="url(#g)"/>${shapes[variant % shapes.length]}</svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
@@ -48,7 +57,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '广告营销',
     source: 'builtin',
     ratio: '4 / 5',
-    image: createPlaceholderArtwork('#f4e2dc', '#e7a99b', '#b83b5e', '#f8d7a8', 0),
+    image: createPlaceholderArtwork('#f4e2dc', '#e7a99b', '#b83b5e', '#f8d7a8', 0, '4 / 5'),
     content: '极简高端护肤品商业广告主视觉，磨砂玻璃瓶置于温润大理石台面，柔和清晨自然斜射光影，背景流光丝绸纹理，高级克制构图，8K 摄影质感',
   },
   {
@@ -57,7 +66,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '平面设计',
     source: 'builtin',
     ratio: '4 / 3',
-    image: createPlaceholderArtwork('#dbeafe', '#60a5fa', '#7c3aed', '#f472b6', 1),
+    image: createPlaceholderArtwork('#dbeafe', '#60a5fa', '#7c3aed', '#f472b6', 1, '4 / 3'),
     content: '抽象三维丝滑渐变流体曲面，天蓝、靛紫与珊瑚橙柔和过渡，细腻磨砂玻璃漫反射质感，适合现代品牌发布会主视觉背景',
   },
   {
@@ -66,7 +75,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '影视作品',
     source: 'builtin',
     ratio: '3 / 4',
-    image: createPlaceholderArtwork('#e0f2fe', '#38bdf8', '#0369a1', '#bae6fd', 2),
+    image: createPlaceholderArtwork('#e0f2fe', '#38bdf8', '#0369a1', '#bae6fd', 2, '3 / 4'),
     content: '高速摄影微距视角，纯白水中扩散的钴蓝与湖蓝墨水云团，丰富细腻的半透明层次与流体边缘张力，电影级片头定格画面',
   },
   {
@@ -75,7 +84,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '广告营销',
     source: 'builtin',
     ratio: '1 / 1',
-    image: createPlaceholderArtwork('#fef3c7', '#fbbf24', '#0284c7', '#fde68a', 3),
+    image: createPlaceholderArtwork('#fef3c7', '#fbbf24', '#0284c7', '#fde68a', 3, '1 / 1'),
     content: '矿物颜料与金箔在蔚蓝釉面交织流动的抽象肌理画，微立体厚涂笔触，光线折射金色光泽，奢品节日礼盒包装延展视觉',
   },
   {
@@ -84,7 +93,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '平面设计',
     source: 'builtin',
     ratio: '4 / 5',
-    image: createPlaceholderArtwork('#ecfdf5', '#34d399', '#0f766e', '#1d4ed8', 0),
+    image: createPlaceholderArtwork('#ecfdf5', '#34d399', '#0f766e', '#1d4ed8', 0, '4 / 5'),
     content: '手工棉浆纸水彩晕染效果，孔雀绿、普鲁士蓝与少量金粉自然渗透沉淀，留白通透，东方意境展览海报底图',
   },
   {
@@ -93,7 +102,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '影视作品',
     source: 'builtin',
     ratio: '1 / 1',
-    image: createPlaceholderArtwork('#ffe4e6', '#fb7185', '#9333ea', '#f97316', 1),
+    image: createPlaceholderArtwork('#ffe4e6', '#fb7185', '#9333ea', '#f97316', 1, '1 / 1'),
     content: '高速快门记录的霓虹光带动态模糊，洋红、暖橙与电光紫斜向交错，赛博都市夜色氛围感电影剧照',
   },
   {
@@ -102,7 +111,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '平面设计',
     source: 'builtin',
     ratio: '3 / 4',
-    image: createPlaceholderArtwork('#eef2ff', '#c4b5fd', '#93c5fd', '#fde68a', 2),
+    image: createPlaceholderArtwork('#eef2ff', '#c4b5fd', '#93c5fd', '#fde68a', 2, '3 / 4'),
     content: '极简空间内悬浮的半透明虹彩磨砂球体，柔和三点布光与淡雅冷暖反光，干净几何秩序感，设计系统官网头图',
   },
   {
@@ -111,7 +120,7 @@ const PLACEHOLDER_INSPIRATIONS = [
     category: '广告营销',
     source: 'builtin',
     ratio: '16 / 10',
-    image: createPlaceholderArtwork('#fff7ed', '#fdba74', '#6366f1', '#f43f5e', 3),
+    image: createPlaceholderArtwork('#fff7ed', '#fdba74', '#6366f1', '#f43f5e', 3, '16 / 10'),
     content: '悬崖上的极简玻璃美术馆，金色黄昏光线穿透落地窗洒入室内，远景柔雾海面与层叠云海，建筑杂志封面摄影',
   },
 ];
@@ -289,6 +298,10 @@ export function mountInspirationPage(container) {
   let dialogFocusTrap = null;
   let columnCount = columnCountForWidth(root.querySelector('.inspiration-waterfall-host').clientWidth || 1200);
   const pendingFiles = new Map();
+  const imageRatios = new Map();
+  const failedImages = new Set();
+  let rebalanceFrame = 0;
+  let renderedWaterfallKey = '';
 
   const notice = root.querySelector('.inspiration-notice');
   const noticeText = root.querySelector('.inspiration-notice-text');
@@ -518,25 +531,107 @@ export function mountInspirationPage(container) {
 
   function combinedInspirations() {
     const groupNames = new Map(templateState.groups.map((group) => [group.id, group.name]));
-    const userItems = templateState.templates.map((template) => ({
-      id: template.id,
-      kind: 'template',
-      name: template.name,
-      category: groupNames.get(template.groupId) || '默认',
-      source: template.source || 'custom',
-      content: template.content,
-      image: safeTemplateImage(template.image),
-      ratio: template.image ? '4 / 5' : '4 / 3',
-      favorite: Boolean(template.favorite),
-      updatedAt: Number(template.updatedAt) || 0,
-    }));
-    const builtinItems = PLACEHOLDER_INSPIRATIONS.map((item) => ({
-      ...item,
-      kind: 'builtin',
-      favorite: localFavorites.builtin.has(item.id),
-      updatedAt: 0,
-    }));
+    const userItems = templateState.templates.map((template) => {
+      const rawImage = safeTemplateImage(template.image);
+      const image = rawImage && !failedImages.has(rawImage) ? rawImage : '';
+      const measured = image ? imageRatios.get(image) : null;
+      return {
+        id: template.id,
+        kind: 'template',
+        name: template.name,
+        category: groupNames.get(template.groupId) || '默认',
+        source: template.source || 'custom',
+        content: template.content,
+        image,
+        ratio: image ? (measured?.ratioText || '4 / 5') : '4 / 3',
+        weight: image ? (measured?.weight || ratioWeight('4 / 5')) : 0.75,
+        favorite: Boolean(template.favorite),
+        updatedAt: Number(template.updatedAt) || 0,
+      };
+    });
+    const builtinItems = PLACEHOLDER_INSPIRATIONS.map((item) => {
+      const image = item.image && !failedImages.has(item.image) ? item.image : '';
+      const measured = image ? imageRatios.get(image) : null;
+      return {
+        ...item,
+        image,
+        kind: 'builtin',
+        ratio: image ? (measured?.ratioText || item.ratio) : '4 / 3',
+        weight: image ? (measured?.weight || ratioWeight(item.ratio)) : 0.75,
+        favorite: localFavorites.builtin.has(item.id),
+        updatedAt: 0,
+      };
+    });
     return [...userItems, ...builtinItems];
+  }
+
+  function describeWaterfallControl(el) {
+    if (!(el instanceof Element) || !waterfallHost.contains(el)) return null;
+    const action = el.getAttribute('data-action');
+    if (!action) return null;
+    return {
+      action,
+      kind: el.getAttribute('data-kind') || '',
+      id: el.getAttribute('data-id') || '',
+    };
+  }
+
+  function findWaterfallControl(desc) {
+    if (!desc?.action) return null;
+    for (const candidate of waterfallHost.querySelectorAll('[data-action]')) {
+      if (
+        candidate.getAttribute('data-action') === desc.action
+        && (candidate.getAttribute('data-kind') || '') === desc.kind
+        && (candidate.getAttribute('data-id') || '') === desc.id
+      ) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  function scheduleWaterfallRebalance() {
+    if (!active || rebalanceFrame) return;
+    rebalanceFrame = requestAnimationFrame(() => {
+      rebalanceFrame = 0;
+      if (active && activeTab === 'inspiration') {
+        renderWaterfall(getDiscoveryData(), { skipIfSameLayout: true });
+      }
+    });
+  }
+
+  function syncImageRatio(img) {
+    if (!(img.naturalWidth > 0 && img.naturalHeight > 0)) return;
+    const src = img.getAttribute('src') || '';
+    if (!src) return;
+    const weight = img.naturalHeight / img.naturalWidth;
+    const ratioText = `${img.naturalWidth} / ${img.naturalHeight}`;
+    const prev = imageRatios.get(src);
+    if (prev && Math.abs(prev.weight - weight) <= 0.01) return;
+    imageRatios.set(src, { width: img.naturalWidth, height: img.naturalHeight, ratioText, weight });
+    const mediaBox = img.closest('.inspiration-card-media');
+    if (mediaBox) mediaBox.style.aspectRatio = ratioText;
+    scheduleWaterfallRebalance();
+  }
+
+  function handleImageError(img) {
+    const src = img.getAttribute('src') || '';
+    if (!src) return;
+    failedImages.add(src);
+    const openBtn = img.closest('.inspiration-card-open');
+    const mediaBox = img.closest('.inspiration-card-media');
+    if (openBtn) {
+      const card = openBtn.closest('.inspiration-card');
+      const item = card ? findItem(card.dataset.itemKind, card.dataset.itemId) : null;
+      const cover = document.createElement('div');
+      cover.className = 'inspiration-card-text-cover';
+      const p = document.createElement('p');
+      p.textContent = item?.content || '';
+      cover.appendChild(p);
+      openBtn.replaceChildren(cover);
+    }
+    if (mediaBox) mediaBox.style.aspectRatio = '4 / 3';
+    scheduleWaterfallRebalance();
   }
 
   function combinedSkills() {
@@ -556,27 +651,10 @@ export function mountInspirationPage(container) {
     return [{ value: 'all', label: '全部来源' }, ...keys.map((key) => ({ value: key, label: SOURCE_LABELS[key] || key }))];
   }
 
-  function renderDiscovery() {
-    root.querySelectorAll('.inspiration-tab').forEach((tab) => {
-      const selected = tab.dataset.tab === activeTab;
-      tab.classList.toggle('is-active', selected);
-      tab.setAttribute('aria-selected', String(selected));
-    });
-    searchClear.hidden = !searchQuery;
-    favoritesButton.classList.toggle('is-active', favoritesOnly);
-    favoritesButton.setAttribute('aria-pressed', String(favoritesOnly));
-    favoritesButton.querySelector('.inspiration-fav-icon').innerHTML = favoritesOnly ? STAR_FILLED : STAR_OUTLINE;
-
+  function getDiscoveryData() {
     const allItems = activeTab === 'inspiration' ? combinedInspirations() : combinedSkills();
     const sources = availableSources(allItems);
     if (!sources.some((option) => option.value === selectedSource)) selectedSource = 'all';
-    sourceLabel.textContent = sources.find((option) => option.value === selectedSource)?.label || '全部来源';
-    sourceMenu.innerHTML = sources.map((option) => `
-      <button type="button" class="inspiration-source-option${option.value === selectedSource ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${option.value === selectedSource}" data-source="${escapeHtml(option.value)}">
-        <span>${escapeHtml(option.label)}</span>
-        <span class="inspiration-source-dot" aria-hidden="true"></span>
-      </button>
-    `).join('');
 
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase('zh-CN');
     const preCategoryItems = allItems.filter((item) => {
@@ -587,50 +665,39 @@ export function mountInspirationPage(container) {
       return haystack.includes(normalizedQuery);
     });
 
+    const categoryCounts = new Map();
     if (activeTab === 'inspiration') {
-      const counts = new Map();
       for (const item of preCategoryItems) {
-        counts.set(item.category, (counts.get(item.category) || 0) + 1);
+        categoryCounts.set(item.category, (categoryCounts.get(item.category) || 0) + 1);
       }
-      const categoryNames = [...counts.keys()];
-      if (selectedCategory !== 'all' && !counts.has(selectedCategory)) selectedCategory = 'all';
-      categoriesHost.innerHTML = [
-        `<button type="button" class="inspiration-category${selectedCategory === 'all' ? ' is-active' : ''}" data-category="all"><span>全部</span></button>`,
-        ...categoryNames.map((name) => `
-          <button type="button" class="inspiration-category${selectedCategory === name ? ' is-active' : ''}" data-category="${escapeHtml(name)}">
-            <span>${escapeHtml(name)}</span>
-            <span class="inspiration-category-count">${counts.get(name)}</span>
-          </button>
-        `),
-      ].join('');
+      if (selectedCategory !== 'all' && !categoryCounts.has(selectedCategory)) selectedCategory = 'all';
     } else {
       selectedCategory = 'all';
-      categoriesHost.innerHTML = `<button type="button" class="inspiration-category is-active" data-category="all"><span>全部</span><span class="inspiration-category-count">${preCategoryItems.length}</span></button>`;
-    }
-
-    if (activeTab === 'skills' && skillsWarnings.length) {
-      warningsHost.hidden = false;
-      warningsHost.innerHTML = skillsWarnings.map((text) => `<span>${escapeHtml(text)}</span>`).join('');
-    } else {
-      warningsHost.hidden = true;
-      warningsHost.replaceChildren();
     }
 
     const filtered = activeTab === 'inspiration' && selectedCategory !== 'all'
       ? preCategoryItems.filter((item) => item.category === selectedCategory)
       : preCategoryItems;
 
+    return { allItems, sources, normalizedQuery, preCategoryItems, categoryCounts, filtered };
+  }
+
+  function renderWaterfall(discovery, { skipIfSameLayout = false } = {}) {
+    const { allItems, normalizedQuery, filtered } = discovery;
     const isLoading = activeTab === 'inspiration' ? templatesLoading && !allItems.length : skillsLoading;
     const loadError = activeTab === 'inspiration' ? templatesError : skillsError;
     if (loadError && !filtered.length) {
+      renderedWaterfallKey = '';
       waterfallHost.innerHTML = `<div class="inspiration-empty"><p>内容加载失败：${escapeHtml(loadError)}</p><button type="button" data-action="retry-discovery">重新加载</button></div>`;
       return;
     }
     if (isLoading) {
+      renderedWaterfallKey = '';
       waterfallHost.innerHTML = `<div class="inspiration-empty"><p>正在加载${activeTab === 'inspiration' ? '灵感资源' : 'Skills 列表'}…</p></div>`;
       return;
     }
     if (!filtered.length) {
+      renderedWaterfallKey = '';
       const hasFilters = Boolean(normalizedQuery || favoritesOnly || selectedCategory !== 'all' || selectedSource !== 'all');
       waterfallHost.innerHTML = `<div class="inspiration-empty"><p>${hasFilters ? '当前筛选条件下暂无内容' : activeTab === 'skills' ? '暂无可用本地 Skills' : '暂无灵感模板'}</p>${hasFilters ? '<button type="button" data-action="reset-filters">重置筛选</button>' : ''}</div>`;
       return;
@@ -644,10 +711,84 @@ export function mountInspirationPage(container) {
         if (col.weight < shortest.weight) shortest = col;
       }
       shortest.items.push(item);
-      shortest.weight += activeTab === 'skills' ? 1 : ratioWeight(item.ratio);
+      shortest.weight += activeTab === 'skills' ? 1 : (item.weight ?? ratioWeight(item.ratio));
     }
 
+    const layoutKey = `${activeTab}:${cols}:${columns.map((col) => col.items.map((item) => `${item.kind}:${item.id}`).join(',')).join('|')}`;
+    if (skipIfSameLayout && layoutKey === renderedWaterfallKey) return;
+
+    const focusedDesc = describeWaterfallControl(document.activeElement);
+    const triggerDesc = describeWaterfallControl(dialogTrigger);
+
+    renderedWaterfallKey = layoutKey;
     waterfallHost.innerHTML = `<div class="inspiration-waterfall">${columns.map((col) => `<div class="inspiration-column">${col.items.map((item) => renderCard(item)).join('')}</div>`).join('')}</div>`;
+    if (activeTab === 'inspiration') {
+      for (const img of waterfallHost.querySelectorAll('.inspiration-card-open img')) {
+        if (img.complete) {
+          if (img.naturalWidth > 0) syncImageRatio(img);
+          else handleImageError(img);
+        } else {
+          img.addEventListener('load', () => syncImageRatio(img), { once: true, signal });
+          img.addEventListener('error', () => handleImageError(img), { once: true, signal });
+        }
+      }
+    }
+
+    if (triggerDesc) {
+      const rebound = findWaterfallControl(triggerDesc);
+      if (rebound) dialogTrigger = rebound;
+    }
+    if (focusedDesc) {
+      findWaterfallControl(focusedDesc)?.focus({ preventScroll: true });
+    }
+  }
+
+  function renderDiscovery() {
+    root.querySelectorAll('.inspiration-tab').forEach((tab) => {
+      const selected = tab.dataset.tab === activeTab;
+      tab.classList.toggle('is-active', selected);
+      tab.setAttribute('aria-selected', String(selected));
+    });
+    searchClear.hidden = !searchQuery;
+    favoritesButton.classList.toggle('is-active', favoritesOnly);
+    favoritesButton.setAttribute('aria-pressed', String(favoritesOnly));
+    favoritesButton.querySelector('.inspiration-fav-icon').innerHTML = favoritesOnly ? STAR_FILLED : STAR_OUTLINE;
+
+    const discovery = getDiscoveryData();
+    const { sources, preCategoryItems, categoryCounts } = discovery;
+
+    sourceLabel.textContent = sources.find((option) => option.value === selectedSource)?.label || '全部来源';
+    sourceMenu.innerHTML = sources.map((option) => `
+      <button type="button" class="inspiration-source-option${option.value === selectedSource ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${option.value === selectedSource}" data-source="${escapeHtml(option.value)}">
+        <span>${escapeHtml(option.label)}</span>
+        <span class="inspiration-source-dot" aria-hidden="true"></span>
+      </button>
+    `).join('');
+
+    if (activeTab === 'inspiration') {
+      const categoryNames = [...categoryCounts.keys()];
+      categoriesHost.innerHTML = [
+        `<button type="button" class="inspiration-category${selectedCategory === 'all' ? ' is-active' : ''}" data-category="all"><span>全部</span></button>`,
+        ...categoryNames.map((name) => `
+          <button type="button" class="inspiration-category${selectedCategory === name ? ' is-active' : ''}" data-category="${escapeHtml(name)}">
+            <span>${escapeHtml(name)}</span>
+            <span class="inspiration-category-count">${categoryCounts.get(name)}</span>
+          </button>
+        `),
+      ].join('');
+    } else {
+      categoriesHost.innerHTML = `<button type="button" class="inspiration-category is-active" data-category="all"><span>全部</span><span class="inspiration-category-count">${preCategoryItems.length}</span></button>`;
+    }
+
+    if (activeTab === 'skills' && skillsWarnings.length) {
+      warningsHost.hidden = false;
+      warningsHost.innerHTML = skillsWarnings.map((text) => `<span>${escapeHtml(text)}</span>`).join('');
+    } else {
+      warningsHost.hidden = true;
+      warningsHost.replaceChildren();
+    }
+
+    renderWaterfall(discovery);
   }
 
   function renderCard(item) {
@@ -675,9 +816,10 @@ export function mountInspirationPage(container) {
     const media = item.image
       ? `<img loading="lazy" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}">`
       : `<div class="inspiration-card-text-cover"><p>${escapeHtml(item.content)}</p></div>`;
+    const ratioStyle = item.ratio ? ` style="aspect-ratio: ${escapeHtml(item.ratio)}"` : '';
     return `
       <article class="inspiration-card" data-item-kind="${escapeHtml(item.kind)}" data-item-id="${escapeHtml(item.id)}">
-        <div class="inspiration-card-media" style="aspect-ratio: ${escapeHtml(item.ratio)}">
+        <div class="inspiration-card-media"${ratioStyle}>
           <button type="button" class="inspiration-card-open" data-action="open-detail" data-kind="${escapeHtml(item.kind)}" data-id="${escapeHtml(item.id)}" aria-label="查看 ${escapeHtml(item.name)} 详情">
             ${media}
           </button>
@@ -1181,6 +1323,7 @@ export function mountInspirationPage(container) {
   return function unmountInspirationPage() {
     if (!active) return;
     active = false;
+    if (rebalanceFrame) cancelAnimationFrame(rebalanceFrame);
     closeDialog();
     resizeObserver.disconnect();
     controller.abort();
