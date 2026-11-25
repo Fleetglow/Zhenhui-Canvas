@@ -735,6 +735,7 @@ export class NodeEventHandler {
     }, { signal });
 
     resizeHandle?.addEventListener('dblclick', (e) => {
+      if (this.nm.getSelectedIds().size >= 2) return;
       e.preventDefault();
       e.stopPropagation();
       const node = this.nm.getNode(id);
@@ -743,7 +744,8 @@ export class NodeEventHandler {
     }, { signal });
 
     resizeHandle?.addEventListener('pointerdown', (e) => {
-      if (this.state.isSpacePanning) return;
+      if (this.state.isSpacePanning || this.nm.getSelectedIds().size >= 2) return;
+      if (this.nm.resizing || this.nm.multiSelectionResizing || this.nm.isDragging()) return;
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
@@ -753,29 +755,42 @@ export class NodeEventHandler {
       }
 
       const node = this.nm.getNode(id);
+      if (!node) return;
       const point = this.nm.clientToWorld(e.clientX, e.clientY);
-      this.nm.startResize(id, node.w, node.h, point.x, point.y);
-      container.classList.add('resizing');
-      resizeHandle.setPointerCapture?.(e.pointerId);
+      const pointerId = e.pointerId;
+      const onResizeMove = (moveEvent) => {
+        const current = this.nm.resizing;
+        if (!current || current.id !== id) return;
+        if (current.pointerId != null && moveEvent.pointerId !== current.pointerId) return;
+        const movePoint = this.nm.clientToWorld(moveEvent.clientX, moveEvent.clientY);
+        this.nm.updateResize(movePoint.x, movePoint.y);
+      };
+      const cleanup = () => {
+        document.removeEventListener('pointermove', onResizeMove, true);
+        document.removeEventListener('pointerup', onResizeEnd, true);
+        document.removeEventListener('pointercancel', onResizeEnd, true);
+        resizeHandle.removeEventListener('lostpointercapture', onResizeEnd);
+        this.nm.getNode(id)?.container?.classList.remove('resizing');
+        if (pointerId != null && resizeHandle.hasPointerCapture?.(pointerId)) {
+          resizeHandle.releasePointerCapture(pointerId);
+        }
+      };
+      const onResizeEnd = (endEvent) => {
+        const current = this.nm.resizing;
+        if (current && current.pointerId != null && endEvent?.pointerId != null && endEvent.pointerId !== current.pointerId) return;
+        if (current?.id === id) this.nm.endResize();
+        else cleanup();
+        this.nm.updateFloatingToolbar();
+      };
+      this.nm.startResize(id, node.w, node.h, point.x, point.y, pointerId, cleanup);
+      node.container.classList.add('resizing');
+      resizeHandle.setPointerCapture?.(pointerId);
+      document.addEventListener('pointermove', onResizeMove, true);
+      document.addEventListener('pointerup', onResizeEnd, true);
+      document.addEventListener('pointercancel', onResizeEnd, true);
+      resizeHandle.addEventListener('lostpointercapture', onResizeEnd);
       this.nm.hideFloatingToolbar();
     }, { signal });
-
-    resizeHandle?.addEventListener('pointermove', (e) => {
-      if (!this.nm.resizing || this.nm.resizing.id !== id) return;
-      const point = this.nm.clientToWorld(e.clientX, e.clientY);
-      this.nm.updateResize(point.x, point.y);
-    }, { signal });
-
-    const finishResize = (e) => {
-      if (!this.nm.resizing || this.nm.resizing.id !== id) return;
-      this.nm.endResize();
-      container.classList.remove('resizing');
-      if (resizeHandle.hasPointerCapture?.(e.pointerId)) resizeHandle.releasePointerCapture(e.pointerId);
-      this.nm.updateFloatingToolbar();
-    };
-
-    resizeHandle?.addEventListener('pointerup', finishResize, { signal });
-    resizeHandle?.addEventListener('pointercancel', finishResize, { signal });
 
     container.querySelector('.canvas-collection-toggle')?.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
     container.querySelector('.canvas-collection-toggle')?.addEventListener('click', (event) => {

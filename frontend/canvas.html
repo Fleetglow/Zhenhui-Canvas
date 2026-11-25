@@ -865,6 +865,28 @@
       border: 1px solid var(--Colors-Neutral-Neutral-Alpha-10);
       box-shadow: var(--panel-shadow);
     }
+    .canvas-align-guides {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 0;
+      z-index: 19;
+      pointer-events: none;
+    }
+    .canvas-align-guide {
+      position: absolute;
+      pointer-events: none;
+      box-sizing: border-box;
+    }
+    .canvas-align-guide.is-vertical {
+      width: 0;
+      border-left: var(--multi-selection-stroke, 1px) dashed rgba(14, 175, 255, 0.55);
+    }
+    .canvas-align-guide.is-horizontal {
+      height: 0;
+      border-top: var(--multi-selection-stroke, 1px) dashed rgba(14, 175, 255, 0.55);
+    }
     .canvas-multi-selection-bounds {
       position: absolute;
       z-index: 20;
@@ -874,6 +896,7 @@
     }
     .canvas-multi-selection-bounds i {
       position: absolute;
+      z-index: 2;
       width: var(--multi-selection-handle-size, 9px);
       height: var(--multi-selection-handle-size, 9px);
       border: var(--multi-selection-stroke, 1px) solid #0eafff;
@@ -884,10 +907,41 @@
       transition: background-color .12s ease;
     }
     .canvas-multi-selection-bounds i:hover { background: var(--Colors-Accent-Accent-3); }
+    .canvas-multi-selection-bounds i::after {
+      content: '';
+      position: absolute;
+      inset: calc(-6 * var(--multi-selection-stroke, 1px));
+    }
     .canvas-multi-selection-bounds i:nth-child(1) { top: 0; left: 0; cursor: nwse-resize; }
     .canvas-multi-selection-bounds i:nth-child(2) { top: 0; left: 100%; cursor: nesw-resize; }
     .canvas-multi-selection-bounds i:nth-child(3) { top: 100%; left: 100%; cursor: nwse-resize; }
     .canvas-multi-selection-bounds i:nth-child(4) { top: 100%; left: 0; cursor: nesw-resize; }
+    .canvas-multi-selection-bounds [data-multi-selection-edge] {
+      position: absolute;
+      z-index: 1;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    .canvas-multi-selection-bounds [data-multi-selection-edge="0"],
+    .canvas-multi-selection-bounds [data-multi-selection-edge="2"] {
+      left: 0;
+      width: 100%;
+      height: calc(10 * var(--multi-selection-stroke, 1px));
+      transform: translateY(-50%);
+      cursor: ns-resize;
+    }
+    .canvas-multi-selection-bounds [data-multi-selection-edge="0"] { top: 0; }
+    .canvas-multi-selection-bounds [data-multi-selection-edge="2"] { top: 100%; }
+    .canvas-multi-selection-bounds [data-multi-selection-edge="1"],
+    .canvas-multi-selection-bounds [data-multi-selection-edge="3"] {
+      top: 0;
+      height: 100%;
+      width: calc(10 * var(--multi-selection-stroke, 1px));
+      transform: translateX(-50%);
+      cursor: ew-resize;
+    }
+    .canvas-multi-selection-bounds [data-multi-selection-edge="1"] { left: 100%; }
+    .canvas-multi-selection-bounds [data-multi-selection-edge="3"] { left: 0; }
     .canvas-node-resize-handle {
       position: absolute;
       right: 2px;
@@ -929,6 +983,11 @@
     .canvas-node.resizing .canvas-node-resize-handle {
       opacity: 1;
       pointer-events: auto;
+    }
+    #node-layer:has(.canvas-multi-selection-bounds) .canvas-node-resize-handle {
+      opacity: 0;
+      pointer-events: none;
+      visibility: hidden;
     }
 
 

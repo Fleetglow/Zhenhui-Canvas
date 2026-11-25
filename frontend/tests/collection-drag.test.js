@@ -58,7 +58,7 @@ test('收纳内拖动不会带动同时选中的外部节点或收纳本身', ()
 test('网格吸附对多选成员使用同一位移', () => {
   const nm = insideFixture();
   nm.state.snapEnabled = true;
-  drag(nm, 1, 13, 27);
+  drag(nm, 1, 13, 21);
   assert.deepEqual([nm.nodes.get(1).x, nm.nodes.get(1).y], [60, 100]);
   assert.deepEqual([nm.nodes.get(2).x, nm.nodes.get(2).y], [200, 100]);
   nm.endDrag();

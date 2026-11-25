@@ -21,6 +21,9 @@ import { createZipArchive } from './zip-archive.js';
 import { imageDownloadExtension } from './imageDownload.js';
 import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
+const ALIGN_SNAP_PX = 6;
+const ALIGN_GUIDE_OVERHANG_PX = 12;
+
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
   const h = hex.replace('#', '');
@@ -177,11 +180,16 @@ export class NodeManager {
       onMetadata: (image, url) => this.bindCanvasImageMetadata(image, url),
     });
     this.layer?.addEventListener('pointerdown', (event) => {
-      const handle = event.target.closest('[data-multi-selection-corner]');
-      if (handle) {
+      const cornerHandle = event.target.closest('[data-multi-selection-corner]');
+      const edgeHandle = cornerHandle ? null : event.target.closest('[data-multi-selection-edge]');
+      if ((cornerHandle || edgeHandle) && event.button === 0 && !this.state.isSpacePanning) {
         event.preventDefault();
         event.stopPropagation();
-        this.startMultiSelectionResize(Number(handle.dataset.multiSelectionCorner), event);
+        this.startMultiSelectionResize(
+          Number((cornerHandle || edgeHandle).dataset[cornerHandle ? 'multiSelectionCorner' : 'multiSelectionEdge']),
+          event,
+          cornerHandle ? 'corner' : 'edge',
+        );
         return;
       }
       const button = event.target.closest('[data-translation-action], .canvas-text-tools .canvas-icon-action');
@@ -1368,7 +1376,7 @@ export class NodeManager {
     bounds ||= document.createElement('div');
     bounds.className = 'canvas-multi-selection-bounds';
     if (!bounds.isConnected) {
-      bounds.innerHTML = '<i data-multi-selection-corner="0"></i><i data-multi-selection-corner="1"></i><i data-multi-selection-corner="2"></i><i data-multi-selection-corner="3"></i>';
+      bounds.innerHTML = '<i data-multi-selection-corner="0"></i><i data-multi-selection-corner="1"></i><i data-multi-selection-corner="2"></i><i data-multi-selection-corner="3"></i><span data-multi-selection-edge="0"></span><span data-multi-selection-edge="1"></span><span data-multi-selection-edge="2"></span><span data-multi-selection-edge="3"></span>';
       this.layer.appendChild(bounds);
     }
     const left = Math.min(...nodes.map((node) => node.x));
@@ -3910,6 +3918,13 @@ export class NodeManager {
       : active;
     this.state.selectedNodeId = this.selectedId;
     this.state.selectedNodeIds = new Set(this.selectedIds);
+    if (this.resizing && !this.selectedIds.has(this.resizing.id)) this.cancelResize();
+    if (this.multiSelectionResizing && (
+      this.selectedIds.size < 2
+      || (this.multiSelectionResizing.selectedIds || []).some((nodeId) => !this.selectedIds.has(nodeId) || !this.nodes.has(nodeId))
+    )) {
+      this.cancelMultiSelectionResize();
+    }
   }
 
   // 生成浮层 UI 状态的显式契约。main.js 的 applyProject 需要在重建节点前后
@@ -3999,7 +4014,14 @@ export class NodeManager {
     if (this.openGenerationMenu?.startsWith(`${id}:`)) this.closeGenerationMenu();
     if (node.type === 'junction') this.state.connectionManager?.bypassJunction(id);
     else this.state.connectionManager?.removeConnectionsForNode(id);
-    if (this.dragging?.id === id) this.dragging = null;
+    if (this.dragging?.id === id) {
+      this.clearAlignmentGuides();
+      this.dragging = null;
+    }
+    if (this.resizing?.id === id) this.cancelResize();
+    if (this.multiSelectionResizing?.items?.some((item) => item.id === id)) {
+      this.cancelMultiSelectionResize();
+    }
     if (this.lastSelectedId === id) this.lastSelectedId = null;
     this.canvasImages?.unbind(node.container);
     node.container?.remove();
@@ -4025,38 +4047,173 @@ export class NodeManager {
     return true;
   }
 
-  startMultiSelectionResize(corner, event) {
-    if (this.selectedIds.size < 2) return;
+  cancelMultiSelectionResize() {
+    if (!this.multiSelectionResizing) return;
+    const resize = this.multiSelectionResizing;
+    if (resize.cleanup) resize.cleanup();
+    else {
+      this.clearAlignmentGuides();
+      this.multiSelectionResizing = null;
+    }
+  }
+
+  /** Compute live bounding box of selected nodes at scale, accounting for fixed-size nodes and container layout. */
+  measureMultiSelectionBounds(resize, scale) {
+    const rects = new Map();
+    for (const item of resize.items) {
+      rects.set(item.id, {
+        x: resize.anchor.x + (item.x - resize.anchor.x) * scale,
+        y: resize.anchor.y + (item.y - resize.anchor.y) * scale,
+        w: item.fixedSize ? item.w : item.w * scale,
+        h: item.fixedSize ? item.h : item.h * scale,
+      });
+    }
+    for (const item of resize.containers) {
+      const rect = rects.get(item.id);
+      if (!rect) continue;
+      const members = item.memberIds.map((memberId) => rects.get(memberId)).filter(Boolean);
+      if (!members.length || (item.type === COLLECTION_TYPE && item.collapsed)) continue;
+      if (item.type === GROUP_TYPE) {
+        const minColumns = members.length > 0 ? 1 : 2;
+        const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(item.columns)) || GROUP_DEFAULT_COLUMNS));
+        let y = rect.y + 52;
+        let right = rect.x;
+        for (let start = 0; start < members.length; start += columns) {
+          const row = members.slice(start, start + columns);
+          let x = rect.x + 12;
+          let rowH = 0;
+          for (const member of row) {
+            member.x = x;
+            member.y = y;
+            x += member.w + 8;
+            if (member.h > rowH) rowH = member.h;
+          }
+          right = Math.max(right, x - 8);
+          y += rowH + 8;
+        }
+        const cfg = NODE_CONFIG[item.type];
+        rect.w = Math.max(0, right - rect.x + 12);
+        rect.h = Math.max(cfg?.h || 0, y - 8 - rect.y + 12);
+      } else if (item.type === COLLECTION_TYPE) {
+        const origRight = rect.x + rect.w;
+        const origBottom = rect.y + rect.h;
+        rect.x = Math.min(rect.x, ...members.map((member) => member.x - 12));
+        rect.y = Math.min(rect.y, ...members.map((member) => member.y - 52));
+        rect.w = Math.max(1, origRight - rect.x, ...members.map((member) => member.x + member.w - rect.x + 12));
+        rect.h = Math.max(1, origBottom - rect.y, ...members.map((member) => member.y + member.h - rect.y + 12));
+      }
+    }
+    const selectedRects = resize.selectedIds.map((id) => rects.get(id)).filter(Boolean);
+    return {
+      left: Math.min(...selectedRects.map((rect) => rect.x)),
+      top: Math.min(...selectedRects.map((rect) => rect.y)),
+      right: Math.max(...selectedRects.map((rect) => rect.x + rect.w)),
+      bottom: Math.max(...selectedRects.map((rect) => rect.y + rect.h)),
+    };
+  }
+
+  startMultiSelectionResize(index, event, mode = 'corner') {
+    if (this.selectedIds.size < 2 || this.multiSelectionResizing || this.resizing || this.dragging) return;
     const nodes = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
+    if (nodes.length < 2) return;
     const left = Math.min(...nodes.map((node) => node.x));
     const top = Math.min(...nodes.map((node) => node.y));
     const right = Math.max(...nodes.map((node) => node.x + node.w));
     const bottom = Math.max(...nodes.map((node) => node.y + node.h));
-    const corners = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }];
-    const anchor = corners[(corner + 2) % 4];
-    const dragged = corners[corner];
+    const cx = (left + right) / 2;
+    const cy = (top + bottom) / 2;
+    const handles = mode === 'edge'
+      ? [{ x: cx, y: top }, { x: right, y: cy }, { x: cx, y: bottom }, { x: left, y: cy }]
+      : [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }];
+    const anchor = handles[(index + 2) % 4];
+    const dragged = handles[index];
+    const parentMap = this.buildContainerParentMap();
+    const selectedIds = nodes.map((node) => node.id);
+    const excludedIds = this.alignmentExcludedIds(selectedIds, parentMap);
+    const itemIds = [...selectedIds];
+    nodes.forEach((node) => {
+      this.containerDescendants(node.id).forEach((memberId) => {
+        if (!itemIds.includes(memberId)) itemIds.push(memberId);
+      });
+    });
+    const items = itemIds.map((id) => {
+      const node = this.nodes.get(id);
+      if (!node) return null;
+      const memberIds = isContainerNode(node) ? memberIdsOf(node.data) : [];
+      const fixedSize = node.type === 'junction'
+        || (isCollectionNode(node) && node.data?.collapsed === true)
+        || (isContainerNode(node) && memberIds.length === 0);
+      return {
+        id: node.id,
+        type: node.type,
+        x: node.x,
+        y: node.y,
+        w: node.w,
+        h: node.h,
+        fixedSize,
+        collapsed: Boolean(node.data?.collapsed),
+        columns: node.data?.columns,
+        memberIds,
+      };
+    }).filter(Boolean);
+    const containers = items
+      .filter((item) => item.type === GROUP_TYPE || item.type === COLLECTION_TYPE)
+      .sort((a, b) => this.containerAncestors(b.id, parentMap).length - this.containerAncestors(a.id, parentMap).length);
+    const startPoint = event?.clientX != null && event?.clientY != null
+      ? this.clientToWorld(event.clientX, event.clientY)
+      : { ...dragged };
+    const pointerId = event?.pointerId ?? null;
+    this.clearAlignmentGuides();
     this.multiSelectionResizing = {
+      index,
+      mode,
       anchor,
+      startPoint,
+      pointerId,
+      bounds: { left, top, right, bottom },
       vector: { x: dragged.x - anchor.x, y: dragged.y - anchor.y },
-      nodes: nodes.map((node) => ({ id: node.id, x: node.x, y: node.y, w: node.w, h: node.h })),
+      excludedIds,
+      selectedIds,
+      items,
+      containers,
+      nodes: items,
     };
-    const handle = event.currentTarget === this.layer ? event.target : event.currentTarget;
-    handle.setPointerCapture?.(event.pointerId);
-    const move = (moveEvent) => this.updateMultiSelectionResize(moveEvent.clientX, moveEvent.clientY);
-    const finish = () => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', finish);
-      handle.removeEventListener('pointercancel', finish);
+    const handle = event?.currentTarget === this.layer ? event?.target : event?.currentTarget;
+    handle?.setPointerCapture?.(pointerId);
+    const doc = globalThis.document;
+    const move = (moveEvent) => {
+      const current = this.multiSelectionResizing;
+      if (!current) return;
+      if (current.pointerId != null && moveEvent.pointerId !== current.pointerId) return;
+      this.updateMultiSelectionResize(moveEvent.clientX, moveEvent.clientY);
+    };
+    const cleanup = () => {
+      doc?.removeEventListener('pointermove', move, true);
+      doc?.removeEventListener('pointerup', finish, true);
+      doc?.removeEventListener('pointercancel', finish, true);
+      handle?.removeEventListener?.('lostpointercapture', finish);
+      this.clearAlignmentGuides();
       this.multiSelectionResizing = null;
+      if (pointerId != null && handle?.hasPointerCapture?.(pointerId)) {
+        handle.releasePointerCapture(pointerId);
+      }
+    };
+    const finish = (endEvent) => {
+      const current = this.multiSelectionResizing;
+      if (current && current.pointerId != null && endEvent?.pointerId != null && endEvent.pointerId !== current.pointerId) return;
+      cleanup();
       this.fitAllContainerBounds();
       this.state.connectionManager?.redraw();
       this.scheduleHistory();
       this.state.saveProject?.(true);
       this.requestMinimapRender();
+      this.updateFloatingToolbar();
     };
-    handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', finish);
-    handle.addEventListener('pointercancel', finish);
+    this.multiSelectionResizing.cleanup = cleanup;
+    doc?.addEventListener('pointermove', move, true);
+    doc?.addEventListener('pointerup', finish, true);
+    doc?.addEventListener('pointercancel', finish, true);
+    handle?.addEventListener?.('lostpointercapture', finish);
     this.hideFloatingToolbar();
   }
 
@@ -4064,20 +4221,117 @@ export class NodeManager {
     const resize = this.multiSelectionResizing;
     if (!resize) return;
     const point = this.clientToWorld(clientX, clientY);
-    const dx = point.x - resize.anchor.x;
-    const dy = point.y - resize.anchor.y;
+    const startPoint = resize.startPoint || { x: resize.anchor.x + resize.vector.x, y: resize.anchor.y + resize.vector.y };
+    const dx = resize.vector.x + (point.x - startPoint.x);
+    const dy = resize.vector.y + (point.y - startPoint.y);
     const denominator = resize.vector.x ** 2 + resize.vector.y ** 2;
-    const minScale = Math.max(...resize.nodes.flatMap((node) => [1 / node.w, 1 / node.h]));
-    const scale = Math.max(minScale, (dx * resize.vector.x + dy * resize.vector.y) / denominator);
-    resize.nodes.forEach((original) => {
+    if (!denominator) return;
+    const resizable = (resize.items || resize.nodes).filter((item) => !item.fixedSize);
+    const minScale = Math.max(1e-3, ...resizable.flatMap((item) => [1 / item.w, 1 / item.h]));
+    let scale = Math.max(minScale, (dx * resize.vector.x + dy * resize.vector.y) / denominator);
+    const targets = this.collectAlignmentTargets(resize.excludedIds);
+    const isEdge = resize.mode === 'edge';
+    const activeXEdge = isEdge
+      ? (resize.index === 1 ? 'right' : resize.index === 3 ? 'left' : null)
+      : ((resize.index === 1 || resize.index === 2) ? 'right' : 'left');
+    const activeYEdge = isEdge
+      ? (resize.index === 0 ? 'top' : resize.index === 2 ? 'bottom' : null)
+      : ((resize.index === 0 || resize.index === 1) ? 'top' : 'bottom');
+    let guides = [];
+    if (targets.length && resize.containers) {
+      const { threshold, xTargets, yTargets } = this.alignmentMetrics();
+      const baseBounds = this.measureMultiSelectionBounds(resize, scale);
+      const probeBounds = this.measureMultiSelectionBounds(resize, scale + 0.01);
+      const tryAxisSnap = (edge, otherEdge, axisTargets) => {
+        if (!edge) return null;
+        const curEdge = baseBounds[edge];
+        const slope = (probeBounds[edge] - curEdge) / 0.01;
+        if (Math.abs(slope) < 1e-6) return null;
+        let best = null;
+        const snap = this.findClosestAxisSnap(
+          [curEdge], targets, axisTargets, threshold,
+          (diff) => {
+            const candScale = scale + diff / slope;
+            if (candScale < minScale) return false;
+            const candBounds = this.measureMultiSelectionBounds(resize, candScale);
+            if (Math.abs(candBounds[edge] - (curEdge + diff)) > 1e-3) return false;
+            if (activeXEdge && activeYEdge) {
+              const jumpX = Math.abs(candBounds[activeXEdge] - baseBounds[activeXEdge]);
+              const jumpY = Math.abs(candBounds[activeYEdge] - baseBounds[activeYEdge]);
+              if (Math.max(jumpX, jumpY) > threshold + 1e-6) return false;
+            }
+            return true;
+          },
+        );
+        if (snap.abs <= threshold) {
+          const candScale = scale + snap.diff / slope;
+          const candBounds = this.measureMultiSelectionBounds(resize, candScale);
+          const dist = otherEdge
+            ? Math.hypot(candBounds[edge] - curEdge, candBounds[otherEdge] - baseBounds[otherEdge])
+            : Math.abs(candBounds[edge] - curEdge);
+          best = { scale: candScale, dist };
+        }
+        return best;
+      };
+      const snapX = tryAxisSnap(activeXEdge, activeYEdge, xTargets);
+      const snapY = tryAxisSnap(activeYEdge, activeXEdge, yTargets);
+      if (snapX && (!snapY || snapX.dist <= snapY.dist)) scale = snapX.scale;
+      else if (snapY) scale = snapY.scale;
+      const finalBounds = this.measureMultiSelectionBounds(resize, scale);
+      guides = this.buildGuidesForAnchors(
+        activeXEdge ? [finalBounds[activeXEdge]] : [],
+        activeYEdge ? [finalBounds[activeYEdge]] : [],
+        finalBounds.left,
+        finalBounds.top,
+        finalBounds.right,
+        finalBounds.bottom,
+        targets,
+      );
+    } else if (targets.length) {
+      const { threshold, xTargets, yTargets } = this.alignmentMetrics();
+      const curX = resize.anchor.x + resize.vector.x * scale;
+      const curY = resize.anchor.y + resize.vector.y * scale;
+      const snapX = resize.vector.x
+        ? this.findClosestAxisSnap([curX], targets, xTargets, threshold, (diff) => (curX + diff - resize.anchor.x) / resize.vector.x >= minScale)
+        : { diff: 0, abs: Infinity };
+      const snapY = resize.vector.y
+        ? this.findClosestAxisSnap([curY], targets, yTargets, threshold, (diff) => (curY + diff - resize.anchor.y) / resize.vector.y >= minScale)
+        : { diff: 0, abs: Infinity };
+      if (snapX.abs <= snapY.abs && snapX.abs <= threshold) scale = (curX + snapX.diff - resize.anchor.x) / resize.vector.x;
+      else if (snapY.abs <= threshold) scale = (curY + snapY.diff - resize.anchor.y) / resize.vector.y;
+      const nextX = resize.anchor.x + resize.vector.x * scale;
+      const nextY = resize.anchor.y + resize.vector.y * scale;
+      guides = this.buildGuidesForAnchors(
+        resize.vector.x ? [nextX] : [],
+        resize.vector.y ? [nextY] : [],
+        resize.anchor.x + (resize.bounds.left - resize.anchor.x) * scale,
+        resize.anchor.y + (resize.bounds.top - resize.anchor.y) * scale,
+        resize.anchor.x + (resize.bounds.right - resize.anchor.x) * scale,
+        resize.anchor.y + (resize.bounds.bottom - resize.anchor.y) * scale,
+        targets,
+      );
+    }
+    this.renderAlignmentGuides(guides);
+    (resize.items || resize.nodes).forEach((original) => {
       const node = this.nodes.get(original.id);
       if (!node) return;
       node.x = resize.anchor.x + (original.x - resize.anchor.x) * scale;
       node.y = resize.anchor.y + (original.y - resize.anchor.y) * scale;
-      node.w = node.type === 'junction' ? original.w : original.w * scale;
-      node.h = node.type === 'junction' ? original.h : original.h * scale;
-      Object.assign(node.container.style, { left: `${node.x}px`, top: `${node.y}px`, width: `${node.w}px`, height: `${node.h}px` });
+      node.w = original.fixedSize || node.type === 'junction' ? original.w : original.w * scale;
+      node.h = original.fixedSize || node.type === 'junction' ? original.h : original.h * scale;
+      if (isCollectionNode(node) && !node.data?.collapsed && memberIdsOf(node.data).length > 0) {
+        node.data.manualSize = true;
+      }
+      if (node.container?.style) {
+        Object.assign(node.container.style, { left: `${node.x}px`, top: `${node.y}px`, width: `${node.w}px`, height: `${node.h}px` });
+      }
     });
+    for (const item of resize.containers || []) {
+      const container = this.nodes.get(item.id);
+      if (!container) continue;
+      if (isGroupNode(container)) this.layoutGroupMembers(container.id, false);
+      else if (isCollectionNode(container)) this.fitContainerBounds(container);
+    }
     this.updateMultiSelectionBounds();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
@@ -4112,12 +4366,324 @@ export class NodeManager {
       const item = this.nodes.get(nodeId);
       return item && { id: nodeId, x: item.x, y: item.y };
     }).filter(Boolean);
+    const draggedIds = new Set(dragIds);
+    const startNodes = items
+      .map((item) => this.nodes.get(item.id))
+      .filter((item) => item && !this.isCanvasHidden(item.id));
+    const startBounds = startNodes.length ? {
+      left: Math.min(...startNodes.map((item) => item.x)),
+      top: Math.min(...startNodes.map((item) => item.y)),
+      right: Math.max(...startNodes.map((item) => item.x + item.w)),
+      bottom: Math.max(...startNodes.map((item) => item.y + item.h)),
+    } : null;
+    const excludedIds = this.alignmentExcludedIds(dragIds);
+    this.clearAlignmentGuides();
     this.dragging = {
       id, nodeX, nodeY, pointerX, pointerY, items, container: node.container,
+      draggedIds, excludedIds, startBounds, rawDx: 0, rawDy: 0,
       parentId: parent?.id ?? null,
       bounds: parent && { x: parent.x, y: parent.y, w: parent.w, h: parent.h },
     };
     this.floatingToolbar?.classList.remove('is-visible');
+  }
+
+  /** Return [start, center, end] anchor coordinates for one axis. */
+  alignmentAnchors(start, end) {
+    return [start, (start + end) / 2, end];
+  }
+
+  /** Return world-space snap threshold, guide overhang, and target anchor getters. */
+  alignmentMetrics() {
+    const scale = Number(this.state?.scale) || 1;
+    return {
+      threshold: ALIGN_SNAP_PX / scale,
+      overhang: ALIGN_GUIDE_OVERHANG_PX / scale,
+      xTargets: (t) => this.alignmentAnchors(t.x, t.x + t.w),
+      yTargets: (t) => this.alignmentAnchors(t.y, t.y + t.h),
+    };
+  }
+
+  /** Build O(N) child-to-container parent lookup map for alignment and visibility checks. */
+  buildContainerParentMap() {
+    const parentMap = new Map();
+    for (const node of this.nodes.values()) {
+      if (!isContainerNode(node)) continue;
+      for (const memberId of memberIdsOf(node.data)) parentMap.set(memberId, node.id);
+    }
+    return parentMap;
+  }
+
+  /** Return all ancestor container IDs for a node from inner to outer. */
+  containerAncestors(id, parentMap = null) {
+    const ancestors = [];
+    const seen = new Set([id]);
+    let parentId = parentMap ? parentMap.get(id) ?? null : this.containerParentId(id);
+    while (parentId != null && !seen.has(parentId)) {
+      seen.add(parentId);
+      ancestors.push(parentId);
+      parentId = parentMap ? parentMap.get(parentId) ?? null : this.containerParentId(parentId);
+    }
+    return ancestors;
+  }
+
+  /** Return Set of node IDs excluded from alignment targets: self, descendants, and all ancestors. */
+  alignmentExcludedIds(ids, parentMap = null) {
+    const map = parentMap || this.buildContainerParentMap();
+    const excluded = new Set();
+    for (const id of ids) {
+      if (id == null) continue;
+      excluded.add(id);
+      for (const childId of this.containerDescendants(id)) excluded.add(childId);
+      for (const ancestorId of this.containerAncestors(id, map)) excluded.add(ancestorId);
+    }
+    return excluded;
+  }
+
+  /** Collect visible canvas nodes with finite bounds outside excludedIds. */
+  collectAlignmentTargets(excludedIds) {
+    const parentMap = this.buildContainerParentMap();
+    const targets = [];
+    for (const node of this.nodes.values()) {
+      if (excludedIds?.has(node.id) || this.isCanvasHidden(node.id, parentMap)) continue;
+      if (![node.x, node.y, node.w, node.h].every(Number.isFinite)) continue;
+      targets.push(node);
+    }
+    return targets;
+  }
+
+  /** Find closest allowed snap offset and distance within threshold along one axis. */
+  findClosestAxisSnap(dragValues, targets, getValues, threshold, isAllowed = null) {
+    let bestDiff = 0;
+    let bestAbs = Infinity;
+    for (const target of targets) {
+      for (const targetVal of getValues(target)) {
+        for (const dragVal of dragValues) {
+          const diff = targetVal - dragVal;
+          const abs = Math.abs(diff);
+          if (abs <= threshold && abs < bestAbs && (!isAllowed || isAllowed(diff, targetVal, dragVal))) {
+            bestAbs = abs;
+            bestDiff = diff;
+          }
+        }
+      }
+    }
+    return { diff: bestDiff, abs: bestAbs };
+  }
+
+  /** Build merged guide segments for all aligned anchors along one axis. */
+  collectAxisGuides(axis, dragValues, dragCrossStart, dragCrossEnd, targets, getValues, getCross, overhang) {
+    const grouped = new Map();
+    for (const dragVal of dragValues) {
+      for (const target of targets) {
+        for (const targetVal of getValues(target)) {
+          if (Math.abs(targetVal - dragVal) > 1e-4) continue;
+          const key = Math.round(targetVal * 1000);
+          const [targetCrossStart, targetCrossEnd] = getCross(target);
+          const entry = grouped.get(key) || {
+            axis,
+            pos: targetVal,
+            start: dragCrossStart,
+            end: dragCrossEnd,
+          };
+          entry.start = Math.min(entry.start, targetCrossStart);
+          entry.end = Math.max(entry.end, targetCrossEnd);
+          grouped.set(key, entry);
+        }
+      }
+    }
+    return [...grouped.values()].map((line) => ({
+      ...line,
+      start: line.start - overhang,
+      end: line.end + overhang,
+    }));
+  }
+
+  /** Build horizontal and vertical alignment guide lines for active anchor coordinates. */
+  buildGuidesForAnchors(xAnchors, yAnchors, left, top, right, bottom, targets) {
+    const { overhang, xTargets, yTargets } = this.alignmentMetrics();
+    return [
+      ...this.collectAxisGuides('x', xAnchors, top, bottom, targets, xTargets, (t) => [t.y, t.y + t.h], overhang),
+      ...this.collectAxisGuides('y', yAnchors, left, right, targets, yTargets, (t) => [t.x, t.x + t.w], overhang),
+    ];
+  }
+
+  /** Invert getGenerationHeight so aspect-locked nodes can snap by bottom edge too. */
+  getGenerationWidthForHeight(node, height, ratio, hasOutputLayout) {
+    if (!hasOutputLayout) return height * ratio;
+    const resultCount = this.getGenerationLayoutCount(node);
+    if (resultCount > 1) {
+      const rows = Math.ceil(resultCount / GENERATION_MULTI_COLUMNS);
+      const tileHeight = (height - 2 - (rows - 1) * 8) / rows;
+      return tileHeight * ratio * GENERATION_MULTI_COLUMNS + 2 + GENERATION_MULTI_GRID_HORIZONTAL_SPACE;
+    }
+    return height * ratio;
+  }
+
+  /** Compute global edge/center alignment snap offsets and dashed guide segments for dragging. */
+  computeAlignmentSnap(dx, dy) {
+    const startBounds = this.dragging?.startBounds;
+    if (!startBounds) return { dx, dy, snappedX: false, snappedY: false, targets: [], guides: [] };
+    const excludedIds = this.dragging.excludedIds || (() => {
+      const { draggedIds, parentId } = this.dragging;
+      return this.alignmentExcludedIds(parentId != null ? [...(draggedIds || []), parentId] : [...(draggedIds || [])]);
+    })();
+    const targets = this.collectAlignmentTargets(excludedIds);
+    if (!targets.length) return { dx, dy, snappedX: false, snappedY: false, targets: [], guides: [] };
+
+    const { threshold, xTargets, yTargets } = this.alignmentMetrics();
+    const snapX = this.findClosestAxisSnap(
+      this.alignmentAnchors(startBounds.left + dx, startBounds.right + dx),
+      targets,
+      xTargets,
+      threshold,
+    );
+    const snapY = this.findClosestAxisSnap(
+      this.alignmentAnchors(startBounds.top + dy, startBounds.bottom + dy),
+      targets,
+      yTargets,
+      threshold,
+    );
+    const snappedX = snapX.abs <= threshold;
+    const snappedY = snapY.abs <= threshold;
+    const snappedDx = snappedX ? dx + snapX.diff : dx;
+    const snappedDy = snappedY ? dy + snapY.diff : dy;
+
+    const left = startBounds.left + snappedDx;
+    const right = startBounds.right + snappedDx;
+    const top = startBounds.top + snappedDy;
+    const bottom = startBounds.bottom + snappedDy;
+    const guides = this.buildGuidesForAnchors(
+      this.alignmentAnchors(left, right),
+      this.alignmentAnchors(top, bottom),
+      left,
+      top,
+      right,
+      bottom,
+      targets,
+    );
+    return { dx: snappedDx, dy: snappedDy, snappedX, snappedY, targets, guides };
+  }
+
+  /** Compute global alignment snap size and dashed guide segments for single-node resize. */
+  computeResizeSnap(node, w, h, minW, minH, ratio, calcH, excludedIds) {
+    const targets = this.collectAlignmentTargets(excludedIds);
+    if (!targets.length) return { w, h, snappedX: false, snappedY: false, targets: [], guides: [] };
+    const { threshold, xTargets, yTargets } = this.alignmentMetrics();
+    let nextW = w;
+    let nextH = h;
+    let snappedX = false;
+    let snappedY = false;
+    if (ratio && calcH) {
+      const snapX = this.findClosestAxisSnap(
+        [node.x + w], targets, xTargets, threshold,
+        (diff) => {
+          const candW = w + diff;
+          if (candW < minW) return false;
+          const candH = calcH(candW);
+          return Math.max(Math.abs(candW - w), Math.abs(candH - h)) <= threshold + 1e-6;
+        },
+      );
+      const snapY = this.findClosestAxisSnap(
+        [node.y + h], targets, yTargets, threshold,
+        (diff) => {
+          const candW = this.getGenerationWidthForHeight(node, h + diff, ratio, this.resizing?.hasOutputLayout);
+          if (candW < minW) return false;
+          const candH = calcH(candW);
+          return Math.abs(candH - (h + diff)) < 1e-3
+            && Math.max(Math.abs(candW - w), Math.abs(candH - h)) <= threshold + 1e-6;
+        },
+      );
+      const candXW = snapX.abs <= threshold ? w + snapX.diff : null;
+      const candXH = candXW != null ? calcH(candXW) : null;
+      const distX = candXW != null ? Math.hypot(candXW - w, candXH - h) : Infinity;
+
+      const candYW = snapY.abs <= threshold
+        ? this.getGenerationWidthForHeight(node, h + snapY.diff, ratio, this.resizing?.hasOutputLayout)
+        : null;
+      const candYH = candYW != null ? calcH(candYW) : null;
+      const distY = candYW != null ? Math.hypot(candYW - w, candYH - h) : Infinity;
+
+      if (distX <= distY && Number.isFinite(distX)) {
+        nextW = candXW;
+        nextH = candXH;
+        snappedX = true;
+        snappedY = Math.abs(nextH - h) <= threshold + 1e-6 && snapY.abs <= threshold && Math.abs(nextH - (h + snapY.diff)) < 1e-3;
+      } else if (Number.isFinite(distY)) {
+        nextW = candYW;
+        nextH = candYH;
+        snappedY = true;
+        snappedX = Math.abs(nextW - w) <= threshold + 1e-6 && snapX.abs <= threshold && Math.abs(nextW - (w + snapX.diff)) < 1e-3;
+      }
+    } else {
+      const snapX = this.findClosestAxisSnap(
+        [node.x + w], targets, xTargets, threshold,
+        (diff) => w + diff >= minW,
+      );
+      const snapY = this.findClosestAxisSnap(
+        [node.y + h], targets, yTargets, threshold,
+        (diff) => h + diff >= minH,
+      );
+      snappedX = snapX.abs <= threshold;
+      snappedY = snapY.abs <= threshold;
+      nextW = snappedX ? w + snapX.diff : w;
+      nextH = snappedY ? h + snapY.diff : h;
+    }
+    const guides = this.buildGuidesForAnchors(
+      [node.x + nextW],
+      [node.y + nextH],
+      node.x,
+      node.y,
+      node.x + nextW,
+      node.y + nextH,
+      targets,
+    );
+    return { w: nextW, h: nextH, snappedX, snappedY, targets, guides };
+  }
+
+  /** Render alignment guide lines inside #node-layer in world coordinates. */
+  renderAlignmentGuides(guides = []) {
+    if (!this.layer) return;
+    if (!guides.length) {
+      this.clearAlignmentGuides();
+      return;
+    }
+    let container = this.layer.querySelector('.canvas-align-guides');
+    if (!container) {
+      container = document.createElement('div');
+      container.className = 'canvas-align-guides';
+      this.layer.appendChild(container);
+    }
+    while (container.children.length < guides.length) {
+      container.appendChild(document.createElement('div'));
+    }
+    while (container.children.length > guides.length) {
+      container.lastElementChild.remove();
+    }
+    guides.forEach((guide, index) => {
+      const el = container.children[index];
+      const vertical = guide.axis === 'x';
+      el.className = `canvas-align-guide ${vertical ? 'is-vertical' : 'is-horizontal'}`;
+      if (vertical) {
+        Object.assign(el.style, {
+          left: `${guide.pos}px`,
+          top: `${guide.start}px`,
+          width: '0px',
+          height: `${Math.max(0, guide.end - guide.start)}px`,
+        });
+      } else {
+        Object.assign(el.style, {
+          left: `${guide.start}px`,
+          top: `${guide.pos}px`,
+          width: `${Math.max(0, guide.end - guide.start)}px`,
+          height: '0px',
+        });
+      }
+    });
+  }
+
+  /** Remove active alignment guide lines from #node-layer. */
+  clearAlignmentGuides() {
+    this.layer?.querySelector('.canvas-align-guides')?.remove();
   }
 
   getDropTarget(dragged) {
@@ -4133,15 +4699,32 @@ export class NodeManager {
 
   updateDrag(pointerX, pointerY) {
     if (!this.dragging) return;
-    const { pointerX: px, pointerY: py, items } = this.dragging;
-    let dx = pointerX - px;
-    let dy = pointerY - py;
+    const { pointerX: px, pointerY: py, items, startBounds } = this.dragging;
+    const rawDx = pointerX - px;
+    const rawDy = pointerY - py;
+    this.dragging.rawDx = rawDx;
+    this.dragging.rawDy = rawDy;
+    const alignment = this.computeAlignmentSnap(rawDx, rawDy);
+    let dx = alignment.dx;
+    let dy = alignment.dy;
     if (this.state.snapEnabled && items.length) {
       const anchor = items.find((item) => item.id === this.dragging.id) || items[0];
       const grid = this.state.gridSize;
-      dx = Math.round((anchor.x + dx) / grid) * grid - anchor.x;
-      dy = Math.round((anchor.y + dy) / grid) * grid - anchor.y;
+      if (!alignment.snappedX) dx = Math.round((anchor.x + rawDx) / grid) * grid - anchor.x;
+      if (!alignment.snappedY) dy = Math.round((anchor.y + rawDy) / grid) * grid - anchor.y;
     }
+    const guides = startBounds && alignment.targets.length && (alignment.snappedX || alignment.snappedY || this.state.snapEnabled)
+      ? this.buildGuidesForAnchors(
+        this.alignmentAnchors(startBounds.left + dx, startBounds.right + dx),
+        this.alignmentAnchors(startBounds.top + dy, startBounds.bottom + dy),
+        startBounds.left + dx,
+        startBounds.top + dy,
+        startBounds.right + dx,
+        startBounds.bottom + dy,
+        alignment.targets,
+      )
+      : alignment.guides;
+    this.renderAlignmentGuides(guides);
     items.forEach((item) => {
       const node = this.nodes.get(item.id);
       if (!node) return;
@@ -4165,7 +4748,12 @@ export class NodeManager {
         this.layoutGroupMembers(parent.id, false, id);
       }
     }
-    const target = this.getDropTarget(this.nodes.get(id));
+    const draggedNode = this.nodes.get(id);
+    const draggedItem = items.find((item) => item.id === id);
+    const dropProbe = draggedNode && draggedItem
+      ? { ...draggedNode, x: draggedItem.x + rawDx, y: draggedItem.y + rawDy }
+      : draggedNode;
+    const target = this.getDropTarget(dropProbe);
     const previous = this.nodes.get(this.dragging.dropTargetId);
     if (previous?.id !== target?.id) {
       previous?.container.classList.remove('is-drop-target');
@@ -4182,12 +4770,23 @@ export class NodeManager {
     const moved = this.dragging?.items.some((item) => item.id === dragged?.id && (item.x !== dragged.x || item.y !== dragged.y));
     const parent = this.nodes.get(this.dragging?.parentId);
     const bounds = this.dragging?.bounds;
+    const rawDx = this.dragging?.rawDx ?? 0;
+    const rawDy = this.dragging?.rawDy ?? 0;
+    const preAlignPos = (member) => {
+      const item = this.dragging?.items.find((entry) => entry.id === member.id);
+      return item
+        ? { x: item.x + rawDx, y: item.y + rawDy, w: member.w, h: member.h }
+        : member;
+    };
     if (moved && dragged && parent && bounds) {
       const members = isCollectionNode(parent)
         ? this.dragging.items.filter((item) => memberIdsOf(parent.data).includes(item.id)).map((item) => this.nodes.get(item.id))
         : [dragged];
-      const outside = members.filter((member) => member.x + member.w < bounds.x || member.x > bounds.x + bounds.w
-        || member.y + member.h < bounds.y || member.y > bounds.y + bounds.h);
+      const outside = members.filter((member) => {
+        const probe = preAlignPos(member);
+        return probe.x + probe.w < bounds.x || probe.x > bounds.x + bounds.w
+          || probe.y + probe.h < bounds.y || probe.y > bounds.y + bounds.h;
+      });
       if (outside.length) {
         outside.forEach((member) => this.detachMember(member.id));
         if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
@@ -4198,7 +4797,7 @@ export class NodeManager {
     if (moved && dragged && !parent && !this.containerParentId(dragged.id)) {
       const x = this.dragging.dropX ?? dragged.x + dragged.w / 2;
       const y = this.dragging.dropY ?? dragged.y + dragged.h / 2;
-      const target = this.getDropTarget(dragged);
+      const target = this.getDropTarget({ ...dragged, ...preAlignPos(dragged) });
       if (isGroupNode(target)) {
         const index = this.groupInsertionIndex(target, x, y);
         target.data.memberIds.splice(index, 0, dragged.id);
@@ -4226,13 +4825,14 @@ export class NodeManager {
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
     this.nodes.get(this.dragging?.dropTargetId)?.container.classList.remove('is-drop-target');
+    this.clearAlignmentGuides();
     this.dragging = null;
     this.scheduleHistory();
     this.state.saveProject?.(true);
     this.updateFloatingToolbar();
   }
 
-  startResize(id, nodeW, nodeH, pointerX, pointerY) {
+  startResize(id, nodeW, nodeH, pointerX, pointerY, pointerId = null, cleanup = null) {
     const node = this.nodes.get(id);
     if (!node) return;
     const isGeneration = isGenerationNode(node);
@@ -4245,7 +4845,21 @@ export class NodeManager {
       ? this.getGenerationDisplayRatio(node)
       : hasIdleImage ? idleRatio : null;
     const layout = hasOutputLayout ? this.getGenerationLayout(node) : null;
-    this.resizing = { id, nodeW, nodeH, pointerX, pointerY, ratio, hasOutputLayout, ...(layout || {}) };
+    const excludedIds = this.alignmentExcludedIds([id]);
+    this.clearAlignmentGuides();
+    this.resizing = {
+      id, nodeW, nodeH, pointerX, pointerY, pointerId, cleanup,
+      ratio, hasOutputLayout, excludedIds, ...(layout || {}),
+    };
+  }
+
+  cancelResize() {
+    if (!this.resizing) return;
+    const resize = this.resizing;
+    this.resizing = null;
+    resize.cleanup?.();
+    this.nodes.get(resize.id)?.container?.classList.remove('resizing');
+    this.clearAlignmentGuides();
   }
 
   updateResize(pointerX, pointerY) {
@@ -4259,31 +4873,46 @@ export class NodeManager {
     const minW = isCollectionNode(node)
       ? Math.max(1, ...members.map((member) => member.x + member.w - node.x + 12))
       : ratio ? Math.max(1, ratio) : 1;
-    let newW;
+    let newW = Math.max(minW, nodeW + (pointerX - px));
     let newH;
     if (ratio) {
-      newW = Math.max(minW, nodeW + (pointerX - px));
-      if (this.state.snapEnabled) {
+      const calcH = (width) => (this.resizing.hasOutputLayout
+        ? this.getGenerationHeight(node, width, ratio, this.resizing)
+        : width / ratio);
+      newH = calcH(newW);
+      const snapped = this.computeResizeSnap(node, newW, newH, minW, 1, ratio, calcH, this.resizing.excludedIds);
+      if (snapped.snappedX || snapped.snappedY) {
+        newW = snapped.w;
+        newH = snapped.h;
+        this.renderAlignmentGuides(snapped.guides);
+      } else if (this.state.snapEnabled) {
         const grid = this.state.gridSize;
-        newW = Math.round(newW / grid) * grid;
-        newW = Math.max(minW, newW);
+        newW = Math.max(minW, Math.round(newW / grid) * grid);
+        newH = calcH(newW);
+        const guides = snapped.targets.length
+          ? this.buildGuidesForAnchors([node.x + newW], [node.y + newH], node.x, node.y, node.x + newW, node.y + newH, snapped.targets)
+          : [];
+        this.renderAlignmentGuides(guides);
+      } else {
+        this.renderAlignmentGuides(snapped.guides);
       }
-      newH = this.resizing.hasOutputLayout
-        ? this.getGenerationHeight(node, newW, ratio, this.resizing)
-        : newW / ratio;
     } else {
-      newW = Math.max(minW, nodeW + (pointerX - px));
       const minH = isCollectionNode(node)
         ? Math.max(1, ...members.map((member) => member.y + member.h - node.y + 12))
         : 1;
       newH = Math.max(minH, nodeH + (pointerY - py));
+      const snapped = this.computeResizeSnap(node, newW, newH, minW, minH, null, null, this.resizing.excludedIds);
+      newW = snapped.w;
+      newH = snapped.h;
       if (this.state.snapEnabled) {
         const grid = this.state.gridSize;
-        newW = Math.round(newW / grid) * grid;
-        newH = Math.round(newH / grid) * grid;
-        newW = Math.max(minW, newW);
-        newH = Math.max(minH, newH);
+        if (!snapped.snappedX) newW = Math.max(minW, Math.round(newW / grid) * grid);
+        if (!snapped.snappedY) newH = Math.max(minH, Math.round(newH / grid) * grid);
       }
+      const guides = snapped.targets.length && (snapped.snappedX || snapped.snappedY || this.state.snapEnabled)
+        ? this.buildGuidesForAnchors([node.x + newW], [node.y + newH], node.x, node.y, node.x + newW, node.y + newH, snapped.targets)
+        : snapped.guides;
+      this.renderAlignmentGuides(guides);
     }
     node.w = newW;
     node.h = newH;
@@ -4304,17 +4933,20 @@ export class NodeManager {
   }
 
   endResize() {
-    const node = this.nodes.get(this.resizing?.id);
+    const resize = this.resizing;
+    const node = this.nodes.get(resize?.id);
     if (isCollectionNode(node)) {
       node.data.manualSize = true;
       this.fitContainerBounds(node);
     }
-    const parent = this.nodes.get(this.containerParentId(this.resizing?.id));
+    const parent = this.nodes.get(this.containerParentId(resize?.id));
     if (isGroupNode(parent)) this.layoutGroupMembers(parent.id);
     else if (parent) this.fitContainerBounds(parent);
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
+    this.clearAlignmentGuides();
     this.resizing = null;
+    resize?.cleanup?.();
     this.scheduleHistory();
   }
 
@@ -4853,20 +5485,20 @@ export class NodeManager {
     return out;
   }
 
-  collapsedCollectionAncestor(id) {
+  collapsedCollectionAncestor(id, parentMap = null) {
     const seen = new Set();
-    let parentId = this.containerParentId(id);
+    let parentId = parentMap ? parentMap.get(id) ?? null : this.containerParentId(id);
     while (parentId != null && !seen.has(parentId)) {
       seen.add(parentId);
       const parent = this.nodes.get(parentId);
       if (isCollectionNode(parent) && parent.data?.collapsed === true) return parentId;
-      parentId = this.containerParentId(parentId);
+      parentId = parentMap ? parentMap.get(parentId) ?? null : this.containerParentId(parentId);
     }
     return null;
   }
 
-  isCanvasHidden(id) {
-    return this.collapsedCollectionAncestor(id) != null;
+  isCanvasHidden(id, parentMap = null) {
+    return this.collapsedCollectionAncestor(id, parentMap) != null;
   }
 
   subtreeHasType(startId, type, seen = new Set()) {
