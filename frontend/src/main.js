@@ -8,7 +8,7 @@
 import 'pixi.js/unsafe-eval';
 import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
-import { ConnectionManager } from './ConnectionManager.js';
+import { ConnectionManager, getCurvePoint } from './ConnectionManager.js';
 import { GenerationController } from './GenerationController.js';
 import { icons as svgIcons } from './icons.js';
 import { createPromptTemplateLibraryLoader } from './prompt-template-library-loader.js';
@@ -148,6 +148,8 @@ const state = {
   _mm: null,
   // 切割模式状态
   isKnifeCutting: false,
+  knifeMoved: false,
+  knifeStart: null,
   knifeTrail: [],
   knifeChanged: false,
   knifeSvg: null,
@@ -2246,13 +2248,13 @@ function isCanvasWheelTarget(target, event) {
   const promptEditor = target.closest('.generation-prompt-editor, .text-node-prompt-editor');
   if (promptEditor && promptEditor.scrollHeight > promptEditor.clientHeight) return false;
   if (target.closest('.canvas-node.text-editing .canvas-text-editor') && !(event?.ctrlKey || event?.altKey || event?.metaKey)) return false;
-  return !!target.closest('.canvas-node, #canvas-container canvas');
+  return !!target.closest('.canvas-node, #canvas-container canvas, .connection-disconnect-btn');
 }
 
 function isCanvasPointerTarget(target) {
   if (!target?.closest) return false;
   if (target.closest('#project-controls, #toolbar, #map-controls, #context-menu')) return false;
-  return !!target.closest('.canvas-node, #canvas-container canvas');
+  return !!target.closest('.canvas-node, #canvas-container canvas, .connection-disconnect-btn');
 }
 
 function handleCanvasWheel(e) {
@@ -2647,20 +2649,6 @@ function segmentIntersectsRect(a, b, rect) {
   return false;
 }
 
-// 贝塞尔曲线采样点
-function cubicPoint(from, to, t) {
-  const dx = to.x - from.x;
-  const cp1x = from.x + dx * 0.5;
-  const cp1y = from.y;
-  const cp2x = to.x - dx * 0.5;
-  const cp2y = to.y;
-  const t1 = 1 - t;
-  return {
-    x: t1 ** 3 * from.x + 3 * t1 ** 2 * t * cp1x + 3 * t1 * t ** 2 * cp2x + t ** 3 * to.x,
-    y: t1 ** 3 * from.y + 3 * t1 ** 2 * t * cp1y + 3 * t1 * t ** 2 * cp2y + t ** 3 * to.y,
-  };
-}
-
 // 切割线是否命中连线
 function knifeHitsConnection(a, b, connection) {
   const ends = state.nodeManager?.connectionVisualPoints?.(connection.fromNodeId, connection.toNodeId);
@@ -2668,9 +2656,9 @@ function knifeHitsConnection(a, b, connection) {
   const { from, to } = ends;
 
   const threshold = Math.max(8, KNIFE_HIT_THRESHOLD / state.scale);
-  let prev = cubicPoint(from, to, 0);
+  let prev = getCurvePoint(from, to, 0);
   for (let i = 1; i <= KNIFE_BEZIER_SEGMENTS; i++) {
-    const cur = cubicPoint(from, to, i / KNIFE_BEZIER_SEGMENTS);
+    const cur = getCurvePoint(from, to, i / KNIFE_BEZIER_SEGMENTS);
     if (segmentsIntersect(a, b, prev, cur) ||
         pointSegmentDistance(prev, a, b) <= threshold ||
         pointSegmentDistance(cur, a, b) <= threshold) {
@@ -2763,6 +2751,8 @@ function renderKnifeTrail(trail = state.knifeTrail, junction = false) {
 // 清理切割状态
 function cleanupKnifeMode() {
   state.isKnifeCutting = false;
+  state.knifeMoved = false;
+  state.knifeStart = null;
   state.knifeTrail = [];
   state.knifeChanged = false;
   if (state.knifeSvg) {
@@ -2776,16 +2766,17 @@ function cleanupKnifeMode() {
 function startKnifeCut(e) {
   if (e.button !== 2 || !e.ctrlKey || e.shiftKey) return false;
   const point = getCanvasPointFromEvent(e);
-  const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy);
+  const clickedNode = state.nodeManager.getNodeAt(point.wx, point.wy, { ignoreExpandedCollections: true });
   if (clickedNode) return false;
 
   e.preventDefault();
   e.stopPropagation();
+  state.connectionManager?.setHoveredConnection(null);
   state.isKnifeCutting = true;
+  state.knifeMoved = false;
+  state.knifeStart = { x: e.clientX ?? 0, y: e.clientY ?? 0 };
   state.knifeTrail = [{ x: point.wx, y: point.wy }];
   state.knifeChanged = false;
-  document.body.classList.add('canvas-knife');
-  renderKnifeTrail();
   return true;
 }
 
@@ -2795,6 +2786,12 @@ function continueKnifeCut(e) {
   if (!e.ctrlKey || !(e.buttons & 2)) {
     endKnifeCut(e);
     return;
+  }
+  if (!state.knifeMoved) {
+    const start = state.knifeStart;
+    if (start && Math.hypot((e.clientX ?? 0) - start.x, (e.clientY ?? 0) - start.y) < 3) return;
+    state.knifeMoved = true;
+    document.body.classList.add('canvas-knife');
   }
 
   const point = getCanvasPointFromEvent(e);

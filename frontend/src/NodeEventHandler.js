@@ -798,10 +798,12 @@ export class NodeEventHandler {
       event.stopPropagation();
       this.nm.toggleCollection(id);
     }, { signal });
+    let pendingConnectionClick = null;
     container.addEventListener('pointerdown', (e) => {
       if (this.state.isSpacePanning) return;
       if (e.button !== 0) return;
       if (this.nm.isCanvasHidden(id)) return;
+      pendingConnectionClick = null;
       if (e.target.closest('.generation-error-copy, .generation-error-text, .canvas-text-template, .canvas-text-llm-toggle, .text-node-params-panel, .generation-node-params-panel, .generation-run-btn, .generation-idle-image-remove, .generation-result-delete, .preview-columns-button, .preview-image-delete, .preview-image-tile')) {
         e.stopPropagation();
         return;
@@ -908,6 +910,30 @@ export class NodeEventHandler {
         e.stopPropagation();
         return;
       }
+      const currentNode = this.nm.getNode(id);
+      const isExpandedCollectionBg = currentNode?.type === 'collection' && !currentNode.data?.collapsed
+        && !e.target.closest('.canvas-collection-content, .canvas-node-resize-handle, .canvas-collection-toggle, .canvas-container-title-input');
+      const isGroupBg = currentNode?.type === 'group'
+        && !e.target.closest('.preview-node-header, .preview-columns-control, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port');
+      if ((isExpandedCollectionBg || isGroupBg) && !e.shiftKey && !e.altKey) {
+        const point = this.nm.clientToWorld(e.clientX, e.clientY);
+        if (this.state.connectionManager?.findConnectionAt(point.x, point.y)) {
+          e.preventDefault();
+          e.stopPropagation();
+          pendingConnectionClick = {
+            pointerId: e.pointerId,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            worldX: point.x,
+            worldY: point.y,
+          };
+          container.setPointerCapture?.(e.pointerId);
+          document.addEventListener('pointermove', onDragMove, true);
+          document.addEventListener('pointerup', onDragEnd, true);
+          document.addEventListener('pointercancel', onDragEnd, true);
+          return;
+        }
+      }
       e.target.closest('.generation-tile-success, .generation-idle-preview')?.classList.add('is-drag-source');
       e.preventDefault();
       e.stopPropagation();
@@ -934,6 +960,23 @@ export class NodeEventHandler {
     // 拖拽期间 refreshNode 会就地重绘同一元素。move/up 仍挂 document，
     // 结束时按 id 现查容器，避免内容被换掉后监听落在旧子节点上。
     const onDragMove = (event) => {
+      if (pendingConnectionClick) {
+        if (event.pointerId !== pendingConnectionClick.pointerId) return;
+        if (Math.hypot(event.clientX - pendingConnectionClick.clientX, event.clientY - pendingConnectionClick.clientY) < 5) return;
+        const pending = pendingConnectionClick;
+        pendingConnectionClick = null;
+        const dragNode = this.nm.getNode(id);
+        if (!dragNode) {
+          document.removeEventListener('pointermove', onDragMove, true);
+          document.removeEventListener('pointerup', onDragEnd, true);
+          document.removeEventListener('pointercancel', onDragEnd, true);
+          return;
+        }
+        this.state.connectionManager?.clearSelection();
+        if (!this.nm.isSelected(id)) this.nm.selectNode(id);
+        this.nm.startDrag(id, dragNode.x, dragNode.y, pending.worldX, pending.worldY, false);
+        dragNode.container?.classList.add('dragging');
+      }
       if (!this.nm.isDragging()) return;
       const previous = this.lastContainerTitlePointerDown;
       if (previous?.id === id && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 6) {
@@ -949,6 +992,20 @@ export class NodeEventHandler {
     };
 
     const onDragEnd = (event) => {
+      if (pendingConnectionClick) {
+        if (event.pointerId !== pendingConnectionClick.pointerId) return;
+        document.removeEventListener('pointermove', onDragMove, true);
+        document.removeEventListener('pointerup', onDragEnd, true);
+        document.removeEventListener('pointercancel', onDragEnd, true);
+        const pending = pendingConnectionClick;
+        pendingConnectionClick = null;
+        if (container.hasPointerCapture?.(event.pointerId)) container.releasePointerCapture(event.pointerId);
+        if (event.type === 'pointerup' && this.state.connectionManager?.selectConnectionAt(pending.worldX, pending.worldY)) {
+          this.nm.finishTextEditing();
+          this.nm.deselectAll();
+        }
+        return;
+      }
       document.removeEventListener('pointermove', onDragMove, true);
       document.removeEventListener('pointerup', onDragEnd, true);
       document.removeEventListener('pointercancel', onDragEnd, true);

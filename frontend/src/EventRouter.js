@@ -50,6 +50,46 @@ export class EventRouter {
     this.bound = false; // 监听器已全部移除，可安全地再次 bind
   }
 
+  isExpandedCollectionBackground(target, { allowHeader = false } = {}) {
+    const nodeEl = target?.closest?.('.canvas-node');
+    if (!nodeEl) return false;
+    if (nodeEl.classList.contains('canvas-node-collection') && !nodeEl.classList.contains('is-collapsed')) {
+      const blocked = allowHeader
+        ? '.canvas-collection-toggle, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port'
+        : '.canvas-collection-content, .canvas-collection-toggle, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port';
+      return !target.closest(blocked);
+    }
+    if (nodeEl.classList.contains('canvas-node-group')) {
+      const blocked = allowHeader
+        ? '.preview-columns-control, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port'
+        : '.preview-node-header, .preview-columns-control, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port';
+      return !target.closest(blocked);
+    }
+    return false;
+  }
+
+  tryStartRightDragGesture(e) {
+    if (e.button !== 2 || this.state.isPanning) return false;
+    const onCanvas = e.target === this.state.app?.canvas
+      || Boolean(e.target?.closest?.('#canvas-container canvas, .connection-disconnect-btn'));
+    if (!onCanvas && !this.isExpandedCollectionBackground(e.target, { allowHeader: true })) return false;
+    const point = this.callbacks.getCanvasPointFromEvent(e);
+    if (e.shiftKey) {
+      if (!this.state.nodeManager.getNodeAt(point.wx, point.wy, { ignoreExpandedCollections: true })) {
+        this.junctionSweep = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, last: { x: point.wx, y: point.wy }, trail: [{ x: point.wx, y: point.wy }], excluded: new Set(), moved: false };
+        this.suppressGestureContextMenu = false;
+        this.state.beginHistoryBatch?.();
+        return true;
+      }
+      return false;
+    }
+    if (e.ctrlKey && !e.shiftKey && this.callbacks.startKnifeCut(e)) {
+      this.suppressGestureContextMenu = false;
+      return true;
+    }
+    return false;
+  }
+
   // ===== 画布交互事件 =====
   bindCanvasInteraction() {
     const canvas = this.state.app.canvas;
@@ -62,22 +102,30 @@ export class EventRouter {
       if (e.button === 2) this.suppressGestureContextMenu = false;
       this.callbacks.unlockAudio();
       this.callbacks.handleDocumentPointerDown(e);
+      this.tryStartRightDragGesture(e);
     }, { capture: true });
     this.on(document, 'pointermove', (e) => {
+      if (this.state.isKnifeCutting) {
+        const wasMoved = this.state.knifeMoved;
+        this.callbacks.continueKnifeCut(e);
+        if (!this.state.isKnifeCutting && (wasMoved || this.state.knifeMoved)) {
+          this.suppressGestureContextMenu = true;
+        }
+      }
       this.continueJunctionSweep(e);
       this.callbacks.handleDocumentPointerMove(e);
     }, { capture: true });
     const finishDocumentPointer = (e) => {
       this.finishJunctionSweep(e);
       this.callbacks.handleDocumentPointerUp(e);
-      if (this.state.isKnifeCutting) this.suppressGestureContextMenu = true;
+      if (this.state.isKnifeCutting && this.state.knifeMoved) this.suppressGestureContextMenu = true;
       if (this.callbacks.endKnifeCut(e)) return;
       if (this.callbacks.finishBoxSelect(e)) return;
     };
     this.on(document, 'pointerup', finishDocumentPointer, { capture: true });
     this.on(document, 'pointercancel', finishDocumentPointer, { capture: true });
     this.on(document, 'contextmenu', (e) => {
-      if ((this.suppressGestureContextMenu || this.junctionSweep || this.state.isKnifeCutting) && this.callbacks.isCanvasPointerTarget(e.target)) {
+      if ((this.suppressGestureContextMenu || this.junctionSweep?.moved || (this.state.isKnifeCutting && this.state.knifeMoved)) && this.callbacks.isCanvasPointerTarget(e.target)) {
         e.preventDefault();
         e.stopPropagation();
         this.suppressGestureContextMenu = false;
@@ -121,19 +169,7 @@ export class EventRouter {
 
     // 画布 pointerdown：平移/框选/切割/连线
     this.on(canvas, 'pointerdown', (e) => {
-      if (e.button === 2 && e.shiftKey && !this.state.isPanning) {
-        const point = this.callbacks.getCanvasPointFromEvent(e);
-        if (!this.state.nodeManager.getNodeAt(point.wx, point.wy)) {
-          this.junctionSweep = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, last: { x: point.wx, y: point.wy }, trail: [{ x: point.wx, y: point.wy }], excluded: new Set(), moved: false };
-          this.suppressGestureContextMenu = false;
-          this.state.beginHistoryBatch?.();
-        }
-        return;
-      }
-      if (e.button === 2 && e.ctrlKey && !e.shiftKey && !this.state.isPanning && this.callbacks.startKnifeCut(e)) {
-        this.suppressGestureContextMenu = true;
-        return;
-      }
+      if (e.button === 2 && (e.shiftKey || e.ctrlKey)) return;
       if (this.state.isPanning) return;
       if (e.button === 1) {
         this.callbacks.beginPan(e);
@@ -166,7 +202,6 @@ export class EventRouter {
     // 画布 pointermove：切割/框选/平移/节点拖拽
     this.on(canvas, 'pointermove', (e) => {
       if (this.state.isKnifeCutting) {
-        this.callbacks.continueKnifeCut(e);
         return;
       }
 
@@ -213,7 +248,7 @@ export class EventRouter {
     // 右键菜单
     this.on(canvas, 'contextmenu', (e) => {
       e.preventDefault();
-      if (this.suppressGestureContextMenu || this.junctionSweep || this.state.isKnifeCutting) {
+      if (this.suppressGestureContextMenu || this.junctionSweep?.moved || (this.state.isKnifeCutting && this.state.knifeMoved)) {
         this.suppressGestureContextMenu = false;
         return;
       }
@@ -234,6 +269,17 @@ export class EventRouter {
         return;
       }
       this.callbacks.showContextMenu(e.clientX, e.clientY);
+    });
+
+    // 展开的收纳背景内双击连线也可直接断开
+    this.on(document, 'dblclick', (e) => {
+      if (!this.isExpandedCollectionBackground(e.target)) return;
+      const point = this.callbacks.getCanvasPointFromEvent(e);
+      if (this.state.nodeManager.getNodeAt(point.wx, point.wy, { ignoreExpandedCollections: true })) return;
+      if (this.state.connectionManager?.removeConnectionAt(point.wx, point.wy)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
     });
 
     // 拖拽导入图片
@@ -306,7 +352,7 @@ export class EventRouter {
     if (!sweep || sweep.pointerId !== event.pointerId) return;
     this.junctionSweep = null;
     this.callbacks.clearJunctionTrail?.();
-    this.suppressGestureContextMenu = true;
+    if (sweep.moved) this.suppressGestureContextMenu = true;
     this.state.endHistoryBatch?.();
   }
 

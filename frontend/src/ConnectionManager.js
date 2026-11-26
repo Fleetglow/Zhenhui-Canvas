@@ -68,7 +68,13 @@ function readAnimationStroke() {
   );
 }
 
-function getCurvePoint(from, to, t) {
+function rectOverlapArea(ax, ay, aw, ah, bx, by, bw, bh) {
+  const ox = Math.min(ax + aw, bx + bw) - Math.max(ax, bx);
+  const oy = Math.min(ay + ah, by + bh) - Math.max(ay, by);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+export function getCurvePoint(from, to, t) {
   const inverse = 1 - t;
   const controlOffset = Math.abs(to.x - from.x) * 0.5;
   return {
@@ -103,6 +109,7 @@ export class ConnectionManager {
     this.drawingConnection = null;
     this.selectedConnection = null;
     this.hoveredConnection = null;
+    this.lastHoverPoint = null;
     this.snapConnection = null;
     this.disconnectButton = this.createDisconnectButton();
     this.animationElapsed = 0;
@@ -160,6 +167,95 @@ export class ConnectionManager {
     this.updateDisconnectButton();
   }
 
+  disconnectButtonBlockedRects() {
+    const nm = this.state.nodeManager;
+    const nodes = nm?.nodes;
+    if (!nodes) return [];
+    const rects = [];
+    const addRect = (x, y, w, h) => {
+      if (w > 0 && h > 0) rects.push({ x, y, w, h });
+    };
+    for (const node of nodes.values()) {
+      if (nm.isCanvasHidden?.(node.id)) continue;
+      if (node.type !== 'collection' && node.type !== 'group') {
+        addRect(node.x, node.y, node.w, node.h);
+        addRect(node.x - 10, node.y + node.h / 2 - 10, 18, 20);
+        addRect(node.x + node.w - 8, node.y + node.h / 2 - 10, 18, 20);
+        addRect(node.x + node.w - 26, node.y + node.h - 26, 28, 28);
+      } else if (node.type === 'collection' && node.data?.collapsed) {
+        addRect(node.x, node.y, node.w, node.h);
+      } else if (node.type === 'collection') {
+        addRect(node.x, node.y, node.w, 46);
+        addRect(node.x + node.w - 26, node.y + node.h - 26, 28, 28);
+      } else if (node.type === 'group') {
+        addRect(node.x, node.y, node.w, 52);
+        addRect(node.x + node.w - 8, node.y + node.h / 2 - 10, 18, 20);
+        addRect(node.x + node.w - 26, node.y + node.h - 26, 28, 28);
+      }
+    }
+    if (nm.selectedIds?.size >= 2) {
+      const selected = [...nm.selectedIds]
+        .map((id) => nodes.get(id))
+        .filter((node) => node && !nm.isCanvasHidden?.(node.id));
+      if (selected.length >= 2) {
+        const left = Math.min(...selected.map((node) => node.x));
+        const top = Math.min(...selected.map((node) => node.y));
+        const right = Math.max(...selected.map((node) => node.x + node.w));
+        const bottom = Math.max(...selected.map((node) => node.y + node.h));
+        const band = 14;
+        addRect(left - band / 2, top - band / 2, right - left + band, band);
+        addRect(left - band / 2, bottom - band / 2, right - left + band, band);
+        addRect(left - band / 2, top - band / 2, band, bottom - top + band);
+        addRect(right - band / 2, top - band / 2, band, bottom - top + band);
+      }
+    }
+    return rects;
+  }
+
+  findDisconnectButtonPoint(from, to) {
+    const rects = this.disconnectButtonBlockedRects();
+    const mid = getCurvePoint(from, to, 0.5);
+    if (!rects.length) return mid;
+    const overlapAt = (point) => {
+      let total = 0;
+      for (const rect of rects) {
+        total += rectOverlapArea(point.x - 12, point.y - 12, 24, 24, rect.x, rect.y, rect.w, rect.h);
+      }
+      return total;
+    };
+    const midOverlap = overlapAt(mid);
+    if (midOverlap === 0) return mid;
+    let anchorT = 0.5;
+    if (this.lastHoverPoint) {
+      let bestDist = Infinity;
+      for (let t = 0.08; t <= 0.921; t += 0.04) {
+        const pt = getCurvePoint(from, to, t);
+        const dist = (pt.x - this.lastHoverPoint.x) ** 2 + (pt.y - this.lastHoverPoint.y) ** 2;
+        if (dist < bestDist) {
+          bestDist = dist;
+          anchorT = t;
+        }
+      }
+    }
+    const candidates = [anchorT];
+    for (let t = 0.08; t <= 0.921; t += 0.04) {
+      candidates.push(Number(t.toFixed(2)));
+    }
+    candidates.sort((a, b) => Math.abs(a - anchorT) - Math.abs(b - anchorT));
+    let bestPoint = mid;
+    let bestOverlap = midOverlap;
+    for (const t of candidates) {
+      const point = getCurvePoint(from, to, t);
+      const overlap = overlapAt(point);
+      if (overlap === 0) return point;
+      if (overlap < bestOverlap) {
+        bestOverlap = overlap;
+        bestPoint = point;
+      }
+    }
+    return bestPoint;
+  }
+
   updateDisconnectButton() {
     const button = this.disconnectButton;
     const connection = this.hoveredConnection;
@@ -173,19 +269,46 @@ export class ConnectionManager {
       return;
     }
     const { from, to } = ends;
-    const point = getCurvePoint(from, to, 0.5);
+    const point = this.findDisconnectButtonPoint(from, to);
     button.style.left = `${point.x}px`;
     button.style.top = `${point.y}px`;
     button.classList.add('is-visible');
   }
 
+  isHoverSurfaceTarget(target) {
+    if (!target?.closest) return false;
+    if (target.closest('#canvas-container canvas')) return true;
+    const nodeEl = target.closest('.canvas-node');
+    if (!nodeEl) return false;
+    if (nodeEl.classList.contains('canvas-node-collection') && !nodeEl.classList.contains('is-collapsed')) {
+      return !target.closest('.canvas-collection-toggle, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port');
+    }
+    if (nodeEl.classList.contains('canvas-node-group')) {
+      return !target.closest('.preview-node-header, .preview-columns-control, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port');
+    }
+    return false;
+  }
+
   updateHoverAt(x, y, target) {
-    if (target?.closest?.('.connection-disconnect-btn')) return;
-    const onCanvas = target?.closest?.('#canvas-container canvas');
-    if (!onCanvas || this.drawingConnection || this.state.isPanning || this.state.nodeManager?.dragging) {
+    if (
+      this.drawingConnection
+      || this.state.isPanning
+      || this.state.isKnifeCutting
+      || this.state.isBoxSelecting
+      || this.state.nodeManager?.dragging
+      || this.state.nodeManager?.resizing
+      || this.state.nodeManager?.multiSelectionResizing
+    ) {
       this.setHoveredConnection(null);
       return;
     }
+    if (target?.closest?.('.connection-disconnect-btn')) return;
+    if (!this.isHoverSurfaceTarget(target)) {
+      this.lastHoverPoint = null;
+      this.setHoveredConnection(null);
+      return;
+    }
+    this.lastHoverPoint = { x, y };
     const threshold = 12 / Math.max(this.state.scale || 1, 0.1);
     this.setHoveredConnection(this.findConnectionAt(x, y, threshold));
   }
@@ -389,6 +512,27 @@ export class ConnectionManager {
     connection.toNodeId = id;
     const next = { fromNodeId: id, toNodeId: downstreamId };
     this.connections.splice(index + 1, 0, next);
+    if (junctionId == null) {
+      const nm = this.state.nodeManager;
+      const fromCol = nm?.collectionAncestor?.(connection.fromNodeId);
+      const toCol = nm?.collectionAncestor?.(downstreamId);
+      const colId = [fromCol, toCol].find((cid) => {
+        if (cid == null) return false;
+        const col = nm.nodes?.get(cid);
+        return col && !col.data?.collapsed
+          && x >= col.x && x <= col.x + col.w
+          && y >= col.y && y <= col.y + col.h;
+      });
+      if (colId != null) {
+        const col = nm.nodes.get(colId);
+        if (!Array.isArray(col.data.memberIds)) col.data.memberIds = [];
+        if (!col.data.memberIds.includes(id)) {
+          col.data.memberIds.push(id);
+          nm.fitContainerBounds?.(col);
+          nm.refreshNode?.(col);
+        }
+      }
+    }
     this.redraw();
     this.state.nodeManager.updateParamPanels();
     this.state.nodeManager.requestMinimapRender();
@@ -495,22 +639,10 @@ export class ConnectionManager {
       return false;
     }
 
-    const controlOffset = Math.abs(to.x - from.x) * 0.5;
     const thresholdSquared = threshold * threshold;
     let previous = from;
     for (let step = 1; step <= 24; step += 1) {
-      const t = step / 24;
-      const inverse = 1 - t;
-      const current = {
-        x: inverse ** 3 * from.x
-          + 3 * inverse ** 2 * t * (from.x + controlOffset)
-          + 3 * inverse * t ** 2 * (to.x - controlOffset)
-          + t ** 3 * to.x,
-        y: inverse ** 3 * from.y
-          + 3 * inverse ** 2 * t * from.y
-          + 3 * inverse * t ** 2 * to.y
-          + t ** 3 * to.y,
-      };
+      const current = getCurvePoint(from, to, step / 24);
       if (pointSegmentDistanceSquared(x, y, previous.x, previous.y, current.x, current.y) <= thresholdSquared) {
         return true;
       }

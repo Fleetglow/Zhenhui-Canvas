@@ -4,7 +4,8 @@ body.canvas-knife #canvas-container canvas {
   cursor: crosshair !important;
 }
 
-body.canvas-knife .canvas-node {
+body.canvas-knife .canvas-node,
+body.canvas-knife .connection-disconnect-btn {
   pointer-events: none;
 }
 

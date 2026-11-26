@@ -107,7 +107,8 @@
       pointer-events: none;
     }
     #ui-overlay > * { pointer-events: auto; }
-    #ui-overlay > #node-layer { pointer-events: none; }
+    #ui-overlay > #node-layer,
+    #ui-overlay > #connection-control-layer { pointer-events: none; }
 
     /* ========== 通用面板样式（Figma: borderRadius=12px） ========== */
     .panel {
@@ -2969,7 +2970,11 @@
     .canvas-node-group.dragging { z-index: 1; }
     .canvas-node-group .canvas-node-port-in { display: none; }
     .canvas-node-group .canvas-node-card { border-radius: 12px; }
-    .canvas-node-group .canvas-node-card::before { background: var(--Colors-Neutral-Neutral-2); }
+    .canvas-node-group .canvas-node-card::before {
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
     .canvas-node-group.is-drop-target .canvas-node-card { border-color: var(--Colors-Green-Alpha-9); }
     .canvas-node-group.is-drop-target .canvas-node-card::before { background: var(--Colors-Green-Alpha-5); }
     .canvas-group-content { box-sizing: border-box; height: 100%; }
@@ -3048,8 +3053,8 @@
 
       <!-- UI 覆盖层 -->
       <div id="ui-overlay">
-    <div id="connection-control-layer" class="node-html-overlay connection-control-layer"></div>
     <div id="node-layer" class="node-html-overlay"></div>
+    <div id="connection-control-layer" class="node-html-overlay connection-control-layer"></div>
 
     <!-- 项目控件（左上） Figma #179:16 -->
     <div id="project-controls">

@@ -5393,12 +5393,13 @@ export class NodeManager {
     this.eventHandler.bindEvents(container, id, contentRoot);
   }
 
-  getNodeAt(wx, wy) {
+  getNodeAt(wx, wy, { ignoreExpandedCollections = false } = {}) {
     let container = null;
     for (const node of this.nodes.values()) {
       if (this.isCanvasHidden(node.id)) continue;
       if (wx < node.x || wx > node.x + node.w || wy < node.y || wy > node.y + node.h) continue;
       if (!isContainerNode(node)) return node;
+      if (ignoreExpandedCollections && (isGroupNode(node) || !node.data?.collapsed)) continue;
       container ||= node;
     }
     return container;
@@ -5483,6 +5484,18 @@ export class NodeManager {
       if (isContainerNode(child)) stack.push(...memberIdsOf(child.data));
     }
     return out;
+  }
+
+  collectionAncestor(id, parentMap = null) {
+    const seen = new Set();
+    let parentId = parentMap ? parentMap.get(id) ?? null : this.containerParentId(id);
+    while (parentId != null && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parent = this.nodes.get(parentId);
+      if (isCollectionNode(parent)) return parentId;
+      parentId = parentMap ? parentMap.get(parentId) ?? null : this.containerParentId(parentId);
+    }
+    return null;
   }
 
   collapsedCollectionAncestor(id, parentMap = null) {
