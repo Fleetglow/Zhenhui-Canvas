@@ -738,9 +738,11 @@ export class ConnectionManager {
     return this.removeConnection(connection.fromNodeId, connection.toNodeId);
   }
 
-  redraw() {
-    this.connections.forEach(conn => this.redrawConnection(conn));
-    this.updateDisconnectButton();
+  redraw(nodeIds = null) {
+    for (const conn of this.connections) {
+      if (!nodeIds || nodeIds.has(conn.fromNodeId) || nodeIds.has(conn.toNodeId)) this.redrawConnection(conn);
+    }
+    if (!nodeIds) this.updateDisconnectButton();
   }
 
   removeConnection(fromNodeId, toNodeId) {

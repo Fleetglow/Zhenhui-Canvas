@@ -4,6 +4,8 @@
 import { icons as svgIcons } from './icons.js';
 import { clearMarkdownFormatting, createMarkdownEditor, readMarkdownSource, renderMarkdownReadonly, supportsMarkdownWysiwyg, toggleMarkdownHeading, toggleMarkdownList } from './MarkdownEditor.js';
 import { NodeEventHandler } from './NodeEventHandler.js';
+import { groupRows, groupRowGeometry, groupDrop } from './groupLayout.js';
+import { GroupDragPreview } from './GroupDragPreview.js';
 import { NodeRenderer, themeInlineSvg } from './NodeRenderer.js';
 import { NodeSerializer, cloneSerializable, numericAttr, clampPromptHeight, PROMPT_HEIGHT_MIN } from './NodeSerializer.js';
 import { PlatformResolver } from './PlatformResolver.js';
@@ -1228,7 +1230,7 @@ export class NodeManager {
 
   updateFloatingToolbar() {
     if (!this.floatingToolbar) return;
-    if (this.state.isPanning || !this.selectedIds.size) {
+    if (this.state.isPanning || this.dragging || this.resizing || this.multiSelectionResizing || !this.selectedIds.size) {
       this.hideFloatingToolbar();
       return;
     }
@@ -1597,6 +1599,9 @@ export class NodeManager {
   }
 
   restoreNodes(savedNodes = []) {
+    this.groupDragPreview?.clear();
+    this.clearAlignmentGuides();
+    this.dragging = null;
     this.closeGenerationFullscreen(false);
     for (const node of this.nodes.values()) this.destroyInlineGenerationMarkdown(node);
     this.serializer.restoreNodes(savedNodes);
@@ -2340,16 +2345,9 @@ export class NodeManager {
 
   renderGroupBody(node) {
     const count = memberIdsOf(node.data).length;
-    const minColumns = count > 0 ? 1 : 2;
-    const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(node.data.columns)) || GROUP_DEFAULT_COLUMNS));
     return `<div class="canvas-node-content canvas-preview-node-content canvas-group-content">
       <div class="preview-node-header">
         <div class="preview-node-title-group"><span class="preview-node-title canvas-container-title">${escapeHtml(node.data.label || '群组')}</span><span class="preview-node-count">${count}</span></div>
-        <div class="preview-columns-control"><span>自定义列数</span><div class="preview-columns-stepper">
-          <button class="preview-columns-button" type="button" data-group-columns="decrement" aria-label="减少群组列数">${this.inlineIcon('previewArrowLeft')}</button>
-          <span class="preview-columns-value">${columns}</span>
-          <button class="preview-columns-button" type="button" data-group-columns="increment" aria-label="增加群组列数">${this.inlineIcon('previewArrowRight')}</button>
-        </div></div>
       </div>${count ? '' : '<div class="canvas-group-empty">拖入节点到群组</div>'}
     </div>`;
   }
@@ -2798,7 +2796,7 @@ export class NodeManager {
   refreshNode(node) {
     this.renderer.refreshNode(node);
     const parent = this.nodes.get(this.containerParentId(node?.id));
-    if (isGroupNode(parent) && this.dragging?.id !== node?.id) this.layoutGroupMembers(parent.id);
+    if (isGroupNode(parent) && this.dragging?.parentId !== parent.id) this.layoutGroupMembers(parent.id);
     else if (parent && !isGroupNode(parent)) this.fitContainerBounds(parent);
   }
 
@@ -4015,6 +4013,8 @@ export class NodeManager {
     if (node.type === 'junction') this.state.connectionManager?.bypassJunction(id);
     else this.state.connectionManager?.removeConnectionsForNode(id);
     if (this.dragging?.id === id) {
+      this.nodes.get(this.dragging.dropTargetId)?.container.classList.remove('is-drop-target');
+      this.groupDragPreview?.clear();
       this.clearAlignmentGuides();
       this.dragging = null;
     }
@@ -4039,7 +4039,8 @@ export class NodeManager {
     if (refresh) this.requestMinimapRender();
     parents.forEach((parent) => {
       if (this.nodes.has(parent.id)) {
-        this.fitContainerBounds(parent);
+        if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+        else this.fitContainerBounds(parent);
         this.refreshNode(parent);
       }
     });
@@ -4074,26 +4075,12 @@ export class NodeManager {
       const members = item.memberIds.map((memberId) => rects.get(memberId)).filter(Boolean);
       if (!members.length || (item.type === COLLECTION_TYPE && item.collapsed)) continue;
       if (item.type === GROUP_TYPE) {
-        const minColumns = members.length > 0 ? 1 : 2;
-        const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(item.columns)) || GROUP_DEFAULT_COLUMNS));
-        let y = rect.y + 52;
-        let right = rect.x;
-        for (let start = 0; start < members.length; start += columns) {
-          const row = members.slice(start, start + columns);
-          let x = rect.x + 12;
-          let rowH = 0;
-          for (const member of row) {
-            member.x = x;
-            member.y = y;
-            x += member.w + 8;
-            if (member.h > rowH) rowH = member.h;
-          }
-          right = Math.max(right, x - 8);
-          y += rowH + 8;
+        const rows = groupRowGeometry(item.rows, rects, rect.x + 12, rect.y + 52);
+        for (const row of rows) {
+          for (const { member, x, y } of row.slots) Object.assign(member, { x, y });
         }
-        const cfg = NODE_CONFIG[item.type];
-        rect.w = Math.max(0, right - rect.x + 12);
-        rect.h = Math.max(cfg?.h || 0, y - 8 - rect.y + 12);
+        rect.w = Math.max(...rows.map((row) => row.right)) - rect.x + 12;
+        rect.h = Math.max(NODE_CONFIG[GROUP_TYPE].h, rows.at(-1).bottom - rect.y + 12);
       } else if (item.type === COLLECTION_TYPE) {
         const origRight = rect.x + rect.w;
         const origBottom = rect.y + rect.h;
@@ -4152,7 +4139,7 @@ export class NodeManager {
         h: node.h,
         fixedSize,
         collapsed: Boolean(node.data?.collapsed),
-        columns: node.data?.columns,
+        rows: isGroupNode(node) ? groupRows(node.data) : null,
         memberIds,
       };
     }).filter(Boolean);
@@ -4340,6 +4327,7 @@ export class NodeManager {
   startDrag(id, nodeX, nodeY, pointerX, pointerY, includeDownstream = false) {
     const node = this.nodes.get(id);
     if (!node) return;
+    this.groupDragPreview?.clear();
     const parent = this.nodes.get(this.containerParentId(id));
     const selectedIds = this.selectedIds.has(id) ? [...this.selectedIds] : [id];
     const ids = parent
@@ -4384,7 +4372,7 @@ export class NodeManager {
       parentId: parent?.id ?? null,
       bounds: parent && { x: parent.x, y: parent.y, w: parent.w, h: parent.h },
     };
-    this.floatingToolbar?.classList.remove('is-visible');
+    this.hideFloatingToolbar();
   }
 
   /** Return [start, center, end] anchor coordinates for one axis. */
@@ -4662,7 +4650,7 @@ export class NodeManager {
     guides.forEach((guide, index) => {
       const el = container.children[index];
       const vertical = guide.axis === 'x';
-      el.className = `canvas-align-guide ${vertical ? 'is-vertical' : 'is-horizontal'}`;
+      el.className = `canvas-align-guide ${vertical ? 'is-vertical' : 'is-horizontal'}${guide.insertion ? ' is-group-insertion' : ''}`;
       if (vertical) {
         Object.assign(el.style, {
           left: `${guide.pos}px`,
@@ -4724,7 +4712,6 @@ export class NodeManager {
         alignment.targets,
       )
       : alignment.guides;
-    this.renderAlignmentGuides(guides);
     items.forEach((item) => {
       const node = this.nodes.get(item.id);
       if (!node) return;
@@ -4734,26 +4721,33 @@ export class NodeManager {
       node.container.style.top = `${node.y}px`;
     });
     const { parentId, id } = this.dragging;
-    this.dragging.dropX = pointerX;
-    this.dragging.dropY = pointerY;
     const parent = this.nodes.get(parentId);
-    if (isGroupNode(parent) && pointerX >= parent.x && pointerX <= parent.x + parent.w
-      && pointerY >= parent.y + 40 && pointerY <= parent.y + parent.h) {
-      const order = parent.data.memberIds;
-      const current = order.indexOf(id);
-      const target = this.groupInsertionIndex(parent, pointerX, pointerY, id);
-      if (current >= 0 && target !== current) {
-        order.splice(current, 1);
-        order.splice(target, 0, id);
-        this.layoutGroupMembers(parent.id, false, id);
-      }
-    }
     const draggedNode = this.nodes.get(id);
     const draggedItem = items.find((item) => item.id === id);
     const dropProbe = draggedNode && draggedItem
       ? { ...draggedNode, x: draggedItem.x + rawDx, y: draggedItem.y + rawDy }
       : draggedNode;
-    const target = this.getDropTarget(dropProbe);
+    let target = this.getDropTarget(dropProbe);
+    let group = isGroupNode(parent) ? parent : target;
+    let drop = null;
+    const previousDrop = this.validGroupDrop(draggedNode, parent);
+    if (rawDx || rawDy) {
+      // The expanded frame keeps the proposal that created it. Hit-testing the rows
+      // against the moving preview instead would make the frame retract under the pointer.
+      if (previousDrop && this.groupDragPreview?.containsExpansion(previousDrop.group, pointerX, pointerY)) {
+        ({ group, drop } = previousDrop);
+        if (!parent) target = group;
+      } else {
+        drop = this.groupDropAt(group, id, pointerX, pointerY, group === parent);
+      }
+    }
+    let insertionGuide;
+    if (drop) insertionGuide = (this.groupDragPreview ??= new GroupDragPreview(this)).show(group, drop, this.dragging);
+    else this.groupDragPreview?.retarget();
+    this.dragging.groupDrop = insertionGuide
+      ? { group, drop, memberIds: group.data.memberIds, rowSizes: group.data.rowSizes }
+      : null;
+    this.renderAlignmentGuides(insertionGuide ? [{ ...insertionGuide, insertion: true }] : guides);
     const previous = this.nodes.get(this.dragging.dropTargetId);
     if (previous?.id !== target?.id) {
       previous?.container.classList.remove('is-drop-target');
@@ -4765,7 +4759,7 @@ export class NodeManager {
     this.requestMinimapRender();
   }
 
-  endDrag() {
+  endDrag({ cancelled = false } = {}) {
     const dragged = this.nodes.get(this.dragging?.id);
     const moved = this.dragging?.items.some((item) => item.id === dragged?.id && (item.x !== dragged.x || item.y !== dragged.y));
     const parent = this.nodes.get(this.dragging?.parentId);
@@ -4778,7 +4772,12 @@ export class NodeManager {
         ? { x: item.x + rawDx, y: item.y + rawDy, w: member.w, h: member.h }
         : member;
     };
-    if (moved && dragged && parent && bounds) {
+    const groupDrop = cancelled ? null : this.validGroupDrop(dragged, parent);
+    if (isGroupNode(parent) && dragged) {
+      if (groupDrop) this.setGroupRows(parent, groupDrop.drop.rows);
+      if (groupDrop || cancelled || !moved) this.layoutGroupMembers(parent.id, false);
+    }
+    if (!groupDrop && moved && dragged && parent && bounds && !cancelled) {
       const members = isCollectionNode(parent)
         ? this.dragging.items.filter((item) => memberIdsOf(parent.data).includes(item.id)).map((item) => this.nodes.get(item.id))
         : [dragged];
@@ -4794,21 +4793,18 @@ export class NodeManager {
         this.refreshNode(parent);
       } else if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
     }
-    if (moved && dragged && !parent && !this.containerParentId(dragged.id)) {
-      const x = this.dragging.dropX ?? dragged.x + dragged.w / 2;
-      const y = this.dragging.dropY ?? dragged.y + dragged.h / 2;
+    if (groupDrop && !parent) {
+      const { group, drop } = groupDrop;
+      if (this.rewireGroupOutputs(group, [dragged.id])) {
+        this.setGroupRows(group, drop.rows);
+        this.layoutGroupMembers(group.id);
+        this.refreshNode(group);
+      } else {
+        errorHandler.show('无法加入群组：原有连线未能改接');
+      }
+    } else if (moved && dragged && !parent && !cancelled && !this.containerParentId(dragged.id)) {
       const target = this.getDropTarget({ ...dragged, ...preAlignPos(dragged) });
-      if (isGroupNode(target)) {
-        const index = this.groupInsertionIndex(target, x, y);
-        target.data.memberIds.splice(index, 0, dragged.id);
-        if (this.rewireGroupOutputs(target, [dragged.id])) {
-          this.layoutGroupMembers(target.id);
-          this.refreshNode(target);
-        } else {
-          target.data.memberIds.splice(index, 1);
-          errorHandler.show('无法加入群组：原有连线未能改接');
-        }
-      } else if (isCollectionNode(target)) {
+      if (isCollectionNode(target)) {
         const memberIds = this.dragging.items.map((item) => item.id)
           .filter((id) => this.nodes.has(id) && this.containerParentId(id) == null && !this.memberLinkIllegal(target, id));
         target.data.memberIds.push(...memberIds);
@@ -4819,9 +4815,9 @@ export class NodeManager {
     for (const item of this.dragging?.items || []) {
       const owner = this.nodes.get(this.containerParentId(item.id));
       if (!owner) continue;
-      if (isGroupNode(owner) && item.id === dragged?.id) this.layoutGroupMembers(owner.id, false);
-      else if (!isGroupNode(owner)) this.fitContainerBounds(owner);
+      if (!isGroupNode(owner)) this.fitContainerBounds(owner);
     }
+    this.groupDragPreview?.retarget();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
     this.nodes.get(this.dragging?.dropTargetId)?.container.classList.remove('is-drop-target');
@@ -5610,8 +5606,12 @@ export class NodeManager {
     const parents = [];
     for (const node of this.nodes.values()) {
       if (!isContainerNode(node) || !Array.isArray(node.data?.memberIds) || !node.data.memberIds.includes(id)) continue;
-      node.data.memberIds = node.data.memberIds.filter((memberId) => memberId !== id);
-      if (isCollectionNode(node) && !node.data.collapsed) node.data.manualSize = true;
+      if (isGroupNode(node)) {
+        this.setGroupRows(node, groupRows(node.data).map((row) => row.filter((memberId) => memberId !== id)));
+      } else {
+        node.data.memberIds = node.data.memberIds.filter((memberId) => memberId !== id);
+        if (!node.data.collapsed) node.data.manualSize = true;
+      }
       parents.push(node);
     }
     return parents;
@@ -5694,12 +5694,19 @@ export class NodeManager {
   createGroupFromSelection() {
     const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
     if (this.groupBlockReason(selected)) return false;
-    const top = Math.min(...selected.map((node) => node.y));
+    const rows = [];
+    for (const node of selected.slice().sort((a, b) => a.y - b.y)) {
+      const row = rows.at(-1);
+      const first = row?.[0];
+      if (first && node.y < first.y + Math.min(node.h, first.h) / 2) row.push(node);
+      else rows.push([node]);
+    }
+    const top = rows[0][0].y;
     this.state.beginHistoryBatch?.();
     try {
       const id = this.createNode(GROUP_TYPE, Math.min(...selected.map((node) => node.x)) - 12, top - 52, { select: false, history: false });
       const node = this.nodes.get(id);
-      node.data.memberIds = selected.map((item) => item.id);
+      this.setGroupRows(node, rows.map((row) => row.sort((a, b) => a.x - b.x).map((member) => member.id)));
       node.data.label = '群组';
       if (!this.rewireGroupOutputs(node, selected.map((item) => item.id))) {
         node.data.memberIds = [];
@@ -5746,82 +5753,50 @@ export class NodeManager {
     return true;
   }
 
-  groupSlots(group, excludedId = null) {
-    const members = memberIdsOf(group.data).filter((id) => id !== excludedId).map((id) => this.nodes.get(id)).filter(Boolean);
-    const minColumns = members.length > 0 ? 1 : 2;
-    const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(group.data.columns)) || GROUP_DEFAULT_COLUMNS));
-    const slots = [];
-    let y = group.y + 52;
-    for (let start = 0; start < members.length; start += columns) {
-      const row = members.slice(start, start + columns);
-      let x = group.x + 12;
-      row.forEach((member) => {
-        slots.push({ member, x, y });
-        x += member.w + 8;
-      });
-      y += Math.max(...row.map((member) => member.h)) + 8;
-    }
-    return slots;
+  setGroupRows(group, rows) {
+    const nonempty = rows.filter((row) => row.length);
+    group.data.memberIds = nonempty.flat();
+    group.data.rowSizes = nonempty.map((row) => row.length);
   }
 
-  groupInsertionIndex(group, x, y, excludedId = null) {
-    const slots = this.groupSlots(group, excludedId);
-    if (!slots.length) return 0;
-    const rows = [...new Set(slots.map((slot) => slot.y))].map((top) => slots.filter((slot) => slot.y === top));
-    const row = rows.reduce((closest, next) => {
-      const distance = (items) => Math.abs(y - items[0].y - Math.max(...items.map((slot) => slot.member.h)) / 2);
-      return distance(next) < distance(closest) ? next : closest;
-    });
-    const before = row.find((slot) => x < slot.x + slot.member.w / 2);
-    return before ? slots.indexOf(before) : slots.indexOf(row.at(-1)) + 1;
+  validGroupDrop(dragged, parent) {
+    const preview = this.dragging?.groupDrop;
+    if (!dragged || !preview) return null;
+    const { group, memberIds, rowSizes } = preview;
+    if (this.nodes.get(group.id) !== group || group.data.memberIds !== memberIds || group.data.rowSizes !== rowSizes
+      || this.isCanvasHidden(group.id) || this.containerParentId(dragged.id) !== (parent?.id ?? null)
+      || (parent ? parent !== group : this.memberLinkIllegal(group, dragged.id))) return null;
+    return preview;
   }
 
-  layoutGroupMembers(id = this.selectedId, save = true, draggingId = null) {
+  groupDropAt(group, id, x, y, requireInside = true) {
+    if (!isGroupNode(group) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (requireInside && (x < group.x || x > group.x + group.w || y < group.y + 40 || y > group.y + group.h)) return null;
+    const rows = groupRowGeometry(groupRows(group.data), this.nodes, group.x + 12, group.y + 52);
+    return groupDrop(rows, id, x, y, this.state.scale || 1);
+  }
+
+  layoutGroupMembers(id = this.selectedId, save = true) {
     const group = this.nodes.get(id);
     if (!isGroupNode(group)) return false;
-    const slots = this.groupSlots(group);
-    if (!slots.length) return false;
+    const rows = groupRowGeometry(groupRows(group.data), this.nodes, group.x + 12, group.y + 52);
     let changed = false;
-    const members = memberIdsOf(group.data).map((id) => this.nodes.get(id)).filter(Boolean);
-    const minW = members.length > 0 ? 0 : NODE_CONFIG[GROUP_TYPE].w;
-    let right = group.x + minW - 12;
-    let bottom = group.y + NODE_CONFIG[GROUP_TYPE].h - 12;
-    slots.forEach(({ member, x, y }) => {
-      right = Math.max(right, x + member.w);
-      bottom = Math.max(bottom, y + member.h);
-      if (member.id === draggingId || (member.x === x && member.y === y)) return;
-      changed = true;
-      member.x = x;
-      member.y = y;
-      Object.assign(member.container.style, { left: `${x}px`, top: `${y}px` });
-    });
-    if (draggingId != null) {
-      const w = right - group.x + 12;
-      const h = bottom - group.y + 12;
-      changed ||= group.w !== w || group.h !== h;
-      group.w = w;
-      group.h = h;
-      Object.assign(group.container.style, { width: `${w}px`, height: `${h}px` });
-    } else this.fitContainerBounds(group);
-    if (!changed) return false;
+    for (const row of rows) {
+      for (const { member, x, y } of row.slots) {
+        if (member.x === x && member.y === y) continue;
+        changed = true;
+        Object.assign(member, { x, y });
+        Object.assign(member.container.style, { left: `${x}px`, top: `${y}px` });
+      }
+    }
+    const { w, h } = group;
+    this.fitContainerBounds(group);
+    if (!changed && group.w === w && group.h === h) return false;
     this.state.connectionManager?.redraw();
     this.updateFloatingToolbar();
     this.requestMinimapRender();
     if (save) this.scheduleHistory();
     return true;
-  }
-
-  setGroupColumns(id, value) {
-    const group = this.nodes.get(id);
-    if (!isGroupNode(group)) return;
-    const members = memberIdsOf(group.data);
-    const minColumns = members.length > 0 ? 1 : 2;
-    const columns = Math.min(8, Math.max(minColumns, Math.trunc(Number(value)) || GROUP_DEFAULT_COLUMNS));
-    if (columns === group.data.columns) return;
-    group.data.columns = columns;
-    this.layoutGroupMembers(id);
-    this.refreshNode(group);
-    this.scheduleHistory();
   }
 
   dissolveCollection(id = this.selectedId) {
@@ -5979,12 +5954,14 @@ export class NodeManager {
   getInputPoint(nodeId) {
     const node = this.nodes.get(nodeId);
     if (!node) return null;
-    return { x: node.x, y: node.y + node.h / 2 };
+    const { x, y, h } = this.groupDragPreview?.rect(node) ?? node;
+    return { x, y: y + h / 2 };
   }
 
   getOutputPoint(nodeId) {
     const node = this.nodes.get(nodeId);
     if (!node) return null;
-    return { x: node.x + node.w, y: node.y + node.h / 2 };
+    const { x, y, w, h } = this.groupDragPreview?.rect(node) ?? node;
+    return { x: x + w, y: y + h / 2 };
   }
 }

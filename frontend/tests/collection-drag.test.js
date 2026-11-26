@@ -168,3 +168,153 @@ test('群组成员仍保持单成员拖动', () => {
   nm.startDrag(1, 40, 80, 40, 80);
   assert.deepEqual(nm.dragging.items.map((item) => item.id), [1]);
 });
+
+function groupFixture() {
+  const group = node(10, 'group', 0, 0, [1, 2, 3, 4]);
+  group.data.columns = 2;
+  const wide = node(4, 'text', 0, 0);
+  wide.w = 300;
+  const nm = fixture([group, node(1, 'image-generation', 0, 0), node(2, 'text', 0, 0), node(3, 'text', 0, 0), wide], [1]);
+  nm.layoutGroupMembers(10, false);
+  return { nm, group };
+}
+
+test('群组在 10% 缩放下跨行回拖，按最后一条插入线落位且不限制列数', () => {
+  const { nm, group } = groupFixture();
+  nm.state.scale = 0.1;
+  let guide;
+  nm.renderAlignmentGuides = (guides) => { guide = guides[0]; };
+  nm.startDrag(1, 12, 52, 52, 82);
+  nm.updateDrag(355, 150);
+  assert.equal(guide.pos, 404);
+  nm.updateDrag(115, 150);
+  assert.deepEqual(guide, { axis: 'x', pos: 96, start: 120, end: 180, insertion: true });
+  assert.deepEqual(group.data.memberIds, [1, 2, 3, 4]);
+  nm.endDrag();
+  assert.deepEqual(group.data.memberIds, [2, 3, 1, 4]);
+  assert.deepEqual(group.data.rowSizes, [1, 3]);
+  assert.deepEqual([3, 1, 4].map((id) => nm.nodes.get(id).y), [120, 120, 120]);
+});
+
+test('把群组成员拖到行间会新建一行，重新计算布局时保留分行', () => {
+  const { nm, group } = groupFixture();
+  let guide;
+  nm.renderAlignmentGuides = (guides) => { guide = guides[0]; };
+  nm.startDrag(1, 12, 52, 52, 82);
+  nm.updateDrag(80, 116);
+  assert.equal(guide.axis, 'y');
+  assert.equal(guide.pos, 116);
+  nm.endDrag();
+  assert.deepEqual(group.data.memberIds, [2, 1, 3, 4]);
+  assert.deepEqual(group.data.rowSizes, [1, 1, 2]);
+  nm.fitAllContainerBounds();
+  assert.deepEqual([2, 1, 3, 4].map((id) => nm.nodes.get(id).y), [52, 120, 188, 188]);
+  nm.detachMember(1);
+  nm.layoutGroupMembers(10, false);
+  assert.deepEqual(group.data.rowSizes, [1, 2]);
+  assert.equal(nm.nodes.get(3).y, 120);
+});
+
+test('鼠标进入预览撑开的外框仍能按插入线落位', () => {
+  const { nm, group } = groupFixture();
+  let guide;
+  nm.renderAlignmentGuides = ([first]) => { guide = first; };
+  nm.startDrag(1, 12, 52, 52, 82);
+  nm.updateDrag(355, 150);
+  const insertion = guide;
+  assert.ok(insertion?.insertion);
+  assert.ok(group.w < 440 && parseFloat(group.container.style.width) > 440);
+  nm.updateDrag(440, 150);
+  assert.deepEqual(guide, insertion);
+  nm.endDrag();
+  assert.deepEqual(group.data.memberIds, [2, 3, 4, 1]);
+  assert.deepEqual(group.data.rowSizes, [1, 3]);
+});
+
+test('对齐吸附抵消位移时仍按插入线新建行', () => {
+  const { nm, group } = groupFixture();
+  let guide;
+  nm.renderAlignmentGuides = ([first]) => { guide = first; };
+  nm.startDrag(2, 100, 52, 140, 64);
+  nm.updateDrag(140, 59);
+  assert.equal(guide?.axis, 'y');
+  assert.deepEqual([nm.nodes.get(2).x, nm.nodes.get(2).y], [100, 52]);
+  nm.endDrag();
+  assert.deepEqual(group.data.memberIds, [2, 1, 3, 4]);
+  assert.deepEqual(group.data.rowSizes, [1, 1, 2]);
+});
+
+test('滚轮缩放后不再移动指针，松手采用最后显示的新行', () => {
+  const { nm, group } = groupFixture();
+  let guide;
+  nm.renderAlignmentGuides = ([first]) => { guide = first; };
+  nm.state.scale = 1;
+  nm.startDrag(1, 12, 52, 52, 82);
+  nm.updateDrag(180, 59.5);
+  assert.equal(guide?.axis, 'y');
+  nm.state.scale = 1.1;
+  nm.endDrag();
+  assert.deepEqual(group.data.memberIds, [1, 2, 3, 4]);
+  assert.deepEqual(group.data.rowSizes, [1, 1, 2]);
+});
+
+test('下一次拖动打断动画时，连线立即回到群组边缘', (t) => {
+  const { nm, group } = groupFixture();
+  let frame;
+  let endpoint;
+  const previousFrame = globalThis.requestAnimationFrame;
+  const previousCancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (next) => { frame = next; return 1; };
+  globalThis.cancelAnimationFrame = () => { frame = null; };
+  t.after(() => {
+    globalThis.requestAnimationFrame = previousFrame;
+    globalThis.cancelAnimationFrame = previousCancel;
+  });
+  nm.state.connectionManager.redraw = () => { endpoint = nm.getOutputPoint(10).x; };
+  nm.startDrag(1, 12, 52, 52, 82);
+  nm.updateDrag(355, 150);
+  frame(performance.now() + 150);
+  assert.ok(endpoint > 412 && endpoint < 500);
+  nm.endDrag();
+  nm.startDrag(2, 12, 52, 52, 82);
+  assert.equal(endpoint, group.x + group.w);
+  assert.equal(frame, null);
+});
+
+test('取消群组拖动会恢复原位，不提交预览顺序', () => {
+  const { nm, group } = groupFixture();
+  nm.startDrag(1, 12, 52, 52, 82);
+  nm.updateDrag(180, 150);
+  assert.equal(nm.nodes.get(2).container.style.left, '12px');
+  assert.equal(group.container.style.width, `${group.w + 88}px`);
+  nm.endDrag({ cancelled: true });
+  assert.deepEqual(group.data.memberIds, [1, 2, 3, 4]);
+  assert.deepEqual([nm.nodes.get(1).x, nm.nodes.get(1).y], [12, 52]);
+  assert.equal(nm.nodes.get(2).container.style.left, '100px');
+  assert.equal(group.container.style.width, `${group.w}px`);
+});
+
+test('图片换行拖动期间工具条不重显，松手后恢复', (t) => {
+  const { nm } = groupFixture();
+  nm.nodes.get(1).data.image = '/picture.png';
+  nm.state.position = { x: 0, y: 0 };
+  nm.state.scale = 1;
+  nm.state.connectionManager.getIncomingSources = () => [];
+  t.mock.method(nm, 'updateFloatingToolbar', NodeManager.prototype.updateFloatingToolbar);
+  const classes = new Set();
+  nm.floatingToolbar = {
+    classList: { add: (name) => classes.add(name), remove: (...names) => names.forEach((name) => classes.delete(name)) },
+    querySelectorAll: () => [], style: {}, offsetWidth: 100, offsetHeight: 30,
+  };
+  const previousFrame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (frame) => frame(performance.now() + 300);
+  t.after(() => { globalThis.requestAnimationFrame = previousFrame; });
+  nm.updateFloatingToolbar();
+  assert.ok(classes.has('is-visible'));
+  nm.startDrag(1, 12, 52, 52, 82);
+  nm.updateDrag(120, 150);
+  nm.updateFloatingToolbar();
+  assert.ok(!classes.has('is-visible'));
+  nm.endDrag();
+  assert.ok(classes.has('is-visible'));
+});

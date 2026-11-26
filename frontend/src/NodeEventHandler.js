@@ -220,11 +220,9 @@ export class NodeEventHandler {
         event.preventDefault();
         event.stopPropagation();
         const node = this.nm.getNode(id);
-        if (!node) return;
+        if (!isPreviewNode(node)) return;
         const current = Math.max(1, Number(node.data.columns) || PREVIEW_COLUMNS);
-        const next = (button.dataset.previewColumns || button.dataset.groupColumns) === 'increment' ? current + 1 : current - 1;
-        if (button.dataset.groupColumns) this.nm.setGroupColumns(id, next);
-        else if (isPreviewNode(node)) this.nm.setPreviewColumns(id, next);
+        this.nm.setPreviewColumns(id, current + (button.dataset.previewColumns === 'increment' ? 1 : -1));
       }, { signal });
     });
 
@@ -1022,7 +1020,7 @@ export class NodeEventHandler {
         const target = this.state.connectionManager?.findSnapTarget(node.x + node.w / 2, node.y + node.h / 2, dragId);
         if (target) this.state.connectionManager.splitConnection(target.connection, target.point.x, target.point.y, dragId);
       }
-      this.nm.endDrag();
+      this.nm.endDrag({ cancelled: event.type === 'pointercancel' });
       dragContainer?.classList.remove('dragging');
       this.nm.getNode(dragId)?.container?.classList.remove('dragging');
       document.querySelectorAll('.is-drag-source').forEach((element) => element.classList.remove('is-drag-source'));

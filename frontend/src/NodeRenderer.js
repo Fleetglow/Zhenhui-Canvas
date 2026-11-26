@@ -77,10 +77,11 @@ export class NodeRenderer {
     el.classList.toggle('has-image-data', isGenerationNode(node) && Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
     el.classList.toggle('has-multiple-images', isGenerationNode(node) && node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
     el.dataset.nodeId = String(node.id);
-    el.style.left = `${node.x}px`;
-    el.style.top = `${node.y}px`;
-    el.style.width = `${node.w}px`;
-    el.style.height = `${node.h}px`;
+    const { x, y, w, h } = this.nm.groupDragPreview?.rect(node) ?? node;
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.style.width = `${w}px`;
+    el.style.height = `${h}px`;
 
     const inputPort = node.type === 'group' ? '' : '<button class="canvas-node-port canvas-node-port-in" type="button" aria-label="输入端口"></button>';
     el.innerHTML = `
@@ -176,10 +177,11 @@ export class NodeRenderer {
     container.classList.toggle('has-image-data', Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
     container.classList.toggle('has-multiple-images', node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
     container.classList.toggle('selected', this.nm.isSelected(node.id));
-    container.style.left = `${node.x}px`;
-    container.style.top = `${node.y}px`;
-    container.style.width = `${node.w}px`;
-    container.style.height = `${node.h}px`;
+    const { x, y, w, h } = this.nm.groupDragPreview?.rect(node) ?? node;
+    container.style.left = `${x}px`;
+    container.style.top = `${y}px`;
+    container.style.width = `${w}px`;
+    container.style.height = `${h}px`;
     this.nm.syncNodeCanvasVisibility(node);
     this.nm.bindEvents(container, node.id, root);
     this.nm.canvasImages?.rebind(container);
