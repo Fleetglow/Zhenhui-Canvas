@@ -881,7 +881,7 @@ export class NodeManager {
       { action: 'group-layout-menu', icon: 'group-auto-layout', title: '自动布局', types: ['group'], dropdown: true },
       { action: 'dissolve-group', icon: 'dissolve', title: '解散', types: ['group'] },
       { separatorFor: 'batch-download' },
-      { action: 'batch-download', icon: 'preview-download', title: '批量下载', types: ['multiple'], batchDownload: true },
+      { action: 'batch-download', icon: 'preview-download', title: '批量下载', types: ['multiple', 'collection', 'group'], batchDownload: true },
       { separatorFor: 'batch-run' },
       { action: 'batch-run', icon: 'play', title: '批量运行', types: ['multiple'], batchRun: true },
       null,
@@ -1152,23 +1152,25 @@ export class NodeManager {
           void this.runGeneration(nodeId);
           break;
         case 'batch-download': {
-          const ids = this.batchImageIds(undefined, (id) => this.hasDownloadableImage(id));
+          const container = this.selectedIds.size === 1 ? node : null;
           const items = [];
-          for (const id of ids) {
-            const n = this.nodes.get(id);
-            if (!n) continue;
-            // results数组
-            if (n.data.results) {
-              n.data.results.forEach((result, idx) => {
-                if (result?.status === 'success' && result.url) {
-                  items.push({ url: result.url, nodeId: id, index: idx });
-                }
+          for (const id of this.batchDownloadIds(container)) {
+            const member = this.nodes.get(id);
+            const { image, images, results } = member.data;
+            if (isPreviewNode(member)) {
+              (Array.isArray(images) ? images : []).forEach((item, index) => {
+                if (item?.url) items.push({ url: item.url, nodeId: id, index });
               });
+              continue;
             }
-            // 单图
-            if (n.data.image && !items.some((item) => item.url === n.data.image)) {
-              items.push({ url: n.data.image, nodeId: id, index: 0 });
-            }
+            let uploadIndex = 0;
+            if (Array.isArray(results)) results.forEach((result, index) => {
+              if (result?.status === 'success' && result.url) {
+                items.push({ url: result.url, nodeId: id, index });
+                if (index === 0 && result.url !== image) uploadIndex = results.length;
+              }
+            });
+            if (image) items.push({ url: image, nodeId: id, index: uploadIndex });
           }
           await this.downloadImagesAsZip(items);
           break;
@@ -1295,9 +1297,16 @@ export class NodeManager {
     return content.map((node) => node.id).filter(test);
   }
 
-  hasDownloadableImage(id) {
-    const node = this.nodes.get(id);
-    return Boolean(node?.data.image || node?.data.results?.some((r) => r?.status === 'success' && r.url));
+  batchDownloadIds(container, selected) {
+    const hasImage = (id) => {
+      const node = this.nodes.get(id);
+      const { image, images, results } = node?.data || {};
+      if (isPreviewNode(node)) return Array.isArray(images) && images.some((item) => item?.url);
+      return Boolean(image || (Array.isArray(results) && results.some((result) => result?.status === 'success' && result.url)));
+    };
+    return isContainerNode(container)
+      ? this.containerDescendants(container.id).filter(hasImage)
+      : this.batchImageIds(selected, hasImage);
   }
 
   updateFloatingToolbar() {
@@ -1333,7 +1342,7 @@ export class NodeManager {
     }
     const batchIds = this.batchImageIds(selected);
     const showBatchRun = buttonType === 'multiple' && batchIds.some((id) => this.nodes.get(id)?.data.status !== 'generating' && !this.generationController?.timers.has(id));
-    const showBatchDownload = buttonType === 'multiple' && this.batchImageIds(selected, (id) => this.hasDownloadableImage(id)).length > 0;
+    const showBatchDownload = (buttonType === 'multiple' || isContainerNode(node)) && this.batchDownloadIds(node, selected).length > 0;
     if (isCollectionNode(node)) this.floatingToolbar.querySelectorAll('.floating-color-menu-item').forEach((item) => {
       item.setAttribute('aria-checked', String(item.dataset.color === node.data.color));
     });
@@ -2901,6 +2910,9 @@ export class NodeManager {
     const parent = this.nodes.get(this.containerParentId(node?.id));
     if (isAutoLayoutGroup(parent) && this.dragging?.parentId !== parent.id) this.layoutGroupMembers(parent.id);
     else if (parent && !isAutoLayoutGroup(parent)) this.fitContainerBounds(parent);
+    if (parent && isPreviewNode(node) && this.selectedIds.size === 1 && isContainerNode(this.nodes.get(this.selectedId))) {
+      this.updateFloatingToolbar();
+    }
   }
 
   refreshGenerationNode(node) {
