@@ -1,3 +1,6 @@
+import { createElement, createRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Search } from './Search';
 import { icons } from './icons.js';
 import { renderAgentExecution } from './AgentExecution.js';
 import { mountCreationComposer } from './creation-composer.js';
@@ -17,7 +20,7 @@ import progressDownSvg from './assets/navigation/progress-down.svg?raw';
 const progressDown = progressDownSvg.replaceAll('fill="#000714" fill-opacity="0.623529"', 'fill="currentColor"');
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const icon = (name) => String(icons[({ add: 'template-add', search: 'template-search', image: 'template-image', edit: 'template-edit', refresh: 'generate', delete: 'template-delete' })[name] || name] || '').replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"');
+const icon = (name) => String(icons[({ add: 'template-add', image: 'template-image', edit: 'template-edit', refresh: 'generate', delete: 'template-delete' })[name] || name] || '').replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"');
 const button = (action, label, name, extra = '') => `<button type="button" data-action="${action}" ${extra} title="${escape(label)}" aria-label="${escape(label)}">${icon(name)}<span>${escape(label)}</span></button>`;
 const safeImage = (url) => typeof url === 'string' && /^\/api\/(?:conversations\/[a-f0-9]{32}\/assets\/|projects\/[a-f0-9]{32}\/assets\/|assets\/|templates\/assets\/)/.test(url) ? url : '';
 const thumbnail = (url, edge = 512) => thumbnailUrl(safeImage(url), edge) || '';
@@ -78,7 +81,7 @@ export function mountConversationPage(container) {
     <div class="conversation-list" aria-live="polite"></div>
   </aside><section class="conversation-main">
     <header class="conversation-header"><div class="conversation-title-bar">${button('expand', '展开对话列表', 'agent-sidebar', 'class="conversation-expand"')}<span class="conversation-title">新对话</span></div>
-    <label class="conversation-search">${icon('search')}<input type="search" placeholder="搜索" aria-label="搜索当前对话内容" maxlength="200">${button('clear-search', '清空搜索', 'template-close', 'class="conversation-search-clear" hidden')}</label></header>
+    <div class="conversation-search"></div></header>
     <div class="conversation-notice" role="alert" hidden><span class="conversation-notice-text"></span>${button('close-notice', '关闭提示', 'template-close', 'class="conversation-notice-close"')}</div>
     <div class="conversation-workspace">
       <canvas class="conversation-background" aria-hidden="true"></canvas>
@@ -139,6 +142,7 @@ export function mountConversationPage(container) {
   bottomObserver.observe(scroll);
   bottomObserver.observe(records);
   const expandedMessages = new Set();
+  const expandedSteps = new Map();
   function layoutMessages() {
     for (const message of records.querySelectorAll('.conversation-message.is-user[data-message]')) {
       const content = message.querySelector('.conversation-message-content');
@@ -163,7 +167,9 @@ export function mountConversationPage(container) {
   let noticeTimer;
   let startupError = '';
   let startupDismissed = false;
-  const search = root.querySelector('input[type="search"]');
+  const search = createRef();
+  const searchRoot = createRoot(root.querySelector('.conversation-search'));
+  let searchQuery = '';
   const dialog = root.querySelector('.conversation-dialog');
   let active = true;
   let conversation;
@@ -350,7 +356,7 @@ export function mountConversationPage(container) {
     if (!item || editingTitle?.isConnected) return;
     let target = [...list.querySelectorAll('[data-action="select"]')].find((element) => element.dataset.id === item.id);
     if (!target) {
-      search.value = '';
+      search.current?.clear();
       await refreshList();
       if (!active) return;
       target = [...list.querySelectorAll('[data-action="select"]')].find((element) => element.dataset.id === item.id);
@@ -594,7 +600,7 @@ export function mountConversationPage(container) {
       busy = Boolean(state.busy);
       agentBusy = Boolean(state.agentBusy);
       updateComposerBusy();
-      if (conversation?.id !== previousId) { progressTasks.clear(); questionDrafts.clear(); expandedMessages.clear(); rendered = ''; }
+      if (conversation?.id !== previousId) { progressTasks.clear(); questionDrafts.clear(); expandedMessages.clear(); expandedSteps.clear(); rendered = ''; }
       // Opening may emit several revisions before task recovery finishes.
       if (state.selecting) {
         restoringDraft = true;
@@ -726,8 +732,7 @@ export function mountConversationPage(container) {
       else entries.unshift(entry);
     }
     renderList();
-    const query = search.value.trim();
-    root.querySelector('.conversation-search-clear').hidden = !search.value;
+    const query = searchQuery.trim().replace(/\s+/g, ' ');
     const logs = generationRecords();
     const messages = (conversation?.messages || []).map((message) => ({ ...message }));
     for (const job of jobs.filter((item) => item.kind === 'agent')) {
@@ -753,7 +758,13 @@ export function mountConversationPage(container) {
     rendered = signature;
     closeReferencePreview();
     const stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
-    const expandedSteps = new Map([...records.querySelectorAll('[data-execution-key]')].map((detail) => [detail.dataset.executionKey, detail.open]));
+    const executionPrefix = `${conversation?.id}:`;
+    for (const detail of records.querySelectorAll('[data-execution-key]')) {
+      if (detail.dataset.executionKey.startsWith(executionPrefix)) expandedSteps.set(detail.dataset.executionKey, detail.open);
+    }
+    const focused = document.activeElement;
+    const focusedStep = records.contains(focused) && focused.matches('summary') ? focused.parentElement.dataset.executionKey : null;
+    let restoreStepFocus;
     const groups = groupedBlocks([
       ...logs.map((record) => ({ kind: 'image', record, time: timestamp(record.createdAt) })),
       ...messages.filter((record) => record.clientTask?.kind !== 'image').map((record) => ({ kind: 'message', record, time: timestamp(record.createdAt) })),
@@ -804,9 +815,10 @@ export function mountConversationPage(container) {
       if (!steps.childElementCount) continue;
       const details = steps.matches('details') ? [steps, ...steps.querySelectorAll('details')] : [...steps.querySelectorAll('details')];
       details.forEach((detail, index) => {
-        const key = `${conversation?.id}:${message.id}:${detail.dataset.stepKey || index}`;
+        const key = `${executionPrefix}${message.id}:${detail.dataset.stepKey || index}`;
         detail.dataset.executionKey = key;
         if (expandedSteps.has(key)) detail.open = expandedSteps.get(key);
+        if (key === focusedStep) restoreStepFocus = detail.querySelector('summary');
       });
       const questionContents = [
         ...(execution.questions || []).map((question) => question.content),
@@ -841,6 +853,7 @@ export function mountConversationPage(container) {
     updateGenerationTimes();
     layoutPrompts();
     layoutMessages();
+    if (restoreStepFocus?.isConnected) restoreStepFocus.focus({ preventScroll: true });
     if (!loadingEarlier && (startAtBottom || stick)) bottom();
     else { acknowledgeProgress(); renderProgress(); }
   }
@@ -851,7 +864,7 @@ export function mountConversationPage(container) {
     const job = jobs.find((item) => item.kind === 'agent' && item.jobId === record.jobId);
     const execution = job && !['success', 'error', 'cancelled', 'interrupted'].includes(job.status) ? job : record.execution || job;
     if (execution) text.push(renderAgentExecution(execution, (id) => composer?.platformName(id) || id).textContent);
-    return text.join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase());
+    return text.join(' ').replace(/\s+/g, ' ').toLocaleLowerCase().includes(query.toLocaleLowerCase());
   }
   function loadEarlier() {
     if (!active || !hasEarlier || loadingEarlier) return;
@@ -867,7 +880,7 @@ export function mountConversationPage(container) {
   }
   function filterSearchResults(query) {
     const excluded = 'button:not(.agent-question-options > button), input, textarea, select, svg, .conversation-prompt-full, .generation-time-badge, .conversation-image-status, .conversation-message-content[hidden]';
-    const expression = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+    const expression = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'), 'giu');
     let matches = 0;
     let heading;
     const headings = new Map();
@@ -966,7 +979,7 @@ export function mountConversationPage(container) {
     if (action === 'close-notice') { hideNotice(true); return; }
     if (action === 'load-earlier') { loadEarlier(); return; }
     if (action === 'clear-search') {
-      event.preventDefault(); search.value = ''; render(); search.focus(); return;
+      event.preventDefault(); search.current?.clear(true); return;
     }
     if (action === 'use-prompt' && record) {
       composer.setValue({ prompt: record.prompt || '' });
@@ -999,7 +1012,13 @@ export function mountConversationPage(container) {
       }
       return;
     }
-    if (action === 'collapse' || action === 'expand') { closeMenu(); root.classList.toggle('is-collapsed', action === 'collapse'); }
+    if (action === 'collapse' || action === 'expand') {
+      const collapsed = action === 'collapse';
+      closeMenu();
+      root.classList.toggle('is-collapsed', collapsed);
+      root.querySelector('.conversation-sidebar').inert = collapsed;
+      root.querySelector(`[data-action="${collapsed ? 'expand' : 'collapse'}"]`).focus({ preventScroll: true });
+    }
     if (action === 'bottom') { bottom(); composer.focus(); }
     if (action === 'select' && !submitting && !uploading) await select(id);
     if (action === 'new' && !submitting && !uploading) await newConversation();
@@ -1074,7 +1093,7 @@ export function mountConversationPage(container) {
   }, { signal });
   window.addEventListener('resize', () => closeMenu(), { signal });
   list.addEventListener('scroll', () => closeMenu(), { signal, passive: true });
-  search.addEventListener('input', () => { render(); }, { signal });
+  searchRoot.render(createElement(Search, { ref: search, onQueryChange(value) { searchQuery = value; render(); } }));
   let resizeTimer;
   function setReading(reading) {
     if (root.classList.contains('is-reading') === reading) return;
@@ -1189,6 +1208,7 @@ export function mountConversationPage(container) {
     active = false; closeMenu(); controller.abort();
     void store.dispose(draft).catch((cause) => console.error('离开对话页时草稿保存失败', cause));
     composer.destroy();
+    searchRoot.unmount();
     unmountEyeTracker();
     clearPendingFiles();
     sharedLightbox?.close(); sharedTemplates?.close({ restoreFocus: false }); templateHost = null; lightboxHost = null; lightboxPlatforms = null; lightboxError = null;

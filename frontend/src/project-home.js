@@ -1,3 +1,6 @@
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Search } from './Search';
 import { icons } from './icons.js';
 import { escapeHtml } from './utils.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
@@ -11,8 +14,9 @@ root.innerHTML = `<aside class="project-home-sidebar">
   <div id="project-home-workspaces"></div>
 </aside>
 <section class="project-home-main" aria-label="画布">
-  <header><button class="project-home-expand" type="button" data-action="expand-sidebar" aria-label="展开项目列表" title="展开项目列表" aria-expanded="false">${icons['agent-sidebar']}</button><h2 id="project-home-title">画布</h2><span id="project-home-count">0</span></header>
+  <header><button class="project-home-expand" type="button" data-action="expand-sidebar" aria-label="展开项目列表" title="展开项目列表" aria-expanded="false">${icons['agent-sidebar']}</button><h2 id="project-home-title">画布</h2><span id="project-home-count">0</span><div class="project-home-search"></div></header>
   <div class="app-page-notice" role="status" aria-live="polite" hidden></div>
+  <p class="project-home-search-empty" role="status" hidden>没有找到匹配的画布</p>
   <div id="project-home-grid" class="project-home-grid"></div>
 </section>`;
 container.replaceChildren(root);
@@ -20,6 +24,11 @@ container.replaceChildren(root);
 const controller = new AbortController();
 const overlays = new Set();
 const status = root.querySelector('.app-page-notice');
+const grid = root.querySelector('#project-home-grid');
+const count = root.querySelector('#project-home-count');
+const searchEmpty = root.querySelector('.project-home-search-empty');
+const searchRoot = createRoot(root.querySelector('.project-home-search'));
+let searchQuery = '';
 let active = true;
 let refreshVersion = 0;
 let index;
@@ -150,6 +159,20 @@ const orderedWorkspaces = () => index.workspaces
     return a.order - b.order;
   });
 
+function filterProjects() {
+  let matches = 0;
+  for (const card of grid.children) {
+    if (card.dataset.projectName === undefined) {
+      card.hidden = Boolean(searchQuery);
+      continue;
+    }
+    card.hidden = !card.dataset.projectName.includes(searchQuery);
+    if (!card.hidden) matches++;
+  }
+  count.textContent = matches;
+  searchEmpty.hidden = !index || !searchQuery || matches > 0;
+}
+
 async function render() {
   if (!active) return;
   const version = ++renderVersion;
@@ -211,7 +234,6 @@ async function render() {
   });
 
   root.querySelector('#project-home-title').textContent = workspace?.name || '画布';
-  root.querySelector('#project-home-count').textContent = workspace?.projectIds?.length || 0;
   const projectMap = new Map(index.projects.map((project) => [project.id, project]));
   const metas = (workspace?.projectIds || [])
     .map((id, position) => ({ ...projectMap.get(id), position }))
@@ -233,6 +255,7 @@ async function render() {
     card.className = 'project-home-card';
     card.draggable = true;
     card.dataset.projectId = meta.id;
+    card.dataset.projectName = String(meta.name ?? '').toLowerCase();
     card.innerHTML = `<div class="project-home-preview-clip"><div class="project-home-preview image-count-0"></div></div><div class="project-home-card-info"><div class="project-home-card-copy"><h3></h3><p>${formatTime(meta.updatedAt || meta.createdAt)} 修改</p></div><button class="project-home-card-more" data-action="project-menu" aria-label="画布菜单">${icons.more}</button></div>`;
     // updatedAt has second precision; revalidate visible summaries on every render.
     pending.set(card, meta);
@@ -249,7 +272,8 @@ async function render() {
     }
     return card;
   });
-  root.querySelector('#project-home-grid').replaceChildren(newCard, ...cards);
+  grid.replaceChildren(newCard, ...cards);
+  filterProjects();
   previewObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (!entry.isIntersecting || !pending.has(entry.target)) continue;
@@ -416,9 +440,10 @@ listen(document, 'click', async (event) => {
     const collapsed = sidebarAction === 'collapse-sidebar';
     closeOverlays();
     root.classList.toggle('is-collapsed', collapsed);
+    root.querySelector('.project-home-sidebar').inert = collapsed;
     root.querySelector('[data-action="collapse-sidebar"]').setAttribute('aria-expanded', String(!collapsed));
     root.querySelector('[data-action="expand-sidebar"]').setAttribute('aria-expanded', String(!collapsed));
-    root.querySelector(`[data-action="${collapsed ? 'expand-sidebar' : 'collapse-sidebar'}"]`).focus();
+    root.querySelector(`[data-action="${collapsed ? 'expand-sidebar' : 'collapse-sidebar'}"]`).focus({ preventScroll: true });
     return;
   }
   if (!index) return;
@@ -587,6 +612,14 @@ listen(root, 'drop', async (event) => {
   await refresh();
 });
 
+searchRoot.render(createElement(Search, {
+  scope: '画布列表',
+  inputLabel: '搜索画布名称',
+  onQueryChange(value) {
+    searchQuery = value.trim().toLowerCase();
+    filterProjects();
+  },
+}));
 void refresh();
 
 return function unmountProjectHome() {
@@ -604,6 +637,7 @@ return function unmountProjectHome() {
   workspaceId = undefined;
   workspaceClickTime = 0;
   index = undefined;
+  searchRoot.unmount();
   root.remove();
 };
 }

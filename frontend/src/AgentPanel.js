@@ -10,6 +10,7 @@ import { icons as sharedIcons } from "./icons.js";
 import { agentCanvasMethods } from "./AgentCanvasOperations.js";
 import { localizeGenerationError } from "./ErrorHandler.js";
 import { mountEyeTracker } from "./mount-eye-tracker.js";
+import { playClickSound } from "./click-sfx.js";
 
 const SKILL_BOOK_ICON = sharedIcons.skill;
 // 等待节点生成结束的上限：后端重启/任务丢失时节点状态不会回写，没有超时就会永久 busy。
@@ -211,6 +212,7 @@ export class AgentPanel extends AgentCore {
     const root = document.createElement("aside");
     root.id = "agent-panel";
     root.hidden = true;
+    root.inert = true;
     root.style.setProperty("--agent-panel-width", `${this.panelWidth}px`);
     root.innerHTML = `
       <button class="agent-resize-handle" type="button" aria-label="调整 Agent 面板宽度"></button>
@@ -578,7 +580,9 @@ export class AgentPanel extends AgentCore {
   }
 
   open() {
+    this.root.classList.remove("is-closing-fullscreen");
     this.root.hidden = false;
+    this.root.inert = false;
     void this.loadSkills();
     document.body.classList.add("agent-panel-open");
     document
@@ -589,11 +593,16 @@ export class AgentPanel extends AgentCore {
       ?.classList.remove("has-agent-result");
     this.syncCanvasLayout();
     this.render();
-    this.input.focus();
+    this.input.focus({ preventScroll: true });
   }
 
   close() {
     const returnFocus = this.root.contains(document.activeElement);
+    this.fullscreenTransition?.skipTransition();
+    this.fullscreenTransition = null;
+    this.root.classList.remove("is-switching-fullscreen");
+    if (this.isFullscreen) this.root.classList.add("is-closing-fullscreen");
+    this.root.inert = true;
     this.root.hidden = true;
     if (this.isFullscreen) this.setFullscreen(false);
     this.clearEmptyEye();
@@ -614,18 +623,38 @@ export class AgentPanel extends AgentCore {
     return this.root.classList.contains("is-fullscreen");
   }
 
-  setFullscreen(fullscreen) {
-    const messages = this.messagesEl;
-    const atBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 2;
-    this.root.classList.toggle("is-fullscreen", fullscreen);
-    this.fullscreenButton.setAttribute("aria-pressed", String(fullscreen));
-    this.fullscreenButton.title = fullscreen ? "退出全屏" : "全屏";
-    document.body.classList.toggle("agent-panel-fullscreen", fullscreen);
-    document.getElementById("canvas-workspace")?.toggleAttribute("inert", fullscreen);
-    if (!this.root.hidden) {
-      if (atBottom) messages.scrollTop = messages.scrollHeight;
-      this.syncCanvasLayout();
+  setFullscreen(fullscreen, afterLayout) {
+    const apply = () => {
+      const messages = this.messagesEl;
+      const atBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 2;
+      this.root.classList.toggle("is-fullscreen", fullscreen);
+      this.fullscreenButton.setAttribute("aria-pressed", String(fullscreen));
+      this.fullscreenButton.title = fullscreen ? "退出全屏" : "全屏";
+      document.body.classList.toggle("agent-panel-fullscreen", fullscreen);
+      document.getElementById("canvas-workspace")?.toggleAttribute("inert", fullscreen);
+      if (!this.root.hidden) {
+        if (atBottom) messages.scrollTop = messages.scrollHeight;
+        this.syncCanvasLayout();
+        afterLayout?.();
+      }
+    };
+    if (this.root.hidden || document.hidden || !document.startViewTransition
+      || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      apply();
+      return;
     }
+    this.root.classList.add("is-switching-fullscreen");
+    const transition = document.startViewTransition(() => {
+      if (this.fullscreenTransition === transition) apply();
+    });
+    this.fullscreenTransition = transition;
+    transition.ready.catch(() => {}); // Skipping the animation still applies the layout.
+    const cleanup = () => {
+      if (this.fullscreenTransition !== transition) return;
+      this.fullscreenTransition = null;
+      this.root.classList.remove("is-switching-fullscreen");
+    };
+    transition.finished.then(cleanup, cleanup);
   }
 
   toggle() {
@@ -1525,6 +1554,7 @@ export class AgentPanel extends AgentCore {
       createdAt: Date.now(),
     };
     session.messages.push(userMessage);
+    playClickSound();
     if (session.title === "未命名对话" || session.title === "新会话")
       session.title = content.slice(0, 20);
     session.updatedAt = Date.now();
@@ -2568,12 +2598,18 @@ export class AgentPanel extends AgentCore {
       'locate-node': () => {
         const id = Number(getDataset(event, "[data-node-id]")?.nodeId);
         if (this.state.nodeManager.nodes.has(id)) {
-          const fullscreen = this.isFullscreen;
-          if (window.innerWidth <= 720) this.close();
-          else if (fullscreen) this.setFullscreen(false);
-          this.state.nodeManager.restoreSelection([id]);
-          if (fullscreen) requestAnimationFrame(() => this.state.focusSelection?.());
-          else this.state.focusSelection?.();
+          const focus = () => {
+            this.state.nodeManager.restoreSelection([id]);
+            this.state.focusSelection?.();
+          };
+          if (window.innerWidth <= 720) {
+            this.close();
+            focus();
+          } else if (this.isFullscreen) {
+            this.setFullscreen(false, focus);
+          } else {
+            focus();
+          }
         }
       },
       'open-result': () => {

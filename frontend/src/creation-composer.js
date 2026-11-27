@@ -6,6 +6,7 @@ import { conversationImageDimensions, normalizeConversationAttachments } from '.
 import { GENERATION_DEFAULTS } from './constants.js';
 import { STORAGE_KEYS } from './storageKeys.js';
 import { modelDisplayName } from './PlatformResolver.js';
+import { playClickSound } from './click-sfx.js';
 
 const MAX_FILES = 32;
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
@@ -498,12 +499,14 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
   listen(root, 'drop', (event) => { if (event.dataTransfer?.files.length) { event.preventDefault(); root.classList.remove('is-dragging'); acceptFiles([...event.dataTransfer.files]); } });
   listen(prompt, 'paste', (event) => { const files = [...(event.clipboardData?.files || [])]; if (files.length) { event.preventDefault(); acceptFiles(files); } });
   listen(root.querySelector('.creation-composer__templates'), 'click', (event) => onTemplates?.(event.currentTarget));
-  listen(root.querySelector('.creation-composer__submit'), 'click', () => {
+  listen(submitButton, 'click', () => {
+    if (submitButton.disabled || submitButton.hidden) return;
+    playClickSound();
     const pairs = value.mode === 'agent' ? [['textPlatformId', 'textModel', 'text']] : [['platformId', 'model', 'image']];
     if (loading || pairs.some(([platform, model, kind]) => !modelsFor(value[platform], kind).includes(value[model]))) {
       reportError(new Error('请重新选择有效的平台和模型')); return;
     }
-    if (!submitButton.disabled && !submitButton.hidden) onSubmit?.(snapshot());
+    onSubmit?.(snapshot());
   });
   listen(root.querySelector('.creation-composer__cancel'), 'click', () => onSubmit?.(snapshot(), { cancel: true }));
   listen(optimizeButton, 'click', async () => {

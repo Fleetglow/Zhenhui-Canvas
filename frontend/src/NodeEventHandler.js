@@ -3,6 +3,7 @@
 
 import { NODE_W, NODE_H, PREVIEW_COLUMNS, isGenerationNode, isPreviewNode } from './constants.js';
 import { escapeHtml } from './utils.js';
+import { playClickSound } from './click-sfx.js';
 
 import { htmlToMarkdown, readMarkdownSource as textEditorValue } from './MarkdownEditor.js';
 
@@ -676,13 +677,17 @@ export class NodeEventHandler {
       event.preventDefault();
       event.stopPropagation();
       if (this.nm.hasTextGeneration(id)) this.nm.clearTextGeneration(id);
-      else this.nm.runTextGeneration(id);
+      else {
+        playClickSound();
+        this.nm.runTextGeneration(id);
+      }
     }, { signal });
 
     contentRoot.querySelectorAll('.generation-run-btn').forEach((button) => {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
+        playClickSound();
         if (this.nm.generationFullscreen?.node.id === id) this.nm.closeGenerationFullscreen(false);
         this.nm.runGeneration(id);
       }, { signal });

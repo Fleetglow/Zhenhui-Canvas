@@ -27,6 +27,27 @@ html {
 #agent-panel[hidden] {
   display: none;
 }
+@media (prefers-reduced-motion: no-preference) {
+  @supports (transition-behavior: allow-discrete) {
+    /* Slide the panel at full width so its contents never reflow mid-transition. */
+    #agent-panel:not(.is-fullscreen, .is-closing-fullscreen) {
+      transition: margin-right 320ms ease, translate 320ms ease, display 320ms allow-discrete;
+    }
+    #agent-panel[hidden]:not(.is-fullscreen, .is-closing-fullscreen) {
+      margin-right: var(--agent-slide-margin, calc(-1 * var(--agent-panel-width, 420px)));
+      translate: var(--agent-slide-offset, 0px);
+    }
+    #agent-panel[hidden] > * {
+      visibility: hidden;
+    }
+    @starting-style {
+      #agent-panel:not([hidden], .is-fullscreen, .is-closing-fullscreen) {
+        margin-right: var(--agent-slide-margin, calc(-1 * var(--agent-panel-width, 420px)));
+        translate: var(--agent-slide-offset, 0px);
+      }
+    }
+  }
+}
 body #agent-panel.is-fullscreen {
   --agent-content-width: 860px;
   position: fixed;
@@ -38,6 +59,24 @@ body #agent-panel.is-fullscreen {
 }
 #agent-panel.is-fullscreen .agent-resize-handle {
   display: none;
+}
+:root:not(.theme-reveal):has(#agent-panel.is-switching-fullscreen) {
+  view-transition-name: none;
+}
+:root:not(.theme-reveal) #agent-panel.is-switching-fullscreen {
+  view-transition-name: agent-fullscreen;
+}
+::view-transition-group(agent-fullscreen) {
+  overflow: clip;
+  background: var(--Panel-solid);
+  animation-duration: 320ms;
+  animation-timing-function: ease;
+}
+::view-transition-old(agent-fullscreen),
+::view-transition-new(agent-fullscreen) {
+  height: 100%;
+  object-fit: none;
+  object-position: right top;
 }
 .agent-resize-handle {
   position: absolute;
@@ -291,6 +330,7 @@ body #agent-panel.is-fullscreen {
 .agent-empty {
   flex: 1;
   min-height: 280px;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -299,10 +339,17 @@ body #agent-panel.is-fullscreen {
   color: var(--Text-Main);
 }
 .agent-empty .eyt-say {
-  left: 50%;
-  top: calc(100% + 38px);
-  translate: -50%;
-  transform-origin: top center;
+  --bubble-offset: clamp(0px, 50cqi - 184px, 36px);
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: calc(50% + var(--bubble-offset));
+  inline-size: max-content;
+  max-inline-size: calc(50cqi - var(--bubble-offset));
+  padding-block: 6px;
+  border-radius: 14px 14px 14px 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transform-origin: bottom left;
 }
 .agent-empty .agent-svg-icon {
   width: 24px;
@@ -1175,6 +1222,8 @@ body #agent-panel.is-fullscreen {
   #app-shell { display: block; }
   #canvas-workspace { width: 100%; height: 100%; }
   body #agent-panel {
+    --agent-slide-margin: 0px;
+    --agent-slide-offset: calc(100% + 8px);
     position: fixed;
     inset: 8px;
     width: calc(100vw - 16px);

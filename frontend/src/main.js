@@ -1245,8 +1245,12 @@ async function init() {
   state.world.addChild(state.nodeLayer);
 
   // 初始化管理器
-  state.focusSelection = focusSelection;
+  state.focusSelection = () => {
+    resizeCanvas();
+    scheduleFrame(focusSelection);
+  };
   state.resizeCanvas = resizeCanvas;
+  new ResizeObserver(resizeCanvas).observe(container);
   state.persistAsset = persistAsset;
   state.persistImageUrl = persistImageUrl;
   state.saveProject = (force = false) => force ? saveProject(true) : scheduleProjectSave();

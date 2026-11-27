@@ -3,6 +3,7 @@ import { errorHandler } from './ErrorHandler.js';
 import { trapFocus } from './focusTrap.js';
 import { imageDownloadExtension } from './imageDownload.js';
 import { generationDisplayNames } from './PlatformResolver.js';
+import { mountLightboxCompare } from './ImageCompare';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -60,9 +61,7 @@ export class ImageLightbox {
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
     this.resultBase = { x: 0, y: 0 };
-    this.split = 50;
     this.panDrag = null;
-    this.sliderDrag = null;
     this.panelResizeDrag = null;
     this.returnFocus = null;
     this.renderVersion = 0;
@@ -96,22 +95,20 @@ export class ImageLightbox {
     this.root.innerHTML = `
       <div class="il-shell" role="dialog" aria-modal="true" aria-label="图片预览">
         <section class="il-stage">
-          <img class="il-result" alt="">
-          <div class="il-original-wrap" hidden><img class="il-original" alt=""></div>
+          <div class="il-image-compare"></div>
           <div class="il-meta-pill"><span data-il="resolution">--</span><span class="il-separator" data-il="elapsed-separator">丨</span><span data-il="elapsed">0s</span></div>
-          <button class="il-download" type="button">${this.icon('preview-download')}<span>下载</span></button>
-          <button class="il-nav il-prev" type="button" aria-label="上一张">${this.icon('previewArrowLeft')}</button>
-          <button class="il-nav il-next" type="button" aria-label="下一张">${this.icon('previewArrowRight')}</button>
+          <div class="il-stage-actions">
+            <button class="il-compare-button" type="button" hidden aria-pressed="false">${this.icon('compare')}<span>对比</span></button>
+            <button class="il-download" type="button">${this.icon('preview-download')}<span>下载</span></button>
+          </div>
           <div class="il-map-pill">
-            <span class="il-counter"><span data-il="page">1</span><span>/</span><span data-il="total">1</span></span>
-            <span class="il-separator">丨</span>
+            <div class="il-pager" role="group" aria-label="图片翻页" hidden>
+              <button class="il-nav il-prev" type="button" aria-label="上一张" title="上一张">${this.icon('previewArrowLeft')}</button>
+              <span class="il-counter"><span data-il="page">1</span><span>/</span><span data-il="total">1</span></span>
+              <button class="il-nav il-next" type="button" aria-label="下一张" title="下一张">${this.icon('previewArrowRight')}</button>
+            </div>
             <button class="il-zoom" type="button" data-il="zoom" title="恢复到原图实际比例">100%</button>
             <button class="il-fit" type="button" title="最长边铺满画布" aria-label="最大化显示">${this.icon('preview-fit')}</button>
-          </div>
-          <button class="il-compare-button" type="button" hidden aria-pressed="false">${this.icon('compare')}<span>对比</span></button>
-          <div class="il-compare-rail" hidden>
-            <span class="il-compare-line"></span>
-            <span class="il-compare-handle">${this.icon('preview-compare-handle')}</span>
           </div>
         </section>
         <aside class="il-panel">
@@ -164,10 +161,10 @@ export class ImageLightbox {
     document.body.appendChild(this.root);
     this.elements = Object.fromEntries(Array.from(this.root.querySelectorAll('[data-il]')).map((element) => [element.dataset.il, element]));
     this.stage = this.root.querySelector('.il-stage');
-    this.result = this.root.querySelector('.il-result');
-    this.originalWrap = this.root.querySelector('.il-original-wrap');
-    this.original = this.root.querySelector('.il-original');
-    this.rail = this.root.querySelector('.il-compare-rail');
+    this.pager = this.stage.querySelector('.il-pager');
+    this.renderCompare = mountLightboxCompare(this.stage.querySelector('.il-image-compare'));
+    this.result = this.stage.querySelector('.il-result');
+    this.original = this.stage.querySelector('.il-original');
     this.compareButton = this.root.querySelector('.il-compare-button');
     this.prompt = this.elements.prompt;
     this.promptSection = this.root.querySelector('.il-prompt-section');
@@ -219,10 +216,6 @@ export class ImageLightbox {
     this.stage.addEventListener('pointermove', (event) => this.movePan(event));
     this.stage.addEventListener('pointerup', (event) => this.endPan(event));
     this.stage.addEventListener('pointercancel', (event) => this.endPan(event));
-    this.rail.addEventListener('pointerdown', (event) => this.startSlider(event));
-    this.rail.addEventListener('pointermove', (event) => this.moveSlider(event));
-    this.rail.addEventListener('pointerup', (event) => this.endSlider(event));
-    this.rail.addEventListener('pointercancel', (event) => this.endSlider(event));
     const resizeHandle = this.root.querySelector('.il-panel-resize-handle');
     resizeHandle.addEventListener('pointerdown', (event) => this.startPanelResize(event));
     document.addEventListener('pointermove', (event) => this.movePanelResize(event));
@@ -265,13 +258,11 @@ export class ImageLightbox {
     this.result.src = '';
     this.original.src = '';
     this.original.alt = '';
-    this.originalWrap.hidden = true;
-    this.rail.hidden = true;
+    this.renderCompare(false, ++this.renderVersion);
     const focusTarget = isVisibleImageTrigger(this.returnFocus) ? this.returnFocus : this.returnFocusFallback?.();
     this.returnFocus = null;
     this.returnFocusFallback = null;
     if (isVisibleImageTrigger(focusTarget)) focusTarget.focus();
-    this.renderVersion++;
   }
 
   currentImage() {
@@ -290,7 +281,8 @@ export class ImageLightbox {
     this.root.classList.toggle('is-compare', this.compare);
     this.compareButton.hidden = !refs[0]?.url;
     this.compareButton.setAttribute('aria-pressed', String(this.compare));
-    this.applyResultGeometry(image);
+    this.pager.hidden = this.images.length < 2;
+    this.applyResultGeometry(image, false);
     this.resetView();
     const version = ++this.renderVersion;
     this.result.onload = () => {
@@ -299,8 +291,7 @@ export class ImageLightbox {
       this.updateZoomReadout();
     };
     this.result.src = image.url;
-    this.originalWrap.hidden = !this.compare;
-    this.rail.hidden = !this.compare;
+    this.renderCompare(this.compare, version);
     if (this.compare) {
       this.original.alt = '参考图';
       this.original.src = refs[0].url;
@@ -310,9 +301,6 @@ export class ImageLightbox {
     }
     this.elements.page.textContent = String(this.index + 1);
     this.elements.total.textContent = String(this.images.length);
-    const single = this.images.length < 2;
-    this.root.querySelector('.il-prev').hidden = single;
-    this.root.querySelector('.il-next').hidden = single;
     this.elements.resolution.textContent = '--';
     const hasElapsed = Number(image.elapsed) > 0;
     this.elements.elapsed.textContent = hasElapsed ? formatDuration(image.elapsed) : '';
@@ -400,9 +388,12 @@ export class ImageLightbox {
 
   renderMeasuredData() {
     const image = this.currentImage();
-    const width = Number(image?.width) || this.result.naturalWidth;
-    const height = Number(image?.height) || this.result.naturalHeight;
+    const [width, height] = this.resultDimensions(image);
     if (!width || !height) return;
+    if (!(Number(image?.width) > 0 && Number(image?.height) > 0)) {
+      this.applyResultGeometry(image);
+      this.applyTransform();
+    }
     const divisor = gcd(width, height);
     const size = `${width}x${height}`;
     const ratio = `${width / divisor}:${height / divisor}`;
@@ -413,14 +404,18 @@ export class ImageLightbox {
     this.elements.ratio.textContent = ratio;
   }
 
-  applyResultGeometry(image) {
+  resultDimensions(image, measured = true) {
+    const width = Number(image?.width);
+    const height = Number(image?.height);
+    if (width > 0 && height > 0) return [width, height];
+    // Before assigning the new src, natural dimensions still belong to the previous image.
+    return measured && this.result.complete ? [this.result.naturalWidth, this.result.naturalHeight] : [0, 0];
+  }
+
+  applyResultGeometry(image, measured = true) {
     const rect = this.stage.getBoundingClientRect();
-    // [§5.3] 若 image.width/height 缺失，不能回退到 this.result.naturalWidth/Height——
-    // renderCurrent 调用时 this.result.src 尚未赋新值，naturalWidth/Height 仍是**上一张图**的尺寸。
-    // 改为：缺失时先用 1:1 占位，等 onload 后由 renderMeasuredData 更新实际尺寸。
-    const width = Math.max(1, Number(image.width) || 1);
-    const height = Math.max(1, Number(image.height) || 1);
-    const ratio = width / height;
+    const [width, height] = this.resultDimensions(image, measured);
+    const ratio = width && height ? width / height : 1;
     const stageRatio = rect.width / rect.height;
     const displayWidth = stageRatio > ratio ? rect.height * ratio : rect.width;
     const displayHeight = stageRatio > ratio ? rect.height : rect.width / ratio;
@@ -450,8 +445,7 @@ export class ImageLightbox {
     this.compare = !this.compare;
     this.root.classList.toggle('is-compare', this.compare);
     this.compareButton.setAttribute('aria-pressed', String(this.compare));
-    this.originalWrap.hidden = !this.compare;
-    this.rail.hidden = !this.compare;
+    this.renderCompare(this.compare, this.renderVersion);
     if (this.compare) {
       this.original.alt = '参考图';
       this.original.src = refs[0].url;
@@ -459,28 +453,25 @@ export class ImageLightbox {
       this.original.src = '';
       this.original.alt = '';
     }
-    this.setSplit(this.split);
     this.applyTransform();
   }
 
   navigate(direction) {
     if (this.images.length < 2) return;
+    const sliderFocused = document.activeElement?.matches('.cmp-grip') && this.stage.contains(document.activeElement);
     this.index = (this.index + direction + this.images.length) % this.images.length;
     this.renderCurrent(false);
+    if (sliderFocused) (this.compareButton.hidden ? this.pager.querySelector('.il-next') : this.compareButton).focus();
   }
 
   resetView() {
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
-    this.split = 50;
-    this.setSplit(50);
     this.applyTransform();
   }
 
   fitScale() {
-    const image = this.currentImage();
-    const width = Number(image?.width) || this.result.naturalWidth;
-    const height = Number(image?.height) || this.result.naturalHeight;
+    const [width, height] = this.resultDimensions(this.currentImage());
     const rect = this.stage.getBoundingClientRect();
     return width && height && rect.width && rect.height ? Math.min(rect.width / width, rect.height / height) : 1;
   }
@@ -542,7 +533,7 @@ export class ImageLightbox {
   }
 
   startPan(event) {
-    if (event.button !== 0 || event.target.closest('button, .il-compare-rail')) return;
+    if (event.button !== 0 || event.target.closest('button, .cmp-grip, .il-map-pill')) return;
     this.panDrag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX: this.pan.x, panY: this.pan.y };
     this.stage.setPointerCapture(event.pointerId);
     this.root.classList.add('is-panning');
@@ -563,26 +554,6 @@ export class ImageLightbox {
     if (this.stage.hasPointerCapture(event.pointerId)) this.stage.releasePointerCapture(event.pointerId);
     this.panDrag = null;
     this.root.classList.remove('is-panning');
-  }
-
-  startSlider(event) {
-    if (event.button !== 0) return;
-    this.sliderDrag = event.pointerId;
-    this.rail.setPointerCapture(event.pointerId);
-    this.updateSplit(event.clientX);
-    event.preventDefault();
-    event.stopPropagation();
-  }
-
-  moveSlider(event) {
-    if (event.pointerId !== this.sliderDrag) return;
-    this.updateSplit(event.clientX);
-  }
-
-  endSlider(event) {
-    if (event.pointerId !== this.sliderDrag) return;
-    if (this.rail.hasPointerCapture(event.pointerId)) this.rail.releasePointerCapture(event.pointerId);
-    this.sliderDrag = null;
   }
 
   startPanelResize(event) {
@@ -613,19 +584,6 @@ export class ImageLightbox {
   endPanelResize(event) {
     if (!this.panelResizeDrag || event.pointerId !== this.panelResizeDrag.pointerId) return;
     this.panelResizeDrag = null;
-  }
-
-  updateSplit(clientX) {
-    const rect = this.stage.getBoundingClientRect();
-    if (!rect.width) return;
-    this.setSplit(clamp(((clientX - rect.left) / rect.width) * 100, 0, 100));
-  }
-
-  setSplit(percent) {
-    this.split = percent;
-    if (!this.originalWrap || !this.rail) return;
-    this.originalWrap.style.clipPath = `inset(0 ${100 - percent}% 0 0)`;
-    this.rail.style.left = `${percent}%`;
   }
 
   togglePrompt() {
@@ -751,6 +709,7 @@ export class ImageLightbox {
       this.close();
       return;
     }
+    if (event.key.startsWith('Arrow') && event.target?.closest?.('.cmp-grip')) return;
     const key = event.key.toLowerCase();
     const plainKey = event.ctrlKey || event.metaKey || event.altKey ? '' : key;
     const direction = ['arrowleft', 'arrowup', 'a', 'w'].includes(plainKey)
