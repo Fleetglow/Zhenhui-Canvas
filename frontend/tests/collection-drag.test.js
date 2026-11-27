@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { NodeManager } from '../src/NodeManager.js';
+import { ConnectionManager } from '../src/ConnectionManager.js';
+import { errorHandler } from '../src/ErrorHandler.js';
 
 function node(id, type, x, y, memberIds = []) {
   return {
@@ -178,6 +180,53 @@ function groupFixture() {
   nm.layoutGroupMembers(10, false);
   return { nm, group };
 }
+
+for (const [mode, selected, linkedId] of [['auto', [2], 2], ['free', [2], 2], ['free', [2, 3], 3]]) {
+  test(`${mode} 群组拒绝包含已连线节点的拖入（${selected.length} 个节点），保留原连线`, (t) => {
+    const group = node(10, 'group', 500, 0, [1]);
+    group.data.layoutMode = mode;
+    const nm = fixture([group, node(1, 'text', 512, 52), node(2, 'text', 0, 80), node(3, 'text', 100, 180)], selected);
+    nm.layoutGroupMembers(10, false);
+    group.w = 250;
+    group.h = 264;
+    const edge = { fromNodeId: 10, toNodeId: linkedId };
+    const connections = nm.state.connectionManager;
+    connections.state = { nodeManager: nm };
+    connections.canConnectTypes = ConnectionManager.prototype.canConnectTypes;
+    connections.connections.push(edge);
+    const show = t.mock.method(errorHandler, 'show', () => {});
+
+    drag(nm, 2, 530, 65);
+    nm.endDrag();
+
+    assert.deepEqual(group.data.memberIds, [1]);
+    assert.deepEqual(ConnectionManager.prototype.serializeConnections.call(connections), [edge]);
+    assert.equal(ConnectionManager.prototype.canConnect.call(connections, 10, linkedId), true);
+    assert.equal(show.mock.callCount(), 1);
+
+    connections.connections.length = 0;
+    drag(nm, 2, 20, 0);
+    nm.endDrag();
+    assert.equal(nm.containerParentId(2), 10);
+    if (selected.length > 1) assert.equal(nm.containerParentId(3), 10);
+  });
+}
+
+test('空自由布局群组随多选缩放，并在重新计算边框之后保持新尺寸', () => {
+  const group = node(10, 'group', 120, 0);
+  group.data.layoutMode = 'free';
+  const nm = fixture([node(1, 'text', 0, 0), group], [1, 10]);
+  nm.clientToWorld = (x, y) => ({ x, y });
+  nm.hideFloatingToolbar = () => {};
+  nm.startMultiSelectionResize(2);
+  nm.updateMultiSelectionResize(400, 120);
+  nm.cancelMultiSelectionResize();
+  nm.fitAllContainerBounds();
+
+  assert.deepEqual([group.x, group.w, group.h], [240, 160, 120]);
+  assert.equal(group.data.manualSize, true);
+  assert.equal(nm.nodes.get(1).w, 160);
+});
 
 test('群组在 10% 缩放下跨行回拖，按最后一条插入线落位且不限制列数', () => {
   const { nm, group } = groupFixture();

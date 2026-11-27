@@ -737,7 +737,7 @@ export class NodeEventHandler {
       e.preventDefault();
       e.stopPropagation();
       const node = this.nm.getNode(id);
-      if (node?.type === 'collection') this.nm.fitCollectionSize(id);
+      if (node?.type === 'collection' || (node?.type === 'group' && node.data?.layoutMode === 'free')) this.nm.fitCollectionSize(id);
       else if (node) this.nm.fitPreviewSize(node);
     }, { signal });
 

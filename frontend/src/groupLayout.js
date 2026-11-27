@@ -1,5 +1,16 @@
 import { GROUP_DEFAULT_COLUMNS, memberIdsOf } from './constants.js';
 
+export function deriveGroupRows(members) {
+  const rows = [];
+  for (const node of members.slice().sort((a, b) => a.y - b.y)) {
+    const row = rows.at(-1);
+    const first = row?.[0];
+    if (first && node.y < first.y + Math.min(node.h, first.h) / 2) row.push(node);
+    else rows.push([node]);
+  }
+  return rows.map((row) => row.sort((a, b) => a.x - b.x).map((member) => member.id));
+}
+
 export function groupRows(data) {
   const ids = memberIdsOf(data);
   const sizes = data.rowSizes;

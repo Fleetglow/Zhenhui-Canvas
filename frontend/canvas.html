@@ -713,10 +713,17 @@
       border-radius: 12px;
       box-shadow: var(--panel-shadow);
     }
-    .floating-toolbar.is-edit-menu-open .floating-edit-menu:not(.floating-color-menu),
-    .floating-toolbar.is-color-menu-open .floating-color-menu {
+    .floating-toolbar.is-edit-menu-open .floating-edit-menu:not(.floating-color-menu):not(.floating-layout-menu),
+    .floating-toolbar.is-color-menu-open .floating-color-menu,
+    .floating-toolbar.is-layout-menu-open .floating-layout-menu {
       display: flex;
     }
+    .floating-toolbar-caret { width: 12px; height: 12px; opacity: 0.7; }
+    .floating-layout-menu { width: auto; min-width: 132px; }
+    .floating-layout-menu .floating-edit-menu-item { width: 100%; }
+    .floating-layout-menu-item[aria-checked="true"] { background: var(--Colors-Neutral-Neutral-Alpha-3); font-weight: 500; }
+    .floating-layout-menu-check { width: 14px; height: 14px; margin-left: auto; visibility: hidden; }
+    .floating-layout-menu-item[aria-checked="true"] .floating-layout-menu-check { visibility: visible; }
     .floating-color-menu { width: auto; flex-direction: row; gap: 4px; padding: 6px; }
     .floating-color-menu .floating-color-menu-item { width: 32px; height: 32px; padding: 0; justify-content: center; }
     .floating-color-swatch { width: 20px; height: 20px; border-radius: 50%; background: var(--collection-border); }

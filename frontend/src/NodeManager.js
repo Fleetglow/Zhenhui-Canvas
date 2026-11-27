@@ -4,7 +4,7 @@
 import { icons as svgIcons } from './icons.js';
 import { clearMarkdownFormatting, createMarkdownEditor, readMarkdownSource, renderMarkdownReadonly, supportsMarkdownWysiwyg, toggleMarkdownHeading, toggleMarkdownList } from './MarkdownEditor.js';
 import { NodeEventHandler } from './NodeEventHandler.js';
-import { groupRows, groupRowGeometry, groupDrop } from './groupLayout.js';
+import { deriveGroupRows, groupRows, groupRowGeometry, groupDrop } from './groupLayout.js';
 import { GroupDragPreview } from './GroupDragPreview.js';
 import { NodeRenderer, themeInlineSvg } from './NodeRenderer.js';
 import { NodeSerializer, cloneSerializable, numericAttr, clampPromptHeight, PROMPT_HEIGHT_MIN } from './NodeSerializer.js';
@@ -21,7 +21,7 @@ import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { createZipArchive } from './zip-archive.js';
 import { imageDownloadExtension } from './imageDownload.js';
-import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
+import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isFreeLayoutGroup, isAutoLayoutGroup, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
 const ALIGN_SNAP_PX = 6;
 const ALIGN_GUIDE_OVERHANG_PX = 12;
@@ -875,8 +875,10 @@ export class NodeManager {
       { action: 'text-fullscreen', icon: 'fullscreen', title: '全屏编辑', types: ['text'] },
       { action: 'group-selection', icon: 'folder', title: '群组', types: ['multiple'], multiFixed: true, minCount: 2 },
       { action: 'collect-selection', icon: 'collection-outline', title: '收纳', types: ['multiple'], multiFixed: true, minCount: 2 },
+      { action: 'toggle-collection', icon: 'foldUp', title: '收起', types: ['collection'] },
       { action: 'collection-color-menu', icon: 'color-settings', title: '颜色', types: ['collection'] },
       { action: 'dissolve-collection', icon: 'dissolve', title: '解散', types: ['collection'] },
+      { action: 'group-layout-menu', icon: 'group-auto-layout', title: '自动布局', types: ['group'], dropdown: true },
       { action: 'dissolve-group', icon: 'dissolve', title: '解散', types: ['group'] },
       { separatorFor: 'batch-download' },
       { action: 'batch-download', icon: 'preview-download', title: '批量下载', types: ['multiple'], batchDownload: true },
@@ -915,7 +917,7 @@ export class NodeManager {
       if (config.available === false) button.dataset.available = '0';
       if (config.batchRun) button.dataset.batchRun = '1';
       if (config.batchDownload) button.dataset.batchDownload = '1';
-      if (action === 'edit' || action === 'collection-color-menu') {
+      if (action === 'edit' || action === 'collection-color-menu' || action === 'group-layout-menu') {
         button.setAttribute('aria-haspopup', 'menu');
         button.setAttribute('aria-expanded', 'false');
       }
@@ -926,8 +928,16 @@ export class NodeManager {
       button.appendChild(iconEl);
       
       const labelEl = document.createElement('span');
+      labelEl.className = 'floating-toolbar-label';
       labelEl.textContent = title;
       button.appendChild(labelEl);
+
+      if (config.dropdown) {
+        const caretEl = document.createElement('span');
+        caretEl.className = 'floating-toolbar-icon floating-toolbar-caret';
+        caretEl.innerHTML = this.inlineIcon('arrow-down');
+        button.appendChild(caretEl);
+      }
       
       toolbar.appendChild(button);
     });
@@ -981,6 +991,53 @@ export class NodeManager {
       colorMenu.appendChild(item);
     });
     toolbar.appendChild(colorMenu);
+    const layoutMenu = document.createElement('div');
+    layoutMenu.className = 'floating-edit-menu floating-layout-menu';
+    layoutMenu.setAttribute('role', 'menu');
+    layoutMenu.setAttribute('aria-label', '群组布局');
+    [
+      { mode: 'auto', title: '自动布局', iconName: 'group-auto-layout' },
+      { mode: 'free', title: '自由布局', iconName: 'group-free-layout' },
+    ].forEach(({ mode, title, iconName }) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'floating-edit-menu-item floating-layout-menu-item';
+      item.tabIndex = -1;
+      item.dataset.action = 'set-group-layout';
+      item.dataset.layoutMode = mode;
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', 'false');
+      const iconEl = document.createElement('span');
+      iconEl.className = 'floating-toolbar-icon';
+      iconEl.innerHTML = this.inlineIcon(iconName);
+      const labelEl = document.createElement('span');
+      labelEl.textContent = title;
+      const checkEl = document.createElement('span');
+      checkEl.className = 'floating-toolbar-icon floating-layout-menu-check';
+      checkEl.innerHTML = this.inlineIcon('template-check');
+      item.append(iconEl, labelEl, checkEl);
+      layoutMenu.appendChild(item);
+    });
+    layoutMenu.addEventListener('keydown', (e) => {
+      const items = [...layoutMenu.querySelectorAll('.floating-layout-menu-item')];
+      const current = items.indexOf(document.activeElement);
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        toolbar.querySelector('[data-action="group-layout-menu"]')?.focus();
+        this.closeFloatingMenus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        items[(current + delta + items.length) % items.length]?.focus();
+      } else if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        items[e.key === 'Home' ? 0 : items.length - 1]?.focus();
+      }
+    });
+    toolbar.appendChild(layoutMenu);
 
     let closeMenuTimer = null;
 
@@ -1044,6 +1101,10 @@ export class NodeManager {
       cancelClose();
     });
 
+    layoutMenu.addEventListener('mouseenter', () => {
+      cancelClose();
+    });
+
     // 绑定事件监听器
     toolbar.addEventListener('click', async (e) => {
       const menuItem = e.target.closest('.floating-edit-menu-item');
@@ -1061,10 +1122,9 @@ export class NodeManager {
       e.preventDefault();
       e.stopPropagation();
 
-      if (action === 'edit' || action === 'collection-color-menu') {
-        const color = action === 'collection-color-menu';
-        const menu = color ? colorMenu : editMenu;
-        const className = color ? 'is-color-menu-open' : 'is-edit-menu-open';
+      if (action === 'edit' || action === 'collection-color-menu' || action === 'group-layout-menu') {
+        const menu = action === 'collection-color-menu' ? colorMenu : action === 'group-layout-menu' ? layoutMenu : editMenu;
+        const className = action === 'collection-color-menu' ? 'is-color-menu-open' : action === 'group-layout-menu' ? 'is-layout-menu-open' : 'is-edit-menu-open';
         const wasOpen = toolbar.classList.contains(className);
         
         // edit按钮：已打开时点击不关闭，未打开时才打开
@@ -1074,6 +1134,9 @@ export class NodeManager {
         toolbar.classList.toggle(className, !wasOpen);
         menu.style.left = `${button.offsetLeft}px`;
         button.setAttribute('aria-expanded', String(!wasOpen));
+        if (!wasOpen && action === 'group-layout-menu') {
+          (layoutMenu.querySelector('[aria-checked="true"]') || layoutMenu.querySelector('.floating-layout-menu-item'))?.focus();
+        }
         return;
       }
       if (action !== 'set-collection-color' && action !== 'edit') this.closeFloatingMenus();
@@ -1120,6 +1183,9 @@ export class NodeManager {
         case 'collect-selection':
           this.createCollectionFromSelection();
           break;
+        case 'toggle-collection':
+          this.toggleCollection(nodeId);
+          break;
         case 'set-collection-color':
           if (isCollectionNode(node) && COLLECTION_COLORS.includes(menuItem?.dataset.color)) {
             node.data.color = menuItem.dataset.color;
@@ -1130,6 +1196,12 @@ export class NodeManager {
           break;
         case 'dissolve-collection':
           this.dissolveCollection(nodeId);
+          break;
+        case 'set-group-layout':
+          if (isGroupNode(node)) {
+            this.setGroupLayoutMode(nodeId, menuItem?.dataset.layoutMode);
+            if (e.detail === 0) toolbar.querySelector('[data-action="group-layout-menu"]')?.focus();
+          }
           break;
         case 'dissolve-group':
           this.dissolveGroup(nodeId);
@@ -1198,7 +1270,7 @@ export class NodeManager {
 
   closeFloatingMenus() {
     if (!this.floatingToolbar) return;
-    this.floatingToolbar.classList.remove('is-edit-menu-open', 'is-color-menu-open');
+    this.floatingToolbar.classList.remove('is-edit-menu-open', 'is-color-menu-open', 'is-layout-menu-open');
     this.floatingToolbar.querySelectorAll('[aria-haspopup="menu"]').forEach((button) => button.setAttribute('aria-expanded', 'false'));
   }
 
@@ -1265,9 +1337,39 @@ export class NodeManager {
     if (isCollectionNode(node)) this.floatingToolbar.querySelectorAll('.floating-color-menu-item').forEach((item) => {
       item.setAttribute('aria-checked', String(item.dataset.color === node.data.color));
     });
+    const groupLayoutMode = isFreeLayoutGroup(node) ? 'free' : 'auto';
+    if (isGroupNode(node)) this.floatingToolbar.querySelectorAll('.floating-layout-menu-item').forEach((item) => {
+      item.setAttribute('aria-checked', String(item.dataset.layoutMode === groupLayoutMode));
+    });
     this.floatingToolbar.querySelectorAll('.floating-toolbar-btn').forEach((button) => {
       const matches = button.dataset.buttonTypes.split(',').includes(buttonType);
       let show = matches;
+      if (button.dataset.action === 'toggle-collection' && isCollectionNode(node)) {
+        const collapsed = node.data.collapsed === true;
+        const label = collapsed ? '展开' : '收起';
+        button.dataset.label = label;
+        button.title = label;
+        button.setAttribute('aria-pressed', String(collapsed));
+        if (button.dataset.collapsed !== String(collapsed)) {
+          button.dataset.collapsed = String(collapsed);
+          const iconEl = button.querySelector('.floating-toolbar-icon');
+          const labelEl = button.querySelector('.floating-toolbar-label');
+          if (iconEl) iconEl.innerHTML = this.inlineIcon(collapsed ? 'unfoldDown' : 'foldUp');
+          if (labelEl) labelEl.textContent = label;
+        }
+      }
+      if (button.dataset.action === 'group-layout-menu' && isGroupNode(node)) {
+        const label = groupLayoutMode === 'free' ? '自由布局' : '自动布局';
+        button.dataset.label = label;
+        button.title = label;
+        if (button.dataset.currentMode !== groupLayoutMode) {
+          button.dataset.currentMode = groupLayoutMode;
+          const iconEl = button.querySelector('.floating-toolbar-icon:not(.floating-toolbar-caret)');
+          const labelEl = button.querySelector('.floating-toolbar-label');
+          if (iconEl) iconEl.innerHTML = this.inlineIcon(groupLayoutMode === 'free' ? 'group-free-layout' : 'group-auto-layout');
+          if (labelEl) labelEl.textContent = label;
+        }
+      }
       if (button.dataset.batchRun === '1') {
         show = showBatchRun;
         if (show && button.dataset.action === 'batch-run') {
@@ -1625,8 +1727,8 @@ export class NodeManager {
         ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
         ...(isGeneration ? { count: 1, background: 'opaque' } : {}),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
-        ...(type === COLLECTION_TYPE ? { memberIds: [], collapsed: false, color: 'neutral', label: '收纳' } : {}),
-        ...(type === GROUP_TYPE ? { memberIds: [], columns: GROUP_DEFAULT_COLUMNS, label: '群组' } : {}),
+        ...(type === COLLECTION_TYPE ? { memberIds: [], collapsed: false, color: 'blue', label: '收纳' } : {}),
+        ...(type === GROUP_TYPE ? { memberIds: [], columns: GROUP_DEFAULT_COLUMNS, label: '群组', layoutMode: 'auto' } : {}),
         image: null, status: 'idle',
       },
       container: null,
@@ -1650,13 +1752,14 @@ export class NodeManager {
       text: '', prompt: '', promptHeight: isGeneration ? 120 : 116, image: null, status: 'idle',
       ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
       ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
-      ...(type === GROUP_TYPE ? { columns: GROUP_DEFAULT_COLUMNS } : {}),
+      ...(type === GROUP_TYPE ? { columns: GROUP_DEFAULT_COLUMNS, layoutMode: 'auto' } : {}),
       ...cloneSerializable(saved.data || {}),
     };
     // 同 restoreNodes：展开在最后，需在其后把 promptHeight 归一为区间内的数字
     data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
     if (isContainerNode({ type })) data.memberIds = memberIdsOf(data);
-    if (type === COLLECTION_TYPE && !COLLECTION_COLORS.includes(data.color)) data.color = 'neutral';
+    if (type === COLLECTION_TYPE && !COLLECTION_COLORS.includes(data.color)) data.color = 'blue';
+    if (type === GROUP_TYPE && data.layoutMode !== 'free') data.layoutMode = 'auto';
     if (isGeneration && data.status === 'generating') {
       data.status = 'idle';
       data.elapsed = 0;
@@ -2796,8 +2899,8 @@ export class NodeManager {
   refreshNode(node) {
     this.renderer.refreshNode(node);
     const parent = this.nodes.get(this.containerParentId(node?.id));
-    if (isGroupNode(parent) && this.dragging?.parentId !== parent.id) this.layoutGroupMembers(parent.id);
-    else if (parent && !isGroupNode(parent)) this.fitContainerBounds(parent);
+    if (isAutoLayoutGroup(parent) && this.dragging?.parentId !== parent.id) this.layoutGroupMembers(parent.id);
+    else if (parent && !isAutoLayoutGroup(parent)) this.fitContainerBounds(parent);
   }
 
   refreshGenerationNode(node) {
@@ -4039,7 +4142,7 @@ export class NodeManager {
     if (refresh) this.requestMinimapRender();
     parents.forEach((parent) => {
       if (this.nodes.has(parent.id)) {
-        if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+        if (isAutoLayoutGroup(parent)) this.layoutGroupMembers(parent.id, false);
         else this.fitContainerBounds(parent);
         this.refreshNode(parent);
       }
@@ -4074,14 +4177,14 @@ export class NodeManager {
       if (!rect) continue;
       const members = item.memberIds.map((memberId) => rects.get(memberId)).filter(Boolean);
       if (!members.length || (item.type === COLLECTION_TYPE && item.collapsed)) continue;
-      if (item.type === GROUP_TYPE) {
+      if (item.rows) {
         const rows = groupRowGeometry(item.rows, rects, rect.x + 12, rect.y + 52);
         for (const row of rows) {
           for (const { member, x, y } of row.slots) Object.assign(member, { x, y });
         }
         rect.w = Math.max(...rows.map((row) => row.right)) - rect.x + 12;
         rect.h = Math.max(NODE_CONFIG[GROUP_TYPE].h, rows.at(-1).bottom - rect.y + 12);
-      } else if (item.type === COLLECTION_TYPE) {
+      } else {
         const origRight = rect.x + rect.w;
         const origBottom = rect.y + rect.h;
         rect.x = Math.min(rect.x, ...members.map((member) => member.x - 12));
@@ -4129,7 +4232,7 @@ export class NodeManager {
       const memberIds = isContainerNode(node) ? memberIdsOf(node.data) : [];
       const fixedSize = node.type === 'junction'
         || (isCollectionNode(node) && node.data?.collapsed === true)
-        || (isContainerNode(node) && memberIds.length === 0);
+        || (isContainerNode(node) && memberIds.length === 0 && !isFreeLayoutGroup(node));
       return {
         id: node.id,
         type: node.type,
@@ -4139,7 +4242,7 @@ export class NodeManager {
         h: node.h,
         fixedSize,
         collapsed: Boolean(node.data?.collapsed),
-        rows: isGroupNode(node) ? groupRows(node.data) : null,
+        rows: isAutoLayoutGroup(node) ? groupRows(node.data) : null,
         memberIds,
       };
     }).filter(Boolean);
@@ -4306,7 +4409,7 @@ export class NodeManager {
       node.y = resize.anchor.y + (original.y - resize.anchor.y) * scale;
       node.w = original.fixedSize || node.type === 'junction' ? original.w : original.w * scale;
       node.h = original.fixedSize || node.type === 'junction' ? original.h : original.h * scale;
-      if (isCollectionNode(node) && !node.data?.collapsed && memberIdsOf(node.data).length > 0) {
+      if ((isCollectionNode(node) && !node.data?.collapsed && memberIdsOf(node.data).length > 0) || isFreeLayoutGroup(node)) {
         node.data.manualSize = true;
       }
       if (node.container?.style) {
@@ -4316,8 +4419,8 @@ export class NodeManager {
     for (const item of resize.containers || []) {
       const container = this.nodes.get(item.id);
       if (!container) continue;
-      if (isGroupNode(container)) this.layoutGroupMembers(container.id, false);
-      else if (isCollectionNode(container)) this.fitContainerBounds(container);
+      if (isAutoLayoutGroup(container)) this.layoutGroupMembers(container.id, false);
+      else if (isContainerNode(container)) this.fitContainerBounds(container);
     }
     this.updateMultiSelectionBounds();
     this.state.connectionManager?.redraw();
@@ -4331,7 +4434,7 @@ export class NodeManager {
     const parent = this.nodes.get(this.containerParentId(id));
     const selectedIds = this.selectedIds.has(id) ? [...this.selectedIds] : [id];
     const ids = parent
-      ? isCollectionNode(parent) ? selectedIds.filter((nodeId) => memberIdsOf(parent.data).includes(nodeId)) : [id]
+      ? (isCollectionNode(parent) || isFreeLayoutGroup(parent)) ? selectedIds.filter((nodeId) => memberIdsOf(parent.data).includes(nodeId)) : [id]
       : includeDownstream ? [id] : selectedIds;
     if (includeDownstream && !parent) {
       const seen = new Set(ids);
@@ -4728,7 +4831,7 @@ export class NodeManager {
       ? { ...draggedNode, x: draggedItem.x + rawDx, y: draggedItem.y + rawDy }
       : draggedNode;
     let target = this.getDropTarget(dropProbe);
-    let group = isGroupNode(parent) ? parent : target;
+    let group = isAutoLayoutGroup(parent) ? parent : isAutoLayoutGroup(target) ? target : null;
     let drop = null;
     const previousDrop = this.validGroupDrop(draggedNode, parent);
     if (rawDx || rawDy) {
@@ -4773,12 +4876,12 @@ export class NodeManager {
         : member;
     };
     const groupDrop = cancelled ? null : this.validGroupDrop(dragged, parent);
-    if (isGroupNode(parent) && dragged) {
+    if (isAutoLayoutGroup(parent) && dragged) {
       if (groupDrop) this.setGroupRows(parent, groupDrop.drop.rows);
       if (groupDrop || cancelled || !moved) this.layoutGroupMembers(parent.id, false);
     }
     if (!groupDrop && moved && dragged && parent && bounds && !cancelled) {
-      const members = isCollectionNode(parent)
+      const members = (isCollectionNode(parent) || isFreeLayoutGroup(parent))
         ? this.dragging.items.filter((item) => memberIdsOf(parent.data).includes(item.id)).map((item) => this.nodes.get(item.id))
         : [dragged];
       const outside = members.filter((member) => {
@@ -4788,10 +4891,10 @@ export class NodeManager {
       });
       if (outside.length) {
         outside.forEach((member) => this.detachMember(member.id));
-        if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+        if (isAutoLayoutGroup(parent)) this.layoutGroupMembers(parent.id, false);
         this.fitContainerBounds(parent);
         this.refreshNode(parent);
-      } else if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+      } else if (isAutoLayoutGroup(parent)) this.layoutGroupMembers(parent.id, false);
     }
     if (groupDrop && !parent) {
       const { group, drop } = groupDrop;
@@ -4800,22 +4903,26 @@ export class NodeManager {
         this.layoutGroupMembers(group.id);
         this.refreshNode(group);
       } else {
-        errorHandler.show('无法加入群组：原有连线未能改接');
+        errorHandler.show('无法加入群组：加入后无法保留原有连线');
       }
     } else if (moved && dragged && !parent && !cancelled && !this.containerParentId(dragged.id)) {
       const target = this.getDropTarget({ ...dragged, ...preAlignPos(dragged) });
-      if (isCollectionNode(target)) {
+      if (isCollectionNode(target) || isFreeLayoutGroup(target)) {
         const memberIds = this.dragging.items.map((item) => item.id)
-          .filter((id) => this.nodes.has(id) && this.containerParentId(id) == null && !this.memberLinkIllegal(target, id));
-        target.data.memberIds.push(...memberIds);
-        this.fitContainerBounds(target);
-        this.refreshNode(target);
+          .filter((itemId) => this.nodes.has(itemId) && this.containerParentId(itemId) == null && !this.memberLinkIllegal(target, itemId));
+        if (!isFreeLayoutGroup(target) || (memberIds.length && this.rewireGroupOutputs(target, memberIds))) {
+          target.data.memberIds.push(...memberIds);
+          this.fitContainerBounds(target);
+          this.refreshNode(target);
+        } else if (memberIds.length) {
+          errorHandler.show('无法加入群组：加入后无法保留原有连线');
+        }
       }
     }
     for (const item of this.dragging?.items || []) {
       const owner = this.nodes.get(this.containerParentId(item.id));
       if (!owner) continue;
-      if (!isGroupNode(owner)) this.fitContainerBounds(owner);
+      if (!isAutoLayoutGroup(owner)) this.fitContainerBounds(owner);
     }
     this.groupDragPreview?.retarget();
     this.state.connectionManager?.redraw();
@@ -4865,8 +4972,9 @@ export class NodeManager {
     if (!node) return;
     const isGeneration = isGenerationNode(node);
     const ratio = this.resizing.ratio;
-    const members = isCollectionNode(node) ? memberIdsOf(node.data).map((memberId) => this.nodes.get(memberId)).filter(Boolean) : [];
-    const minW = isCollectionNode(node)
+    const fitContainer = isCollectionNode(node) || isFreeLayoutGroup(node);
+    const members = fitContainer ? memberIdsOf(node.data).map((memberId) => this.nodes.get(memberId)).filter(Boolean) : [];
+    const minW = fitContainer
       ? Math.max(1, ...members.map((member) => member.x + member.w - node.x + 12))
       : ratio ? Math.max(1, ratio) : 1;
     let newW = Math.max(minW, nodeW + (pointerX - px));
@@ -4893,7 +5001,7 @@ export class NodeManager {
         this.renderAlignmentGuides(snapped.guides);
       }
     } else {
-      const minH = isCollectionNode(node)
+      const minH = fitContainer
         ? Math.max(1, ...members.map((member) => member.y + member.h - node.y + 12))
         : 1;
       newH = Math.max(minH, nodeH + (pointerY - py));
@@ -4922,7 +5030,8 @@ export class NodeManager {
     node.container.style.width = `${newW}px`;
     node.container.style.height = `${newH}px`;
     const parent = this.nodes.get(this.containerParentId(id));
-    if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+    if (isAutoLayoutGroup(parent)) this.layoutGroupMembers(parent.id, false);
+    else if (parent) this.fitContainerBounds(parent);
     this.updateMultiSelectionBounds();
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
@@ -4931,12 +5040,12 @@ export class NodeManager {
   endResize() {
     const resize = this.resizing;
     const node = this.nodes.get(resize?.id);
-    if (isCollectionNode(node)) {
+    if (isCollectionNode(node) || isFreeLayoutGroup(node)) {
       node.data.manualSize = true;
       this.fitContainerBounds(node);
     }
     const parent = this.nodes.get(this.containerParentId(resize?.id));
-    if (isGroupNode(parent)) this.layoutGroupMembers(parent.id);
+    if (isAutoLayoutGroup(parent)) this.layoutGroupMembers(parent.id);
     else if (parent) this.fitContainerBounds(parent);
     this.state.connectionManager?.redraw();
     this.requestMinimapRender();
@@ -5019,7 +5128,7 @@ export class NodeManager {
     const clamp = (value, min) => Math.max(min, Math.min(4096, value));
     node.w = clamp(Number(width) || node.w, node.minW || 160);
     node.h = clamp(Number(height) || node.h, node.minH || 120);
-    if (isCollectionNode(node)) {
+    if (isCollectionNode(node) || isFreeLayoutGroup(node)) {
       if (!node.data.collapsed) node.data.manualSize = true;
       this.fitContainerBounds(node);
     }
@@ -5028,7 +5137,7 @@ export class NodeManager {
       node.container.style.height = `${node.h}px`;
     }
     const parent = this.nodes.get(this.containerParentId(node.id));
-    if (isGroupNode(parent)) this.layoutGroupMembers(parent.id, false);
+    if (isAutoLayoutGroup(parent)) this.layoutGroupMembers(parent.id, false);
     else if (parent) this.fitContainerBounds(parent);
     this.state.connectionManager?.redraw();
     this.updateMultiSelectionBounds();
@@ -5411,7 +5520,7 @@ export class NodeManager {
 
   fitCollectionSize(id) {
     const node = this.nodes.get(id);
-    if (!isCollectionNode(node) || node.data.collapsed) return;
+    if ((!isCollectionNode(node) && !isFreeLayoutGroup(node)) || node.data.collapsed) return;
     node.data.manualSize = false;
     delete node.data.expandedSize;
     this.fitContainerBounds(node);
@@ -5429,7 +5538,7 @@ export class NodeManager {
     if (isCollectionNode(container) && container.data.collapsed) {
       container.w = cfg.w;
       container.h = cfg.h;
-    } else if (isCollectionNode(container) && container.data.manualSize) {
+    } else if ((isCollectionNode(container) || isFreeLayoutGroup(container)) && container.data.manualSize) {
       const right = container.x + container.w;
       const bottom = container.y + container.h;
       if (members.length) {
@@ -5461,7 +5570,7 @@ export class NodeManager {
   }
 
   fitAllContainerBounds() {
-    for (const node of this.nodes.values()) if (isGroupNode(node)) this.layoutGroupMembers(node.id, false);
+    for (const node of this.nodes.values()) if (isAutoLayoutGroup(node)) this.layoutGroupMembers(node.id, false);
     for (const node of this.nodes.values()) if (isContainerNode(node)) this.fitContainerBounds(node);
   }
 
@@ -5608,6 +5717,7 @@ export class NodeManager {
       if (!isContainerNode(node) || !Array.isArray(node.data?.memberIds) || !node.data.memberIds.includes(id)) continue;
       if (isGroupNode(node)) {
         this.setGroupRows(node, groupRows(node.data).map((row) => row.filter((memberId) => memberId !== id)));
+        if (isFreeLayoutGroup(node)) node.data.manualSize = true;
       } else {
         node.data.memberIds = node.data.memberIds.filter((memberId) => memberId !== id);
         if (!node.data.collapsed) node.data.manualSize = true;
@@ -5694,19 +5804,13 @@ export class NodeManager {
   createGroupFromSelection() {
     const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
     if (this.groupBlockReason(selected)) return false;
-    const rows = [];
-    for (const node of selected.slice().sort((a, b) => a.y - b.y)) {
-      const row = rows.at(-1);
-      const first = row?.[0];
-      if (first && node.y < first.y + Math.min(node.h, first.h) / 2) row.push(node);
-      else rows.push([node]);
-    }
-    const top = rows[0][0].y;
+    const rows = deriveGroupRows(selected);
+    const top = Math.min(...selected.map((node) => node.y));
     this.state.beginHistoryBatch?.();
     try {
       const id = this.createNode(GROUP_TYPE, Math.min(...selected.map((node) => node.x)) - 12, top - 52, { select: false, history: false });
       const node = this.nodes.get(id);
-      this.setGroupRows(node, rows.map((row) => row.sort((a, b) => a.x - b.x).map((member) => member.id)));
+      this.setGroupRows(node, rows);
       node.data.label = '群组';
       if (!this.rewireGroupOutputs(node, selected.map((item) => item.id))) {
         node.data.memberIds = [];
@@ -5730,10 +5834,11 @@ export class NodeManager {
     if (!manager) return true;
     const members = new Set(memberIds);
     const groupMembers = new Set(memberIdsOf(group.data));
+    if (manager.connections.some(({ fromNodeId, toNodeId }) => fromNodeId === group.id && members.has(toNodeId))) return false;
     const replace = manager.connections.filter(({ fromNodeId, toNodeId }) => {
       const source = this.nodes.get(fromNodeId);
       const target = this.nodes.get(toNodeId);
-      return members.has(fromNodeId) && !groupMembers.has(toNodeId)
+      return members.has(fromNodeId) && !groupMembers.has(toNodeId) && !members.has(toNodeId)
         && (source?.type === 'text' || isGenerationNode(source))
         && (target?.type === 'text' || isGenerationNode(target) || target?.type === 'junction');
     });
@@ -5753,6 +5858,31 @@ export class NodeManager {
     return true;
   }
 
+  setGroupLayoutMode(id = this.selectedId, mode = 'auto') {
+    if (mode !== 'auto' && mode !== 'free') return false;
+    const node = this.nodes.get(id);
+    if (!isGroupNode(node)) return false;
+    const current = isFreeLayoutGroup(node) ? 'free' : 'auto';
+    if (current === mode) return false;
+    node.data.layoutMode = mode;
+    if (mode === 'free') {
+      node.data.manualSize = true;
+      this.groupDragPreview?.clear();
+    } else {
+      node.data.manualSize = false;
+      const members = memberIdsOf(node.data).map((memberId) => this.nodes.get(memberId)).filter(Boolean);
+      this.setGroupRows(node, deriveGroupRows(members));
+      this.layoutGroupMembers(id, false);
+    }
+    this.refreshNode(node);
+    this.state.connectionManager?.redraw();
+    this.updateFloatingToolbar();
+    this.requestMinimapRender();
+    this.scheduleHistory();
+    this.state.saveProject?.(true);
+    return true;
+  }
+
   setGroupRows(group, rows) {
     const nonempty = rows.filter((row) => row.length);
     group.data.memberIds = nonempty.flat();
@@ -5763,14 +5893,15 @@ export class NodeManager {
     const preview = this.dragging?.groupDrop;
     if (!dragged || !preview) return null;
     const { group, memberIds, rowSizes } = preview;
-    if (this.nodes.get(group.id) !== group || group.data.memberIds !== memberIds || group.data.rowSizes !== rowSizes
+    if (this.nodes.get(group.id) !== group || !isAutoLayoutGroup(group)
+      || group.data.memberIds !== memberIds || group.data.rowSizes !== rowSizes
       || this.isCanvasHidden(group.id) || this.containerParentId(dragged.id) !== (parent?.id ?? null)
       || (parent ? parent !== group : this.memberLinkIllegal(group, dragged.id))) return null;
     return preview;
   }
 
   groupDropAt(group, id, x, y, requireInside = true) {
-    if (!isGroupNode(group) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (!isAutoLayoutGroup(group) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     if (requireInside && (x < group.x || x > group.x + group.w || y < group.y + 40 || y > group.y + group.h)) return null;
     const rows = groupRowGeometry(groupRows(group.data), this.nodes, group.x + 12, group.y + 52);
     return groupDrop(rows, id, x, y, this.state.scale || 1);
@@ -5778,7 +5909,7 @@ export class NodeManager {
 
   layoutGroupMembers(id = this.selectedId, save = true) {
     const group = this.nodes.get(id);
-    if (!isGroupNode(group)) return false;
+    if (!isAutoLayoutGroup(group)) return false;
     const rows = groupRowGeometry(groupRows(group.data), this.nodes, group.x + 12, group.y + 52);
     let changed = false;
     for (const row of rows) {

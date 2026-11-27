@@ -72,14 +72,15 @@ export class NodeSerializer {
         status: 'idle',
         ...(isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS),
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
-        ...(type === 'group' ? { columns: GROUP_DEFAULT_COLUMNS } : {}),
+        ...(type === 'group' ? { columns: GROUP_DEFAULT_COLUMNS, layoutMode: 'auto' } : {}),
         ...cloneSerializable(saved.data || {}),
       };
       // 归一化必须放在展开 saved.data 之后：展开在最后，会用 project.json 里的字符串覆盖
       // 上面的数字默认值（否则 updatePromptResize 的 `startHeight + dy/scale` 会退化成字符串拼接）。
       data.promptHeight = clampPromptHeight(data.promptHeight, isGeneration ? 120 : 116);
       if (isContainerNode({ type })) data.memberIds = memberIdsOf(data);
-      if (type === 'collection' && !COLLECTION_COLORS.includes(data.color)) data.color = 'neutral';
+      if (type === 'collection' && !COLLECTION_COLORS.includes(data.color)) data.color = 'blue';
+      if (type === 'group' && data.layoutMode !== 'free') data.layoutMode = 'auto';
       const savedW = Number(saved.w) || cfg.w;
       const savedH = Number(saved.h) || cfg.h;
       const node = {

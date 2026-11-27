@@ -43,6 +43,14 @@ export function isGroupNode(node) {
   return node?.type === GROUP_TYPE;
 }
 
+export function isFreeLayoutGroup(node) {
+  return isGroupNode(node) && node.data?.layoutMode === 'free';
+}
+
+export function isAutoLayoutGroup(node) {
+  return isGroupNode(node) && node.data?.layoutMode !== 'free';
+}
+
 export function isContainerNode(node) {
   return isCollectionNode(node) || isGroupNode(node);
 }

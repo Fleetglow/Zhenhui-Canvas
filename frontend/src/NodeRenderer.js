@@ -1,4 +1,4 @@
-import { isGenerationNode, COLLECTION_COLORS } from './constants.js';
+import { isGenerationNode, isAutoLayoutGroup, COLLECTION_COLORS } from './constants.js';
 
 function cssVar(name, fallback) {
   if (typeof document === 'undefined') return fallback;
@@ -73,7 +73,7 @@ export class NodeRenderer {
     el.className = `canvas-node canvas-node-${node.type}`;
     kept.forEach((name) => el.classList.add(name));
     el.classList.toggle('is-collapsed', node.type === 'collection' && node.data?.collapsed === true);
-    if (node.type === 'collection') el.classList.add(`canvas-collection-color-${COLLECTION_COLORS.includes(node.data?.color) ? node.data.color : 'neutral'}`);
+    if (node.type === 'collection') el.classList.add(`canvas-collection-color-${COLLECTION_COLORS.includes(node.data?.color) ? node.data.color : 'blue'}`);
     el.classList.toggle('has-image-data', isGenerationNode(node) && Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
     el.classList.toggle('has-multiple-images', isGenerationNode(node) && node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);
     el.dataset.nodeId = String(node.id);
@@ -89,7 +89,7 @@ export class NodeRenderer {
         ${inputPort}
         <button class="canvas-node-port canvas-node-port-out" type="button" aria-label="输出端口"></button>
         ${this.nm.renderNodeBody(node)}
-        ${node.type === 'junction' || node.type === 'group' || (node.type === 'collection' && node.data?.collapsed) ? '' : '<button class="canvas-node-resize-handle" type="button" aria-label="调整节点尺寸"></button>'}
+        ${node.type === 'junction' || isAutoLayoutGroup(node) || (node.type === 'collection' && node.data?.collapsed) ? '' : '<button class="canvas-node-resize-handle" type="button" aria-label="调整节点尺寸"></button>'}
       </div>
     `;
     if (node.type === 'collection') {
