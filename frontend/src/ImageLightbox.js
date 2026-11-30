@@ -4,6 +4,7 @@ import { trapFocus } from './focusTrap.js';
 import { imageDownloadExtension } from './imageDownload.js';
 import { generationDisplayNames } from './PlatformResolver.js';
 import { mountLightboxCompare } from './ImageCompare';
+import { playDrag } from './click-sfx.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -101,11 +102,11 @@ export class ImageLightbox {
             <button class="il-compare-button" type="button" hidden aria-pressed="false">${this.icon('compare')}<span>对比</span></button>
             <button class="il-download" type="button">${this.icon('preview-download')}<span>下载</span></button>
           </div>
+          <button class="il-nav il-prev" type="button" aria-label="上一张" title="上一张" hidden>${this.icon('previewArrowLeft')}</button>
+          <button class="il-nav il-next" type="button" aria-label="下一张" title="下一张" hidden>${this.icon('previewArrowRight')}</button>
           <div class="il-map-pill">
-            <div class="il-pager" role="group" aria-label="图片翻页" hidden>
-              <button class="il-nav il-prev" type="button" aria-label="上一张" title="上一张">${this.icon('previewArrowLeft')}</button>
+            <div class="il-pager" role="group" aria-label="图片页码" hidden>
               <span class="il-counter"><span data-il="page">1</span><span>/</span><span data-il="total">1</span></span>
-              <button class="il-nav il-next" type="button" aria-label="下一张" title="下一张">${this.icon('previewArrowRight')}</button>
             </div>
             <button class="il-zoom" type="button" data-il="zoom" title="恢复到原图实际比例">100%</button>
             <button class="il-fit" type="button" title="最长边铺满画布" aria-label="最大化显示">${this.icon('preview-fit')}</button>
@@ -162,6 +163,8 @@ export class ImageLightbox {
     this.elements = Object.fromEntries(Array.from(this.root.querySelectorAll('[data-il]')).map((element) => [element.dataset.il, element]));
     this.stage = this.root.querySelector('.il-stage');
     this.pager = this.stage.querySelector('.il-pager');
+    this.prevButton = this.stage.querySelector('.il-prev');
+    this.nextButton = this.stage.querySelector('.il-next');
     this.renderCompare = mountLightboxCompare(this.stage.querySelector('.il-image-compare'));
     this.result = this.stage.querySelector('.il-result');
     this.original = this.stage.querySelector('.il-original');
@@ -184,8 +187,14 @@ export class ImageLightbox {
       if (event.target === this.root) this.close();
     });
     this.root.querySelector('.il-close').addEventListener('click', () => this.close());
-    this.root.querySelector('.il-prev').addEventListener('click', () => this.navigate(-1));
-    this.root.querySelector('.il-next').addEventListener('click', () => this.navigate(1));
+    this.prevButton.addEventListener('click', () => {
+      playDrag();
+      this.navigate(-1);
+    });
+    this.nextButton.addEventListener('click', () => {
+      playDrag();
+      this.navigate(1);
+    });
     this.root.querySelector('.il-download').addEventListener('click', () => this.download());
     this.root.querySelector('.il-copy').addEventListener('click', () => this.copyPrompt());
     this.expandButton.addEventListener('click', () => this.togglePrompt());
@@ -281,7 +290,7 @@ export class ImageLightbox {
     this.root.classList.toggle('is-compare', this.compare);
     this.compareButton.hidden = !refs[0]?.url;
     this.compareButton.setAttribute('aria-pressed', String(this.compare));
-    this.pager.hidden = this.images.length < 2;
+    this.pager.hidden = this.prevButton.hidden = this.nextButton.hidden = this.images.length < 2;
     this.applyResultGeometry(image, false);
     this.resetView();
     const version = ++this.renderVersion;
@@ -461,7 +470,7 @@ export class ImageLightbox {
     const sliderFocused = document.activeElement?.matches('.cmp-grip') && this.stage.contains(document.activeElement);
     this.index = (this.index + direction + this.images.length) % this.images.length;
     this.renderCurrent(false);
-    if (sliderFocused) (this.compareButton.hidden ? this.pager.querySelector('.il-next') : this.compareButton).focus();
+    if (sliderFocused) (this.compareButton.hidden ? this.nextButton : this.compareButton).focus();
   }
 
   resetView() {

@@ -51,6 +51,7 @@
 }
 
 .il-pager[hidden],
+.il-nav[hidden],
 .il-prompt-section[hidden],
 .il-refs-section[hidden],
 .il-params-section[hidden],
@@ -64,6 +65,7 @@
 
 .il-meta-pill,
 .il-download,
+.il-nav,
 .il-map-pill,
 .il-compare-button {
   border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
@@ -144,19 +146,24 @@
 }
 
 .il-nav {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 36px;
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  display: flex;
+  width: 40px;
+  height: 40px;
+  align-items: center;
+  justify-content: center;
   padding: 0;
-  border-radius: var(--Radius-8);
-  color: inherit;
-  background: transparent;
+  background: var(--Panel-solid);
+  border-radius: 9999px;
+  transform: translateY(-50%);
 }
 
-.il-nav:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 .il-nav:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .il-nav svg { width: 16px; height: 16px; }
+.il-prev { left: calc(var(--Spacing-16) * 1px); }
+.il-next { right: calc(var(--Spacing-16) * 1px); }
 
 .il-map-pill {
   position: absolute;
