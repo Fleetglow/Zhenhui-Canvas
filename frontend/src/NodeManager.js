@@ -21,7 +21,7 @@ import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { createZipArchive } from './zip-archive.js';
 import { imageDownloadExtension } from './imageDownload.js';
-import { playClickSound } from './click-sfx.js';
+import { playToss } from './click-sfx.js';
 import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isFreeLayoutGroup, isAutoLayoutGroup, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
 const ALIGN_SNAP_PX = 6;
@@ -1150,7 +1150,7 @@ export class NodeManager {
           this.state.agentPanel?.attachNodes([...this.selectedIds]);
           break;
         case 'quick-run':
-          playClickSound();
+          playToss();
           void this.runGeneration(nodeId);
           break;
         case 'batch-download': {
@@ -1178,7 +1178,7 @@ export class NodeManager {
           break;
         }
         case 'batch-run': {
-          playClickSound();
+          playToss();
           for (const id of this.batchImageIds()) void this.runGeneration(id);
           break;
         }

@@ -10,7 +10,7 @@ import { icons as sharedIcons } from "./icons.js";
 import { agentCanvasMethods } from "./AgentCanvasOperations.js";
 import { localizeGenerationError } from "./ErrorHandler.js";
 import { mountEyeTracker } from "./mount-eye-tracker.js";
-import { playClickSound } from "./click-sfx.js";
+import { playToss } from "./click-sfx.js";
 
 const SKILL_BOOK_ICON = sharedIcons.skill;
 // 等待节点生成结束的上限：后端重启/任务丢失时节点状态不会回写，没有超时就会永久 busy。
@@ -1554,7 +1554,7 @@ export class AgentPanel extends AgentCore {
       createdAt: Date.now(),
     };
     session.messages.push(userMessage);
-    playClickSound();
+    playToss();
     if (session.title === "未命名对话" || session.title === "新会话")
       session.title = content.slice(0, 20);
     session.updatedAt = Date.now();

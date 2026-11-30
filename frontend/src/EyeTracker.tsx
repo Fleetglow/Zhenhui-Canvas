@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { playClickSound } from './click-sfx.js';
+import { playDrag } from './click-sfx.js';
 
 /* Adapted from Bencho’s Eye tracker: https://bencho.dev/licence
 
@@ -255,7 +255,7 @@ export function EyeTracker({
   const lastLine = useRef(-1);
   useEffect(() => () => window.clearTimeout(speechTimer.current), []);
   const poke = () => {
-    playClickSound();
+    playDrag();
     window.clearTimeout(speechTimer.current);
     const pool = LINES.map((_, i) => i).filter((i) => i !== lastLine.current);
     const i = pool[Math.floor(Math.random() * pool.length)];

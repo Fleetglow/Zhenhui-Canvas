@@ -1,6 +1,6 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import './search.css';
-import { playClickSound } from './click-sfx.js';
+import { playDrag } from './click-sfx.js';
 
 /* Adapted from Bencho's Seek (MIT): https://bencho.dev/licence */
 /* ══ Seek ═════════════════════════════════════════════════
@@ -399,7 +399,7 @@ export function Search({
   };
   const start = () => {
     if (open) return;
-    playClickSound();
+    playDrag();
     window.clearTimeout(beat.current);
     if (still || touch) { showField(); return; }
     setPress(true);
@@ -515,7 +515,7 @@ export function Search({
           aria-hidden={!open || undefined}
           maxLength={200}
           tabIndex={open ? 0 : -1}
-          onClick={playClickSound}
+          onClick={playDrag}
           onChange={(event) => { change(event.target.value); tapped(); }}
         />
         {open && value && (
