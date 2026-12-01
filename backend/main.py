@@ -23,7 +23,7 @@ from middleware.security import (
     RequestSizeLimitMiddleware,
     SecurityHeadersMiddleware,
 )
-from routes import misc, projects, conversations as conversation_routes, history as history_routes
+from routes import inspiration, misc, projects, conversations as conversation_routes, history as history_routes
 from routes import settings as settings_routes
 from routes import storage as storage_routes
 from routes import upstream as upstream_routes
@@ -31,6 +31,7 @@ from services.assets import AssetService
 from services.conversations import ConversationService
 from services.history import HistoryService
 from services.index import ProjectIndex
+from services.inspiration_library import InspirationLibrary
 from services.jobs import JobService
 from services.persistence import JobPersistence
 from services.settings import SettingsService
@@ -62,11 +63,13 @@ def create_application(config: AppConfig | None = None) -> Application:
     conversations = ConversationService(config, history)
     jobs = JobService(assets, config, persistence, runtime, settings, upstream, conversations)
     storage = StorageService(config, index, jobs, settings, sse, templates)
-    app.router.lifespan_context = build_lifespan(assets, config, index, jobs, runtime, upstream)
+    inspiration_library = InspirationLibrary(config)
+    app.router.lifespan_context = build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library)
 
     app.include_router(generation.router)
     app.include_router(agent.router)
     app.include_router(asset.router)
+    app.include_router(inspiration.build_router(inspiration_library))
     app.include_router(projects.build_router(assets, index, runtime, sse, history))
     app.include_router(conversation_routes.build_router(conversations, runtime))
     app.include_router(history_routes.build_router(history))

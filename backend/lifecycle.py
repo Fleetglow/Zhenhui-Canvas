@@ -13,12 +13,12 @@ from utils import (
 
 logger = logging.getLogger(__name__)
 
-def build_lifespan(assets, config, index, jobs, runtime, upstream):
+def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library):
     @asynccontextmanager
     async def lifespan(_app):
         logger.info("甄绘画布后端启动")
         logger.info(f"数据目录: {config.data_dir}")
-        gc_task = None
+        gc_task = inspiration_task = None
         _app.state.generation_jobs = runtime.generation_jobs
         _app.state.generation_tasks = runtime.generation_tasks
         _app.state.generation_job_cancels = runtime.generation_job_cancels
@@ -69,15 +69,17 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream):
                     logger.exception("启动时补齐会话任务记录失败: %s", kind)
             jobs.reindex_job_stores()
             gc_task = asyncio.create_task(jobs._job_gc_loop())
+            inspiration_task = asyncio.create_task(inspiration_library.run())
             yield
         finally:
-            if gc_task:
-                gc_task.cancel()
+            for task in (gc_task, inspiration_task):
+                if task:
+                    task.cancel()
             running = [task for task in runtime.generation_tasks.values() if task and not task.done()]
             running += [task for task in runtime.agent_chat_tasks.values() if task and not task.done()]
             for task in running:
                 task.cancel()
-            await asyncio.gather(*(item for item in (gc_task, *running) if item), return_exceptions=True)
+            await asyncio.gather(*(item for item in (gc_task, inspiration_task, *running) if item), return_exceptions=True)
             await assets.thumbnails.close()
             logger.info("甄绘画布后端关闭")
 

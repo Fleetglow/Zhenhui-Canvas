@@ -17,6 +17,8 @@ import { trapFocus } from './focusTrap.js';
 import { escapeHtml } from './utils.js';
 
 const CHAT_SELECTION_KEY = 'zhenhui:chat:active-conversation';
+const LOCAL_BATCH_SIZE = 36;
+const EXTERNAL_BATCH_SIZE = 16;
 
 const STAR_OUTLINE = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M8 1.75L9.86 5.52L14.02 6.12L11.01 9.05L11.72 13.2L8 11.24L4.28 13.2L4.99 9.05L1.98 6.12L6.14 5.52L8 1.75Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>`;
 const STAR_FILLED = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M8 1.75L9.86 5.52L14.02 6.12L11.01 9.05L11.72 13.2L8 11.24L4.28 13.2L4.99 9.05L1.98 6.12L6.14 5.52L8 1.75Z" fill="currentColor" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>`;
@@ -177,6 +179,15 @@ function safeTemplateImage(url) {
   return typeof url === 'string' && /^\/api\/templates\/assets\/|^data:image\//.test(url) ? url : '';
 }
 
+function safeSourceLink(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
 function columnCountForWidth(width) {
   if (width >= 1640) return 7;
   if (width >= 1380) return 6;
@@ -228,11 +239,8 @@ export function mountInspirationPage(container) {
       <div class="inspiration-projects" aria-label="最近项目"></div>
     </div>
     <section class="inspiration-discovery" aria-label="灵感与技能探索">
+      <div class="inspiration-tabs" role="tablist" aria-label="灵感来源"></div>
       <div class="inspiration-toolbar">
-        <div class="inspiration-tabs" role="tablist" aria-label="资源类型">
-          <button type="button" class="inspiration-tab is-active" role="tab" aria-selected="true" data-tab="inspiration">灵感</button>
-          <button type="button" class="inspiration-tab" role="tab" aria-selected="false" data-tab="skills">Skills</button>
-        </div>
         <label class="inspiration-search">
           ${icon('template-search')}
           <input type="search" placeholder="搜索内容" aria-label="搜索灵感或技能" maxlength="200">
@@ -242,19 +250,22 @@ export function mountInspirationPage(container) {
           <span class="inspiration-fav-icon">${STAR_OUTLINE}</span>
           <span>我的收藏</span>
         </button>
+        <div class="inspiration-sync-controls">
+          <button type="button" data-action="sync-source" hidden>同步当前来源</button>
+          <button type="button" data-action="sync-all">同步全部来源</button>
+        </div>
       </div>
-      <div class="inspiration-subbar">
-        <div class="inspiration-categories" role="group" aria-label="分类筛选"></div>
-        <details class="inspiration-source-dropdown">
-          <summary aria-label="筛选来源">
-            <span class="inspiration-source-label">全部来源</span>
-            ${icon('arrow-down')}
-          </summary>
-          <div class="inspiration-source-menu" role="menu" aria-label="内容来源"></div>
-        </details>
+      <div class="inspiration-browser" id="inspiration-source-panel" role="tabpanel">
+        <aside class="inspiration-filter-sidebar">
+          <h2>标签</h2>
+          <div class="inspiration-categories" role="group" aria-label="标签筛选"></div>
+        </aside>
+        <div class="inspiration-results">
+          <div class="inspiration-source-status" role="status" hidden></div>
+          <div class="inspiration-warnings" hidden></div>
+          <div class="inspiration-waterfall-host"></div>
+        </div>
       </div>
-      <div class="inspiration-warnings" hidden></div>
-      <div class="inspiration-waterfall-host"></div>
     </section>
     <div class="inspiration-dialog" hidden></div>
   `;
@@ -292,7 +303,21 @@ export function mountInspirationPage(container) {
   let searchQuery = '';
   let favoritesOnly = false;
   let selectedCategory = 'all';
-  let selectedSource = 'all';
+  const localSources = [
+    { id: 'builtin', name: '内置灵感' },
+    { id: 'custom', name: '我的模板' },
+    { id: 'local', name: '本地 Skills' },
+  ];
+  let selectedSource = 'builtin';
+  let externalSources = [];
+  const externalItems = new Map();
+  const loadingItems = new Set();
+  const itemErrors = new Map();
+  let sourceError = '';
+  let pendingSync = false;
+  let sourceRequest = null;
+  let sourceTimer = 0;
+  let displayedCount = LOCAL_BATCH_SIZE;
   let activeDialog = null;
   let dialogTrigger = null;
   let dialogFocusTrap = null;
@@ -313,9 +338,11 @@ export function mountInspirationPage(container) {
   const searchClear = root.querySelector('.inspiration-search-clear');
   const favoritesButton = root.querySelector('.inspiration-favorites-btn');
   const categoriesHost = root.querySelector('.inspiration-categories');
-  const sourceDropdown = root.querySelector('.inspiration-source-dropdown');
-  const sourceLabel = root.querySelector('.inspiration-source-label');
-  const sourceMenu = root.querySelector('.inspiration-source-menu');
+  const sourceTabs = root.querySelector('.inspiration-tabs');
+  const sourcePanel = root.querySelector('.inspiration-browser');
+  const sourceStatus = root.querySelector('.inspiration-source-status');
+  const syncSourceButton = root.querySelector('[data-action="sync-source"]');
+  const syncAllButton = root.querySelector('[data-action="sync-all"]');
   const warningsHost = root.querySelector('.inspiration-warnings');
   const waterfallHost = root.querySelector('.inspiration-waterfall-host');
   const dialogHost = root.querySelector('.inspiration-dialog');
@@ -354,6 +381,80 @@ export function mountInspirationPage(container) {
       throw new Error(body.detail || body.error || `HTTP ${response.status}`);
     }
     return response.json();
+  }
+
+  const sourceName = (id) => externalSources.find((source) => source.id === id)?.name || SOURCE_LABELS[id] || id;
+  const getExternalSource = () => externalSources.find((source) => source.id === selectedSource);
+  const batchSize = () => getExternalSource() ? EXTERNAL_BATCH_SIZE : LOCAL_BATCH_SIZE;
+
+  async function loadExternalItems(source) {
+    if (loadingItems.has(source.id) || externalItems.get(source.id)?.version === source.version || !source.count) return;
+    loadingItems.add(source.id);
+    itemErrors.delete(source.id);
+    try {
+      const payload = await apiJson('/api/inspiration/items?source=' + encodeURIComponent(source.id));
+      if (active) externalItems.set(source.id, payload);
+    } catch (error) {
+      if (active && error.name !== 'AbortError') itemErrors.set(source.id, error.message || '加载失败');
+    } finally {
+      loadingItems.delete(source.id);
+      if (active && selectedSource === source.id) renderDiscovery();
+    }
+  }
+
+  function refreshSources() {
+    if (sourceRequest) return sourceRequest;
+    sourceRequest = (async () => {
+      try {
+        const payload = await apiJson('/api/inspiration/sources');
+        if (!active) return;
+        const sourceBefore = getExternalSource();
+        externalSources = payload.sources;
+        sourceError = '';
+        const source = getExternalSource();
+        if (source && (source.version !== sourceBefore?.version || !itemErrors.has(source.id))) {
+          void loadExternalItems(source);
+        }
+        renderSourceTabs();
+        renderSourceStatus();
+        if (source && !externalItems.get(source.id)?.items.length
+          && (source.version !== sourceBefore?.version || source.syncing !== sourceBefore?.syncing)) {
+          renderWaterfall(getDiscoveryData());
+        }
+      } catch (error) {
+        if (active && error.name !== 'AbortError') {
+          sourceError = error.message || '加载失败';
+          renderSourceStatus();
+        }
+      } finally {
+        sourceRequest = null;
+        clearTimeout(sourceTimer);
+        if (active) sourceTimer = setTimeout(refreshSources, externalSources.some((source) => source.syncing) ? 1800 : 30000);
+      }
+    })();
+    return sourceRequest;
+  }
+
+  async function syncSources(source) {
+    if (pendingSync) return;
+    pendingSync = true;
+    renderSourceStatus();
+    try {
+      await apiJson('/api/inspiration/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source }),
+      });
+      if (source) itemErrors.delete(source);
+      else itemErrors.clear();
+      if (sourceRequest) await sourceRequest;
+      if (active) await refreshSources();
+    } catch (error) {
+      if (active && error.name !== 'AbortError') sourceError = error.message || '同步请求失败';
+    } finally {
+      pendingSync = false;
+      if (active) renderSourceStatus();
+    }
   }
 
   let lightboxLoader;
@@ -644,68 +745,71 @@ export function mountInspirationPage(container) {
     }));
   }
 
-  function availableSources(items) {
-    const found = new Set(items.map((item) => item.source).filter(Boolean));
-    const ordered = activeTab === 'inspiration' ? ['builtin', 'custom'] : ['local'];
-    const keys = [...ordered.filter((key) => found.has(key)), ...[...found].filter((key) => !ordered.includes(key))];
-    return [{ value: 'all', label: '全部来源' }, ...keys.map((key) => ({ value: key, label: SOURCE_LABELS[key] || key }))];
+  function externalInspiration(row) {
+    return {
+      ...row,
+      kind: 'external',
+      source: row.id.split(':', 1)[0],
+      name: row.title,
+      content: row.prompt,
+      image: row.image ? `/api/inspiration/thumbnail/${encodeURIComponent(row.id)}?size=480` : '',
+      ratio: '4 / 3',
+      favorite: localFavorites.builtin.has(row.id),
+    };
   }
 
   function getDiscoveryData() {
-    const allItems = activeTab === 'inspiration' ? combinedInspirations() : combinedSkills();
-    const sources = availableSources(allItems);
-    if (!sources.some((option) => option.value === selectedSource)) selectedSource = 'all';
-
+    const source = getExternalSource();
+    const allItems = source ? externalItems.get(source.id)?.items || []
+      : activeTab === 'skills' ? combinedSkills()
+        : combinedInspirations().filter((item) => selectedSource === 'custom' ? item.kind === 'template' : item.kind === 'builtin');
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase('zh-CN');
-    const preCategoryItems = allItems.filter((item) => {
-      if (selectedSource !== 'all' && item.source !== selectedSource) return false;
-      if (favoritesOnly && !item.favorite) return false;
-      if (!normalizedQuery) return true;
-      const haystack = `${item.name}\n${item.content || item.description || ''}\n${item.category || ''}`.toLocaleLowerCase('zh-CN');
-      return haystack.includes(normalizedQuery);
-    });
-
     const categoryCounts = new Map();
-    if (activeTab === 'inspiration') {
-      for (const item of preCategoryItems) {
-        categoryCounts.set(item.category, (categoryCounts.get(item.category) || 0) + 1);
-      }
-      if (selectedCategory !== 'all' && !categoryCounts.has(selectedCategory)) selectedCategory = 'all';
-    } else {
-      selectedCategory = 'all';
+    const filtered = [];
+    let preCategoryCount = 0;
+    for (const item of allItems) {
+      const tags = item.tags || (item.category && item.category !== '全部' ? [item.category] : []);
+      const favorite = source ? localFavorites.builtin.has(item.id) : item.favorite;
+      const matches = (!favoritesOnly || favorite) && (!normalizedQuery
+        || [item.title || item.name, item.prompt || item.content || item.description, item.author, ...tags]
+          .join('\n').toLocaleLowerCase('zh-CN').includes(normalizedQuery));
+      for (const tag of tags) categoryCounts.set(tag, (categoryCounts.get(tag) || 0) + Number(matches));
+      if (!matches) continue;
+      preCategoryCount++;
+      if (selectedCategory === 'all' || tags.includes(selectedCategory)) filtered.push(item);
     }
-
-    const filtered = activeTab === 'inspiration' && selectedCategory !== 'all'
-      ? preCategoryItems.filter((item) => item.category === selectedCategory)
-      : preCategoryItems;
-
-    return { allItems, sources, normalizedQuery, preCategoryItems, categoryCounts, filtered };
+    return { source, allItems, normalizedQuery, preCategoryCount, categoryCounts, filtered };
   }
 
   function renderWaterfall(discovery, { skipIfSameLayout = false } = {}) {
-    const { allItems, normalizedQuery, filtered } = discovery;
-    const isLoading = activeTab === 'inspiration' ? templatesLoading && !allItems.length : skillsLoading;
-    const loadError = activeTab === 'inspiration' ? templatesError : skillsError;
-    if (loadError && !filtered.length) {
+    const { source, allItems, normalizedQuery, filtered } = discovery;
+    const isLoading = source ? loadingItems.has(source.id) || source.syncing
+      : activeTab === 'skills' ? skillsLoading : selectedSource === 'custom' && templatesLoading;
+    const loadError = source ? itemErrors.get(source.id)
+      : activeTab === 'skills' ? skillsError : selectedSource === 'custom' ? templatesError : '';
+    if (!allItems.length && isLoading) {
       renderedWaterfallKey = '';
-      waterfallHost.innerHTML = `<div class="inspiration-empty"><p>内容加载失败：${escapeHtml(loadError)}</p><button type="button" data-action="retry-discovery">重新加载</button></div>`;
-      return;
-    }
-    if (isLoading) {
-      renderedWaterfallKey = '';
-      waterfallHost.innerHTML = `<div class="inspiration-empty"><p>正在加载${activeTab === 'inspiration' ? '灵感资源' : 'Skills 列表'}…</p></div>`;
+      waterfallHost.innerHTML = '<div class="inspiration-empty"><p>正在加载内容…</p></div>';
       return;
     }
     if (!filtered.length) {
       renderedWaterfallKey = '';
-      const hasFilters = Boolean(normalizedQuery || favoritesOnly || selectedCategory !== 'all' || selectedSource !== 'all');
-      waterfallHost.innerHTML = `<div class="inspiration-empty"><p>${hasFilters ? '当前筛选条件下暂无内容' : activeTab === 'skills' ? '暂无可用本地 Skills' : '暂无灵感模板'}</p>${hasFilters ? '<button type="button" data-action="reset-filters">重置筛选</button>' : ''}</div>`;
+      const hasFilters = Boolean(normalizedQuery || favoritesOnly || selectedCategory !== 'all');
+      const message = loadError ? '内容加载失败：' + loadError
+        : hasFilters && allItems.length ? '当前筛选条件下暂无内容'
+          : source ? (source.canSync ? '暂未获取到案例' : '此来源暂未提供可用的公开目录')
+            : activeTab === 'skills' ? '暂无可用本地 Skills' : '暂无灵感模板';
+      const action = loadError ? '<button type="button" data-action="retry-discovery">重新加载</button>'
+        : hasFilters && allItems.length ? '<button type="button" data-action="reset-filters">重置筛选</button>' : '';
+      waterfallHost.innerHTML = `<div class="inspiration-empty"><p>${escapeHtml(message)}</p>${action}</div>`;
       return;
     }
 
     const cols = Math.max(1, activeTab === 'skills' ? Math.min(4, columnCount) : columnCount);
     const columns = Array.from({ length: cols }, () => ({ weight: 0, items: [] }));
-    for (const item of filtered) {
+    const visible = filtered.slice(0, displayedCount);
+    const cards = source ? visible.map(externalInspiration) : visible;
+    for (const item of cards) {
       let shortest = columns[0];
       for (const col of columns) {
         if (col.weight < shortest.weight) shortest = col;
@@ -714,15 +818,19 @@ export function mountInspirationPage(container) {
       shortest.weight += activeTab === 'skills' ? 1 : (item.weight ?? ratioWeight(item.ratio));
     }
 
-    const layoutKey = `${activeTab}:${cols}:${columns.map((col) => col.items.map((item) => `${item.kind}:${item.id}`).join(',')).join('|')}`;
+    const layoutKey = `${selectedSource}:${cols}:${filtered.length}:${columns.map((col) => col.items.map((item) => `${item.kind}:${item.id}`).join(',')).join('|')}`;
     if (skipIfSameLayout && layoutKey === renderedWaterfallKey) return;
 
     const focusedDesc = describeWaterfallControl(document.activeElement);
     const triggerDesc = describeWaterfallControl(dialogTrigger);
 
     renderedWaterfallKey = layoutKey;
-    waterfallHost.innerHTML = `<div class="inspiration-waterfall">${columns.map((col) => `<div class="inspiration-column">${col.items.map((item) => renderCard(item)).join('')}</div>`).join('')}</div>`;
-    if (activeTab === 'inspiration') {
+    const priorityImage = source ? cards.slice(0, cols).find((item) => item.image) : undefined;
+    waterfallHost.innerHTML = `<div class="inspiration-waterfall">${columns.map((col) => `<div class="inspiration-column">${col.items.map((item) => renderCard(item, item === priorityImage)).join('')}</div>`).join('')}</div>`;
+    if (filtered.length > displayedCount) {
+      waterfallHost.insertAdjacentHTML('beforeend', '<button type="button" class="inspiration-load-more" data-action="load-more">加载更多</button>');
+    }
+    if (!source && activeTab === 'inspiration') {
       for (const img of waterfallHost.querySelectorAll('.inspiration-card-open img')) {
         if (img.complete) {
           if (img.naturalWidth > 0) syncImageRatio(img);
@@ -743,46 +851,73 @@ export function mountInspirationPage(container) {
     }
   }
 
-  function renderDiscovery() {
-    root.querySelectorAll('.inspiration-tab').forEach((tab) => {
-      const selected = tab.dataset.tab === activeTab;
+  function renderSourceTabs() {
+    const sources = [...localSources, ...externalSources];
+    if (sourceTabs.children.length !== sources.length) {
+      sourceTabs.innerHTML = sources.map(({ id, name }) => `
+        <button type="button" class="inspiration-tab" role="tab" id="inspiration-tab-${escapeHtml(id)}"
+          aria-controls="inspiration-source-panel" data-source="${escapeHtml(id)}">${escapeHtml(name)}</button>
+      `).join('');
+    }
+    const focusedTab = sourceTabs.contains(document.activeElement) ? document.activeElement : null;
+    for (const tab of sourceTabs.children) {
+      const selected = tab.dataset.source === selectedSource;
       tab.classList.toggle('is-active', selected);
       tab.setAttribute('aria-selected', String(selected));
-    });
+      tab.tabIndex = (focusedTab ? tab === focusedTab : selected) ? 0 : -1;
+    }
+    sourcePanel.setAttribute('aria-labelledby', `inspiration-tab-${selectedSource}`);
+  }
+
+  function renderSourceStatus() {
+    const current = getExternalSource();
+    const syncing = externalSources.filter((source) => source.syncing).length;
+    const syncable = externalSources.filter((source) => source.canSync);
+    const failures = syncable.filter((source) => source.error).length;
+    const missing = externalSources.length - syncable.length;
+    syncSourceButton.hidden = !current?.canSync;
+    syncSourceButton.disabled = pendingSync || Boolean(current?.syncing);
+    syncSourceButton.textContent = current?.syncing ? '正在同步' : '同步当前来源';
+    syncAllButton.disabled = pendingSync || !syncable.length || syncing === syncable.length;
+    const lastCheck = Math.max(0, ...syncable.map((source) => source.checkedAt));
+    const summary = syncing ? `正在同步 ${syncing} 个来源` : failures ? `${failures} 个来源更新失败`
+      : !current && lastCheck ? '最近同步检查：' + new Date(lastCheck * 1000).toLocaleString('zh-CN') : '';
+    const note = current ? [
+      current.canSync ? (current.error ? current.error + (current.count ? '，已保留上次内容' : '')
+        : current.syncing ? '正在同步目录' : current.checkedAt ? '已检查更新：' + new Date(current.checkedAt * 1000).toLocaleString('zh-CN') : '等待首次同步')
+        : (current.count ? '参考目录 · 更新请到原站查看' : '此来源暂未提供可用的公开目录'),
+      current.count ? `${current.count} 条` : '',
+    ].filter(Boolean).join(' · ') : '';
+    const status = [sourceError, note, summary, missing && (syncing || failures) ? `${missing} 个来源请到原站查看更新` : ''].filter(Boolean).join(' · ');
+    const link = safeSourceLink(current?.url);
+    sourceStatus.hidden = !status && !link;
+    const html = `<span>${escapeHtml(status)}</span>${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">打开原站</a>` : ''}`;
+    if (sourceStatus.innerHTML !== html) sourceStatus.innerHTML = html;
+  }
+
+  function renderDiscovery() {
+    renderSourceTabs();
+    renderSourceStatus();
     searchClear.hidden = !searchQuery;
     favoritesButton.classList.toggle('is-active', favoritesOnly);
     favoritesButton.setAttribute('aria-pressed', String(favoritesOnly));
     favoritesButton.querySelector('.inspiration-fav-icon').innerHTML = favoritesOnly ? STAR_FILLED : STAR_OUTLINE;
 
     const discovery = getDiscoveryData();
-    const { sources, preCategoryItems, categoryCounts } = discovery;
-
-    sourceLabel.textContent = sources.find((option) => option.value === selectedSource)?.label || '全部来源';
-    sourceMenu.innerHTML = sources.map((option) => `
-      <button type="button" class="inspiration-source-option${option.value === selectedSource ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${option.value === selectedSource}" data-source="${escapeHtml(option.value)}">
-        <span>${escapeHtml(option.label)}</span>
-        <span class="inspiration-source-dot" aria-hidden="true"></span>
+    const { preCategoryCount, categoryCounts } = discovery;
+    const selected = document.activeElement?.dataset.category;
+    const categoryNames = [...categoryCounts.keys()].sort((left, right) => categoryCounts.get(right) - categoryCounts.get(left) || left.localeCompare(right, 'zh-CN'));
+    categoriesHost.innerHTML = ['all', ...categoryNames].map((name) => `
+      <button type="button" class="inspiration-category${selectedCategory === name ? ' is-active' : ''}" aria-pressed="${selectedCategory === name}" data-category="${escapeHtml(name)}">
+        <span>${name === 'all' ? '全部' : escapeHtml(name)}</span>
+        <span class="inspiration-category-count">${name === 'all' ? preCategoryCount : categoryCounts.get(name)}</span>
       </button>
     `).join('');
-
-    if (activeTab === 'inspiration') {
-      const categoryNames = [...categoryCounts.keys()];
-      categoriesHost.innerHTML = [
-        `<button type="button" class="inspiration-category${selectedCategory === 'all' ? ' is-active' : ''}" data-category="all"><span>全部</span></button>`,
-        ...categoryNames.map((name) => `
-          <button type="button" class="inspiration-category${selectedCategory === name ? ' is-active' : ''}" data-category="${escapeHtml(name)}">
-            <span>${escapeHtml(name)}</span>
-            <span class="inspiration-category-count">${categoryCounts.get(name)}</span>
-          </button>
-        `),
-      ].join('');
-    } else {
-      categoriesHost.innerHTML = `<button type="button" class="inspiration-category is-active" data-category="all"><span>全部</span><span class="inspiration-category-count">${preCategoryItems.length}</span></button>`;
-    }
+    if (selected) [...categoriesHost.children].find((button) => button.dataset.category === selected)?.focus({ preventScroll: true });
 
     if (activeTab === 'skills' && skillsWarnings.length) {
       warningsHost.hidden = false;
-      warningsHost.innerHTML = skillsWarnings.map((text) => `<span>${escapeHtml(text)}</span>`).join('');
+      warningsHost.innerHTML = skillsWarnings.map((message) => `<span>${escapeHtml(message)}</span>`).join('');
     } else {
       warningsHost.hidden = true;
       warningsHost.replaceChildren();
@@ -791,7 +926,31 @@ export function mountInspirationPage(container) {
     renderWaterfall(discovery);
   }
 
-  function renderCard(item) {
+  function renderCard(item, prioritizeImage = false) {
+    if (item.kind === 'external') {
+      const link = safeSourceLink(item.url);
+      const cover = item.image && !failedImages.has(item.image) ? `
+        <div class="inspiration-card-media inspiration-external-media">
+          <button type="button" class="inspiration-card-open" data-action="open-detail" data-kind="external" data-id="${escapeHtml(item.id)}" aria-label="查看 ${escapeHtml(item.name)} 详情">
+            <img class="inspiration-external-image" src="${escapeHtml(item.image)}" alt="" width="400" height="300" decoding="async" ${prioritizeImage ? 'fetchpriority="high"' : 'loading="lazy"'}>
+            <span class="inspiration-external-cover-fallback" aria-hidden="true">封面暂无</span>
+          </button>
+        </div>` : '';
+      return `
+        <article class="inspiration-skill-card inspiration-external-card" data-item-kind="external" data-item-id="${escapeHtml(item.id)}">
+          ${cover}
+          <div class="inspiration-skill-head">
+            <button type="button" class="inspiration-external-title" data-action="open-detail" data-kind="external" data-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
+            <button type="button" class="inspiration-skill-fav${item.favorite ? ' is-active' : ''}" data-action="toggle-favorite" data-kind="external" data-id="${escapeHtml(item.id)}" aria-label="${item.favorite ? '取消收藏' : '收藏'}" aria-pressed="${item.favorite}">
+              ${item.favorite ? STAR_FILLED : STAR_OUTLINE}
+            </button>
+          </div>
+          ${item.author ? `<p class="inspiration-skill-desc">${escapeHtml(item.author)}</p>` : ''}
+          <div class="inspiration-external-tags">${item.tags.slice(0, 3).map((tag) => `<span class="inspiration-card-source">${escapeHtml(tag)}</span>`).join('')}</div>
+          ${link ? `<a class="inspiration-external-link" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">查看原站</a>` : ''}
+        </article>
+      `;
+    }
     if (item.kind === 'skill') {
       return `
         <article class="inspiration-skill-card" data-item-kind="skill" data-item-id="${escapeHtml(item.id)}">
@@ -837,6 +996,10 @@ export function mountInspirationPage(container) {
   }
 
   function findItem(kind, id) {
+    if (kind === 'external') {
+      const row = externalItems.get(id.split(':')[0])?.items.find((item) => item.id === id);
+      return row ? externalInspiration(row) : null;
+    }
     if (kind === 'skill') return combinedSkills().find((item) => item.id === id) || null;
     return combinedInspirations().find((item) => item.kind === kind && item.id === id) || null;
   }
@@ -922,6 +1085,7 @@ export function mountInspirationPage(container) {
       return;
     }
     const isSkill = item.kind === 'skill';
+    const link = safeSourceLink(item.url);
     dialogHost.hidden = false;
     dialogHost.innerHTML = `
       <section class="inspiration-dialog-card" role="dialog" aria-modal="true" aria-labelledby="inspiration-dialog-title">
@@ -930,11 +1094,13 @@ export function mountInspirationPage(container) {
           <button type="button" class="inspiration-dialog-close" data-action="close-dialog" aria-label="关闭弹窗">${icon('template-close')}</button>
         </div>
         <div class="inspiration-dialog-meta">
-          <span class="inspiration-card-source">${escapeHtml(SOURCE_LABELS[item.source] || item.source || '我的模板')}</span>
+          <span class="inspiration-card-source">${escapeHtml(sourceName(item.source) || '我的模板')}</span>
+          ${item.author ? `<span>作者：${escapeHtml(item.author)}</span>` : ''}
+          ${item.tags?.map((tag) => `<span>${escapeHtml(tag)}</span>`).join('') || ''}
           ${item.category && item.category !== '全部' ? `<span>分类：${escapeHtml(item.category)}</span>` : ''}
         </div>
-        ${item.image ? `<img class="inspiration-dialog-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}">` : ''}
-        <p class="inspiration-dialog-prompt">${escapeHtml(isSkill ? item.description : item.content)}</p>
+        ${item.image && (item.kind !== 'external' || !failedImages.has(item.image)) ? `<img class="inspiration-dialog-image${item.kind === 'external' ? ' inspiration-external-image' : ''}" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}">` : ''}
+        <p class="inspiration-dialog-prompt">${escapeHtml(isSkill ? item.description : item.content || '前往原站查看案例和提示词。')}</p>
         <div class="inspiration-dialog-actions">
           <button type="button" data-action="toggle-favorite" data-kind="${escapeHtml(item.kind)}" data-id="${escapeHtml(item.id)}">
             ${item.favorite ? STAR_FILLED : STAR_OUTLINE}
@@ -942,9 +1108,10 @@ export function mountInspirationPage(container) {
           </button>
           ${isSkill
             ? `<button type="button" class="is-primary" data-action="dialog-apply-skill" data-id="${escapeHtml(item.id)}">使用技能</button>`
-            : `<button type="button" data-action="dialog-copy" data-kind="${escapeHtml(item.kind)}" data-id="${escapeHtml(item.id)}">复制提示词</button>
+            : item.content ? `<button type="button" data-action="dialog-copy" data-kind="${escapeHtml(item.kind)}" data-id="${escapeHtml(item.id)}">复制提示词</button>
                <button type="button" data-action="dialog-apply" data-mode="append" data-kind="${escapeHtml(item.kind)}" data-id="${escapeHtml(item.id)}">追加到创作框</button>
-               <button type="button" class="is-primary" data-action="dialog-apply" data-mode="replace" data-kind="${escapeHtml(item.kind)}" data-id="${escapeHtml(item.id)}">替换到创作框</button>`}
+               <button type="button" class="is-primary" data-action="dialog-apply" data-mode="replace" data-kind="${escapeHtml(item.kind)}" data-id="${escapeHtml(item.id)}">替换到创作框</button>` : ''}
+          ${link ? `<a class="inspiration-external-link" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">查看原站</a>` : ''}
         </div>
       </section>
     `;
@@ -962,7 +1129,7 @@ export function mountInspirationPage(container) {
   async function loadTemplates() {
     templatesLoading = true;
     templatesError = '';
-    renderDiscovery();
+    if (selectedSource === 'custom') renderDiscovery();
     try {
       await templatePersistQueue.catch(() => {});
       const seqAtStart = templatePersistSeq;
@@ -977,7 +1144,7 @@ export function mountInspirationPage(container) {
     } finally {
       if (active) {
         templatesLoading = false;
-        renderDiscovery();
+        if (selectedSource === 'custom') renderDiscovery();
       }
     }
   }
@@ -985,7 +1152,7 @@ export function mountInspirationPage(container) {
   async function loadSkills() {
     skillsLoading = true;
     skillsError = '';
-    renderDiscovery();
+    if (activeTab === 'skills') renderDiscovery();
     try {
       const payload = await apiJson('/api/agent/skills');
       if (!active) return;
@@ -999,7 +1166,7 @@ export function mountInspirationPage(container) {
     } finally {
       if (active) {
         skillsLoading = false;
-        renderDiscovery();
+        if (activeTab === 'skills') renderDiscovery();
       }
     }
   }
@@ -1145,6 +1312,33 @@ export function mountInspirationPage(container) {
   });
   resizeObserver.observe(waterfallHost);
 
+  function selectSource(id) {
+    if (id === selectedSource) return;
+    selectedSource = id;
+    activeTab = id === 'local' ? 'skills' : 'inspiration';
+    selectedCategory = 'all';
+    displayedCount = batchSize();
+    const current = getExternalSource();
+    if (current) void loadExternalItems(current);
+    renderDiscovery();
+  }
+
+  sourceTabs.addEventListener('keydown', (event) => {
+    const tabs = [...sourceTabs.children];
+    const from = tabs.indexOf(event.target);
+    if (from < 0) return;
+    const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    const to = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+      : offset ? (from + offset + tabs.length) % tabs.length : -1;
+    if (to < 0) return;
+    event.preventDefault();
+    tabs.forEach((tab, index) => { tab.tabIndex = index === to ? 0 : -1; });
+    tabs[to].focus();
+  }, { signal });
+  sourceTabs.addEventListener('focusout', (event) => {
+    if (!sourceTabs.contains(event.relatedTarget)) renderSourceTabs();
+  }, { signal });
+
   root.addEventListener('click', async (event) => {
     const targetOption = event.target.closest('[data-target-id]');
     if (targetOption) {
@@ -1155,30 +1349,16 @@ export function mountInspirationPage(container) {
       return;
     }
 
-    const sourceOption = event.target.closest('[data-source]');
+    const sourceOption = event.target.closest('.inspiration-tab');
     if (sourceOption) {
-      selectedSource = sourceOption.dataset.source || 'all';
-      sourceDropdown.open = false;
-      renderDiscovery();
-      sourceDropdown.querySelector('summary')?.focus();
-      return;
-    }
-
-    const tab = event.target.closest('[data-tab]');
-    if (tab) {
-      const nextTab = tab.dataset.tab;
-      if (nextTab && nextTab !== activeTab) {
-        activeTab = nextTab;
-        selectedCategory = 'all';
-        selectedSource = 'all';
-        renderDiscovery();
-      }
+      selectSource(sourceOption.dataset.source);
       return;
     }
 
     const categoryButton = event.target.closest('[data-category]');
     if (categoryButton) {
       selectedCategory = categoryButton.dataset.category || 'all';
+      displayedCount = batchSize();
       renderDiscovery();
       return;
     }
@@ -1195,17 +1375,34 @@ export function mountInspirationPage(container) {
     } else if (action === 'retry-projects') {
       void loadProjects();
     } else if (action === 'retry-discovery') {
-      if (activeTab === 'inspiration') void loadTemplates();
-      else void loadSkills();
+      const current = getExternalSource();
+      if (current) {
+        void loadExternalItems(current);
+        renderDiscovery();
+      } else if (activeTab === 'skills') void loadSkills();
+      else void loadTemplates();
+    } else if (action === 'sync-source' || action === 'sync-all') {
+      void syncSources(action === 'sync-source' ? selectedSource : null);
+    } else if (action === 'load-more') {
+      const oldCount = displayedCount;
+      displayedCount += batchSize();
+      const discovery = getDiscoveryData();
+      renderWaterfall(discovery);
+      const first = discovery.filtered[oldCount];
+      const kindOfFirst = discovery.source ? 'external' : first?.kind;
+      const control = first && (findWaterfallControl({ action: 'open-detail', kind: kindOfFirst, id: first.id })
+        || findWaterfallControl({ action: 'apply-skill', kind: kindOfFirst, id: first.id }));
+      control?.focus();
     } else if (action === 'reset-filters') {
       searchQuery = '';
       searchInput.value = '';
       favoritesOnly = false;
       selectedCategory = 'all';
-      selectedSource = 'all';
+      displayedCount = batchSize();
       renderDiscovery();
     } else if (action === 'toggle-favorites-filter') {
       favoritesOnly = !favoritesOnly;
+      displayedCount = batchSize();
       renderDiscovery();
     } else if (action === 'new-project') {
       try {
@@ -1261,14 +1458,23 @@ export function mountInspirationPage(container) {
     }
   }, { signal });
 
+  root.addEventListener('error', (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.classList.contains('inspiration-external-image')) return;
+    failedImages.add(img.getAttribute('src'));
+    img.remove();
+  }, { capture: true, signal });
+
   searchInput.addEventListener('input', () => {
     searchQuery = searchInput.value;
+    displayedCount = batchSize();
     renderDiscovery();
   }, { signal });
 
   searchClear.addEventListener('click', () => {
     searchQuery = '';
     searchInput.value = '';
+    displayedCount = batchSize();
     renderDiscovery();
     searchInput.focus();
   }, { signal });
@@ -1279,7 +1485,6 @@ export function mountInspirationPage(container) {
 
   document.addEventListener('pointerdown', (event) => {
     if (targetDropdown.open && !targetDropdown.contains(event.target)) targetDropdown.open = false;
-    if (sourceDropdown.open && !sourceDropdown.contains(event.target)) sourceDropdown.open = false;
   }, { signal });
 
   document.addEventListener('keydown', (event) => {
@@ -1293,10 +1498,7 @@ export function mountInspirationPage(container) {
       event.preventDefault();
       targetDropdown.open = false;
       targetDropdown.querySelector('summary')?.focus();
-    } else if (sourceDropdown.open) {
-      event.preventDefault();
-      sourceDropdown.open = false;
-      sourceDropdown.querySelector('summary')?.focus();
+
     }
   }, { signal });
 
@@ -1306,7 +1508,7 @@ export function mountInspirationPage(container) {
       if (templatePersistPending > 0) return;
       templateState = restorePromptTemplateState(event.detail.state);
       persistedTemplateState = JSON.parse(JSON.stringify(templateState));
-      renderDiscovery();
+      if (selectedSource === 'custom') renderDiscovery();
     } else {
       void loadTemplates();
     }
@@ -1319,10 +1521,12 @@ export function mountInspirationPage(container) {
   void loadProjects();
   void loadTemplates();
   void loadSkills();
+  void refreshSources();
 
   return function unmountInspirationPage() {
     if (!active) return;
     active = false;
+    clearTimeout(sourceTimer);
     if (rebalanceFrame) cancelAnimationFrame(rebalanceFrame);
     closeDialog();
     resizeObserver.disconnect();
