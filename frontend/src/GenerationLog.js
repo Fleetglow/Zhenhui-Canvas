@@ -2,6 +2,7 @@ import { escapeHtml, getConfirmationAnchor } from './utils.js';
 import { trapFocus } from './focusTrap.js';
 import { appendGenerationLog } from './generation-log-loader.js';
 import { createZipArchive } from './zip-archive.js';
+import { thumbnailUrl } from './CanvasImageManager.js';
 
 function formatDuration(milliseconds) {
   const totalSeconds = Math.max(0, Math.round(Number(milliseconds) || 0) / 1000);
@@ -323,7 +324,13 @@ export class GenerationLog {
   createCard(log) {
     const template = document.createElement('div');
     template.innerHTML = this.renderCard(log).trim();
-    return template.firstElementChild;
+    const card = template.firstElementChild;
+    const image = card.querySelector('.gl-media img');
+    const original = (log.outputs || log.images || [])[0]?.url;
+    if (image && original && image.getAttribute('src') !== original) {
+      image.addEventListener('error', () => { image.src = original; }, { once: true });
+    }
+    return card;
   }
 
   // [R-25] 卡片级填充：内容未变的整块复用，消失的自然被丢弃，顺序由 appendChild 保证
@@ -376,7 +383,7 @@ export class GenerationLog {
     const output = outputs[0];
     const failed = log.status === 'failed';
     const media = output
-      ? `<button class="gl-media" type="button" data-action="open-image" data-log-id="${escapeHtml(log.id)}" data-output-id="${escapeHtml(output.id)}"><img src="${escapeHtml(output.url)}" alt="生成结果">${outputs.length > 1 ? `<span class="gl-count">${outputs.length} 张</span>` : ''}</button>`
+      ? `<button class="gl-media" type="button" data-action="open-image" data-log-id="${escapeHtml(log.id)}" data-output-id="${escapeHtml(output.id)}"><img src="${escapeHtml(thumbnailUrl(output.url, 256) || output.url)}" loading="lazy" decoding="async" alt="生成结果">${outputs.length > 1 ? `<span class="gl-count">${outputs.length} 张</span>` : ''}</button>`
       : `<div class="gl-media gl-placeholder ${failed ? 'is-failed' : ''}"${failed ? ` data-action="copy-log-error" data-error="${escapeHtml(log.error || '')}" title="点击复制失败原因"` : ''}>${failed ? '' : this.icon('template-image')}<span class="gl-placeholder-text">${escapeHtml(log.error || '暂无结果')}</span>${failed ? '<span class="gl-copy-feedback" aria-live="polite"></span>' : ''}</div>`;
     return `
       <article class="gl-card ${failed ? 'is-failed' : ''}${this.selectedLogIds.has(log.id) ? ' is-selected' : ''}" data-log-id="${escapeHtml(log.id)}">
