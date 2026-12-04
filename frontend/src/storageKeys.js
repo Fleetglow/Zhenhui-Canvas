@@ -54,6 +54,8 @@ export const STORAGE_KEYS = {
   fullscreenEditorZoom: 'zhenhui-fullscreen-editor-zoom',
   conversationImageSettings: 'zhenhui:chat:image-settings',
   inspirationFavorites: 'zhenhui:inspiration:favorites',
+  inspirationHiddenSource: 'zhenhui:inspiration:hidden-source',
+  inspirationSourcePreferences: 'zhenhui:inspiration:source-preferences',
   promptTemplateView: 'zhenhui-prompt-template-view',
 };
 

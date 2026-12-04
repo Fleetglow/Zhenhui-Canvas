@@ -127,24 +127,24 @@
 .creation-composer.is-agent [data-select="platformId"], .creation-composer.is-agent [data-select="model"], .creation-composer.is-agent .creation-composer__count, .creation-composer.is-agent .creation-composer__quality, .creation-composer.is-agent .creation-composer__templates, .creation-composer.is-agent .creation-composer__optimize { display: none; }
 .creation-composer[hidden], .creation-composer [hidden] { display: none; }
 .creation-composer button:focus-visible, .creation-composer summary:focus-visible, .creation-composer textarea:focus-visible { outline: 2px solid var(--Colors-Accent-Accent-9); outline-offset: 2px; }
-.conversation-page.is-reading .creation-composer { flex-direction: row; align-items: center; gap: 16px; min-height: 64px; padding: 16px; border-radius: 32px; cursor: text; }
-.conversation-page.is-reading .creation-composer .creation-composer__main { min-width: 0; min-height: 0; align-items: center; }
-.conversation-page.is-reading .creation-composer .creation-composer__prompt { min-height: 20px; height: 20px; field-sizing: fixed; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; scrollbar-width: none; }
-.conversation-page.is-reading .creation-composer .creation-composer__prompt::-webkit-scrollbar { display: none; }
-.conversation-page.is-reading .creation-composer .creation-composer__attach,
-.conversation-page.is-reading .creation-composer .creation-composer__attachments,
-.conversation-page.is-reading .creation-composer .creation-composer__skill-chip,
-.conversation-page.is-reading .creation-composer .creation-composer__controls,
-.conversation-page.is-reading .creation-composer .creation-composer__actions > :not(.creation-composer__submit):not(.creation-composer__cancel) { display: none; }
-.conversation-page.is-reading .creation-composer .creation-composer__footer { min-height: 30px; }
-.conversation-page.is-reading .creation-composer .creation-composer__submit,
-.conversation-page.is-reading .creation-composer .creation-composer__cancel { border-radius: 50%; }
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer { flex-direction: row; align-items: center; gap: 16px; min-height: 64px; padding: 16px; border-radius: 32px; cursor: text; }
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__main { min-width: 0; min-height: 0; align-items: center; }
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__prompt { min-height: 20px; height: 20px; field-sizing: fixed; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; scrollbar-width: none; }
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__prompt::-webkit-scrollbar { display: none; }
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__attach,
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__attachments,
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__skill-chip,
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__controls,
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__actions > :not(.creation-composer__submit):not(.creation-composer__cancel) { display: none; }
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__footer { min-height: 30px; }
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__submit,
+:is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer .creation-composer__cancel { border-radius: 50%; }
 @supports (interpolate-size: allow-keywords) {
-  .conversation-page .creation-composer { height: auto; interpolate-size: allow-keywords; transition: height 220ms ease, min-height 220ms ease, padding 220ms ease, border-radius 220ms ease; }
-  .conversation-page.is-reading .creation-composer { height: 64px; }
+  :is(.conversation-page, .inspiration-preview-composer) .creation-composer { height: auto; interpolate-size: allow-keywords; transition: height 220ms ease, min-height 220ms ease, padding 220ms ease, border-radius 220ms ease; }
+  :is(.conversation-page.is-reading, .inspiration-preview-composer.is-compact) .creation-composer { height: 64px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .conversation-page .creation-composer { transition: none; }
+  :is(.conversation-page, .inspiration-preview-composer) .creation-composer { transition: none; }
 }
 @media (max-width: 680px) {
   .creation-composer { padding: 12px; }

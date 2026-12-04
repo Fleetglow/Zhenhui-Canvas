@@ -9,6 +9,7 @@ import 'pixi.js/unsafe-eval';
 import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
 import { ConnectionManager, getCurvePoint } from './ConnectionManager.js';
+import { NODE_H } from './constants.js';
 import { GenerationController } from './GenerationController.js';
 import { icons as svgIcons } from './icons.js';
 import { createPromptTemplateLibraryLoader } from './prompt-template-library-loader.js';
@@ -591,7 +592,8 @@ async function loadProject({ recoverPending = true } = {}) {
     const project = await response.json();
     applyProject(project);
     loaded = true;
-    if (new URLSearchParams(location.search).get('new') === '1' && !project.nodes?.length) {
+    const params = new URLSearchParams(location.search);
+    if (params.get('new') === '1' && !params.has('inspiration') && !project.nodes?.length) {
       const canvas = state.app.canvas.getBoundingClientRect();
       const nodeId = state.nodeManager.createNode('image-generation', (canvas.width / 2 - state.position.x) / state.scale - DEFAULT_NODE_WIDTH / 2, (canvas.height / 2 - state.position.y) / state.scale - 100);
       state.nodeManager.selectNode(nodeId);
@@ -1077,6 +1079,88 @@ async function importImageFiles(files, canvasX, canvasY) {
   }
 }
 
+async function importInspiration() {
+  const url = new URL(location.href);
+  const id = url.searchParams.get('inspiration');
+  if (!id || !projectReady || url.searchParams.get('projectId') !== state.projectId) return;
+  const importKey = url.searchParams.get('inspirationImport') || crypto.randomUUID();
+  if (!url.searchParams.has('inspirationImport')) {
+    url.searchParams.set('inspirationImport', importKey);
+    window.history.replaceState(window.history.state, '', url.href);
+  }
+  const finish = () => {
+    for (const name of ['inspiration', 'inspirationImage', 'inspirationVersion', 'inspirationImport']) url.searchParams.delete(name);
+    window.history.replaceState(window.history.state, '', url.href);
+  };
+  try {
+    const manager = state.nodeManager;
+    // A timed-out save or restored draft may already contain this exact send.
+    if ([...manager.nodes.values()].some((node) => node.data?.inspirationImport === importKey)) {
+      if (!await saveProject()) throw new Error('尚未确认保存，请刷新页面重试');
+      finish();
+      return;
+    }
+    const path = encodeURIComponent(id);
+    const index = Number(url.searchParams.get('inspirationImage'));
+    const imageIndex = Number.isSafeInteger(index) && index > 0 ? index : 0;
+    const version = url.searchParams.get('inspirationVersion');
+    const media = new URLSearchParams();
+    if (version) media.set('v', version);
+    const versionQuery = media.size ? `?${media}` : '';
+    if (imageIndex) media.set('image', imageIndex);
+    const options = { cache: 'no-cache' };
+    const [imageResponse, promptResponse] = await Promise.all([
+      fetch(`/api/inspiration/preview/${path}${media.size ? `?${media}` : ''}`, options).then((response) =>
+        response.status === 404 && !imageIndex ? fetch(`/api/inspiration/thumbnail/${path}${versionQuery}`, options) : response),
+      fetch(`/api/inspiration/prompt/${path}${versionQuery}`, options),
+    ]);
+    if (imageResponse.status === 409 || promptResponse.status === 409) throw new Error('案例已更新，请返回灵感页重新发送');
+    if (!imageResponse.ok) throw new Error('图片不可用');
+    if (!promptResponse.ok && promptResponse.status !== 404) throw new Error('提示词暂时无法加载');
+    const prompt = promptResponse.ok ? String((await promptResponse.json()).prompt || '').trim() : '';
+    const blob = await imageResponse.blob();
+    const file = new File([blob], `灵感参考.${blob.type.split('/')[1] || 'webp'}`, { type: blob.type });
+    const image = await manager.prepareGenerationImageFile(file);
+    if (!image?.width || !image.height) throw new Error('不支持此图片格式');
+    const size = manager.getIdleGenerationSize(image.width, image.height);
+    const canvas = state.app.canvas.getBoundingClientRect();
+    const pairWidth = DEFAULT_NODE_WIDTH * 2 + IMPORTED_NODE_GAP * 2;
+    const width = prompt ? Math.max(pairWidth, size.width) : size.width;
+    const height = prompt ? NODE_H + IMPORTED_NODE_GAP + size.height : size.height;
+    const x = (canvas.width / 2 - state.position.x) / state.scale - width / 2;
+    let y = (canvas.height / 2 - state.position.y) / state.scale - height / 2;
+    const existingNodes = [...manager.nodes.values()];
+    for (;;) {
+      const overlap = existingNodes.find((node) => node.x < x + width && node.x + node.w > x
+        && node.y < y + height && node.y + node.h > y);
+      if (!overlap) break;
+      y = overlap.y + overlap.h + IMPORTED_NODE_GAP;
+    }
+
+    beginCanvasHistoryBatch();
+    try {
+      if (prompt) {
+        const promptY = y + size.height + IMPORTED_NODE_GAP;
+        const textId = manager.createNode('text', x, promptY, { select: false });
+        const emptyId = manager.createNode('image-generation', x + DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP * 2, promptY, { select: false });
+        manager.setNodeText(textId, prompt);
+        state.connectionManager.createConnection(textId, emptyId, false);
+      }
+      const imageId = createSingleNodeAt('image-generation', x, y);
+      manager.setGenerationNodeImage(imageId, image);
+      manager.nodes.get(imageId).data.inspirationImport = importKey;
+      state.position.y = canvas.height / 2 - (y + height / 2) * state.scale;
+      updateTransform();
+    } finally {
+      endCanvasHistoryBatch();
+    }
+    if (!await saveProject(true)) throw new Error('未确认导入已保存（画布可能已在其他窗口更新），请刷新页面重试');
+    finish();
+  } catch (error) {
+    errorHandler.show(`灵感导入失败：${error.message}`, 6000);
+  }
+}
+
 let pendingConnectionCreate = null;
 let suppressContextMenuCloseClick = false;
 
@@ -1355,6 +1439,7 @@ async function init() {
   // 初始变换
   updateInteractionMode();
   updateTransform();
+  void importInspiration();
 }
 
 // ===== 绘制网格 =====

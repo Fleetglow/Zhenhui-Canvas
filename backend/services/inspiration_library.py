@@ -7,12 +7,12 @@ import time
 
 import httpx
 
-from services.inspiration_sources import SOURCES, load_source, reference_catalog
+from services.inspiration_sources import ACTIVE_SOURCES as SOURCES, load_source, reference_catalog
 from utils.file_utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
 SYNC_INTERVAL = 6 * 60 * 60
-CATALOG_SCHEMA = 2
+CATALOG_SCHEMA = 4
 
 
 class InspirationLibrary:
@@ -67,7 +67,7 @@ class InspirationLibrary:
         result = self._result(source_id)
         return {'items': result.get('items', []), 'version': result.get('version', 0)}
 
-    def image_url(self, item_id):
+    def image_url(self, item_id, image_index=0):
         source_id = item_id.partition(':')[0]
         if source_id not in SOURCES:
             return ''
@@ -76,9 +76,10 @@ class InspirationLibrary:
             return ''
         cached_rows, index = self.image_indexes.get(source_id, (None, None))
         if cached_rows is not rows:
-            index = {row['id']: row['image'] for row in rows if row.get('image')}
+            index = {row['id']: (row['image'], *row.get('extra_images', ())) for row in rows if row.get('image')}
             self.image_indexes[source_id] = (rows, index)
-        return index.get(item_id, '')
+        images = index.get(item_id, ())
+        return images[image_index] if 0 <= image_index < len(images) else ''
 
     def request_sync(self, source_id=None, *, due_only=False):
         now = int(time.time())

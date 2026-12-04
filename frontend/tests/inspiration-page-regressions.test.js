@@ -13,11 +13,11 @@ import {
 const inspirationPage = await readFile(new URL('../src/inspiration-page.js', import.meta.url), 'utf8');
 const inspirationCss = await readFile(new URL('../src/inspiration-page.css', import.meta.url), 'utf8');
 
-function localFunction(name) {
+function localFunction(name, bindings = {}) {
   const start = inspirationPage.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `${name} exists`);
   const end = inspirationPage.indexOf('\n}', start) + 2;
-  return new Function(`return (${inspirationPage.slice(start, end)});`)();
+  return new Function(...Object.keys(bindings), `return (${inspirationPage.slice(start, end)});`)(...Object.values(bindings));
 }
 
 test('prompt template state supports favorite, source defaults, filtering, and duplication', () => {
@@ -92,12 +92,78 @@ test('inspiration submit preserves created conversation, caches uploads, and iso
   assert.match(inspirationPage, /try\s*\{\s*await store\.dispose\(\);\s*\}\s*catch\s*\{\}[\s\S]*location\.hash\s*=\s*'#\/chat'/);
 });
 
-test('inspiration favorite persistence serializes queue and prevents stale load/event overwrite', () => {
-  assert.match(inspirationPage, /origin:\s*'inspiration'/);
-  assert.match(inspirationPage, /if\s*\(!active\s*\|\|\s*event\.detail\?\.origin\s*===\s*'inspiration'\)\s*return;/);
-  assert.match(inspirationPage, /if\s*\(templatePersistPending\s*>\s*0\)\s*return;/);
-  assert.match(inspirationPage, /if\s*\(!active\s*\|\|\s*seqAtStart\s*!==\s*templatePersistSeq\)\s*return;/);
+test('external favorites round-trip without losing previously saved favorites', () => {
+  const key = 'zhenhui:inspiration:favorites';
+  const storage = new Map([[key, JSON.stringify({ builtin: ['leader-image:old'], skills: ['legacy-skill'] })]]);
+  const bindings = {
+    localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    STORAGE_KEYS: { inspirationFavorites: key },
+  };
+  const read = localFunction('readLocalFavorites', bindings);
+  const write = localFunction('writeLocalFavorites', bindings);
+  const favorites = read();
+  favorites.builtin.add('leader-image:new');
+  write(favorites);
+  assert.deepEqual(read(), { builtin: new Set(['leader-image:old', 'leader-image:new']), skills: new Set(['legacy-skill']) });
+});
+
+test('inspiration project errors fit in the mobile layout', () => {
   assert.match(inspirationCss, /@media\s*\(max-width:\s*480px\)[\s\S]*\.inspiration-projects\s+\.inspiration-projects-error\s*\{\s*grid-column:\s*auto;/);
+});
+
+test('canvas inspiration import keeps its retry link after a failed save and never duplicates a recovered send', async () => {
+  const source = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function importInspiration()');
+  assert.ok(start >= 0);
+  const end = source.indexOf('\n}', start) + 2;
+  const location = { href: 'https://example.test/canvas.html?projectId=p&inspiration=leader-image%3Aitem&inspirationImage=2&inspirationVersion=17&inspirationImport=send-1' };
+  const calls = [];
+  const errors = [];
+  const nodes = new Map();
+  const manager = {
+    nodes,
+    createNode(type, x, y) {
+      const id = nodes.size + 1;
+      nodes.set(id, { type, x, y, w: 100, h: 100, data: {} });
+      return id;
+    },
+    prepareGenerationImageFile: async () => ({ width: 100, height: 100 }),
+    getIdleGenerationSize: () => ({ width: 100, height: 100 }),
+    setGenerationNodeImage() {},
+  };
+  let saved = false;
+  const state = {
+    projectId: 'p', nodeManager: manager, position: { x: 0, y: 0 }, scale: 1,
+    app: { canvas: { getBoundingClientRect: () => ({ width: 1000, height: 800 }) } },
+  };
+  const bindings = {
+    state, location, projectReady: true,
+    window: { history: { replaceState: (_, __, href) => { location.href = href; } } },
+    fetch: async (url) => {
+      calls.push(url);
+      return url.includes('/prompt/') ? new Response(null, { status: 404 })
+        : new Response('image', { headers: { 'Content-Type': 'image/webp' } });
+    },
+    saveProject: async () => saved,
+    createSingleNodeAt: (...args) => manager.createNode(...args),
+    beginCanvasHistoryBatch() {}, endCanvasHistoryBatch() {}, updateTransform() {},
+    IMPORTED_NODE_GAP: 40, DEFAULT_NODE_WIDTH: 240, NODE_H: 200,
+    errorHandler: { show: (message) => errors.push(message) },
+  };
+  const run = new Function(...Object.keys(bindings), `return (${source.slice(start, end)});`)(...Object.values(bindings));
+  await run();
+  assert.equal(nodes.size, 1, 'missing prompt imports only the image');
+  assert.match(location.href, /inspirationImport=send-1/);
+  assert.match(errors[0], /未确认导入已保存/);
+  assert.deepEqual(calls, [
+    '/api/inspiration/preview/leader-image%3Aitem?v=17&image=2',
+    '/api/inspiration/prompt/leader-image%3Aitem?v=17',
+  ]);
+  saved = true;
+  await run();
+  assert.equal(nodes.size, 1, 'a restored, already imported send is not inserted again');
+  assert.equal(calls.length, 2);
+  assert.equal(location.href, 'https://example.test/canvas.html?projectId=p');
 });
 
 test('createPromptTemplateState initializes empty templates with default group', () => {

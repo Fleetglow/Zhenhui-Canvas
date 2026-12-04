@@ -2,6 +2,7 @@ import asyncio
 import gzip
 import io
 import json
+import re
 import time
 from collections import OrderedDict
 
@@ -10,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 
-from services.inspiration_sources import SOURCES, allowed_image_url
+from services.inspiration_sources import ACTIVE_SOURCES as SOURCES, LEADER_CDN, allowed_image_url, clean
 from utils.media import sniff_image_mime
 
 THUMBNAIL_LIMIT = 12 * 1024 * 1024
@@ -19,8 +20,9 @@ THUMBNAIL_TTL = 6 * 60 * 60
 
 def encode_catalog(catalog):
     items = [
-        {key: row[key] for key in ('id', 'title', 'tags', 'author', 'url', 'prompt') if key in row and row[key]}
+        {key: row[key] for key in ('id', 'title', 'tags', 'author', 'url', 'prompt', 'width', 'height') if key in row and row[key]}
         | {'image': bool(row.get('image'))}
+        | ({'imageCount': 1 + len(row['extra_images'])} if row.get('image') and row.get('extra_images') else {})
         for row in catalog['items']
     ]
     body = json.dumps({'items': items, 'version': catalog['version']}, ensure_ascii=False, separators=(',', ':')).encode()
@@ -88,7 +90,7 @@ def build_router(library):
             raise HTTPException(404, '找不到这个灵感来源')
         catalog = library.items(source)
         version = catalog['version']
-        etag = f'W/"inspiration-v1-{source}-{version}"'
+        etag = f'W/"inspiration-v3-{source}-{version}"'
         headers = {'ETag': etag, 'Vary': 'Accept-Encoding', 'Cache-Control': 'private, no-cache'}
         tags = {tag.strip().removeprefix('W/') for tag in request.headers.get('if-none-match', '').split(',')}
         if '*' in tags or etag[2:] in tags:
@@ -103,14 +105,29 @@ def build_router(library):
             headers['Content-Encoding'] = 'gzip'
         return Response(body, media_type='application/json', headers=headers)
 
+    def check_media_version(item_id, v):
+        source_id = item_id.partition(':')[0]
+        if source_id not in SOURCES:
+            raise HTTPException(404, '找不到这个灵感来源')
+        if v is not None and v != library.items(source_id)['version']:
+            raise HTTPException(409, '案例已更新，请重新打开预览')
+
+    def media_headers(v):
+        return {
+            'Cache-Control': f'private, max-age={THUMBNAIL_TTL}' if v is not None else 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+        }
+
     @router.get('/thumbnail/{item_id}')
-    async def thumbnail(item_id: str):
+    async def thumbnail(item_id: str, v: int | None = None):
+        check_media_version(item_id, v)
         url = library.image_url(item_id)
         if not allowed_image_url(url):
             raise HTTPException(404, '没有可用封面')
-        cached = thumbnails.get(url)
+        cache_key = (item_id, v, url)
+        cached = thumbnails.get(cache_key)
         if cached and cached[0] > time.monotonic():
-            thumbnails.move_to_end(url)
+            thumbnails.move_to_end(cache_key)
             body = cached[1]
         else:
             body = None
@@ -122,15 +139,58 @@ def build_router(library):
             except (httpx.HTTPError, TimeoutError, OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
                 pass
             if body is None or len(body) <= 128 * 1024:
-                thumbnails[url] = time.monotonic() + (THUMBNAIL_TTL if body else 60), body
-                thumbnails.move_to_end(url)
+                thumbnails[cache_key] = time.monotonic() + (THUMBNAIL_TTL if body else 60), body
+                thumbnails.move_to_end(cache_key)
                 if len(thumbnails) > 256:
                     thumbnails.popitem(last=False)
         if not body:
             raise HTTPException(404, '没有可用封面')
-        return Response(body, media_type='image/webp', headers={
-            'Cache-Control': f'private, max-age={THUMBNAIL_TTL}', 'X-Content-Type-Options': 'nosniff',
-        })
+        return Response(body, media_type='image/webp', headers=media_headers(v))
+
+    @router.get('/preview/{item_id}')
+    async def preview(item_id: str, image: int = 0, v: int | None = None):
+        check_media_version(item_id, v)
+        url = library.image_url(item_id, image) if image else library.image_url(item_id)
+        result = None
+        if allowed_image_url(url):
+            try:
+                async with thumbnail_slots, asyncio.timeout(8):
+                    result = await read_thumbnail(library.thumbnail_client, url)
+            except (httpx.HTTPError, TimeoutError):
+                pass
+        if not result:
+            raise HTTPException(404, '没有可用的大图')
+        body, mime = result
+        return Response(body, media_type=mime, headers=media_headers(v))
+
+    @router.get('/prompt/{item_id}')
+    async def prompt(item_id: str, v: int | None = None):
+        if not item_id.startswith('leader-image:'):
+            raise HTTPException(404, '此案例未提供提示词')
+        check_media_version(item_id, v)
+        image = library.image_url(item_id)
+        base = f'{LEADER_CDN}/image_prompt/imgs_src/'
+        match = re.fullmatch(r'([a-z0-9_-])/([a-zA-Z0-9_-]+)/[^/]+', image.removeprefix(base)) if image.startswith(base) else None
+        if not match:
+            raise HTTPException(404, '此案例未提供提示词')
+        shard, key = match.groups()
+        try:
+            async with asyncio.timeout(8):
+                async with library.thumbnail_client.stream('GET', f'{base}{shard}/{key}/meta.json', follow_redirects=False) as response:
+                    if response.status_code == 404:
+                        raise HTTPException(404, '此案例未提供提示词')
+                    response.raise_for_status()
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(body) + len(chunk) > 256 * 1024:
+                            raise ValueError('案例详情过大')
+                        body.extend(chunk)
+            row = json.loads(body)
+            if not isinstance(row, dict) or row.get('uuid') != key:
+                raise ValueError('案例详情格式不匹配')
+        except (httpx.HTTPError, TimeoutError, ValueError) as error:
+            raise HTTPException(502, '提示词加载失败，请重试') from error
+        return {'prompt': clean(row.get('prompt_cn'), 50000) or clean(row.get('prompt_origin'), 50000)}
 
     @router.post('/sync', status_code=202)
     async def sync(request: SyncRequest):

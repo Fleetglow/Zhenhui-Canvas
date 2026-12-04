@@ -32,7 +32,7 @@ SOURCES = {
 LEADER_CDN = 'https://cdn.leaderai.top/oss/moban-image'
 for key, name, url, feed, format_name in (
     ('moke-skills', 'MOKE 创作精选', 'https://www.mokeaigc.com/skill.html', '', ''),
-    ('leader-image', '立得生图提示词', 'https://www.leaderai.top/#/preset-prompt-page', f'{LEADER_CDN}/image_prompt/imgs_index.json', 'leader'),
+    ('leader-image', '立得生图', 'https://www.leaderai.top/#/preset-prompt-page', f'{LEADER_CDN}/image_prompt/imgs_index.json', 'leader'),
     ('leader-video', '立得视频提示词', 'https://www.leaderai.top/#/preset-prompt-page?type=video', f'{LEADER_CDN}/video_prompt/vids_index.json', 'leader'),
     ('minimax-h3', 'MiniMax H3', 'https://design.minimax.io', 'https://raw.githubusercontent.com/MiniMax-AI/MiniMax-H3/HEAD/skills/README.md', 'minimax'),
     ('metaso-h3', '秘塔 H3', 'https://metaso.cn/minimax-h3', '', ''),
@@ -41,6 +41,8 @@ for key, name, url, feed, format_name in (
     ('lovart-skills', 'Lovart', 'https://www.lovart.ai/zh/skills', '', ''),
 ):
     SOURCES[key] = dict(id=key, name=name, url=url, feed=feed, format=format_name, tag='')
+
+ACTIVE_SOURCES = {key: SOURCES[key] for key in ('leader-image',)}
 
 
 def clean(value, limit=240):
@@ -115,17 +117,20 @@ def catalog_image(source, value):
     return allowed_image_url(value)
 
 
-def leader_image(source, row):
-    previews = row.get('imgs')
-    if not previews or not isinstance(previews, list):
-        return ''
-    name = previews[0][0] if isinstance(previews[0], list) and previews[0] else previews[0]
-    name = clean(name)
+def leader_images(source, row):
     key = clean(row.get('uuid'))
-    if not name or any(char in name for char in ('/', '\\', '..')) or not re.fullmatch(r'[a-zA-Z0-9_-]+', key):
-        return ''
+    previews = row.get('imgs')
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', key) or not isinstance(previews, list):
+        return []
     folder = 'video_prompt/vids_src' if source['id'] == 'leader-video' else 'image_prompt/imgs_src'
-    return f'{LEADER_CDN}/{folder}/{key[0].lower()}/{key}/{quote(name)}'
+    images = {}
+    for preview in previews:
+        name = clean(preview[0] if isinstance(preview, list) and preview else preview)
+        if name and not any(char in name for char in ('/', '\\', '..')):
+            url = f'{LEADER_CDN}/{folder}/{key[0].lower()}/{key}/{quote(name)}'
+            if allowed_image_url(url):
+                images.setdefault(url, preview)
+    return list(images.items())
 
 
 def item(source, title, tags=(), author='', url='', key='', prompt='', image=''):
@@ -192,14 +197,32 @@ def parse_items(source, text):
     if not isinstance(rows, list):
         raise ValueError('目录格式已变化')
     if fmt == 'leader':
-        keys = [column[0] if isinstance(column, list) else column for column in rows[0]]
-        for row in sorted((dict(zip(keys, values)) for values in rows[1:]),
-                          key=lambda row: row.get('timestamp') or 0, reverse=True):
+        if not rows or not isinstance(rows[0], list):
+            raise ValueError('立得目录缺少表头')
+        keys = [column[0] if isinstance(column, list) and column else column for column in rows[0]]
+        if (not all(isinstance(key, str) for key in keys) or len(set(keys)) != len(keys)
+                or not {'uuid', 'public', 'title', 'imgs'}.issubset(keys)
+                or not all(isinstance(values, list) and len(values) == len(keys) for values in rows[1:])):
+            raise ValueError('立得目录格式已变化')
+        parsed = [dict(zip(keys, values)) for values in rows[1:]]
+        if any(type(row['public']) is not bool for row in parsed):
+            raise ValueError('立得目录公开状态格式已变化')
+        for row in sorted(parsed, key=lambda row: row.get('timestamp') or 0, reverse=True):
             if row.get('public') is not True or not clean(row.get('uuid')):
                 continue
             category = re.sub(r'^\d+_', '', clean(row.get('catalog')))
-            yield item(source, row.get('title'), [category, *strings(row.get('model_tags')), *strings(row.get('tags'))],
-                       row.get('author'), key=row['uuid'], image=leader_image(source, row))
+            images = leader_images(source, row)
+            case = item(source, row.get('title'), [category, *strings(row.get('model_tags')), *strings(row.get('tags'))],
+                        row.get('author'), key=row['uuid'], image=images[0][0] if images else '')
+            if case and case['image']:
+                preview = images[0][1]
+                if len(images) > 1:
+                    case['extra_images'] = [url for url, _ in images[1:]]
+                if isinstance(preview, list) and len(preview) >= 3:
+                    width, height = preview[1:3]
+                    if all(type(value) is int and value > 0 for value in (width, height)):
+                        case.update(width=width, height=height)
+            yield case
         return
     for row in rows:
         if not isinstance(row, dict) or row.get('nsfw') is True or row.get('is_nsfw') is True:
@@ -212,18 +235,20 @@ def parse_items(source, text):
 
 def reference_catalog():
     # Reference catalogs store public titles, source links, and stable cover URLs.
+    if all(source['feed'] for source in ACTIVE_SOURCES.values()):
+        return {}
     raw = json.loads(Path(__file__).with_name('inspiration_reference.json').read_text(encoding='utf-8'))
     return {
         source_id: list({row['id']: row for key, title, tags, author, url, *cover in entries
                          if (row := item(SOURCES[source_id], title, tags, author, url, key,
                                          image=cover[0] if cover else ''))}.values())
-        for source_id, entries in raw.items()
+        for source_id, entries in raw.items() if source_id in ACTIVE_SOURCES
     }
 
 
 def decode_catalog(source, body):
     items = {row['id']: row for row in parse_items(source, body.decode('utf-8-sig')) if row}
-    if not items:
+    if not items and source['format'] != 'leader':
         raise ValueError('未找到公开条目')
     return list(items.values())
 
