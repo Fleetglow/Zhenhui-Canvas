@@ -1094,12 +1094,19 @@ async function importInspiration() {
   };
   try {
     const manager = state.nodeManager;
-    // A timed-out save or restored draft may already contain this exact send.
-    if ([...manager.nodes.values()].some((node) => node.data?.inspirationImport === importKey)) {
+    const projectId = state.projectId;
+    const alreadyImported = () => {
+      if (!projectReady || state.projectId !== projectId || state.nodeManager !== manager) {
+        throw new Error('画布已切换，请返回灵感页重新发送');
+      }
+      return [...manager.nodes.values()].some((node) => node.data?.inspirationImport === importKey);
+    };
+    const finishExistingImport = async () => {
       if (!await saveProject()) throw new Error('尚未确认保存，请刷新页面重试');
       finish();
-      return;
-    }
+    };
+    // A timed-out save, restored draft, or another tab may already have applied this send.
+    if (alreadyImported()) return await finishExistingImport();
     const path = encodeURIComponent(id);
     const index = Number(url.searchParams.get('inspirationImage'));
     const imageIndex = Number.isSafeInteger(index) && index > 0 ? index : 0;
@@ -1117,16 +1124,48 @@ async function importInspiration() {
     if (imageResponse.status === 409 || promptResponse.status === 409) throw new Error('案例已更新，请返回灵感页重新发送');
     if (!imageResponse.ok) throw new Error('图片不可用');
     if (!promptResponse.ok && promptResponse.status !== 404) throw new Error('提示词暂时无法加载');
-    const prompt = promptResponse.ok ? String((await promptResponse.json()).prompt || '').trim() : '';
-    const blob = await imageResponse.blob();
-    const file = new File([blob], `灵感参考.${blob.type.split('/')[1] || 'webp'}`, { type: blob.type });
-    const image = await manager.prepareGenerationImageFile(file);
-    if (!image?.width || !image.height) throw new Error('不支持此图片格式');
-    const size = manager.getIdleGenerationSize(image.width, image.height);
+    const detail = promptResponse.ok ? await promptResponse.json() : {};
+    const prompt = String(detail.prompt || '').trim();
+    const referenceCount = Number.isInteger(detail.referenceCount) && detail.referenceCount >= 0 && detail.referenceCount <= 32
+      ? detail.referenceCount : 0;
+    let totalBytes = 0;
+    async function prepareImage(response, name) {
+      if (response.status === 409) throw new Error('案例已更新，请返回灵感页重新发送');
+      if (!response.ok) throw new Error(`${name}暂时无法加载`);
+      const blob = await response.blob();
+      totalBytes += blob.size;
+      if (totalBytes > 64 * 1024 * 1024) throw new Error('案例图片总大小超过 64 MB');
+      const file = new File([blob], `${name}.${blob.type.split('/')[1] || 'webp'}`, { type: blob.type });
+      const image = await manager.prepareGenerationImageFile(file, false);
+      if (!image?.width || !image.height) throw new Error(`${name}的图片格式无法使用`);
+      return { image, file, size: manager.getIdleGenerationSize(image.width, image.height) };
+    }
+    const result = await prepareImage(imageResponse, '灵感成品图');
+    const references = [];
+    for (let start = 0; start < referenceCount; start += 3) {
+      const batch = await Promise.all(Array.from({ length: Math.min(3, referenceCount - start) }, async (_, offset) => {
+        const index = start + offset;
+        const params = new URLSearchParams(versionQuery);
+        params.set('image', index);
+        if (detail.referenceVersion) params.set('ref', detail.referenceVersion);
+        const response = await fetch(`/api/inspiration/reference/${path}?${params}`, options);
+        return prepareImage(response, `灵感参考图-${index + 1}`);
+      }));
+      references.push(...batch);
+    }
+    if (alreadyImported()) return await finishExistingImport();
+    // Validate every incoming image before writing any assets to the canvas project.
+    for (const { image, file } of [result, ...references]) {
+      image.url = await persistAsset(file, 'input', image.name) || image.url;
+      if (alreadyImported()) return await finishExistingImport();
+    }
+    const inputHeights = [...(prompt ? [NODE_H] : []), ...references.map(({ size }) => size.height)];
+    const inputWidth = Math.max(prompt ? DEFAULT_NODE_WIDTH : 0, ...references.map(({ size }) => size.width));
+    const targetOffset = inputWidth + IMPORTED_NODE_GAP * 2;
     const canvas = state.app.canvas.getBoundingClientRect();
-    const pairWidth = DEFAULT_NODE_WIDTH * 2 + IMPORTED_NODE_GAP * 2;
-    const width = prompt ? Math.max(pairWidth, size.width) : size.width;
-    const height = prompt ? NODE_H + IMPORTED_NODE_GAP + size.height : size.height;
+    const width = Math.max(result.size.width, inputHeights.length ? targetOffset + DEFAULT_NODE_WIDTH : 0);
+    const height = result.size.height + (inputHeights.length
+      ? IMPORTED_NODE_GAP + Math.max(NODE_H, inputHeights.reduce((sum, h) => sum + h + IMPORTED_NODE_GAP, -IMPORTED_NODE_GAP)) : 0);
     const x = (canvas.width / 2 - state.position.x) / state.scale - width / 2;
     let y = (canvas.height / 2 - state.position.y) / state.scale - height / 2;
     const existingNodes = [...manager.nodes.values()];
@@ -1139,17 +1178,27 @@ async function importInspiration() {
 
     beginCanvasHistoryBatch();
     try {
-      if (prompt) {
-        const promptY = y + size.height + IMPORTED_NODE_GAP;
-        const textId = manager.createNode('text', x, promptY, { select: false });
-        const emptyId = manager.createNode('image-generation', x + DEFAULT_NODE_WIDTH + IMPORTED_NODE_GAP * 2, promptY, { select: false });
-        manager.setNodeText(textId, prompt);
-        state.connectionManager.createConnection(textId, emptyId, false);
+      if (inputHeights.length) {
+        let inputY = y + result.size.height + IMPORTED_NODE_GAP;
+        const targetId = manager.createNode('image-generation', x + targetOffset, inputY, { select: false });
+        if (prompt) {
+          const textId = manager.createNode('text', x, inputY, { select: false });
+          manager.setNodeText(textId, prompt);
+          state.connectionManager.createConnection(textId, targetId, false);
+          inputY += NODE_H + IMPORTED_NODE_GAP;
+        }
+        for (const { image, size } of references) {
+          const refId = manager.createNode('image-generation', x, inputY, { select: false });
+          manager.setGenerationNodeImage(refId, image);
+          state.connectionManager.createConnection(refId, targetId, false);
+          inputY += size.height + IMPORTED_NODE_GAP;
+        }
       }
       const imageId = createSingleNodeAt('image-generation', x, y);
-      manager.setGenerationNodeImage(imageId, image);
+      manager.setGenerationNodeImage(imageId, result.image);
       manager.nodes.get(imageId).data.inspirationImport = importKey;
-      state.position.y = canvas.height / 2 - (y + height / 2) * state.scale;
+      const focusHeight = height * state.scale > canvas.height ? result.size.height : height;
+      state.position.y = canvas.height / 2 - (y + focusHeight / 2) * state.scale;
       updateTransform();
     } finally {
       endCanvasHistoryBatch();

@@ -9,6 +9,8 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
+from services.inspiration_gaoding import EXPLORE_CATEGORIES, GAODING_ORIGIN, GAODING_SOURCE, merge_explore_categories, sitemap_entries
+
 
 GITHUB_SOURCES = (
     ('youmind-seedance', 'YouMind Seedance 2.0', 'YouMind-OpenLab/awesome-seedance-2-prompts', 'README_zh.md', 'Seedance'),
@@ -33,6 +35,7 @@ LEADER_CDN = 'https://cdn.leaderai.top/oss/moban-image'
 for key, name, url, feed, format_name in (
     ('moke-skills', 'MOKE 创作精选', 'https://www.mokeaigc.com/skill.html', '', ''),
     ('leader-image', '立得生图', 'https://www.leaderai.top/#/preset-prompt-page', f'{LEADER_CDN}/image_prompt/imgs_index.json', 'leader'),
+    (GAODING_SOURCE, '稿定 AI', f'{GAODING_ORIGIN}/explore', f'{GAODING_ORIGIN}/sitemap/inspirations.xml', 'gaoding-sitemap'),
     ('leader-video', '立得视频提示词', 'https://www.leaderai.top/#/preset-prompt-page?type=video', f'{LEADER_CDN}/video_prompt/vids_index.json', 'leader'),
     ('minimax-h3', 'MiniMax H3', 'https://design.minimax.io', 'https://raw.githubusercontent.com/MiniMax-AI/MiniMax-H3/HEAD/skills/README.md', 'minimax'),
     ('metaso-h3', '秘塔 H3', 'https://metaso.cn/minimax-h3', '', ''),
@@ -42,7 +45,8 @@ for key, name, url, feed, format_name in (
 ):
     SOURCES[key] = dict(id=key, name=name, url=url, feed=feed, format=format_name, tag='')
 
-ACTIVE_SOURCES = {key: SOURCES[key] for key in ('leader-image',)}
+SOURCES[GAODING_SOURCE]['categories'] = [name for name, _ in EXPLORE_CATEGORIES]
+ACTIVE_SOURCES = {key: SOURCES[key] for key in ('leader-image', GAODING_SOURCE)}
 
 
 def clean(value, limit=240):
@@ -181,6 +185,11 @@ def markdown_items(source, text):
 
 def parse_items(source, text):
     fmt = source['format']
+    if fmt == 'gaoding-sitemap':
+        for key, (url, _) in sitemap_entries(text):
+            yield dict(id=f'{GAODING_SOURCE}:{key}', source=GAODING_SOURCE, title=f'稿定灵感 · {key}',
+                       tags=[], author='', url=url, prompt='', image='')
+        return
     if fmt == 'markdown':
         yield from markdown_items(source, text)
         return
@@ -254,6 +263,12 @@ def decode_catalog(source, body):
 
 
 async def load_source(client, source, etag):
+    if source['id'] == GAODING_SOURCE:
+        # The Explore categories can change independently of the sitemap's ETag.
+        sitemap, etag = await read_feed(client, source, source['feed'], {}, '')
+        if sitemap is None:
+            raise ValueError('稿定目录未返回内容')
+        return await merge_explore_categories(client, sitemap), etag
     headers = {'If-None-Match': etag} if etag else {}
     try:
         return await read_feed(client, source, source['feed'], headers, etag)

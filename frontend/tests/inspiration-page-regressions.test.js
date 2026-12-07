@@ -118,6 +118,7 @@ test('canvas inspiration import keeps its retry link after a failed save and nev
   const end = source.indexOf('\n}', start) + 2;
   const location = { href: 'https://example.test/canvas.html?projectId=p&inspiration=leader-image%3Aitem&inspirationImage=2&inspirationVersion=17&inspirationImport=send-1' };
   const calls = [];
+  const writes = [];
   const errors = [];
   const nodes = new Map();
   const manager = {
@@ -127,7 +128,10 @@ test('canvas inspiration import keeps its retry link after a failed save and nev
       nodes.set(id, { type, x, y, w: 100, h: 100, data: {} });
       return id;
     },
-    prepareGenerationImageFile: async () => ({ width: 100, height: 100 }),
+    prepareGenerationImageFile: async (file, persist) => {
+      assert.equal(persist, false);
+      return { width: 100, height: 100, name: file.name };
+    },
     getIdleGenerationSize: () => ({ width: 100, height: 100 }),
     setGenerationNodeImage() {},
   };
@@ -143,6 +147,10 @@ test('canvas inspiration import keeps its retry link after a failed save and nev
       calls.push(url);
       return url.includes('/prompt/') ? new Response(null, { status: 404 })
         : new Response('image', { headers: { 'Content-Type': 'image/webp' } });
+    },
+    persistAsset: async (file, kind, name) => {
+      writes.push({ kind, name, size: file.size });
+      return '/api/assets/imported.webp';
     },
     saveProject: async () => saved,
     createSingleNodeAt: (...args) => manager.createNode(...args),
@@ -163,6 +171,7 @@ test('canvas inspiration import keeps its retry link after a failed save and nev
   await run();
   assert.equal(nodes.size, 1, 'a restored, already imported send is not inserted again');
   assert.equal(calls.length, 2);
+  assert.deepEqual(writes, [{ kind: 'input', name: '灵感成品图.webp', size: 5 }]);
   assert.equal(location.href, 'https://example.test/canvas.html?projectId=p');
 });
 

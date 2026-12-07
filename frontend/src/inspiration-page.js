@@ -17,6 +17,7 @@ import { escapeHtml } from './utils.js';
 
 const CHAT_SELECTION_KEY = 'zhenhui:chat:active-conversation';
 const EXTERNAL_BATCH_SIZE = 16;
+const GAODING_SOURCE = 'gaoding-ai';
 
 const icon = (name) => String(icons[name] || '').replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"').replace(/#(?:1C2024|1F2533|FCFCFD)/gi, 'currentColor');
 const FAVORITE_ICON = icon('inspiration-favorite');
@@ -165,7 +166,7 @@ export function mountInspirationPage(container) {
       <div class="inspiration-toolbar">
         <div class="inspiration-heading">
           <h2>灵感</h2>
-          <span>开源案例库</span>
+          <span class="inspiration-library-count"></span>
           <span class="inspiration-catalog-count"></span>
         </div>
         <div class="inspiration-search">
@@ -283,12 +284,13 @@ export function mountInspirationPage(container) {
   const tagSearch = root.querySelector('.inspiration-tag-search');
   const tagSearchInput = tagSearch.querySelector('input');
   const tagSearchClear = tagSearch.querySelector('.inspiration-search-clear');
+  const libraryCount = root.querySelector('.inspiration-library-count');
   const catalogCount = root.querySelector('.inspiration-catalog-count');
   const syncAllButton = root.querySelector('[data-action="sync-all"]');
   const waterfallHost = root.querySelector('.inspiration-waterfall-host');
   const waterfallEnd = root.querySelector('.inspiration-waterfall-end');
   const waterfallObserver = new IntersectionObserver(([entry]) => {
-    if (!active || waterfallEnd.hidden || !entry?.isIntersecting) return;
+    if (!active || activeDialog?.kind === 'preview' || waterfallEnd.hidden || !entry?.isIntersecting) return;
     displayedCount += EXTERNAL_BATCH_SIZE;
     appendWaterfallCards();
   }, { root: container, rootMargin: '0px 0px 360px' });
@@ -301,6 +303,7 @@ export function mountInspirationPage(container) {
   const canvasPickerClose = canvasPicker.querySelector('.inspiration-dialog-close');
   let canvasPickerRequest = 0;
   const hero = root.querySelector('.inspiration-hero');
+  const discoverySection = root.querySelector('.inspiration-discovery');
   const composerShell = root.querySelector('.inspiration-composer-shell');
   const previewBackground = root.querySelectorAll('.inspiration-background-toggle, .inspiration-hero, .inspiration-discovery');
 
@@ -353,14 +356,17 @@ export function mountInspirationPage(container) {
   }
 
   const visibleSources = () => managedSources().filter((source) => source.enabled);
-  const getExternalSource = () => visibleSources().find((source) => selectedSource === 'all'
-    ? source.id !== TEST_SOURCE.id : source.id === selectedSource);
+  const currentSources = () => visibleSources().filter(({ id }) => selectedSource === 'all'
+    ? id !== TEST_SOURCE.id : id === selectedSource);
+  const currentSourceIds = () => currentSources().map(({ id }) => id).join(',');
 
   async function loadExternalItems(source) {
     if (!source.version || loadingItems.has(source.id) || externalItems.get(source.id)?.version === source.version) return;
     loadingItems.add(source.id);
     try {
-      const payload = await apiJson('/api/inspiration/items?source=' + encodeURIComponent(source.id), { signal: AbortSignal.timeout(10000) });
+      const payload = await apiJson('/api/inspiration/items?source=' + encodeURIComponent(source.id), {
+        signal: AbortSignal.timeout(10000), priority: activeDialog?.kind === 'preview' ? 'low' : 'auto',
+      });
       if (!active) return;
       externalItems.set(source.id, payload);
       itemErrors.delete(source.id);
@@ -368,7 +374,7 @@ export function mountInspirationPage(container) {
       if (active && error.name !== 'AbortError') itemErrors.set(source.id, error.message || '加载失败');
     } finally {
       loadingItems.delete(source.id);
-      if (active && getExternalSource()?.id === source.id) renderDiscovery();
+      if (active && currentSources().some(({ id }) => id === source.id)) renderDiscovery();
     }
   }
 
@@ -376,15 +382,17 @@ export function mountInspirationPage(container) {
     if (sourceRequest) return sourceRequest;
     sourceRequest = (async () => {
       try {
-        const payload = await apiJson('/api/inspiration/sources', { signal: AbortSignal.timeout(10000) });
+        const payload = await apiJson('/api/inspiration/sources', {
+          signal: AbortSignal.timeout(10000), priority: activeDialog?.kind === 'preview' ? 'low' : 'auto',
+        });
         if (!active) return;
-        const sourceBefore = getExternalSource();
+        const sourcesBefore = currentSources();
         const wasLoaded = sourcesLoaded;
         externalSources = payload.sources;
         sourcesLoaded = true;
         sourceError = '';
-        const source = getExternalSource();
-        if (source) await loadExternalItems(source);
+        const sources = currentSources();
+        await Promise.all(sources.map(loadExternalItems));
         if (!active) return;
         if (manualSync?.waiting) {
           const completed = manualSync.ids.map((id) => externalSources.find((source) => source.id === id));
@@ -398,8 +406,11 @@ export function mountInspirationPage(container) {
         if (activeDialog?.kind === 'sources') insertMissingSourceRows();
         renderSourceTabs();
         renderSourceStatus();
-        if ((!wasLoaded && selectedSource === 'all') || source?.id !== sourceBefore?.id || (source && !externalItems.get(source.id)?.items.length
-          && (source.version !== sourceBefore?.version || source.syncing !== sourceBefore?.syncing))) {
+        if (!wasLoaded || sourcesBefore.length !== sources.length || sources.some((source, index) => {
+          const previous = sourcesBefore[index];
+          return source.id !== previous?.id || (!externalItems.get(source.id)?.items.length
+            && (source.version !== previous?.version || source.syncing !== previous?.syncing));
+        })) {
           renderWaterfall(getDiscoveryData());
         }
       } catch (error) {
@@ -684,8 +695,16 @@ export function mountInspirationPage(container) {
   }
 
   function getDiscoveryData() {
-    const source = getExternalSource();
-    const allItems = source ? externalItems.get(source.id)?.items || [] : [];
+    const sources = currentSources();
+    const lists = sources.map(({ id }) => externalItems.get(id)?.items || []);
+    const allItems = lists.length < 2 ? lists[0] || [] : [];
+    if (lists.length > 1) {
+      // Show results from each enabled source near the top, in the user's source order.
+      const max = Math.max(...lists.map((items) => items.length));
+      for (let index = 0; index < max; index++) {
+        for (const items of lists) if (items[index]) allItems.push(items[index]);
+      }
+    }
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase('zh-CN');
     const categoryCounts = new Map();
     const filtered = [];
@@ -700,15 +719,15 @@ export function mountInspirationPage(container) {
       preCategoryCount++;
       if (selectedCategory === 'all' || tags.includes(selectedCategory)) filtered.push(item);
     }
-    return { source, allItems, normalizedQuery, preCategoryCount, categoryCounts, filtered };
+    return { sources, allItems, normalizedQuery, preCategoryCount, categoryCounts, filtered };
   }
 
-  function renderWaterfall({ source, allItems, normalizedQuery, filtered }) {
+  function renderWaterfall({ sources, allItems, normalizedQuery, filtered }) {
     waterfallObserver.unobserve(waterfallEnd);
     waterfallEnd.hidden = true;
     waterfallBatch = null;
-    const isLoading = source && (loadingItems.has(source.id) || source.syncing);
-    const loadError = source && itemErrors.get(source.id);
+    const isLoading = sources.some(({ id, syncing }) => loadingItems.has(id) || syncing);
+    const loadError = sources.map(({ id }) => itemErrors.get(id)).find(Boolean);
     if ((!sourcesLoaded && !sourceError) || (!allItems.length && isLoading)) {
       waterfallHost.innerHTML = '<div class="inspiration-empty"><p>正在加载内容…</p></div>';
       return;
@@ -717,8 +736,8 @@ export function mountInspirationPage(container) {
       const hasFilters = allItems.length && (normalizedQuery || favoritesOnly || selectedCategory !== 'all');
       const message = loadError ? '内容加载失败：' + loadError
         : hasFilters ? '当前筛选条件下暂无内容'
-          : source?.id === TEST_SOURCE.id ? '此来源仅供测试'
-            : source ? '暂未获取到案例' : '暂无可显示的来源';
+          : sources[0]?.id === TEST_SOURCE.id ? '此来源仅供测试'
+            : sources.length ? '暂未获取到案例' : '暂无可显示的来源';
       const action = !loadError && hasFilters ? '<button type="button" data-action="reset-filters">重置筛选</button>' : '';
       waterfallHost.innerHTML = `<div class="inspiration-empty"><p>${escapeHtml(message)}</p>${action}</div>`;
       return;
@@ -726,7 +745,12 @@ export function mountInspirationPage(container) {
 
     const cols = Math.max(1, columnCount);
     const focusedDesc = describeWaterfallControl(document.activeElement);
-    const triggerDesc = describeWaterfallControl(dialogTrigger);
+    let triggerDesc = describeWaterfallControl(dialogTrigger);
+    if (activeDialog?.kind === 'preview') {
+      triggerDesc = { action: 'open-detail', kind: 'external', id: activeDialog.id };
+      const index = filtered.findIndex((row) => row.id === activeDialog.id);
+      if (index >= displayedCount) displayedCount = Math.ceil((index + 1) / EXTERNAL_BATCH_SIZE) * EXTERNAL_BATCH_SIZE;
+    }
     waterfallHost.innerHTML = `<div class="inspiration-waterfall">${'<div class="inspiration-column"></div>'.repeat(cols)}</div>`;
     waterfallBatch = {
       filtered,
@@ -768,7 +792,7 @@ export function mountInspirationPage(container) {
     if (tail) tail.querySelector('.inspiration-card-fav').tabIndex = 0;
     waterfallEnd.hidden = waterfallBatch.renderedCount >= filtered.length;
     waterfallObserver.unobserve(waterfallEnd);
-    if (!waterfallEnd.hidden) waterfallObserver.observe(waterfallEnd);
+    if (!waterfallEnd.hidden && activeDialog?.kind !== 'preview') waterfallObserver.observe(waterfallEnd);
   }
 
   function renderSourceTabs() {
@@ -813,13 +837,14 @@ export function mountInspirationPage(container) {
 
   function renderSourceStatus() {
     const syncing = Boolean(manualSync) || externalSources.some((source) => source.syncing);
-    const current = getExternalSource();
-    const itemError = current && itemErrors.get(current.id);
-    const status = itemError ? `新版目录加载失败${externalItems.get(current.id)?.items.length ? '，仍显示上次内容' : ''}：${itemError}`
-      : sourceError || (current?.error && `${current.error}${current.count ? '，已保留上次内容' : ''}`) || '';
+    const sources = currentSources();
+    const failed = sources.find(({ id }) => itemErrors.has(id));
+    const syncFailed = sources.find(({ error }) => error);
+    const status = failed ? `${failed.name}目录加载失败${externalItems.get(failed.id)?.items.length ? '，仍显示上次内容' : ''}：${itemErrors.get(failed.id)}`
+      : sourceError || (syncFailed && `${syncFailed.name}：${syncFailed.error}${syncFailed.count ? '，已保留上次内容' : ''}`) || '';
     sourceStatus.hidden = !status;
     sourceStatus.firstElementChild.textContent = status;
-    sourceStatus.lastElementChild.hidden = !itemError;
+    sourceStatus.lastElementChild.hidden = !failed;
     renderSyncButton(syncAllButton, null, syncing, externalSources.some((source) => source.canSync));
     const announcement = syncFeedback
       ? MORPHING_BUTTON_LABELS[syncFeedback.failedIds.length ? 'error' : 'success'] : '';
@@ -828,8 +853,10 @@ export function mountInspirationPage(container) {
       const text = dialogHost.contains(element) === inManager ? announcement : '';
       if (element.textContent !== text) element.textContent = text;
     }
-    const count = visibleSources().reduce((sum, source) => sum + source.count, 0);
-    catalogCount.textContent = externalSources.length ? `· ${count.toLocaleString('zh-CN')} 个案例` : '';
+    const libraries = visibleSources().filter(({ id }) => id !== TEST_SOURCE.id);
+    const count = libraries.reduce((sum, source) => sum + source.count, 0);
+    libraryCount.textContent = externalSources.length ? `${libraries.length}个来源库` : '';
+    catalogCount.textContent = externalSources.length ? `· ${String(count).replace(/\B(?=(\d{4})+$)/g, ',')} 个案例` : '';
     if (activeDialog?.kind !== 'sources') return;
     const managerStatus = dialogHost.querySelector('.inspiration-source-manager-status');
     managerStatus.textContent = sourceError || (sourcesLoaded ? '' : '正在加载来源…');
@@ -846,17 +873,21 @@ export function mountInspirationPage(container) {
     }
   }
 
-  function renderCategories({ source, preCategoryCount, categoryCounts }) {
+  function renderCategories({ sources, preCategoryCount, categoryCounts }) {
     tagSearchClear.hidden = !tagQuery;
     const selected = document.activeElement?.dataset.category;
     const normalizedTag = tagQuery.trim().toLocaleLowerCase('zh-CN');
-    const leaderCategories = source?.id === 'leader-image' ? LEADER_CATEGORIES : null;
+    const leaderCategories = sources.some(({ id }) => id === 'leader-image') ? LEADER_CATEGORIES : null;
     const label = (name) => leaderCategories?.get(name) || name;
     const matches = (name) => name === selectedCategory || label(name).toLocaleLowerCase('zh-CN').includes(normalizedTag);
+    const officialCategories = new Set([
+      ...(leaderCategories?.keys() || []),
+      ...(sources.find(({ id }) => id === GAODING_SOURCE)?.categories || []),
+    ]);
     const categoryNames = [
-      ...[...(leaderCategories?.keys() || [])].filter((name) => categoryCounts.has(name) && matches(name)),
+      ...[...officialCategories].filter((name) => categoryCounts.has(name) && matches(name)),
       ...[...categoryCounts.keys()]
-        .filter((name) => !leaderCategories?.has(name) && matches(name))
+        .filter((name) => !officialCategories.has(name) && matches(name))
         .sort((left, right) => categoryCounts.get(right) - categoryCounts.get(left) || left.localeCompare(right, 'zh-CN')),
     ];
     categoriesHost.innerHTML = ['all', ...categoryNames].map((name) => `
@@ -883,7 +914,7 @@ export function mountInspirationPage(container) {
 
   function renderCard(item, prioritizeImage, index) {
     const image = item.image && !failedImages.has(item.image)
-      ? `<img class="inspiration-external-image" src="${escapeHtml(item.image)}" alt="" decoding="async" ${prioritizeImage ? 'fetchpriority="high"' : 'loading="lazy"'}>` : '';
+      ? `<img class="inspiration-external-image" ${activeDialog?.kind === 'preview' ? 'data-paused-cover' : 'src'}="${escapeHtml(item.image)}" alt="" decoding="async" ${item.source === GAODING_SOURCE ? 'data-retry-cover' : ''} ${prioritizeImage ? 'fetchpriority="high"' : 'loading="lazy" fetchpriority="low"'}>` : '';
     return `
       <article class="inspiration-card inspiration-external-card" data-item-index="${index}" data-item-kind="external" data-item-id="${escapeHtml(item.id)}">
         <div class="inspiration-card-media inspiration-external-media" style="aspect-ratio: ${item.ratio}">
@@ -919,9 +950,14 @@ export function mountInspirationPage(container) {
 
   function closeDialog() {
     if (!activeDialog) return;
-    const { kind } = activeDialog;
+    const { kind, returnScroll } = activeDialog;
     if (kind === 'preview') {
+      activeDialog.controller.abort();
       activeDialog.imageView?.destroy();
+      for (const image of dialogHost.querySelectorAll('.inspiration-preview-image-box img')) {
+        image.remove();
+        if (!image.complete) image.removeAttribute('src');
+      }
       clearTimeout(activeDialog.copyNoticeTimer);
       targetDropdown.open = false;
       hero.insertBefore(composerShell, projectsHost);
@@ -943,7 +979,16 @@ export function mountInspirationPage(container) {
       syncViews.delete(button);
     }
     dialogHost.replaceChildren();
-    if (active) (dialogTrigger?.isConnected ? dialogTrigger : favoritesButton).focus({ preventScroll: true });
+    if (active) {
+      const trigger = dialogTrigger?.isConnected ? dialogTrigger : null;
+      (trigger || favoritesButton).focus({ preventScroll: true });
+      if (returnScroll) {
+        const top = trigger
+          ? container.scrollTop + trigger.getBoundingClientRect().top - returnScroll.triggerTop
+          : returnScroll.top;
+        container.scrollTo({ top, behavior: 'instant' });
+      }
+    }
     dialogTrigger = null;
   }
 
@@ -1003,21 +1048,20 @@ export function mountInspirationPage(container) {
       return previous?.id !== id || previous.name !== name || previous.enabled !== enabled;
     });
     if (!changed) return;
-    const previousSourceId = getExternalSource()?.id;
+    const previousSourceIds = currentSourceIds();
     const updated = new Set(preferences.map(({ id }) => id));
     sourcePreferences = [...preferences, ...sourcePreferences.filter(({ id }) => !updated.has(id))];
     try { localStorage.setItem(STORAGE_KEYS.inspirationSourcePreferences, JSON.stringify(sourcePreferences)); } catch {}
     if (selectedSource !== 'all' && !visibleSources().some(({ id }) => id === selectedSource)) selectedSource = 'all';
     renderSourceTabs();
     renderSourceStatus();
-    if (getExternalSource()?.id === previousSourceId) return;
+    if (currentSourceIds() === previousSourceIds) return;
     selectedCategory = 'all';
     displayedCount = EXTERNAL_BATCH_SIZE;
     // Close and paint the dialog before rebuilding the gallery.
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (!active) return;
-      const current = getExternalSource();
-      if (current) void loadExternalItems(current);
+      currentSources().forEach((source) => void loadExternalItems(source));
       renderDiscovery();
     }));
   }
@@ -1111,16 +1155,31 @@ export function mountInspirationPage(container) {
     focusDialog();
   }
 
-  function inspirationMediaUrl(kind, id, version, index = 0) {
+  function inspirationMediaUrl(kind, id, version, index = 0, referenceVersion) {
     const params = new URLSearchParams();
     if (index) params.set('image', index);
     if (version) params.set('v', version);
+    if (referenceVersion) params.set('ref', referenceVersion);
     return `/api/inspiration/${kind}/${encodeURIComponent(id)}${params.size ? `?${params}` : ''}`;
   }
 
   function setPreviewMode(enabled) {
     container.classList.toggle('has-inspiration-preview', enabled);
     for (const element of previewBackground) element.inert = enabled;
+    if (enabled) {
+      waterfallObserver.unobserve(waterfallEnd);
+      for (const image of waterfallHost.querySelectorAll('.inspiration-external-image[src]')) {
+        if (image.complete) continue;
+        image.dataset.pausedCover = image.getAttribute('src');
+        image.removeAttribute('src');
+      }
+    } else if (active) {
+      for (const image of waterfallHost.querySelectorAll('[data-paused-cover]')) {
+        image.src = image.dataset.pausedCover;
+        delete image.dataset.pausedCover;
+      }
+      if (!waterfallEnd.hidden) waterfallObserver.observe(waterfallEnd);
+    }
     showBackground(!enabled && active);
   }
 
@@ -1137,28 +1196,75 @@ export function mountInspirationPage(container) {
     button.title = label;
   }
 
-
-
-  function showPreviewImage(preview, index) {
+  async function showPreviewImage(preview, index) {
     if (!preview.imageCount) return;
     preview.imageIndex = (index + preview.imageCount) % preview.imageCount;
     const box = dialogHost.querySelector('.inspiration-preview-image-box');
-    box.querySelector('img')?.remove();
-    box.querySelector('p').hidden = true;
+    preview.imageView.setImage(null);
+    for (const previous of box.querySelectorAll('img')) {
+      previous.remove();
+      if (!previous.complete) previous.removeAttribute('src');
+    }
+    const unavailable = box.querySelector('p');
+    unavailable.hidden = true;
     const img = document.createElement('img');
     img.alt = preview.title;
     img.decoding = 'async';
+    img.fetchPriority = 'high';
     img.draggable = false;
-    if (preview.imageIndex === 0) img.dataset.thumbnail = preview.cover;
     const url = inspirationMediaUrl('preview', preview.id, preview.version, preview.imageIndex);
     const download = dialogHost.querySelector('.inspiration-preview-download');
+    const send = dialogHost.querySelector('[data-action="send-to-canvas"]');
     download.href = url;
     download.hidden = false;
-    dialogHost.querySelector('[data-action="send-to-canvas"]').disabled = false;
+    send.disabled = false;
     dialogHost.querySelector('.inspiration-preview-image-count').textContent = `${preview.imageIndex + 1} / ${preview.imageCount}`;
+
+    const showUnavailable = () => {
+      unavailable.hidden = false;
+      download.hidden = true;
+      send.disabled = true;
+      preview.imageView.setImage(null);
+    };
+    let thumbnail;
+    if (preview.imageIndex === 0 && preview.cover) {
+      thumbnail = document.createElement('img');
+      thumbnail.className = 'inspiration-preview-placeholder';
+      thumbnail.alt = '';
+      thumbnail.fetchPriority = 'high';
+      thumbnail.draggable = false;
+      thumbnail.addEventListener('error', () => {
+        if (!thumbnail.isConnected) return;
+        thumbnail.remove();
+        if (!img.isConnected) showUnavailable();
+      }, { once: true });
+      box.append(thumbnail);
+      thumbnail.src = preview.cover;
+    }
     box.append(img);
-    preview.imageView.setImage(img);
     img.src = url;
+    try {
+      await img.decode();
+    } catch {
+      if (!img.isConnected) return;
+      img.remove();
+      if (!thumbnail?.isConnected) {
+        showUnavailable();
+        return;
+      }
+      thumbnail.classList.remove('inspiration-preview-placeholder');
+      thumbnail.alt = preview.title;
+      download.href = thumbnail.src;
+      preview.imageView.setImage(thumbnail);
+      return;
+    }
+    if (!img.isConnected) return;
+    preview.imageView.setImage(img);
+    thumbnail?.remove();
+  }
+
+  function previewSourceLink(url, label) {
+    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}${EXTERNAL_LINK}</a>`;
   }
 
   function openPreview(id, trigger) {
@@ -1170,9 +1276,13 @@ export function mountInspirationPage(container) {
     const site = safeSourceLink(source?.url);
     const origin = safeSourceLink(item.url);
     const imageCount = item.image ? item.imageCount || 1 : 0;
-    const needsPrompt = !item.content && item.source === 'leader-image' && Boolean(imageCount);
-    const preview = { kind: 'preview', id, version: item.version, title: item.name, cover: item.image, imageCount, imageIndex: 0, prompt: item.content || '' };
-    const sourceLink = (url, label) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}${EXTERNAL_LINK}</a>`;
+    const gaoding = item.source === GAODING_SOURCE;
+    const hasReferenceCount = Number.isInteger(item.referenceCount) && item.referenceCount >= 0 && item.referenceCount <= 32;
+    const needsPrompt = gaoding ? !hasReferenceCount : !item.content && item.source === 'leader-image' && Boolean(imageCount);
+    const preview = { kind: 'preview', id, version: item.version, title: item.name, cover: item.image, imageCount, imageIndex: 0,
+      prompt: item.content || '', gaoding, referenceCount: hasReferenceCount ? item.referenceCount : 0,
+      referenceVersion: item.referenceVersion, controller: new AbortController(),
+      returnScroll: { top: container.scrollTop, triggerTop: trigger.getBoundingClientRect().top } };
     dialogTrigger = trigger;
     activeDialog = preview;
     dialogHost.classList.add('is-preview');
@@ -1200,7 +1310,7 @@ export function mountInspirationPage(container) {
             <button type="button" class="inspiration-preview-fav" data-action="toggle-favorite" data-id="${escapeHtml(id)}">${FAVORITE_ICON}</button>
           </div>
           <div class="inspiration-preview-details-body">
-            ${item.author ? `<p class="inspiration-preview-author">${escapeHtml(item.author.startsWith('@') ? item.author : '@' + item.author)}</p>` : ''}
+            <p class="inspiration-preview-author" ${item.author ? '' : 'hidden'}>${escapeHtml(item.author ? (item.author.startsWith('@') ? item.author : '@' + item.author) : '')}</p>
             <section class="inspiration-preview-prompt" aria-label="完整内容">
               <header>
                 <span>${icon('inspiration-full-content')}完整内容</span>
@@ -1210,15 +1320,15 @@ export function mountInspirationPage(container) {
                   <button type="button" data-action="retry-preview-prompt" hidden>重试</button>
                 </div>
               </header>
-              <p tabindex="0">${escapeHtml(preview.prompt || (needsPrompt ? '正在加载提示词…' : '此案例未提供提示词。'))}</p>
+              <p tabindex="0">${escapeHtml(needsPrompt ? '正在加载提示词…' : previewPromptText(preview))}</p>
             </section>
-            ${item.tags?.length ? `<ul class="inspiration-preview-tags" aria-label="标签">${item.tags.map((tag) => `<li>${escapeHtml(tag)}</li>`).join('')}</ul>` : ''}
+            <ul class="inspiration-preview-tags" aria-label="标签" ${item.tags?.length ? '' : 'hidden'}>${(item.tags || []).map((tag) => `<li>${escapeHtml(tag)}</li>`).join('')}</ul>
             ${origin || site ? `<div class="inspiration-preview-source">
-              ${site ? sourceLink(site, '原站') : ''}
-              ${origin && origin !== site ? sourceLink(origin, '当前内容') : ''}
+              ${site ? previewSourceLink(site, source.name) : ''}
+              ${origin && origin !== site ? previewSourceLink(origin, '原始出处') : ''}
             </div>` : ''}
             <footer class="inspiration-preview-actions">
-              <button type="button" data-action="make-similar" ${preview.prompt ? '' : 'disabled'}>${CHAT_ICON}做同款</button>
+              <button type="button" data-action="make-similar" ${preview.prompt || preview.referenceCount ? '' : 'disabled'}>${CHAT_ICON}做同款</button>
               <button type="button" data-action="send-to-canvas" ${imageCount ? '' : 'disabled'}>${PROJECTS_ICON}发送到画布</button>
             </footer>
           </div>
@@ -1236,24 +1346,57 @@ export function mountInspirationPage(container) {
     if (needsPrompt) void loadPreviewPrompt(preview);
   }
 
+  function previewPromptText(preview) {
+    if (preview.prompt) return preview.prompt;
+    if (preview.referenceCount) return '此案例仅提供参考图，点击「做同款」即可带入创作框。';
+    return preview.gaoding ? '原站未公开此案例的提示词。' : '此案例未提供提示词。';
+  }
+
   async function loadPreviewPrompt(preview) {
     const text = dialogHost.querySelector('.inspiration-preview-prompt p');
     const retry = dialogHost.querySelector('[data-action="retry-preview-prompt"]');
     text.textContent = '正在加载提示词…';
     retry.hidden = true;
     try {
-      const response = await fetch(inspirationMediaUrl('prompt', preview.id, preview.version), { signal });
+      const response = await fetch(inspirationMediaUrl('prompt', preview.id, preview.version), {
+        priority: 'high',
+        signal: AbortSignal.any([signal, preview.controller.signal, AbortSignal.timeout(10000)]),
+      });
       if (response.status === 409) {
         if (activeDialog === preview) text.textContent = '案例已更新，请返回列表重新打开预览。';
         return;
       }
       if (!response.ok && response.status !== 404) throw new Error(`HTTP ${response.status}`);
-      const { prompt } = response.ok ? await response.json() : {};
+      const { prompt, referenceCount, referenceVersion, title, author, tags, promptSource } = response.ok ? await response.json() : {};
       if (activeDialog !== preview) return;
       preview.prompt = typeof prompt === 'string' ? prompt : '';
-      text.textContent = preview.prompt || '此案例未提供提示词。';
+      if (preview.gaoding) {
+        preview.referenceCount = Number.isInteger(referenceCount) && referenceCount >= 0 && referenceCount <= 32 ? referenceCount : 0;
+        preview.referenceVersion = referenceVersion;
+        if (title) {
+          preview.title = title;
+          dialogHost.querySelector('#inspiration-dialog-title').textContent = title;
+          const image = dialogHost.querySelector('.inspiration-preview-image-box img:not(.inspiration-preview-placeholder)');
+          if (image) image.alt = title;
+          const download = dialogHost.querySelector('.inspiration-preview-download');
+          if (download) download.download = title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 100);
+        }
+        if (author) {
+          const label = dialogHost.querySelector('.inspiration-preview-author');
+          label.textContent = author.startsWith('@') ? author : `@${author}`;
+          label.hidden = false;
+        }
+        if (Array.isArray(tags) && tags.length) {
+          const list = dialogHost.querySelector('.inspiration-preview-tags');
+          list.innerHTML = tags.map((tag) => `<li>${escapeHtml(tag)}</li>`).join('');
+          list.hidden = false;
+        }
+        const source = safeSourceLink(promptSource);
+        if (source) dialogHost.querySelector('.inspiration-preview-source')?.insertAdjacentHTML('beforeend', previewSourceLink(source, '提示词来源'));
+      }
+      text.textContent = previewPromptText(preview);
       dialogHost.querySelector('[data-action="dialog-copy"]').hidden = !preview.prompt;
-      dialogHost.querySelector('[data-action="make-similar"]').disabled = !preview.prompt;
+      dialogHost.querySelector('[data-action="make-similar"]').disabled = !preview.prompt && !preview.referenceCount;
     } catch {
       if (activeDialog !== preview) return;
       text.textContent = '提示词加载失败，请重试。';
@@ -1261,15 +1404,56 @@ export function mountInspirationPage(container) {
     }
   }
 
-  function addFiles(files) {
-    if (uploading || submitting) return;
-    const current = composer.getValue();
-    const next = files.slice(0, Math.max(0, 32 - current.attachments.length)).map((file) => {
+  async function makeSimilar(button) {
+    const preview = activeDialog;
+    if ((!preview?.prompt && !preview?.referenceCount) || uploading || submitting || button.disabled) return;
+    button.disabled = true;
+    const draftContent = () => {
+      const { prompt, attachments } = composer.getValue();
+      return JSON.stringify([prompt, attachments]);
+    };
+    const originalDraft = draftContent();
+    const requestSignal = AbortSignal.any([signal, preview.controller.signal, AbortSignal.timeout(45000)]);
+    try {
+      const files = [];
+      let size = 0;
+      for (let index = 0; index < preview.referenceCount; index++) {
+        const response = await fetch(inspirationMediaUrl('reference', preview.id, preview.version, index, preview.referenceVersion), { signal: requestSignal });
+        if (response.status === 409) throw new Error('案例已更新，请返回列表重新打开。');
+        if (!response.ok) throw new Error('参考图加载失败，请重试，或前往原站。');
+        const blob = await response.blob();
+        const extension = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/bmp': 'bmp' })[blob.type];
+        if (!extension || !blob.size) throw new Error('参考图格式无法使用，请前往原站。');
+        size += blob.size;
+        if (size > 64 * 1024 * 1024) throw new Error('参考图总大小超过 64 MB，请前往原站。');
+        files.push(new File([blob], `稿定参考图-${index + 1}.${extension}`, { type: blob.type }));
+      }
+      if (activeDialog !== preview || uploading || submitting) return;
+      if (draftContent() !== originalDraft) throw new Error('草稿在加载期间有改动。已保留草稿，请重新点击「做同款」。');
+      setPreviewComposer(true);
+      composer.setValue({ prompt: preview.prompt, attachments: stageFiles(files) });
+      clearPendingFiles(composer.getValue().attachments);
+      composer.focus();
+    } catch (error) {
+      if (activeDialog === preview) showNotice(requestSignal.aborted ? '参考图加载超时，请重试。' : error);
+    } finally {
+      if (activeDialog === preview) button.disabled = false;
+    }
+  }
+
+  function stageFiles(files) {
+    return files.map((file) => {
       const id = crypto.randomUUID();
       const url = URL.createObjectURL(file);
       pendingFiles.set(id, { file, url });
       return { id, name: file.name, url };
     });
+  }
+
+  function addFiles(files) {
+    if (uploading || submitting) return;
+    const current = composer.getValue();
+    const next = stageFiles(files.slice(0, Math.max(0, 32 - current.attachments.length)));
     composer.setValue({ attachments: normalizeConversationAttachments([...current.attachments, ...next]) });
     clearPendingFiles(composer.getValue().attachments);
   }
@@ -1612,8 +1796,7 @@ export function mountInspirationPage(container) {
     selectedSource = id;
     selectedCategory = 'all';
     displayedCount = EXTERNAL_BATCH_SIZE;
-    const current = getExternalSource();
-    if (current) void loadExternalItems(current);
+    currentSources().forEach((source) => void loadExternalItems(source));
     renderDiscovery();
   }
 
@@ -1651,9 +1834,13 @@ export function mountInspirationPage(container) {
 
     const categoryButton = event.target.closest('[data-category]');
     if (categoryButton) {
-      selectedCategory = categoryButton.dataset.category || 'all';
-      displayedCount = EXTERNAL_BATCH_SIZE;
-      renderDiscovery();
+      const category = categoryButton.dataset.category || 'all';
+      if (category !== selectedCategory) {
+        selectedCategory = category;
+        displayedCount = EXTERNAL_BATCH_SIZE;
+        renderDiscovery();
+        discoverySection.scrollIntoView({ block: 'start', behavior: 'instant' });
+      }
       return;
     }
 
@@ -1671,9 +1858,9 @@ export function mountInspirationPage(container) {
     } else if (action === 'retry-projects') {
       void loadProjects();
     } else if (action === 'retry-discovery') {
-      const current = getExternalSource();
-      if (current) {
-        void loadExternalItems(current);
+      const sources = currentSources();
+      if (sources.length) {
+        sources.forEach((source) => void loadExternalItems(source));
         renderDiscovery();
       } else void refreshSources();
     } else if (action === 'sync-source' || action === 'sync-all') {
@@ -1727,10 +1914,7 @@ export function mountInspirationPage(container) {
     } else if (action === 'retry-preview-prompt' && activeDialog?.kind === 'preview') {
       void loadPreviewPrompt(activeDialog);
     } else if (action === 'make-similar') {
-      if (activeDialog?.prompt && !submitting && !uploading) {
-        setPreviewComposer(true);
-        applyInspirationPrompt(activeDialog.prompt);
-      }
+      void makeSimilar(actionButton);
     } else if (action === 'send-to-canvas') {
       void openCanvasPicker();
     } else if (action === 'dialog-copy') {
@@ -1752,21 +1936,24 @@ export function mountInspirationPage(container) {
   root.addEventListener('error', (event) => {
     const img = event.target;
     if (!(img instanceof HTMLImageElement)) return;
-    if (img.closest('.inspiration-preview-image-box')) {
-      const thumbnail = img.dataset.thumbnail;
-      if (thumbnail) {
-        delete img.dataset.thumbnail;
-        img.src = thumbnail;
-        dialogHost.querySelector('.inspiration-preview-download').href = thumbnail;
+    if (img.classList.contains('inspiration-external-image') && img.hasAttribute('src')) {
+      if (img.hasAttribute('data-retry-cover')) {
+        if (!img.dataset.retryCover) {
+          img.dataset.retryCover = '1';
+          const url = new URL(img.src);
+          url.searchParams.set('retry', '1');
+          setTimeout(() => {
+            if (signal.aborted || !img.isConnected) return;
+            if (activeDialog?.kind === 'preview') {
+              img.dataset.pausedCover = url.href;
+              img.removeAttribute('src');
+            } else img.src = url.href;
+          }, 1200);
+          return;
+        }
       } else {
-        img.parentElement.querySelector('.inspiration-preview-unavailable').hidden = false;
-        img.remove();
-        dialogHost.querySelector('.inspiration-preview-download').hidden = true;
-        activeDialog.imageView.setImage(null);
-        dialogHost.querySelector('[data-action="send-to-canvas"]').disabled = true;
+        failedImages.add(img.getAttribute('src'));
       }
-    } else if (img.classList.contains('inspiration-external-image')) {
-      failedImages.add(img.getAttribute('src'));
       img.remove();
     }
   }, { capture: true, signal });

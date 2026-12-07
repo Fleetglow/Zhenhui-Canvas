@@ -12,7 +12,7 @@ from utils.file_utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
 SYNC_INTERVAL = 6 * 60 * 60
-CATALOG_SCHEMA = 4
+CATALOG_SCHEMA = 6
 
 
 class InspirationLibrary:
@@ -60,6 +60,7 @@ class InspirationLibrary:
                 'updatedAt': result.get('updatedAt', 0), 'checkedAt': result.get('checkedAt', 0),
                 'count': len(result.get('items', [])), 'error': self.errors.get(source_id, ''),
                 'version': result.get('version', 0),
+                **({'categories': source['categories']} if 'categories' in source else {}),
             })
         return {'sources': sources, 'revision': self.revision}
 
@@ -109,14 +110,16 @@ class InspirationLibrary:
             now = int(time.time())
             result = {**previous, 'checkedAt': now}
             if items is not None:
-                result.update(items=items, schema=CATALOG_SCHEMA, etag=etag, updatedAt=now,
-                              version=time.time_ns() // 1_000_000)
+                result.update(schema=CATALOG_SCHEMA, etag=etag)
+                if previous.get('schema') != CATALOG_SCHEMA or items != previous.get('items'):
+                    result.update(items=items, updatedAt=now,
+                                  version=max(time.time_ns() // 1_000_000, previous.get('version', 0) + 1))
             if self._use_current_dir() == cache_dir:
                 await asyncio.to_thread(self._save, cache_dir, source_id, result)
                 if self._use_current_dir() == cache_dir:
                     self.results[source_id] = result
                     self.errors.pop(source_id, None)
-        except (httpx.HTTPStatusError, httpx.RequestError, TimeoutError, ValueError, KeyError, IndexError, TypeError, OSError) as error:
+        except (httpx.HTTPStatusError, httpx.RequestError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError, OSError) as error:
             if self._use_current_dir() == cache_dir:
                 status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
                 self.errors[source_id] = f'原站返回 {status}' if status else '暂时无法更新目录'
