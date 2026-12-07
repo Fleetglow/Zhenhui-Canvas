@@ -48,6 +48,9 @@ run.bat
 
 # 或使用 Python 启动脚本
 python run.py
+
+# 日常使用：先构建，再启动本机服务
+python run.py --production
 ```
 
 访问 http://127.0.0.1:3004/
@@ -190,7 +193,7 @@ cd backend
 python main.py
 ```
 
-> `run.py` / `run.bat` 走 `npm run dev` 开发模式，**不产出 `frontend/dist/`**；如需发布构建请手动执行下方的 `npm run build`。
+> `python run.py` / `run.bat` 默认使用开发模式，支持热重载。`python run.py --production` 使用本次启动独立的构建目录，适合日常使用；取消启动或构建失败时，原服务继续运行。修改前端代码后需重新启动才能看到变化。
 
 ### 构建
 

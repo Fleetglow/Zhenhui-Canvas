@@ -303,6 +303,23 @@ class ProjectModel(BaseModel):
         return viewport
 
 
+class ProjectSaveModel(ProjectModel):
+    # 未加载历史的画布只提交新增记录。该字段只用于传输，不写入项目文件。
+    generationLogAdditions: Optional[List[Dict[str, Any]]] = None
+
+    @model_validator(mode="after")
+    def _validate_log_additions(self):
+        if "generationLogAdditions" not in self.model_fields_set:
+            return self
+        if self.generationLogAdditions is None:
+            raise ValueError("新增生成记录必须是列表")
+        if "generationLogs" in self.model_fields_set:
+            raise ValueError("不能同时提交完整生成记录和新增记录")
+        if any(not isinstance(log.get("id"), str) or not log["id"] for log in self.generationLogAdditions):
+            raise ValueError("新增生成记录缺少 ID")
+        return self
+
+
 class ProjectLoadModel(ProjectModel):
     """[D-14] 磁盘加载专用：去掉规模与视口的上限校验。
 

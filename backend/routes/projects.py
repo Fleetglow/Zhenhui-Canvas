@@ -12,6 +12,7 @@ from models import (
     ProjectCreateRequest,
     ProjectLoadModel,
     ProjectModel,
+    ProjectSaveModel,
     ProjectUpdateRequest,
     WorkspaceCreateRequest,
     WorkspaceUpdateRequest,
@@ -174,33 +175,52 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
             raise HTTPException(status_code=500, detail="画布封面读取失败")
 
 
-    @router.get("/api/projects/{project_id}")
-    async def load_project_by_id(project_id: str):
+    def read_project(project_id: str, include_logs: bool = True):
         path = index_service._require_indexed_project(project_id) / "project.json"
-        if not path.exists(): return project_dict(ProjectModel())
+        fallback = ProjectModel()
+        if not path.exists():
+            return fallback.model_dump(exclude=None if include_logs else {"generationLogs"})
         try:
             payload = upgrade_project(json.loads(path.read_text(encoding="utf-8")))  # [R5] /api/project 的 load_project 委托至此，共用同一入口
             if not isinstance(payload, dict):
                 raise ValueError("项目数据不是 JSON 对象")
             # [D-14] 读盘走 ProjectLoadModel：不加规模/视口上限，超限的存量项目也必须能打开
-            return project_dict(ProjectLoadModel(**payload))
+            return ProjectLoadModel(**payload).model_dump(exclude=None if include_logs else {"generationLogs"})
         except (OSError, ValueError) as error:
             # [P0-1] 项目文件损坏 / 结构非法 / 内层校验失败（pydantic ValidationError 继承
             # ValueError）时隔离现场并回退空项目，避免单个坏文件让项目永久打不开、用户只能手工删文件。
             logger.error("[P0-1] 项目数据无法解析或校验失败，隔离原文件: %s", error)
             quarantine_corrupt_file(path)
-            return project_dict(ProjectModel())
+            return fallback.model_dump(exclude=None if include_logs else {"generationLogs"})
+
+
+    @router.get("/api/projects/{project_id}")
+    async def load_project_by_id(project_id: str, includeGenerationLogs: bool = True):
+        return read_project(project_id, includeGenerationLogs)
+
+
+    @router.get("/api/projects/{project_id}/generation-logs")
+    async def load_generation_logs(project_id: str):
+        project = read_project(project_id)
+        return {"revision": project["revision"], "generationLogs": project["generationLogs"]}
 
 
     @router.put("/api/projects/{project_id}")
-    async def save_project_by_id(project_id: str, project: ProjectModel, request: Request):
+    async def save_project_by_id(project_id: str, project: ProjectSaveModel, request: Request):
         path = index_service._require_indexed_project(project_id) / "project.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         existing = {}
+        # 省略完整记录意味着保留磁盘历史；只有显式提交 generationLogs 才能替换。
+        additions = None if "generationLogs" in project.model_fields_set else project.generationLogAdditions or []
         if path.exists():
             try:
                 existing = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(existing, dict):
+                    raise ValueError("项目数据不是 JSON 对象")
             except (OSError, ValueError):
+                if additions is not None:
+                    raise HTTPException(status_code=503, detail="暂时无法读取已有生成记录")
+                existing = {}
                 # [L-13] 此前是 `except (OSError, ValueError): pass`：读既有文件失败时 existing
                 # 退化成 {}，于是下面 [R11] 的 409 冲突判定被**整条跳过**（existing_revision 变
                 # None），`payload["revision"]` 从 1 重新开始 —— revision 基线被静默清零，
@@ -213,7 +233,7 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
                     "[L-13] 读取既有项目文件失败，本次保存将重置 revision 基线（409 冲突保护本次不生效）: %s",
                     path,
                 )
-        payload = project_dict(project)
+        payload = project.model_dump(exclude={"generationLogAdditions"})
         # [R11] 区分"字段缺失"(legacy 无基线) 与显式 revision=0：仅存量文件带 revision 时才判过期。
         # 前端回显服务端 revision（main.js 的 projectSnapshot() 发送 / applyProject() 回填，409 时重载），
         # 不自增，< 判定安全。
@@ -231,6 +251,18 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
         client_revision = _safe_int(payload.get("revision"), 0)
         if existing_revision is not None and client_revision < existing_revision:
             raise HTTPException(status_code=409, detail="画布已在其他窗口更新")
+        if additions is not None:
+            logs = existing.get("generationLogs", [])
+            if not isinstance(logs, list):
+                raise HTTPException(status_code=503, detail="暂时无法读取已有生成记录")
+            # 重试可能再次送来已落盘的记录。已有记录不重新排序，也不覆盖其他窗口的修改。
+            seen = {log.get("id") for log in logs if isinstance(log, dict) and isinstance(log.get("id"), str)}
+            new_logs = []
+            for log in additions:
+                if log["id"] not in seen:
+                    new_logs.append(log)
+                    seen.add(log["id"])
+            payload["generationLogs"] = new_logs + logs
         payload["revision"] = (existing_revision or 0) + 1
         # [P0-4] 唯一 tmp 原子写，避免多窗口并发保存共用 .tmp 互相踩踏损坏项目文件
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
@@ -276,12 +308,12 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
 
 
     @router.put("/api/project")
-    async def save_project(project: ProjectModel, request: Request):
+    async def save_project(project: ProjectSaveModel, request: Request):
         return await save_project_by_id(index_service._read_index()["activeProjectId"], project, request)
 
 
     @router.get("/api/project/stream")
-    async def project_stream(request: Request, clientId: str = "", projectId: str = ""):
+    async def project_stream(request: Request, clientId: str = "", projectId: str = "", sinceRevision: int | None = None):
         # [F-08] 先限流再建队列：超限直接 429，不要留下一个没人消费的队列
         sse_service._enforce_sse_limit(runtime.project_subscribers, clientId)
         # ↑ 与下面的 add 之间**不得插入 await**：见 _enforce_sse_limit 的「原子性前提」
@@ -303,7 +335,10 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
                         logger.error("[P0-1] SSE 首帧读取项目失败，跳过首帧: %s", path.name)
                         payload = None
                     if payload is not None:
-                        yield f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                        if sinceRevision is not None and isinstance(payload, dict) and payload.get("revision") == sinceRevision:
+                            yield ": up to date\n\n"
+                        else:
+                            yield f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
                 while True:
                     if await request.is_disconnected(): break
                     # [P0-5] 加超时 + 心跳：断连后 queue.get() 永不返回会让 finally 不执行，

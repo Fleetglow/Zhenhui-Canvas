@@ -1,10 +1,5 @@
 import { isGenerationNode, isAutoLayoutGroup, COLLECTION_COLORS } from './constants.js';
 
-function cssVar(name, fallback) {
-  if (typeof document === 'undefined') return fallback;
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
-}
-
 const neutralSvgColors = new Set([
   '#1C2024',
   '#1F2533',
@@ -18,17 +13,11 @@ function normalizeSvgColor(value) {
   return value.trim().toUpperCase();
 }
 
-// [P1-4.4b] inlineIcon 结果缓存：图标 SVG 静态，按 svgText::tone::theme 复用，避免高频
-// createNodeElement / refreshNode 每次都新建 DOMParser 并 parseFromString。
-// [审查修正] 缓存 key 加主题指纹：tone='neutral' 时用 currentColor（依赖 CSS 变量），
-// 切换主题后必须失效缓存。用 --Text-Main 作为主题指纹（亮暗主题下该变量值不同）。
+// 中性色使用 currentColor，由 CSS 在切换主题时更新，SVG 缓存不依赖主题。
 const inlineIconCache = new Map();
 
 export function themeInlineSvg(svgText, tone = 'neutral') {
-  const themeFingerprint = tone === 'neutral'
-    ? cssVar('--Text-Main', 'light')
-    : 'static';
-  const cacheKey = svgText + '::' + tone + '::' + themeFingerprint;
+  const cacheKey = svgText + '::' + tone;
   const cached = inlineIconCache.get(cacheKey);
   if (cached !== undefined) return cached;
 

@@ -17,6 +17,8 @@ import { escapeHtml } from './utils.js';
 
 const CHAT_SELECTION_KEY = 'zhenhui:chat:active-conversation';
 const EXTERNAL_BATCH_SIZE = 16;
+const TAG_BATCH_SIZE = 48;
+const compareTags = new Intl.Collator('zh-CN').compare;
 const GAODING_SOURCE = 'gaoding-ai';
 
 const icon = (name) => String(icons[name] || '').replace(/(fill|stroke)="var\([^"]+\)"/g, '$1="currentColor"').replace(/#(?:1C2024|1F2533|FCFCFD)/gi, 'currentColor');
@@ -242,6 +244,7 @@ export function mountInspirationPage(container) {
   const localFavorites = readLocalFavorites();
   let searchQuery = '';
   let tagQuery = '';
+  let visibleTagCount = TAG_BATCH_SIZE;
   let favoritesOnly = false;
   let selectedCategory = 'all';
   let selectedSource = 'all';
@@ -374,8 +377,10 @@ export function mountInspirationPage(container) {
       if (active && error.name !== 'AbortError') itemErrors.set(source.id, error.message || '加载失败');
     } finally {
       loadingItems.delete(source.id);
-      if (active && currentSources().some(({ id }) => id === source.id)) renderDiscovery();
     }
+    if (!active || !currentSources().some(({ id }) => id === source.id)) return;
+    renderDiscovery();
+    return true;
   }
 
   function refreshSources() {
@@ -392,7 +397,7 @@ export function mountInspirationPage(container) {
         sourcesLoaded = true;
         sourceError = '';
         const sources = currentSources();
-        await Promise.all(sources.map(loadExternalItems));
+        const rendered = await Promise.all(sources.map(loadExternalItems));
         if (!active) return;
         if (manualSync?.waiting) {
           const completed = manualSync.ids.map((id) => externalSources.find((source) => source.id === id));
@@ -406,11 +411,11 @@ export function mountInspirationPage(container) {
         if (activeDialog?.kind === 'sources') insertMissingSourceRows();
         renderSourceTabs();
         renderSourceStatus();
-        if (!wasLoaded || sourcesBefore.length !== sources.length || sources.some((source, index) => {
+        if (!rendered.some(Boolean) && (!wasLoaded || sourcesBefore.length !== sources.length || sources.some((source, index) => {
           const previous = sourcesBefore[index];
           return source.id !== previous?.id || (!externalItems.get(source.id)?.items.length
             && (source.version !== previous?.version || source.syncing !== previous?.syncing));
-        })) {
+        }))) {
           renderWaterfall(getDiscoveryData());
         }
       } catch (error) {
@@ -707,15 +712,17 @@ export function mountInspirationPage(container) {
     }
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase('zh-CN');
     const categoryCounts = new Map();
-    const filtered = [];
-    let preCategoryCount = 0;
+    const unfiltered = selectedCategory === 'all' && !favoritesOnly && !normalizedQuery;
+    const filtered = unfiltered ? allItems : [];
+    let preCategoryCount = unfiltered ? allItems.length : 0;
     for (const item of allItems) {
       const tags = item.tags || [];
-      const matches = (!favoritesOnly || localFavorites.builtin.has(item.id)) && (!normalizedQuery
+      const matches = unfiltered || ((!favoritesOnly || localFavorites.builtin.has(item.id)) && (!normalizedQuery
         || [item.title, item.prompt, item.author, ...tags]
-          .join('\n').toLocaleLowerCase('zh-CN').includes(normalizedQuery));
-      for (const tag of tags) categoryCounts.set(tag, (categoryCounts.get(tag) || 0) + Number(matches));
-      if (!matches) continue;
+          .join('\n').toLocaleLowerCase('zh-CN').includes(normalizedQuery)));
+      const increment = matches ? 1 : 0;
+      for (const tag of tags) categoryCounts.set(tag, (categoryCounts.get(tag) ?? 0) + increment);
+      if (unfiltered || !matches) continue;
       preCategoryCount++;
       if (selectedCategory === 'all' || tags.includes(selectedCategory)) filtered.push(item);
     }
@@ -873,31 +880,52 @@ export function mountInspirationPage(container) {
     }
   }
 
-  function renderCategories({ sources, preCategoryCount, categoryCounts }) {
+  function renderCategories({ sources, preCategoryCount, categoryCounts }, focusTagIndex) {
     tagSearchClear.hidden = !tagQuery;
-    const selected = document.activeElement?.dataset.category;
+    const focused = document.activeElement;
+    const selected = focused?.dataset.category;
+    const moreWasFocused = focused?.dataset.action === 'more-tags' && categoriesHost.contains(focused);
     const normalizedTag = tagQuery.trim().toLocaleLowerCase('zh-CN');
     const leaderCategories = sources.some(({ id }) => id === 'leader-image') ? LEADER_CATEGORIES : null;
     const label = (name) => leaderCategories?.get(name) || name;
-    const matches = (name) => name === selectedCategory || label(name).toLocaleLowerCase('zh-CN').includes(normalizedTag);
+    const matches = (name) => !normalizedTag || name === selectedCategory
+      || label(name).toLowerCase().includes(normalizedTag);
     const officialCategories = new Set([
       ...(leaderCategories?.keys() || []),
       ...(sources.find(({ id }) => id === GAODING_SOURCE)?.categories || []),
     ]);
-    const categoryNames = [
-      ...[...officialCategories].filter((name) => categoryCounts.has(name) && matches(name)),
-      ...[...categoryCounts.keys()]
-        .filter((name) => !officialCategories.has(name) && matches(name))
-        .sort((left, right) => categoryCounts.get(right) - categoryCounts.get(left) || left.localeCompare(right, 'zh-CN')),
-    ];
-    categoriesHost.innerHTML = ['all', ...categoryNames].map((name) => `
+    const visibleTags = [...officialCategories].filter((name) => categoryCounts.has(name) && matches(name));
+    let totalTags = visibleTags.length;
+    const byCount = new Map();
+    for (const [name, count] of categoryCounts) {
+      if (officialCategories.has(name) || !matches(name)) continue;
+      totalTags++;
+      if (!byCount.has(count)) byCount.set(count, []);
+      byCount.get(count).push(name);
+    }
+    // Order only the groups needed for the visible rows.
+    for (const count of [...byCount.keys()].sort((a, b) => b - a)) {
+      if (visibleTags.length >= visibleTagCount) break;
+      visibleTags.push(...byCount.get(count).sort(compareTags).slice(0, visibleTagCount - visibleTags.length));
+    }
+    if (selectedCategory !== 'all' && !visibleTags.includes(selectedCategory) && categoryCounts.has(selectedCategory)) {
+      visibleTags.push(selectedCategory);
+    }
+    const remaining = totalTags - visibleTags.length;
+    categoriesHost.innerHTML = ['all', ...visibleTags].map((name) => `
       <button type="button" class="inspiration-category${selectedCategory === name ? ' is-active' : ''}" aria-pressed="${selectedCategory === name}" data-category="${escapeHtml(name)}">
         <span>${name === 'all' ? '全部' : escapeHtml(label(name))}</span>
         <span class="inspiration-category-count">${name === 'all' ? preCategoryCount : categoryCounts.get(name)}</span>
       </button>
     `).join('');
-    if (normalizedTag && !categoryNames.length) categoriesHost.insertAdjacentHTML('beforeend', '<p class="inspiration-tag-empty">没有匹配的标签</p>');
-    if (selected) [...categoriesHost.children].find((button) => button.dataset.category === selected)?.focus({ preventScroll: true });
+    if (normalizedTag && !totalTags) categoriesHost.insertAdjacentHTML('beforeend', '<p class="inspiration-tag-empty">没有匹配的标签</p>');
+    if (remaining > 0) categoriesHost.insertAdjacentHTML('beforeend',
+      `<button type="button" class="inspiration-category inspiration-tag-more" data-action="more-tags">显示更多标签（剩余 ${remaining}）</button>`);
+    if (focusTagIndex !== undefined) categoriesHost.children[focusTagIndex + 1]?.focus();
+    else if (selected) [...categoriesHost.children].find((button) => button.dataset.category === selected)?.focus({ preventScroll: true });
+    else if (moreWasFocused) {
+      (categoriesHost.querySelector('button:last-child') || tagSearchInput).focus({ preventScroll: true });
+    }
   }
 
   function renderDiscovery() {
@@ -1795,6 +1823,7 @@ export function mountInspirationPage(container) {
     if (id === selectedSource) return;
     selectedSource = id;
     selectedCategory = 'all';
+    visibleTagCount = TAG_BATCH_SIZE;
     displayedCount = EXTERNAL_BATCH_SIZE;
     currentSources().forEach((source) => void loadExternalItems(source));
     renderDiscovery();
@@ -1872,11 +1901,16 @@ export function mountInspirationPage(container) {
       input.hidden = false;
       input.focus();
       input.select();
+    } else if (action === 'more-tags') {
+      const firstNewTag = visibleTagCount;
+      visibleTagCount += TAG_BATCH_SIZE;
+      renderCategories(getDiscoveryData(), firstNewTag);
     } else if (action === 'reset-filters') {
       searchQuery = '';
       searchInput.value = '';
       tagQuery = '';
       tagSearchInput.value = '';
+      visibleTagCount = TAG_BATCH_SIZE;
       favoritesOnly = false;
       selectedCategory = 'all';
       displayedCount = EXTERNAL_BATCH_SIZE;
@@ -1969,6 +2003,8 @@ export function mountInspirationPage(container) {
 
   function updateTagSearch() {
     tagQuery = tagSearchInput.value;
+    visibleTagCount = TAG_BATCH_SIZE;
+    categoriesHost.scrollTop = 0;
     renderCategories(getDiscoveryData());
   }
 

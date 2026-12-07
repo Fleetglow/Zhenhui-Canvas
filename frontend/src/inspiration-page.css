@@ -745,6 +745,13 @@
   background: var(--Panel-solid);
 }
 
+.inspiration-tag-more {
+  justify-content: center;
+  color: var(--Text-Second);
+  font-size: 13px;
+  font-weight: 400;
+}
+
 .inspiration-tag-empty {
   margin: 0;
   padding: 8px;

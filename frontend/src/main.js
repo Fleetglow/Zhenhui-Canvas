@@ -111,6 +111,7 @@ const state = {
   projectIndex: null,
   projectRevision: 0,
   generationLogs: [],
+  generationLogsLoaded: false,
   persistAsset: null,
   persistImageUrl: null,
   focusSelection: null,
@@ -174,6 +175,7 @@ let projectSaveBusy = false;
 let projectSaveDirty = false;
 let projectRetryAt = 0;
 let lastSavedProject = '';
+let generationLogsRequest = null;
 let lastSavedDataHash = '';
 let projectSaveTimer = null;
 let projectSaveFailures = 0;
@@ -420,24 +422,69 @@ function projectSnapshot() {
     viewport: { x: state.position.x, y: state.position.y, scale: state.scale },
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
-    generationLogs: state.generationLogs,
     agentSessions: state.agentSessions,
     activeAgentSessionId: state.activeAgentSessionId,
+    // 未加载历史时只提交这一页新增的记录，避免把服务器历史保存为空。
+    ...(state.generationLogsLoaded
+      ? { generationLogs: state.generationLogs }
+      : { generationLogAdditions: state.generationLogs }),
   };
 }
 
-function projectDataHash() {
-  return JSON.stringify({
-    nodes: state.nodeManager?.serializeNodes() || [],
-    connections: state.connectionManager?.serializeConnections() || [],
-    canvasBackground: { light: state.canvasBgLight, dark: state.canvasBgDark },
-    generationLogs: state.generationLogs,
-    agentSessions: state.agentSessions,
-    activeAgentSessionId: state.activeAgentSessionId,
-  });
+function projectDataHash(project = projectSnapshot()) {
+  const { nodes, connections, canvasBackground, generationLogs, generationLogAdditions, agentSessions, activeAgentSessionId } = project;
+  return JSON.stringify({ nodes, connections, canvasBackground, generationLogs, generationLogAdditions, agentSessions, activeAgentSessionId });
 }
 
-function applyProject(project, remote = false) {
+function replaceGenerationLogs(logs) {
+  state.generationLogs.length = 0;
+  for (const log of logs) state.generationLogs.push(log);
+}
+
+async function loadProjectGenerationLogs() {
+  if (state.generationLogsLoaded) return;
+  if (!projectReady) throw new Error('画布尚未加载');
+  if (!generationLogsRequest) generationLogsRequest = (async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const signal = AbortSignal.timeout(8000);
+      const response = await fetch('/api/projects/' + encodeURIComponent(state.projectId) + '/generation-logs', { cache: 'no-store', signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const { revision, generationLogs } = await response.json();
+      if (!Array.isArray(generationLogs)) throw new Error('生成记录格式错误');
+      // 等待在途保存更新部分记录的基线，等待时间也必须有上限。
+      const saveDeadline = performance.now() + PROJECT_SAVE_TIMEOUT + 1000;
+      while (projectSaveBusy && performance.now() < saveDeadline) await new Promise((resolve) => setTimeout(resolve, 30));
+      if (state.generationLogsLoaded) return;
+      if (projectSaveBusy) throw new Error('画布正在保存，请重试加载生成记录');
+      if (revision !== state.projectRevision) {
+        // 有本地编辑时可能跳过了同步帧。撤销到干净状态后，用同一版本的完整画布和历史恢复。
+        if (attempt === 1 && revision > state.projectRevision && canApplySyncedProject()) {
+          const project = await fetchProject(state.projectId, { includeGenerationLogs: true, signal: AbortSignal.timeout(8000) });
+          if (!projectSaveBusy && Array.isArray(project.generationLogs) && project.revision >= revision) {
+            applySyncedProject(project, { hydrateLogs: true });
+          }
+          if (state.generationLogsLoaded) return;
+        }
+        continue;
+      }
+      const saved = JSON.parse(lastSavedProject);
+      delete saved.generationLogAdditions;
+      saved.generationLogs = generationLogs;
+      lastSavedProject = JSON.stringify(saved);
+      lastSavedDataHash = projectDataHash(saved);
+      const storedIds = new Set(generationLogs.map((log) => log.id));
+      const newLogs = state.generationLogs.filter((log) => !storedIds.has(log.id));
+      replaceGenerationLogs(newLogs.concat(generationLogs));
+      state.generationLogsLoaded = true;
+      state.generationLog?.render();
+      return;
+    }
+    throw new Error('画布版本已变化，请重试加载生成记录');
+  })().finally(() => { generationLogsRequest = null; });
+  return generationLogsRequest;
+}
+
+function applyProject(project, remote = false, hydrateLogs = false) {
   const revision = Number(project?.revision) || 0;
   if (remote && revision <= state.projectRevision) return;
   const selectedIds = remote ? [...state.nodeManager.selectedIds] : [];
@@ -450,7 +497,8 @@ function applyProject(project, remote = false) {
     state.position.y = Number(project?.viewport?.y) || 0;
     state.scale = Math.max(0.1, Math.min(4, Number(project?.viewport?.scale) || 1));
   }
-  state.generationLogs.splice(0, state.generationLogs.length, ...JSON.parse(JSON.stringify(project?.generationLogs || [])));
+  state.generationLogsLoaded = Array.isArray(project?.generationLogs) && (!remote || hydrateLogs || state.generationLogsLoaded);
+  replaceGenerationLogs(JSON.parse(JSON.stringify((state.generationLogsLoaded ? project.generationLogs : project?.generationLogAdditions) || [])));
   state.agentPanel?.loadProject(project?.agentSessions || [], project?.activeAgentSessionId || '');
   state.nodeManager.refreshTheme();
   state.nodeManager.restoreNodes(project?.nodes || []);
@@ -467,11 +515,10 @@ function applyProject(project, remote = false) {
   updateColorPanel();
 }
 
-async function loadProjectIndex() {
+async function loadProjectIndex(requestedProjectId) {
   const response = await fetch('/api/projects');
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   state.projectIndex = await response.json();
-  const requestedProjectId = new URLSearchParams(location.search).get('projectId');
   state.projectId = state.projectIndex.projects?.some((item) => item.id === requestedProjectId)
     ? requestedProjectId
     : state.projectIndex.activeProjectId || state.projectIndex.projects?.[0]?.id;
@@ -583,13 +630,17 @@ async function recoverPendingDraft() {
   projectDraftStore.clearCorruptDraft(localStorage, draftProjectId());
 }
 
-async function loadProject({ recoverPending = true } = {}) {
+async function fetchProject(projectId, { includeGenerationLogs = state.generationLogsLoaded, signal } = {}) {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}?includeGenerationLogs=${includeGenerationLogs}`, { cache: 'no-store', signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+async function loadProject({ recoverPending = true, prefetched = null } = {}) {
   let createdInitialNode = false;
   let loaded = false;
   try {
-    const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const project = await response.json();
+    const project = prefetched || await fetchProject(state.projectId);
     applyProject(project);
     loaded = true;
     const params = new URLSearchParams(location.search);
@@ -790,37 +841,31 @@ function scheduleProjectRetry() {
   if (projectSaveRetry.schedule()) projectRetryAt = projectSaveRetry.nextAttemptAt;
 }
 
+function canApplySyncedProject() {
+  return projectDataHash() === lastSavedDataHash && !state.agentSessions?.some((session) => session.messages?.some(
+    (message) => message.executingOperation || message.pendingSync?.length,
+  ));
+}
+
+function applySyncedProject(project, { hydrateLogs = false } = {}) {
+  if ((Number(project?.revision) || 0) <= state.projectRevision || !canApplySyncedProject()) return;
+
+  // 在替换节点前检测生成完成，保留跨窗口的成功音效。
+  const oldNodes = state.nodeManager?.nodes;
+  const hasNewSuccess = oldNodes && project.nodes?.some((node) =>
+    node.data?.status === 'success' && oldNodes.get(node.id)?.data?.status === 'generating');
+  applyProject(project, true, hydrateLogs);
+  resetCanvasHistory();
+  if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
+  lastSavedProject = JSON.stringify(projectSnapshot());
+  lastSavedDataHash = projectDataHash();
+  setProjectSaveStatus(true);
+  if (hasNewSuccess) playSuccessSound();
+}
+
 function handleSyncedProjectMessage(event) {
   try {
-    const project = JSON.parse(event.data);
-    if (projectDataHash() !== lastSavedDataHash || state.agentSessions?.some((session) => session.messages?.some(
-      (message) => message.executingOperation || message.pendingSync?.length,
-    ))) return;
-
-    // 检测生成完成：任何节点从 generating 变为 success（在 applyProject 之前检测）
-    const oldNodes = state.nodeManager?.nodes;
-    let hasNewSuccess = false;
-    if (oldNodes && Array.isArray(project?.nodes)) {
-      for (const newNode of project.nodes) {
-        const oldNode = oldNodes.get(newNode.id);
-        const oldStatus = oldNode?.data?.status;
-        const newStatus = newNode.data?.status;
-        if (oldStatus === 'generating' && newStatus === 'success') {
-          hasNewSuccess = true;
-          break;
-        }
-      }
-    }
-
-    applyProject(project, true);
-    resetCanvasHistory();
-    if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
-    lastSavedProject = JSON.stringify(projectSnapshot());
-    lastSavedDataHash = projectDataHash();
-    setProjectSaveStatus(true);
-
-    // 播放成功音效
-    if (hasNewSuccess) playSuccessSound();
+    applySyncedProject(JSON.parse(event.data));
   } catch (error) {
     console.warn('项目实时同步应用失败：', error);
   }
@@ -830,7 +875,7 @@ function connectProjectSync() {
   if (!projectSyncStream) {
     projectSyncStream = createSseReconnect({
       label: '画布实时同步',
-      url: () => `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}&projectId=${encodeURIComponent(state.projectId || '')}`,
+      url: () => `/api/project/stream?clientId=${encodeURIComponent(CLIENT_ID)}&projectId=${encodeURIComponent(state.projectId || '')}${projectReady ? `&sinceRevision=${state.projectRevision}` : ''}`,
       onMessage: handleSyncedProjectMessage,
       onStatus: ({ state: status, message, notice }) => {
         // 后端的心跳是 SSE 注释行（`: ping`），注释不触发任何回调，
@@ -956,6 +1001,13 @@ function localAssetParts(url) {
 async function deleteImageEverywhere(image) {
   const url = String(image?.url || '');
   if (!url) return false;
+  try {
+    await loadProjectGenerationLogs();
+  } catch (error) {
+    console.warn('无法加载生成记录，未删除图片：', error);
+    errorHandler.show('生成记录加载失败，图片未删除，请稍后重试');
+    return false;
+  }
   const outputId = image?.logOutputId || image?.sourceResultId || null;
   const logId = image?.logId;
   const logs = state.generationLogs;
@@ -1330,11 +1382,23 @@ async function init() {
   // 初始化错误处理器
   errorHandler.init();
 
-  await loadGeneralSettings();
-  if (!readSetting('loadRecent') && !new URLSearchParams(location.search).get('projectId')) {
-    location.replace('/');
-    return;
+  const requestedProjectId = new URLSearchParams(location.search).get('projectId');
+  const settingsRequest = loadGeneralSettings();
+  if (!requestedProjectId) {
+    await settingsRequest;
+    if (!readSetting('loadRecent')) {
+      location.replace('/');
+      return;
+    }
   }
+  const indexRequest = loadProjectIndex(requestedProjectId).catch((error) => {
+    console.warn('项目索引恢复失败：', error);
+    state.projectId = requestedProjectId;
+  });
+  const earlyProject = requestedProjectId ? fetchProject(requestedProjectId).catch(() => null) : null;
+  const startupProject = indexRequest.then(() => state.projectId === requestedProjectId && earlyProject
+    ? earlyProject : (state.projectId ? fetchProject(state.projectId).catch(() => null) : null));
+  await settingsRequest;
   applyStoredTheme();
   updateNodeHoverMotion();
   updateNodeCardRadius();
@@ -1413,6 +1477,7 @@ async function init() {
   });
   state.generationLog = createGenerationLogLoader({
     logs: state.generationLogs,
+    ensureLogs: loadProjectGenerationLogs,
     icons: svgIcons,
     imageLightbox: state.imageLightbox,
     onDeleteImage: deleteImageEverywhere,
@@ -1464,8 +1529,7 @@ async function init() {
     if (!apiSettingsFromPanel) onApiSettingsChange(apiSettingsSnapshot(settings));
   }).catch((error) => console.warn('API 配置读取失败', error));
 
-  try { await loadProjectIndex(); } catch (error) { console.warn('项目索引恢复失败：', error); }
-  await loadProject();
+  await loadProject({ prefetched: await startupProject });
   resetCanvasHistory();
   startProjectAutosave();
   connectProjectSync();

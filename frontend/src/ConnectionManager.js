@@ -328,9 +328,10 @@ export class ConnectionManager {
     this.connections = [];
     this.selectedConnection = null;
     savedConnections.forEach((connection) => {
-      this.createConnection(Number(connection.fromNodeId), Number(connection.toNodeId), false);
+      this.addConnection(Number(connection.fromNodeId), Number(connection.toNodeId));
     });
     this.redraw();
+    this.state.nodeManager?.updateParamPanels();
   }
 
   setAnimationEnabled(enabled) {
@@ -567,13 +568,18 @@ export class ConnectionManager {
     this.state.saveProject?.();
   }
 
-  createConnection(fromNodeId, toNodeId, captureHistory = true) {
-    if (!this.canConnect(fromNodeId, toNodeId)) return false;
-    if (this.connections.some((connection) =>
+  addConnection(fromNodeId, toNodeId) {
+    if (!this.canConnect(fromNodeId, toNodeId) || this.connections.some((connection) =>
       connection.fromNodeId === fromNodeId && connection.toNodeId === toNodeId
-    )) return false;
+    )) return null;
     const conn = { fromNodeId, toNodeId };
     this.connections.push(conn);
+    return conn;
+  }
+
+  createConnection(fromNodeId, toNodeId, captureHistory = true) {
+    const conn = this.addConnection(fromNodeId, toNodeId);
+    if (!conn) return false;
     this.redrawConnection(conn);
     // 刻意不清空 target.data.prompt：生成取值优先连接文本，断开后旧 prompt 应可恢复
     // （与 updateParamPanels 的保留语义一致；此前在建立连线时清空会永久销毁用户输入）。

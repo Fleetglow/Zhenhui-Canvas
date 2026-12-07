@@ -21,7 +21,7 @@ export function appendGenerationLog(logs, record, sequence) {
   return entry;
 }
 
-export function createGenerationLogLoader({ onLoadError, onDeleteImage, onImageAction, ...options }) {
+export function createGenerationLogLoader({ ensureLogs, onLoadError, onDeleteImage, onImageAction, ...options }) {
   let panel;
   let loading = false;
   let sequence = 0;
@@ -42,7 +42,7 @@ export function createGenerationLogLoader({ onLoadError, onDeleteImage, onImageA
       loading = true;
       trigger?.setAttribute('aria-busy', 'true');
       try {
-        const { GenerationLog } = await import('./GenerationLog.js');
+        const [{ GenerationLog }] = await Promise.all([import('./GenerationLog.js'), ensureLogs?.()]);
         if (trigger && (!trigger.isConnected || trigger.closest('[inert]'))) return;
         panel = new GenerationLog(options);
         panel.open(trigger);
@@ -56,6 +56,13 @@ export function createGenerationLogLoader({ onLoadError, onDeleteImage, onImageA
     },
     render,
     async handleImageAction(action, context) {
+      try {
+        await ensureLogs?.();
+      } catch (error) {
+        console.error('生成日志加载失败', error);
+        onLoadError?.('生成日志加载失败，请稍后重试');
+        return false;
+      }
       if (!options.logs.some((item) => item.id === context.image?.logId)) return false;
       const completed = action === 'delete'
         ? await onDeleteImage(context.image)

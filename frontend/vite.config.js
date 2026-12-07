@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 //
 // 后端 `SecurityHeadersMiddleware` 只包住 FastAPI app，它的头挂在 `/api/*` 的 JSON
 // 响应上；用户真正打开的 HTML 由 Vite dev server 提供（后端没有 StaticFiles/mount，
-// run.py 固定跑 `npm run dev`）。而 **CSP / X-Frame-Options / nosniff 这类头只对
+// run.py 通过 Vite 提供页面）。而 **CSP / X-Frame-Options / nosniff 这类头只对
 // 「文档响应」生效** —— 加在 JSON 上浏览器既不执行也不上报，等于完全空转：
 // 后端那份 CSP 看起来像「灰度中」，实际一条违例都收不到。
 //
@@ -40,7 +40,7 @@ const cspReportOnly = [
   // Vite HMR 客户端在 WebSocket ping 不通时会退化为 `new SharedWorker(blobURL)`
   // （node_modules/vite/dist/client/client.mjs:935）。worker-src 没指定就一路回退到
   // default-src 'self'，blob: 不在其中 → 每次退化都报一条违例。
-  // 放到这里而不是只加在 dev：run.py 固定跑 `npm run dev`，@vite/client 是常驻的，
+  // 放到这里而不是只加在 dev：开发模式的 @vite/client 和构建产物中的工作线程都需要它，
   // 只放宽 dev 等于没修。blob: 只能由同源代码创建，风险可控。
   // **'self' 不能省**：一旦显式声明 worker-src，就只有这里列得才允许 —— 只写 blob: 会
   // 把 pixi 从同 origin URL 创建的 Worker 一起挡掉（产物里的 webworkerAll chunk）。
