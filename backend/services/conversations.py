@@ -174,7 +174,7 @@ class ConversationService:
             except Exception:
                 logger.exception("会话已保存，历史索引更新失败: %s", payload["id"])
 
-    def create(self, title="未命名对话", *, pending=False):
+    def create(self, title="未命名对话", *, pending=False, auto_title=False):
         with self._lock:
             conversation_id = uuid.uuid4().hex
             self.path(conversation_id).mkdir(parents=True, exist_ok=False)
@@ -184,7 +184,28 @@ class ConversationService:
                 "messages": [], "generationLogs": [], "attachments": [], "jobIds": [], "dismissedJobIds": [],
                 "createdAt": stamp, "updatedAt": stamp, "mode": "image", "draft": {}, "pinned": False, "pinnedAt": 0,
                 "pending": pending,
+                **({"autoTitleState": "pending"} if auto_title else {}),
             })
+
+    def claim_auto_title(self, conversation_id):
+        with self._lock:
+            current = self.require(conversation_id)
+            if current.get("autoTitleState") != "pending":
+                return False
+            current.update(autoTitleState="attempted", revision=current["revision"] + 1)
+            self._persist(current)
+            return True
+
+    def finish_auto_title(self, conversation_id, *, title, failure_state):
+        with self._lock:
+            current = self.require(conversation_id)
+            # A manual rename clears the claim, even if the user later changes back.
+            if current.get("autoTitleState") != "attempted":
+                return current
+            current.update(autoTitleState="named" if title else failure_state, revision=current["revision"] + 1)
+            if title and title != current["title"]:
+                current.update(title=title, updatedAt=now_iso())
+            return self._persist(current)
 
     def save(self, conversation_id, payload):
         with self._lock:
@@ -199,6 +220,8 @@ class ConversationService:
                     updated[field] = copy.deepcopy(payload[field])
             updated["dismissedJobIds"] = list(dict.fromkeys(updated.get("dismissedJobIds", [])))
             updated["title"] = updated["title"].strip() or "未命名对话"
+            if updated["title"] != current["title"]:
+                updated.pop("autoTitleState", None)
             if updated["pinned"] != current["pinned"]:
                 updated["pinnedAt"] = time.time() if updated["pinned"] else 0
             if updated == current:

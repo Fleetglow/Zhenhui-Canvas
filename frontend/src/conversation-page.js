@@ -348,7 +348,7 @@ export function mountConversationPage(container) {
   function renderList() {
     if (editingTitle?.isConnected) return;
     entries.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (a.pinned ? (b.pinnedAt || 0) - (a.pinnedAt || 0) : 0) || String(a.createdAt).localeCompare(String(b.createdAt)) || a.id.localeCompare(b.id));
-    const markup = entries.map((item) => `<div class="conversation-list-row${item.id === conversation?.id ? ' is-selected' : ''}"><button type="button" data-action="select" data-id="${escape(item.id)}" class="conversation-list-item" ${item.id === conversation?.id ? 'aria-current="true"' : ''}>${icon('chat-history')}<span>${escape(item.title || '未命名对话')}</span>${item.pinned ? `<span class="conversation-pinned" title="已置顶">${icon('pin')}</span>` : ''}</button>${button('conversation-menu', '更多', 'more', `class="conversation-more" data-id="${escape(item.id)}" aria-haspopup="menu" aria-expanded="false"`)}</div>`).join('') || '<p class="conversation-list-empty">暂无对话</p>';
+    const markup = entries.map((item) => `<div class="conversation-list-row${item.id === conversation?.id ? ' is-selected' : ''}"><button type="button" data-action="select" data-id="${escape(item.id)}" class="conversation-list-item" ${item.id === conversation?.id ? 'aria-current="true"' : ''}>${icon('chat-history')}<span title="${escape(item.title || '未命名对话')}">${escape(item.title || '未命名对话')}</span>${item.pinned ? `<span class="conversation-pinned" title="已置顶">${icon('pin')}</span>` : ''}</button>${button('conversation-menu', '更多', 'more', `class="conversation-more" data-id="${escape(item.id)}" aria-haspopup="menu" aria-expanded="false"`)}</div>`).join('') || '<p class="conversation-list-empty">暂无对话</p>';
     if (markup === renderedList) return;
     closeMenu(); renderedList = markup; list.innerHTML = markup;
   }
@@ -482,10 +482,10 @@ export function mountConversationPage(container) {
     bottom();
     composer.focus();
   }
-  async function ensureConversation() {
+  async function ensureConversation(prompt) {
     if (!conversation) {
       creating = true;
-      try { await store.create(); rememberConversation('new'); }
+      try { await store.create(prompt); rememberConversation('new'); }
       finally { creating = false; }
       if (active) await refreshList();
     }
@@ -615,6 +615,7 @@ export function mountConversationPage(container) {
     },
     onError: error,
     onQuestion: () => render(),
+    onBackgroundTitle: () => { void refreshList().catch(() => {}); },
   });
   function updateComposerBusy() {
     composer?.setBusy(agentBusy, { submitting: submitting || uploading });
@@ -632,7 +633,7 @@ export function mountConversationPage(container) {
       submitting = true;
       updateComposerBusy();
       try {
-        await ensureConversation();
+        await ensureConversation(value.prompt);
         for (const attachment of value.attachments) {
           const pending = pendingFiles.get(attachment.id);
           if (!pending) continue;
@@ -724,7 +725,9 @@ export function mountConversationPage(container) {
     return visible ? '' : record.error;
   }
   function render() {
-    root.querySelector('.conversation-title').textContent = conversation?.title || '新对话';
+    const title = root.querySelector('.conversation-title');
+    title.textContent = conversation?.title || '新对话';
+    title.title = title.textContent;
     if (conversation && !conversation.pending) {
       const entry = { id: conversation.id, title: conversation.title, pinned: Boolean(conversation.pinned), pinnedAt: conversation.pinnedAt || 0, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt };
       const position = entries.findIndex((item) => item.id === entry.id);

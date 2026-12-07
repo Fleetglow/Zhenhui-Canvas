@@ -60,7 +60,7 @@ from utils import (
     upstream_error_message,
 )
 from utils.file_utils import is_safe_basename
-from utils.error_handlers import AgentCandidatePreflightRejected, ConfirmedImageFailure
+from utils.error_handlers import AgentCandidatePreflightRejected, ConfirmedImageFailure, UpstreamResponseError
 
 
 logger = logging.getLogger(__name__)
@@ -586,19 +586,30 @@ class UpstreamService:
         return result["content"] if isinstance(result, dict) else result
 
 
-    async def request_text_with_fallback(self, platform, prompt, system_prompt="", requested=None):
-        """仅用于翻译/优化：平台未由用户逐节点指定模型，首选失效时按配置顺序换下一个候选。
-
-        文本节点(含图片理解)不走这里——用户显式选了模型就必须用它，失效时直接报错，
-        否则会出现「选了 claude 实际调 gpt」这类静默换模型。
-        """
+    async def request_text_with_fallback(self, platform, prompt, system_prompt="", requested=None, *, timeout=None):
+        """翻译、优化和智能命名按配置顺序切换不可用候选；显式选模型的文本节点不走这里。"""
+        models = self.text_model_candidates(platform, requested)
+        clock = asyncio.get_running_loop().time
+        deadline = None if timeout is None else clock() + timeout
         last_error = None
-        for model in self.text_model_candidates(platform, requested):
+        for index, model in enumerate(models):
             try:
-                return await self.request_openai_text(self.model_platform(platform, model), model, prompt, system_prompt)
-            except ModelUnavailableError as error:
-                logger.warning(f"翻译优化模型不可用，自动改用下一个候选: {model}")
+                request = self.request_openai_text(self.model_platform(platform, model), model, prompt, system_prompt)
+                if deadline is None:
+                    return await request
+                # 分配剩余时间，避免卡住的首选耗尽备用模型的时间。
+                return await asyncio.wait_for(request, (deadline - clock()) / (len(models) - index))
+            except asyncio.TimeoutError:
+                last_error = HTTPException(status_code=504, detail="文本生成超时")
+            except HTTPException as error:
+                if isinstance(error, UpstreamResponseError):
+                    retryable = error.upstream_status in {502, 503, 504}
+                else:
+                    retryable = isinstance(error, ModelUnavailableError) or error.status_code in {503, 504}
+                if not retryable:
+                    raise
                 last_error = error
+            logger.warning("优化候选模型暂不可用: %s", model)
         raise last_error
 
 

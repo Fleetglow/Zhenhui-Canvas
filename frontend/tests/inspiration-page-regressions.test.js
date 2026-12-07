@@ -92,6 +92,18 @@ test('inspiration submit preserves created conversation, caches uploads, and iso
   assert.match(inspirationPage, /try\s*\{\s*await store\.dispose\(\);\s*\}\s*catch\s*\{\}[\s\S]*location\.hash\s*=\s*'#\/chat'/);
 });
 
+test('inspiration forwards the first prompt when creating a conversation', async () => {
+  const start = inspirationPage.indexOf('async onSubmit(value, options = {})');
+  const end = inspirationPage.indexOf('\n    },', start);
+  assert.ok(start >= 0 && end > start);
+  const prompts = [];
+  const makeSubmit = new Function('store', 'updateComposerBusy', 'hideNotice',     'let active = false, submitting = false, uploading = false, targetConversationId = "new";' +
+    'return ({' + inspirationPage.slice(start, end) + '}}).onSubmit;');
+  const submit = makeSubmit({ create: async prompt => { prompts.push(prompt); return { id: 'chat' }; } }, () => {}, () => {});
+  await submit({ prompt: '春季新品海报', mode: 'image', platformId: 'p', model: 'm' });
+  assert.deepEqual(prompts, ['春季新品海报']);
+});
+
 test('external favorites round-trip without losing previously saved favorites', () => {
   const key = 'zhenhui:inspiration:favorites';
   const storage = new Map([[key, JSON.stringify({ builtin: ['leader-image:old'], skills: ['legacy-skill'] })]]);

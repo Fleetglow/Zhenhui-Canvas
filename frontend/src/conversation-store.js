@@ -8,6 +8,9 @@ const TERMINAL = new Set(['success', 'error', 'cancelled', 'interrupted']);
 const REQUEST_TIMEOUT = IMAGE_TIMEOUT_PARAMS.fetchMs;
 const IDLE_TIMEOUT = IMAGE_TIMEOUT_PARAMS.stallMs;
 const TOTAL_TIMEOUT = IMAGE_TIMEOUT_PARAMS.totalMs;
+// Leave room for the server's 60-second naming budget and final save.
+const TITLE_TIMEOUT = 70_000;
+const titleUnresolved = (state) => state === 'pending' || state === 'attempted';
 const SIZES = {
   '1:1': ['1024x1024', '2048x2048', '4096x4096'],
   '1:3': ['512x1536', '688x2048', '1280x3840'],
@@ -139,6 +142,7 @@ function rebasePatch(patch, base, latest) {
  * onChange({ conversation, current, jobs, busy, agentBusy }): conversation/current are identical snapshots;
  * jobs is an array of server payloads plus kind, clientStatus, clientError, question, plan.
  * onError(Error); onQuestion({ conversationId, jobId, question, options, allowFreeform }).
+ * onBackgroundTitle() refreshes the list when naming finishes for a non-selected conversation.
  * submit resolves on successful task creation, not terminal completion. Page owns composer clearing.
  * reconcile() GET-checks original jobs; recovered waiting_client never authorizes paid operations.
  * An unconfirmed Agent blocks another Agent; independent image submissions remain available.
@@ -146,7 +150,7 @@ function rebasePatch(patch, base, latest) {
  * Final patch only accepts draft/mode/attachments; caller handles rejection, no callbacks after dispose.
  * Async public methods reject after onError. Switching/dispose aborts without error callbacks.
  */
-export function createConversationStore({ onChange, onError, onQuestion } = {}) {
+export function createConversationStore({ onChange, onError, onQuestion, onBackgroundTitle } = {}) {
   let current = null;
   let jobs = [];
   let disposed = false;
@@ -189,7 +193,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
   function report(error, scope) {
     if (error?.name !== 'AbortError' && (!scope || live(scope)) && !disposed) onError?.(error);
   }
-  async function request(url, scope, method = 'GET', body) {
+  async function request(url, scope, method = 'GET', body, timeout = REQUEST_TIMEOUT) {
     check(scope);
     const form = typeof FormData !== 'undefined' && body instanceof FormData;
     const transport = new AbortController();
@@ -205,7 +209,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
         return response.json().catch(() => null);
       })();
       payload = await Promise.race([pending, new Promise((_, reject) => {
-        timer = setTimeout(() => { transport.abort(); reject(new Error('请求超时，任务结果未确认，请核对原任务')); }, REQUEST_TIMEOUT);
+        timer = setTimeout(() => { transport.abort(); reject(new Error('请求超时，任务结果未确认，请核对原任务')); }, timeout);
       })]);
     } catch (error) {
       if (!scope.flush && !live(scope)) {
@@ -250,6 +254,34 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
     return copy(current);
   }
   async function refresh(scope) { return adopt(await request(conversationPath(scope.id), scope), scope); }
+  async function autoTitle(id, prompt) {
+    // Naming belongs to this conversation, not to the current selection.
+    const scope = { signal: new AbortController().signal, flush: true };
+    try {
+      const value = await request(`${conversationPath(id)}/auto-title`, scope, 'POST', { prompt }, TITLE_TIMEOUT);
+      if (disposed || value.id !== id) return;
+      if (current?.id === id) adopt(value, scopeNow());
+      else onBackgroundTitle?.();
+    } catch { /* Keep the prompt title if the result cannot be confirmed. */ }
+  }
+  async function watchTitle(scope) {
+    const deadline = Date.now() + TITLE_TIMEOUT;
+    try {
+      // Check the saved result only; reopening never starts another model request.
+      while (live(scope) && titleUnresolved(current?.autoTitleState)) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await wait(Math.min(2000, remaining), scope);
+        const timeout = Math.min(REQUEST_TIMEOUT, deadline - Date.now());
+        if (timeout <= 0 || !titleUnresolved(current?.autoTitleState)) break;
+        try {
+          adopt(await request(conversationPath(scope.id), scope, 'GET', undefined, timeout), scope);
+        } catch (error) {
+          if (error.name === 'AbortError' || error.status === 404) break;
+        }
+      }
+    } catch { /* Switching or leaving cancels observation, not naming. */ }
+  }
   function serialize(scope, makePatch) {
     const operation = saving.catch(() => {}).then(async () => {
       check(scope);
@@ -562,12 +594,13 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
       selecting = false;
       emit();
     },
-    async create() {
+    async create(prompt) {
       const scope = switchScope();
       try {
-        const value = await request('/api/conversations', scope, 'POST', {});
+        const value = await request('/api/conversations', scope, 'POST', { prompt });
         scope.id = value.id;
         adopt(value, scope);
+        if (value.autoTitleState === 'pending') void autoTitle(value.id, prompt);
         await restore(scope);
         return copy(current);
       } catch (error) { report(error, scope); throw error; }
@@ -583,6 +616,7 @@ export function createConversationStore({ onChange, onError, onQuestion } = {}) 
           check(scope);
         }
         await refresh(scope);
+        if (titleUnresolved(current.autoTitleState)) void watchTitle(scope);
         await restore(scope);
         return copy(current);
       } catch (error) { report(error, scope); throw error; }

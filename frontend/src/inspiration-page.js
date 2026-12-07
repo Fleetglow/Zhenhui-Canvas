@@ -1534,7 +1534,7 @@ export function mountInspirationPage(container) {
       hideNotice();
       try {
         if (targetConversationId === 'new') {
-          const created = await store.create();
+          const created = await store.create(value.prompt);
           if (!active) return;
           targetConversationId = created.id;
           conversations = [created, ...conversations.filter((item) => item.id !== created.id)];

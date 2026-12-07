@@ -19,6 +19,23 @@ async function fixture(t, document) {
 }
 const document = () => ({ id: 'chat', revision: 0, messages: [], generationLogs: [], attachments: [], jobIds: [], draft: {} });
 
+for (const state of ['pending', 'attempted']) {
+  test(`reopening a conversation with naming ${state} refreshes the title without another POST`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const f = await fixture(t, { ...document(), title: '原标题', autoTitleState: state });
+    assert.equal(f.store.current.title, '原标题');
+    f.changeDocument(doc => Object.assign(doc, { revision: 2, title: '模型标题', autoTitleState: 'named' }));
+    // Advance the observer without waiting for real time.
+    for (let i = 0; i < 5 && f.store.current.title === '原标题'; i += 1) {
+      t.mock.timers.tick(1000);
+      await new Promise(setImmediate);
+    }
+    assert.equal(f.store.current.title, '模型标题');
+    assert.equal(f.store.current.autoTitleState, 'named');
+    assert.ok(f.calls.every(call => call.method === 'GET'));
+  });
+}
+
 test('two options-only image ledger orphans never poll or keep conversation busy', async t => {
   const doc = document();
   doc.draft.clientTasks = { orphan1: { kind: 'image', options: { count: 2 } }, orphan2: { kind: 'image', options: {} } };

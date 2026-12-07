@@ -9,6 +9,14 @@ from fastapi import HTTPException
 logger = logging.getLogger(__name__)
 
 
+class UpstreamResponseError(HTTPException):
+    """保留实际的上游状态码，供调用方判断是否切换候选。"""
+
+    def __init__(self, upstream_status, detail):
+        super().__init__(status_code=502, detail=detail)
+        self.upstream_status = upstream_status
+
+
 class AgentCandidatePreflightRejected(HTTPException):
     """Candidate capacity rejected locally before request evidence or paid POST."""
 
@@ -164,4 +172,4 @@ def raise_for_upstream(response, label):
         "[P0-9] 上游请求失败 errorId=%s label=%s status=%s payload=%s",
         error_id, label, response.status_code, mask_payload(payload),
     )
-    raise HTTPException(status_code=502, detail=f"{label}（HTTP {response.status_code}，错误编号 {error_id}）：{reason}")
+    raise UpstreamResponseError(response.status_code, f"{label}（HTTP {response.status_code}，错误编号 {error_id}）：{reason}")
