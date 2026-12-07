@@ -290,6 +290,8 @@ class ThumbnailService:
                     return None
 
             def valid(meta, target):
+                if not isinstance(meta, dict):
+                    return False
                 try:
                     source_root = root if meta.get("sourceRoot") == "data" else root / "assets"
                     _, _, version = self._source(root, source_root / meta["source"])

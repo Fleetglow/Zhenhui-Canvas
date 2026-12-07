@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import csv
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -22,16 +23,23 @@ args = parser.parse_args()
 if not NPM or not NODE:
     raise SystemExit("[ERROR] 未找到 npm，请先安装 Node.js。")
 
-def listener_pid(port):
-    output = subprocess.check_output(
-        ["netstat", "-ano", "-p", "tcp"],
-        text=True,
-        encoding="utf-8",
-        errors="ignore",
-    )
+def listener_pid(port, *, loopback_only=False):
+    try:
+        output = subprocess.check_output(
+            ["netstat", "-ano", "-p", "tcp"],
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=3,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit("[ERROR] 检查服务端口超时，请重新运行启动命令。") from None
     for line in output.splitlines():
         parts = line.split()
-        if len(parts) >= 5 and parts[0] == "TCP" and parts[1].rsplit(":", 1)[-1] == str(port) and parts[3] == "LISTENING":
+        if len(parts) < 5 or parts[0] != "TCP" or parts[3] != "LISTENING":
+            continue
+        host, _, address_port = parts[1].rpartition(":")
+        if address_port == str(port) and (not loopback_only or host in ("127.0.0.1", "0.0.0.0")):
             return int(parts[4])
     return None
 
@@ -76,6 +84,39 @@ def stop_old_server(port, expected_pid):
     raise SystemExit(f"[ERROR] 端口 {port} 未释放，无法启动新服务。")
 
 
+def wait_for_backend(backend, started_at):
+    # Uvicorn 完成启动恢复后才监听端口；不能把期间抢占端口的进程当成本次后端。
+    warned = False
+    while backend.poll() is None:
+        pid = listener_pid(8000, loopback_only=True)
+        if pid == backend.pid:
+            return backend.poll() is None
+        if pid is not None:
+            raise SystemExit(f"[ERROR] 端口 8000 被其他进程（PID {pid}）占用，前端未启动。")
+        elapsed = time.monotonic() - started_at
+        if elapsed >= 120:
+            raise SystemExit("[ERROR] 后端启动超时（120 秒），前端未启动。请查看上方日志。")
+        if not warned and elapsed >= 10:
+            print("后端仍在启动，正在等待服务就绪；可按 Ctrl+C 退出。", flush=True)
+            warned = True
+        time.sleep(0.2)
+    return False
+
+
+def stop_backend(backend):
+    if backend.poll() is None:
+        try:
+            backend.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGINT)
+        except OSError:
+            # 进程可能已经退出；没有控制台时也只等待有限时间。
+            pass
+    try:
+        backend.wait(timeout=15)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        backend.kill()
+        backend.wait()
+
+
 # 先确认所有端口。构建使用本次启动独占的目录，成功后再切换服务。
 old_servers = {
     3004: confirm_old_server(3004, {"node.exe"}),
@@ -93,39 +134,48 @@ with (tempfile.TemporaryDirectory(prefix="zhenhui-preview-") if args.production 
 
     print("Starting ZhenHui Canvas...")
     print(f"Using Python: {PYTHON}")
-    print("Visit: http://127.0.0.1:3004/")
-    print("Press Ctrl+C to stop.\n")
+    print("Press Ctrl+C to stop.\n", flush=True)
 
-    backend = subprocess.Popen([str(PYTHON), str(ROOT / "backend" / "main.py")])
+    started_at = time.monotonic()
+    backend = subprocess.Popen(
+        [str(PYTHON), str(ROOT / "backend" / "main.py")],
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
+        start_new_session=sys.platform != "win32",
+    )
     frontend = None
+    backend_failure = frontend_failure = None
     try:
-        frontend_command = (
-            [NODE, str(FRONTEND / "node_modules" / "vite" / "bin" / "vite.js"), "preview"]
-            if args.production else [NPM, "run", "dev", "--"]
-        )
-        frontend = subprocess.Popen(
-            [*frontend_command, "--host", "127.0.0.1", "--port", "3004", *output_args], cwd=FRONTEND,
-        )
-        while backend.poll() is None and frontend.poll() is None:
-            time.sleep(0.2)
+        if wait_for_backend(backend, started_at):
+            print(f"后端已就绪（{time.monotonic() - started_at:.1f} 秒），正在启动前端。", flush=True)
+            # 直接管理 Vite，避免关闭 npm 外壳后仍留下前端进程。
+            vite = str(FRONTEND / "node_modules" / "vite" / "bin" / "vite.js")
+            frontend_command = [NODE, vite, "preview"] if args.production else [NODE, vite]
+            frontend = subprocess.Popen(
+                [*frontend_command, "--host", "127.0.0.1", "--port", "3004", *output_args], cwd=FRONTEND,
+            )
+            while (backend_failure := backend.poll()) is None and (frontend_failure := frontend.poll()) is None:
+                time.sleep(0.2)
+        elif (backend_failure := backend.poll()) == 0:
+            raise SystemExit("[ERROR] 后端在就绪前已退出，请查看上方日志。")
     except KeyboardInterrupt:
-        pass
+        backend_failure = frontend_failure = None
     finally:
-        # [P0-7] 保留后端退出码，区分异常退出和正常关闭。
-        backend_failure = backend.poll()
-        processes = (frontend, backend) if frontend is not None else (backend,)
-        for process in processes:
-            if process.poll() is None:
-                process.terminate()
-        for process in processes:
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        try:
+            if frontend is not None:
+                if frontend.poll() is None:
+                    frontend.terminate()
+                try:
+                    frontend.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    frontend.kill()
+                    frontend.wait()
+        finally:
+            stop_backend(backend)
 
     if backend_failure not in (0, None):
         raise SystemExit(
             f"[ERROR] 后端进程异常退出（退出码 {backend_failure}），应用无法使用。\n"
             "        请查看上方日志，或 %APPDATA%\\ZhenHui Canvas\\zhenhui-canvas.log。"
         )
+    if frontend_failure not in (0, None):
+        raise SystemExit(f"[ERROR] 前端进程异常退出（退出码 {frontend_failure}），请查看上方日志。")

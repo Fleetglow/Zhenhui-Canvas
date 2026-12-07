@@ -1,6 +1,11 @@
 """FastAPI composition root; business modules never import this entry point."""
+import signal
 import sys
 from pathlib import Path
+
+# Windows 启动器只给后端进程组发 Ctrl+Break；转给 Uvicorn 的正常退出处理。
+if __name__ == "__main__" and sys.platform == "win32":
+    signal.signal(signal.SIGBREAK, lambda *_: signal.raise_signal(signal.SIGINT))
 
 # Also support the desktop launcher's `python backend/main.py` entry point.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
