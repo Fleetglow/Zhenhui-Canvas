@@ -684,9 +684,9 @@ export function createConversationStore({ onChange, onError, onQuestion, onBackg
         catch (error) { if (error.status !== 409 || attempt === 3) throw error; }
       }
     }); },
-    remove(id) { return guarded(async () => {
+    remove(id, { deleteAssets = true } = {}) { return guarded(async () => {
       const scope = scopeNow();
-      const result = await request(conversationPath(id), scope, 'DELETE');
+      const result = await request(`${conversationPath(id)}?delete_assets=${deleteAssets}`, scope, 'DELETE');
       if (current?.id === id) {
         switchScope(); selecting = false; emit();
       }

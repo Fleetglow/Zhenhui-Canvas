@@ -148,9 +148,9 @@ def build_router(conversations_service, runtime, config, settings_service, upstr
         return conversations_service.save(conversation_id, request.model_dump(exclude_unset=True))
 
     @router.delete("/api/conversations/{conversation_id}")
-    async def delete_conversation(conversation_id: str):
+    async def delete_conversation(conversation_id: str, delete_assets: bool = True):
         # No await between checking runtime jobs and hiding the snapshot: job creation
         # validates its source and registers in memory on this same event loop.
-        return conversations_service.delete(conversation_id, runtime)
+        return conversations_service.delete(conversation_id, runtime, delete_assets=delete_assets)
 
     return router

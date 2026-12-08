@@ -111,14 +111,16 @@ export class NodePreview {
     return changed;
   }
 
-  removePreviewImage(id, index) {
-    const node = this.nm.nodes.get(id);
+  removePreviewImage(id, index, { refresh = true } = {}) {
+    const node = typeof id === 'object' ? id : this.nm.nodes.get(id);
     if (!isPreviewNode(node)) return;
     node.data.images.splice(index, 1);
     if (!node.data.images.length) node.w = 512;
     this.updatePreviewSize(node);
-    this.nm.refreshNode(node);
-    this.nm.scheduleHistory();
+    if (refresh) {
+      this.nm.refreshNode(node);
+      this.nm.scheduleHistory();
+    }
   }
 
   openPreviewImage(nodeId, imageId, compare, trigger, resolveTrigger) {

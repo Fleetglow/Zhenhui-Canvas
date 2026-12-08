@@ -231,7 +231,7 @@ class ConversationService:
             updated["updatedAt"] = now_iso()
             return self._persist(updated)
 
-    def delete(self, conversation_id, runtime):
+    def delete(self, conversation_id, runtime, *, delete_assets=True):
         with self._lock:
             current = self.require(conversation_id)
             terminal = {"success", "error", "cancelled", "interrupted"}
@@ -262,41 +262,49 @@ class ConversationService:
                         not isinstance(job, dict) or job.get("status") not in terminal
                         for job in stored.values())):
                     raise HTTPException(status_code=409, detail=detail)
-            # Asset URLs require a live snapshot. Refuse external references rather than
-            # silently breaking a canvas/template; never sweep shared /api/assets files.
             data_dir = Path(self.config.data_dir)
-            candidates = [data_dir / "project.json", data_dir / "prompt-templates.json"]
-            try:
-                for collection in ("projects", "conversations", "templates"):
-                    candidates.extend((data_dir / collection).rglob("*.json"))
-                prefix = f"/api/conversations/{conversation_id}/assets/"
-                for jobs in (runtime.generation_jobs, runtime.agent_chat_jobs):
-                    for job in tuple(jobs.values()):
-                        if (isinstance(job, dict) and job.get("conversationId") != conversation_id
-                                and prefix in json.dumps(job, ensure_ascii=False)):
-                            raise HTTPException(status_code=409, detail="其他任务仍引用会话图片，请先移除引用后再删除")
-                for candidate in candidates:
-                    if directory in candidate.parents:
-                        continue
-                    try:
-                        content = json.loads(candidate.read_text(encoding="utf-8"))
-                    except FileNotFoundError:
-                        continue
-                    if prefix in json.dumps(content, ensure_ascii=False):
-                        raise HTTPException(status_code=409, detail="会话图片仍被其他画布、会话或模板引用，请先移除引用后再删除")
-            except (OSError, ValueError) as error:
-                raise HTTPException(status_code=409, detail="无法确认会话资产引用，请先修复相关数据后再删除") from error
+            # 保留素材时原地址仍可访问。回收素材前检查其他画布、会话和任务的引用。
+            if delete_assets:
+                candidates = [data_dir / "project.json", data_dir / "prompt-templates.json"]
+                try:
+                    for collection in ("projects", "conversations", "templates"):
+                        candidates.extend((data_dir / collection).rglob("*.json"))
+                    prefix = f"/api/conversations/{conversation_id}/assets/"
+                    for jobs in (runtime.generation_jobs, runtime.agent_chat_jobs):
+                        for job in tuple(jobs.values()):
+                            if (isinstance(job, dict) and job.get("conversationId") != conversation_id
+                                    and prefix in json.dumps(job, ensure_ascii=False)):
+                                raise HTTPException(status_code=409, detail="其他任务仍引用会话图片，请先移除引用后再删除")
+                    for candidate in candidates:
+                        if directory in candidate.parents:
+                            continue
+                        try:
+                            content = json.loads(candidate.read_text(encoding="utf-8"))
+                        except FileNotFoundError:
+                            continue
+                        if prefix in json.dumps(content, ensure_ascii=False):
+                            raise HTTPException(status_code=409, detail="会话图片仍被其他画布、会话或模板引用，请先移除引用后再删除")
+                except (OSError, ValueError) as error:
+                    raise HTTPException(status_code=409, detail="无法确认会话资产引用，请先修复相关数据后再删除") from error
             index = self._read_index()
-            # Recycle the complete owner, including task files and assets, for recovery.
-            trash = Path(self.config.data_dir) / "trash" / "conversations" / f"{conversation_id}-{uuid.uuid4().hex}"
+            trash = data_dir / "trash" / "conversations" / f"{conversation_id}-{uuid.uuid4().hex}"
             trash.parent.mkdir(parents=True, exist_ok=True)
             directory.rename(trash)
+            retained_assets = False
             try:
+                if not delete_assets and (trash / "assets").is_dir():
+                    directory.mkdir()
+                    (trash / "assets").rename(directory / "assets")
+                    retained_assets = True
                 self._write_index({"items": [item for item in index["items"] if item["id"] != conversation_id]})
                 if self.history is not None:
                     self.history.remove_source("conversation", conversation_id)
             except Exception:
-                # Failure leaves the conversation usable, rather than reporting a partial delete.
+                # 索引更新失败时恢复会话和素材原来的位置。
+                if retained_assets:
+                    (directory / "assets").rename(trash / "assets")
+                if directory.exists():
+                    directory.rmdir()
                 trash.rename(directory)
                 try:
                     self._write_index(index)

@@ -9,7 +9,10 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
-from services.inspiration_gaoding import EXPLORE_CATEGORIES, GAODING_ORIGIN, GAODING_SOURCE, merge_explore_categories, sitemap_entries
+from services.inspiration_gaoding import (
+    EXPLORE_CATEGORIES, GAODING_ORIGIN, GAODING_SOURCE, merge_explore_categories,
+    parse_sitemap, sitemap_entries, sitemap_parts,
+)
 
 
 GITHUB_SOURCES = (
@@ -183,12 +186,16 @@ def markdown_items(source, text):
                        link[2] if link else '', image=image)
 
 
+def gaoding_sitemap_items(entries):
+    for key, (url, _) in sorted(entries.items(), key=lambda entry: (entry[1][1], int(entry[0])), reverse=True):
+        yield dict(id=f'{GAODING_SOURCE}:{key}', source=GAODING_SOURCE, title=f'稿定灵感 · {key}',
+                   tags=[], author='', url=url, prompt='', image='')
+
+
 def parse_items(source, text):
     fmt = source['format']
     if fmt == 'gaoding-sitemap':
-        for key, (url, _) in sitemap_entries(text):
-            yield dict(id=f'{GAODING_SOURCE}:{key}', source=GAODING_SOURCE, title=f'稿定灵感 · {key}',
-                       tags=[], author='', url=url, prompt='', image='')
+        yield from gaoding_sitemap_items(dict(sitemap_entries(parse_sitemap(text))))
         return
     if fmt == 'markdown':
         yield from markdown_items(source, text)
@@ -262,13 +269,46 @@ def decode_catalog(source, body):
     return list(items.values())
 
 
+async def load_gaoding_source(client, url):
+    # The Explore categories and sitemap parts can change independently of the index's ETag.
+    root, etag = await read_gaoding_sitemap(client, url)
+    parts = await asyncio.to_thread(sitemap_parts, root)
+    if parts:
+        entries = {}
+        for start in range(0, len(parts), 4):
+            batch = await asyncio.gather(
+                *(read_gaoding_sitemap_part(client, url) for url in parts[start:start + 4]),
+                return_exceptions=True,
+            )
+            for result in batch:
+                if isinstance(result, BaseException):
+                    raise result
+                entries.update(result)
+    else:
+        entries = await asyncio.to_thread(lambda: dict(sitemap_entries(root)))
+    if not entries:
+        raise ValueError('稿定目录没有公开案例')
+    items = await asyncio.to_thread(lambda: list(gaoding_sitemap_items(entries)))
+    return await merge_explore_categories(client, items), etag
+
+
+async def read_gaoding_sitemap_part(client, url):
+    body, _ = await read_feed_body(client, url, {}, '', follow_redirects=False)
+    if body is None:
+        raise ValueError('稿定目录分卷未返回内容')
+    return await asyncio.to_thread(lambda: dict(sitemap_entries(parse_sitemap(body.decode('utf-8-sig')))))
+
+
+async def read_gaoding_sitemap(client, url):
+    body, etag = await read_feed_body(client, url, {}, '', follow_redirects=False)
+    if body is None:
+        raise ValueError('稿定目录未返回内容')
+    return await asyncio.to_thread(lambda: parse_sitemap(body.decode('utf-8-sig'))), etag
+
+
 async def load_source(client, source, etag):
     if source['id'] == GAODING_SOURCE:
-        # The Explore categories can change independently of the sitemap's ETag.
-        sitemap, etag = await read_feed(client, source, source['feed'], {}, '')
-        if sitemap is None:
-            raise ValueError('稿定目录未返回内容')
-        return await merge_explore_categories(client, sitemap), etag
+        return await load_gaoding_source(client, source['feed'])
     headers = {'If-None-Match': etag} if etag else {}
     try:
         return await read_feed(client, source, source['feed'], headers, etag)
@@ -280,7 +320,14 @@ async def load_source(client, source, etag):
 
 
 async def read_feed(client, source, url, headers, etag):
-    async with client.stream('GET', url, headers=headers) as response:
+    body, etag = await read_feed_body(client, url, headers, etag)
+    if body is None:
+        return None, etag
+    return await asyncio.to_thread(decode_catalog, source, body), etag
+
+
+async def read_feed_body(client, url, headers, etag, **options):
+    async with client.stream('GET', url, headers=headers, **options) as response:
         if response.status_code == 304:
             return None, etag
         response.raise_for_status()
@@ -289,4 +336,4 @@ async def read_feed(client, source, url, headers, etag):
             body.extend(chunk)
             if len(body) > 48 * 1024 * 1024:
                 raise ValueError('目录超过大小限制')
-    return await asyncio.to_thread(decode_catalog, source, body), response.headers.get('ETag', '')
+    return body, response.headers.get('ETag', '')

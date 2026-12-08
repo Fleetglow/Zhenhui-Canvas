@@ -1583,7 +1583,7 @@ export class NodeManager {
     return true;
   }
 
-  // 连通节点作为整体按固定网格排列，组件内部位置不变
+  // 连通节点按连接分列后整体整理；横排只按横坐标排序，网格仍按行排序。
   arrangeSelectedNodes(targets, left, top, next) {
     const ids = new Set(targets.map((node) => node.id));
     const parent = new Map(targets.map((node) => [node.id, node.id]));
@@ -1615,7 +1615,7 @@ export class NodeManager {
       const layout = new Map();
       const { width, height } = this.arrangeNodeGroup(nodes, links, layout);
       return { nodes, x, y, width, height, layout };
-    }).sort((a, b) => a.y - b.y || a.x - b.x || a.nodes[0].id - b.nodes[0].id);
+    });
 
     const typicalWidth = targets.map((node) => node.w).sort((a, b) => a - b)[Math.floor(targets.length / 2)] || 1;
     const typicalHeight = targets.map((node) => node.h).sort((a, b) => a - b)[Math.floor(targets.length / 2)] || 1;
@@ -1630,6 +1630,7 @@ export class NodeManager {
     };
     const rowCount = bandCount('y', typicalHeight);
     const columns = rowCount === 1 ? groups.length : bandCount('x', typicalWidth);
+    groups.sort((a, b) => (columns === groups.length ? a.x - b.x : a.y - b.y || a.x - b.x) || a.nodes[0].id - b.nodes[0].id);
     const columnWidths = Array.from({ length: columns }, (_, column) => Math.max(...groups.filter((_, index) => index % columns === column).map((group) => group.width)));
     const actualRowCount = Math.ceil(groups.length / columns);
     const rowHeights = Array.from({ length: actualRowCount }, (_, row) => Math.max(...groups.slice(row * columns, (row + 1) * columns).map((group) => group.height)));
@@ -1922,8 +1923,8 @@ export class NodeManager {
     return this.preview.commitPreviewImageOrder(id, grid);
   }
 
-  removePreviewImage(id, index) {
-    return this.preview.removePreviewImage(id, index);
+  removePreviewImage(id, index, options) {
+    return this.preview.removePreviewImage(id, index, options);
   }
 
   openPreviewImage(nodeId, imageId, compare, trigger, resolveTrigger) {
@@ -2402,7 +2403,7 @@ export class NodeManager {
     return width / ratio;
   }
 
-  applyGenerationRatio(node) {
+  applyGenerationRatio(node, { refresh = true } = {}) {
     if (!node || !isGenerationNode(node)) return;
     const data = this.ensureGenerationData(node);
     const isMulti = this.getGenerationLayoutCount(node) > 1;
@@ -2411,6 +2412,7 @@ export class NodeManager {
       || (isMulti ? this.getGenerationMultiMinWidth(node, ratio) : this.getGenerationSingleMinWidth(ratio)));
     node.w = targetWidth;
     node.h = this.getGenerationHeight(node, targetWidth, ratio);
+    if (!refresh) return;
     if (node.container) {
       node.container.style.width = `${node.w}px`;
       node.container.style.height = `${node.h}px`;
@@ -2940,13 +2942,13 @@ export class NodeManager {
       });
   }
 
-  removeGenerationResult(id, index) {
-    const node = this.nodes.get(id);
+  removeGenerationResult(id, index, { refresh = true } = {}) {
+    const node = typeof id === 'object' ? id : this.nodes.get(id);
     if (!node) return;
     const data = this.ensureGenerationData(node);
     if (!Number.isInteger(index) || index < 0 || index >= data.results.length) return;
     if (data.results.length <= 1) {
-      this.generationController?.clearGenerationTimer(id);
+      if (refresh) this.generationController?.clearGenerationTimer(node.id);
       data.status = 'idle';
       data.elapsed = 0;
       data.results = [];
@@ -2962,10 +2964,12 @@ export class NodeManager {
       if (data.selectedResultIndex === index) data.selectedResultIndex = Math.min(index, data.results.length - 1);
       else if (data.selectedResultIndex > index) data.selectedResultIndex -= 1;
       data.status = data.results.some((result) => result.status === 'success') ? 'success' : (data.results[0]?.status || 'idle');
-      this.applyGenerationRatio(node);
+      this.applyGenerationRatio(node, { refresh });
     }
-    this.refreshGenerationNode(node);
-    this.scheduleHistory();
+    if (refresh) {
+      this.refreshGenerationNode(node);
+      this.scheduleHistory();
+    }
   }
 
   async stopGeneration(id) {

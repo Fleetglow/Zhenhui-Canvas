@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 from routes.inspiration import build_router
 from services import inspiration_library
 from services.inspiration_gaoding import GAODING_SOURCE, explore_item, load_explore_category
-from services.inspiration_sources import ACTIVE_SOURCES, LEADER_CDN, decode_catalog
+from services.inspiration_sources import ACTIVE_SOURCES, LEADER_CDN, decode_catalog, load_source
 
 SOURCE = ACTIVE_SOURCES['leader-image']
 CASE = 'leader-image:demo'
@@ -85,6 +85,57 @@ def test_unchanged_sync_keeps_catalog_version_and_advances_checked_at(tmp_path, 
             assert library.items(GAODING_SOURCE)['items'] == rows
         finally:
             await library.thumbnail_client.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('indexed', [False, True])
+def test_gaoding_sync_reads_public_cases_from_flat_or_split_sitemap(indexed):
+    origin = 'https://www.gaoding.art'
+    namespace = 'http://www.sitemaps.org/schemas/sitemap/0.9'
+
+    def entries(*ids):
+        rows = ''.join(f'<url><loc>{origin}/inspirations/{key}</loc></url>' for key in ids)
+        return f'<urlset xmlns="{namespace}">{rows}</urlset>'
+
+    index = f'''<sitemapindex xmlns="{namespace}">
+      <sitemap><loc>{origin}/sitemap/inspirations-0001.xml</loc></sitemap>
+      <sitemap><loc>{origin}/sitemap/inspirations-0002.xml</loc></sitemap>
+    </sitemapindex>'''
+    pages = {
+        '/sitemap/inspirations.xml': index if indexed else entries(123, 456),
+        '/sitemap/inspirations-0001.xml': entries(123),
+        '/sitemap/inspirations-0002.xml': entries(456),
+    }
+
+    def upstream(request):
+        if request.method == 'POST' and request.url.path == '/api/v3/cp/recommend-contents/general':
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, text=pages[request.url.path])
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            items, _ = await load_source(client, ACTIVE_SOURCES[GAODING_SOURCE], '')
+            assert [row['id'] for row in items] == ['gaoding-ai:456', 'gaoding-ai:123']
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('bad_entry', ['<sitemap/>', '<sitemap><loc/></sitemap>', '<sitemap><loc> </loc></sitemap>'])
+def test_gaoding_sync_rejects_an_incomplete_index(bad_entry):
+    index = f'''<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://www.gaoding.art/sitemap/inspirations-0001.xml</loc></sitemap>
+      {bad_entry}
+    </sitemapindex>'''
+
+    def upstream(request):
+        assert request.url.path == '/sitemap/inspirations.xml'
+        return httpx.Response(200, text=index)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            with pytest.raises(ValueError, match='目录分卷地址无效'):
+                await load_source(client, ACTIVE_SOURCES[GAODING_SOURCE], '')
 
     asyncio.run(scenario())
 

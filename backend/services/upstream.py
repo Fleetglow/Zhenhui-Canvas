@@ -1087,7 +1087,7 @@ class UpstreamService:
             parts = ref_url.split("/")
             if len(parts) != 7 or parts[4] != "assets" or parts[5] not in self.config.asset_types or not is_safe_basename(parts[6]):
                 raise HTTPException(status_code=400, detail="参考图地址无效")
-            path = self.assets.conversation_assets(parts[3]) / parts[5] / parts[6]
+            path = self.assets.conversation_assets(parts[3], allow_retained=True) / parts[5] / parts[6]
         elif ref_url.startswith("/api/projects/"):
             parts = ref_url.split("/")
             if len(parts) < 7:

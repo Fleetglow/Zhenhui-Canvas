@@ -46,7 +46,7 @@ async def save_asset(
 def _conversation_asset(req, conversation_id, kind, filename):
     if kind not in req.app.state.ASSET_TYPES or filename != Path(filename).name or "\\" in filename:
         raise HTTPException(status_code=400, detail="无效的图片资源路径")
-    return req.app.state.conversation_assets(conversation_id) / kind / filename
+    return req.app.state.conversation_assets(conversation_id, allow_retained=True) / kind / filename
 
 
 @router.get("/conversations/{conversation_id}/assets/{kind}/{filename}")

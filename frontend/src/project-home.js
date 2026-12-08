@@ -394,9 +394,9 @@ function showProjectDelete(trigger, project) {
   popover.style.position = 'fixed';
   popover.dataset.projectId = project.id;
   popover.style.left = `${Math.min(innerWidth - 296, Math.max(8, rect.right - 280))}px`;
-  popover.style.top = `${Math.min(innerHeight - 150, Math.max(8, rect.top - 32))}px`;
+  popover.style.top = `${Math.min(innerHeight - 220, Math.max(8, rect.top - 32))}px`;
   popover.setAttribute('role', 'alertdialog');
-  popover.innerHTML = '<h3>删除画布</h3><p>画布和素材将移动到回收目录，不会立即物理删除。</p><div><button class="danger" data-project-confirm="delete">删除</button><button class="cancel" data-project-confirm="cancel">取消</button></div>';
+  popover.innerHTML = '<h3>删除画布</h3><p>画布及其对话将移入回收目录，可选择是否同时回收素材资源。</p><label><input type="radio" name="project-delete-assets" value="false" checked> 仅删除画布和对话，保留素材资源</label><label><input type="radio" name="project-delete-assets" value="true"> 同时删除素材资源</label><div><button class="danger" data-project-confirm="delete">删除</button><button class="cancel" data-project-confirm="cancel">取消</button></div>';
   appendOverlay(popover);
 }
 
@@ -448,7 +448,7 @@ listen(document, 'click', async (event) => {
   }
   if (!index) return;
   const workspace = event.target.closest('[data-workspace-id]');
-  const card = event.target.closest('[data-project-id]');
+  const card = event.target.closest('.project-home-card[data-project-id]');
   const action = event.target.closest('[data-action]')?.dataset.action;
   const workspaceAction = event.target.closest('[data-workspace-action]')?.dataset.workspaceAction;
   const workspaceConfirm = event.target.closest('[data-workspace-confirm]')?.dataset.workspaceConfirm;
@@ -459,7 +459,8 @@ listen(document, 'click', async (event) => {
   if (projectConfirm === 'delete') {
     const popover = event.target.closest('.project-delete-popover');
     try {
-      await api(`/api/projects/${popover.dataset.projectId}`, { method: 'DELETE' });
+      const deleteAssets = popover.querySelector('[name="project-delete-assets"]:checked')?.value === 'true';
+      await api(`/api/projects/${popover.dataset.projectId}?delete_assets=${deleteAssets}`, { method: 'DELETE' });
       closeOverlays();
       await refresh();
     } catch (error) {

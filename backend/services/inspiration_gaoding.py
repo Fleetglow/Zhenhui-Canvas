@@ -11,6 +11,8 @@ from xml.etree import ElementTree
 GAODING_SOURCE = 'gaoding-ai'
 GAODING_ORIGIN = 'https://www.gaoding.art'
 CASE_URL = re.compile(r'https://www\.gaoding\.art/inspirations/([0-9]{1,20})')
+SITEMAP_NS = '{http://www.sitemaps.org/schemas/sitemap/0.9}'
+SITEMAP_PART_URL = re.compile(r'https://www\.gaoding\.art/sitemap/inspirations-[0-9]+\.xml')
 EXPLORE_CATEGORIES = (
     ('精选', 6314007), ('商品场景图', 6285157), ('电商主图', 6698595), ('美容美妆', 6711070),
     ('数码家电', 6309671), ('形象照', 6279978), ('证件照', 6285168), ('展台背景', 6279976),
@@ -29,25 +31,39 @@ SIGNED_IMAGE_PATH = re.compile(r'/[0-9]{1,20}/presigned/[a-zA-Z0-9_-]+\.(?:jpe?g
 IMAGE_AUTH_QUERY = re.compile(r'auth_key=([0-9]{10})-[a-fA-F0-9]{32}-0-[a-fA-F0-9]{32}')
 
 
-def sitemap_entries(text):
+def parse_sitemap(text):
     # No DTD or custom entities are needed by the sitemap format.
     if re.search(r'<!\s*(?:DOCTYPE|ENTITY)', text, re.I):
         raise ValueError('稿定目录包含不支持的声明')
-    ns = '{http://www.sitemaps.org/schemas/sitemap/0.9}'
     try:
-        root = ElementTree.fromstring(text)
+        return ElementTree.fromstring(text)
     except ElementTree.ParseError as error:
         raise ValueError('稿定目录格式已变化') from error
-    if root.tag != ns + 'urlset':
+
+
+def sitemap_parts(root):
+    if root.tag != SITEMAP_NS + 'sitemapindex':
+        return ()
+    rows = root.findall(SITEMAP_NS + 'sitemap')
+    if not rows:
+        raise ValueError('稿定目录没有分卷')
+    urls = {}
+    for row in rows:
+        locations = row.findall(SITEMAP_NS + 'loc')
+        url = (locations[0].text or '').strip() if len(locations) == 1 else ''
+        if not SITEMAP_PART_URL.fullmatch(url):
+            raise ValueError('稿定目录分卷地址无效')
+        urls[url] = None
+    return tuple(urls)
+
+
+def sitemap_entries(root):
+    if root.tag != SITEMAP_NS + 'urlset':
         raise ValueError('稿定目录格式已变化')
-    entries = {}
-    for row in root.findall(ns + 'url'):
-        url = row.findtext(ns + 'loc', '').strip()
+    for row in root.findall(SITEMAP_NS + 'url'):
+        url = row.findtext(SITEMAP_NS + 'loc', '').strip()
         if match := CASE_URL.fullmatch(url):
-            entries[match[1]] = (url, row.findtext(ns + 'lastmod', ''))
-    if not entries:
-        raise ValueError('稿定目录没有公开案例')
-    return sorted(entries.items(), key=lambda entry: (entry[1][1], int(entry[0])), reverse=True)
+            yield match[1], (url, row.findtext(SITEMAP_NS + 'lastmod', ''))
 
 
 def gaoding_image(value):

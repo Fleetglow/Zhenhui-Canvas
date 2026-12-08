@@ -34,11 +34,12 @@ async function copyText(text) {
 }
 
 export class GenerationLog {
-  constructor({ logs, icons, imageLightbox, onDeleteLog }) {
+  constructor({ logs, icons, imageLightbox, onDeleteLog, onDeleteLogs }) {
     this.logs = logs;
     this.icons = icons;
     this.imageLightbox = imageLightbox;
     this.onDeleteLog = onDeleteLog;
+    this.onDeleteLogs = onDeleteLogs;
     this.batchMode = false;
     this.selectedLogIds = new Set();
     this.returnFocus = null;
@@ -106,21 +107,37 @@ export class GenerationLog {
   }
 
   async deleteLogs(logs) {
-    if (!logs.length) return;
-    for (const log of logs) {
-      const completed = await this.onDeleteLog?.(log);
-      if (completed === false) continue;
-      if (!this.onDeleteLog) {
-        const index = this.logs.indexOf(log);
-        if (index >= 0) this.logs.splice(index, 1);
-      }
-    }
+    if (this.deletingLogIds) return;
+    const ids = new Set(logs.map((log) => String(log.id)));
+    const current = this.logs.filter((log) => ids.has(String(log.id)));
+    if (!current.length) return this.render();
+    // 先隐藏记录，保存成功后才从画布数据中移除。
+    this.deletingLogIds = ids;
     this.selectedLogIds.clear();
     this.render();
+    try {
+      if (this.onDeleteLogs) {
+        await this.onDeleteLogs(current);
+      } else {
+        const completed = await Promise.all(current.map((log) => this.onDeleteLog?.(log)));
+        if (completed.every((result) => result !== false)) {
+          for (let index = this.logs.length - 1; index >= 0; index -= 1) {
+            if (ids.has(String(this.logs[index].id))) this.logs.splice(index, 1);
+          }
+        }
+      }
+    } finally {
+      this.deletingLogIds = null;
+      this.render();
+    }
+  }
+
+  visibleLogs() {
+    return this.deletingLogIds ? this.logs.filter((log) => !this.deletingLogIds.has(String(log.id))) : this.logs;
   }
 
   toggleSelectAllLogs(selected) {
-    this.selectedLogIds = selected ? new Set(this.logs.map((log) => log.id)) : new Set();
+    this.selectedLogIds = selected ? new Set(this.visibleLogs().map((log) => log.id)) : new Set();
     this.render();
   }
 
@@ -226,7 +243,7 @@ export class GenerationLog {
   }
 
   requestLogDeletion(logs, trigger) {
-    if (!logs.length) return;
+    if (this.deletingLogIds || !logs.length) return;
     this.confirmation = { logs, anchor: getConfirmationAnchor(trigger, 280, 170) };
     this.render();
   }
@@ -242,7 +259,8 @@ export class GenerationLog {
   renderBatchActions() {
     if (!this.batchMode) return '';
     const selected = this.selectedLogIds.size;
-    const allSelected = this.logs.length > 0 && selected === this.logs.length;
+    const visibleCount = this.visibleLogs().length;
+    const allSelected = visibleCount > 0 && selected === visibleCount;
     return `<div class="gl-batch-actions">
       <label class="gl-select-all"><input type="checkbox" data-action="toggle-select-all" ${allSelected ? 'checked' : ''}><span>全选</span></label>
       <span>已选 ${selected} 条</span>
@@ -267,7 +285,7 @@ export class GenerationLog {
           <div class="gl-header-left">
             <div class="gl-heading">
               <h2 id="gl-title">生成日志</h2>
-              <span>${this.logs.length} 条记录</span>
+              <span>${this.visibleLogs().length} 条记录</span>
             </div>
             <div class="gl-header-actions">
               <button class="gl-text-button gl-batch-toggle" type="button" data-action="toggle-batch">${this.batchMode ? '完成' : '批量'}</button>
@@ -336,7 +354,8 @@ export class GenerationLog {
   // [R-25] 卡片级填充：内容未变的整块复用，消失的自然被丢弃，顺序由 appendChild 保证
   // （对已在文档中的节点调用 appendChild 等于移动，天然把顺序排对）。
   renderGrid(grid, reusable = new Map()) {
-    const desired = this.logs.slice(0, this.renderLimit);
+    const visible = this.visibleLogs();
+    const desired = visible.slice(0, this.renderLimit);
     if (!desired.length) {
       grid.innerHTML = '<div class="gl-empty">暂无生成记录</div>';
       return;
@@ -357,7 +376,7 @@ export class GenerationLog {
       more.className = 'gl-load-more';
     }
     grid.appendChild(more); // 始终留在末尾
-    more.hidden = this.renderLimit >= this.logs.length;
+    more.hidden = this.renderLimit >= visible.length;
   }
 
 
@@ -464,9 +483,8 @@ export class GenerationLog {
     if (action === 'confirm-delete-log') {
       const logs = this.confirmation?.logs || [];
       if (!logs.length) return;
-      await this.deleteLogs(logs);
       this.confirmation = null;
-      this.render();
+      await this.deleteLogs(logs);
       return;
     }
     const log = this.logs.find((item) => item.id === target.dataset.logId);

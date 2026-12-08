@@ -477,6 +477,9 @@ class StorageService:
             for child in directory.iterdir():
                 if not child.is_dir():
                     continue
+                # 仅删除对话后，目录只保留原地址仍可访问的素材。
+                if re.fullmatch(r"[a-f0-9]{32}", child.name) and {path.name for path in child.iterdir()} == {"assets"} and (child / "assets").is_dir():
+                    continue
                 try:
                     payload = service.require(child.name)
                 except HTTPException as error:

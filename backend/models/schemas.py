@@ -304,11 +304,14 @@ class ProjectModel(BaseModel):
 
 
 class ProjectSaveModel(ProjectModel):
-    # 未加载历史的画布只提交新增记录。该字段只用于传输，不写入项目文件。
+    # 仅用于传输。未加载历史时提交新增记录，删除时提交待回收的素材地址。
     generationLogAdditions: Optional[List[Dict[str, Any]]] = None
+    deleteAssets: List[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_log_additions(self):
+        if self.deleteAssets and "generationLogs" not in self.model_fields_set:
+            raise ValueError("回收素材时必须提交完整生成记录")
         if "generationLogAdditions" not in self.model_fields_set:
             return self
         if self.generationLogAdditions is None:

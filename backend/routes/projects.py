@@ -149,7 +149,7 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
 
 
     @router.delete("/api/projects/{project_id}")
-    async def delete_project(project_id: str):
+    async def delete_project(project_id: str, delete_assets: bool = True):
         index = index_service._read_index()
         if len(index["projects"]) <= 1: raise HTTPException(status_code=400, detail="至少保留一个画布")
         project = next((item for item in index["projects"] if item["id"] == project_id), None)
@@ -157,7 +157,8 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
         index["projects"] = [item for item in index["projects"] if item["id"] != project_id]
         for workspace in index["workspaces"]: workspace["projectIds"] = [item for item in workspace["projectIds"] if item != project_id]
         if index["activeProjectId"] == project_id: index["activeProjectId"] = index["projects"][0]["id"]
-        moved_assets = assets_service.trash_project(project_id, assets_service.retained_asset_refs(index))
+        retained_assets = assets_service.retained_asset_refs(index) if delete_assets else set()
+        moved_assets = assets_service.trash_project(project_id, retained_assets, delete_assets)
         index_service._write_index(index)
         if history:
             await asyncio.to_thread(history.remove_source, "project", project_id)
@@ -218,7 +219,7 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
                 if not isinstance(existing, dict):
                     raise ValueError("项目数据不是 JSON 对象")
             except (OSError, ValueError):
-                if additions is not None:
+                if additions is not None or project.deleteAssets:
                     raise HTTPException(status_code=503, detail="暂时无法读取已有生成记录")
                 existing = {}
                 # [L-13] 此前是 `except (OSError, ValueError): pass`：读既有文件失败时 existing
@@ -233,7 +234,7 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
                     "[L-13] 读取既有项目文件失败，本次保存将重置 revision 基线（409 冲突保护本次不生效）: %s",
                     path,
                 )
-        payload = project.model_dump(exclude={"generationLogAdditions"})
+        payload = project.model_dump(exclude={"generationLogAdditions", "deleteAssets"})
         # [R11] 区分"字段缺失"(legacy 无基线) 与显式 revision=0：仅存量文件带 revision 时才判过期。
         # 前端回显服务端 revision（main.js 的 projectSnapshot() 发送 / applyProject() 回填，409 时重载），
         # 不自增，< 判定安全。
@@ -264,18 +265,37 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
                     seen.add(log["id"])
             payload["generationLogs"] = new_logs + logs
         payload["revision"] = (existing_revision or 0) + 1
-        # [P0-4] 唯一 tmp 原子写，避免多窗口并发保存共用 .tmp 互相踩踏损坏项目文件
-        atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
+        # 在同一个同步区间核对引用、暂移素材并原子写入画布。写入失败时恢复素材。
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
         index = index_service._read_index()
+        moved_assets = ()
+        if project.deleteAssets:
+            with assets_service.stage_unreferenced_assets(project.deleteAssets, project_id, index, existing, payload) as staged:
+                atomic_write_text(path, content)
+                moved_assets = tuple(staged)
+        else:
+            atomic_write_text(path, content)
         item = next((item for item in index["projects"] if item["id"] == project_id), None)
-        if item: item["updatedAt"] = now_iso()
-        index_service._write_index(index)
+        if item:
+            item["updatedAt"] = now_iso()
+        try:
+            index_service._write_index(index)
+        except OSError:
+            logger.exception("画布已保存，画布列表更新时间写入失败: %s", project_id)
+        for source in moved_assets:
+            try:
+                await assets_service.thumbnails.invalidate(source)
+            except OSError:
+                logger.exception("画布已保存，已删除素材的缩略图清理失败: %s", source)
         if history:
             try:
                 await asyncio.to_thread(history.update_source, "project", project_id, payload, item.get("name", "") if item else "")
             except Exception:
                 logger.exception("画布已保存，历史索引更新失败: %s", project_id)
-        await sse_service.broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), exclude=request.headers.get("X-Client-Id"), project_id=project_id)
+        try:
+            await sse_service.broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), exclude=request.headers.get("X-Client-Id"), project_id=project_id)
+        except Exception:
+            logger.exception("画布已保存，跨窗口同步失败: %s", project_id)
         return {"success": True, "revision": payload["revision"]}
 
 

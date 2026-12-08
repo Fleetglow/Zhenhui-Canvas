@@ -238,15 +238,18 @@ export function mountConversationPage(container) {
     root.append(actionMenu); actionMenu.querySelector('button').focus();
   }
 
-  function showDeletePopover(rect, trigger, callback, title = '删除对话', description = '对话和素材将移动到回收目录，不会立即物理删除。') {
+  function showDeletePopover(rect, trigger, callback, {
+    title = '删除对话', description = '对话将移入回收目录，可选择是否同时回收素材资源。', chooseAssets = true,
+  } = {}) {
     closeMenu();
     const popover = document.createElement('section');
     popover.className = 'project-delete-popover conversation-delete-popover';
     popover.setAttribute('role', 'alertdialog');
     popover.setAttribute('aria-label', title);
     popover.style.left = `${Math.max(8, Math.min(innerWidth - 296, rect.right - 280))}px`;
-    popover.style.top = `${Math.max(8, Math.min(innerHeight - 150, rect.top - 32))}px`;
-    popover.innerHTML = `<h3>${escape(title)}</h3><p>${escape(description)}</p><div><button type="button" class="danger">删除</button><button type="button" class="cancel">取消</button></div>`;
+    popover.style.top = `${Math.max(8, Math.min(innerHeight - (chooseAssets ? 230 : 150), rect.top - 32))}px`;
+    const assetOptions = chooseAssets ? '<label><input type="radio" name="conversation-delete-assets" value="false" checked> 仅删除对话，保留素材资源</label><label><input type="radio" name="conversation-delete-assets" value="true"> 同时删除素材资源</label>' : '';
+    popover.innerHTML = `<h3>${escape(title)}</h3><p>${escape(description)}</p>${assetOptions}<div><button type="button" class="danger">删除</button><button type="button" class="cancel">取消</button></div>`;
     actionMenu = popover; menuTrigger = trigger;
     trigger?.setAttribute('aria-expanded', 'true');
     root.append(popover);
@@ -255,11 +258,11 @@ export function mountConversationPage(container) {
     remove.onclick = guard(async () => {
       remove.disabled = true;
       try {
-        await callback();
+        await callback(popover.querySelector('[name="conversation-delete-assets"]:checked')?.value === 'true');
         if (actionMenu === popover) closeMenu(true);
       } finally { remove.disabled = false; }
     });
-    popover.querySelector('.cancel').focus();
+    (popover.querySelector('input:checked') || popover.querySelector('.cancel')).focus();
   }
 
   function hideNotice(manual = false) {
@@ -1005,9 +1008,9 @@ export function mountConversationPage(container) {
       if (action === 'rename-conversation') await renameConversation(item);
       if (action === 'delete-conversation') {
         if (id === conversation?.id && (busy || submitting || uploading)) throw new Error('请先停止当前任务并等待上传完成后删除对话');
-        showDeletePopover(rect, trigger, async () => {
+        showDeletePopover(rect, trigger, async (deleteAssets) => {
           await flushDraft();
-          await store.remove(id);
+          await store.remove(id, { deleteAssets });
           if (!active) return;
           await refreshList();
           if (!conversation && entries.length) await select(entries[0].id);
@@ -1077,7 +1080,7 @@ export function mountConversationPage(container) {
           if (jobId && jobs.some((job) => job.jobId === jobId && isJobRunning(job))) closeMenu(true);
           throw cause;
         }
-      }, '删除本批次', '确认删除本批次的生成记录和全部图片？');
+      }, { title: '删除本批次', description: '确认删除本批次的生成记录和全部图片？', chooseAssets: false });
     }
   }), { signal });
   document.addEventListener('pointerdown', (event) => {
@@ -1086,6 +1089,7 @@ export function mountConversationPage(container) {
   root.addEventListener('keydown', (event) => {
     if (!actionMenu) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(true); }
+    if (actionMenu?.classList.contains('conversation-delete-popover')) return;
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
       const buttons = [...actionMenu.querySelectorAll('button')];

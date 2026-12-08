@@ -7,6 +7,7 @@ import time
 
 import httpx
 
+from services.inspiration_gaoding import GAODING_SOURCE
 from services.inspiration_sources import ACTIVE_SOURCES as SOURCES, load_source, reference_catalog
 from utils.file_utils import atomic_write_text
 
@@ -106,7 +107,9 @@ class InspirationLibrary:
         previous = self._result(source_id)
         try:
             etag = previous.get('etag', '') if previous.get('schema') == CATALOG_SCHEMA else ''
-            items, etag = await asyncio.wait_for(load_source(client, SOURCES[source_id], etag), timeout=45)
+            # 稿定需要分批拉取目录分卷和分类页，给完整刷新预留时间。
+            timeout = 120 if source_id == GAODING_SOURCE else 45
+            items, etag = await asyncio.wait_for(load_source(client, SOURCES[source_id], etag), timeout=timeout)
             now = int(time.time())
             result = {**previous, 'checkedAt': now}
             if items is not None:

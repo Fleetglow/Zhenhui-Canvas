@@ -636,11 +636,11 @@ async function fetchProject(projectId, { includeGenerationLogs = state.generatio
   return response.json();
 }
 
-async function loadProject({ recoverPending = true, prefetched = null } = {}) {
+async function loadProject({ recoverPending = true, prefetched = null, includeGenerationLogs = false } = {}) {
   let createdInitialNode = false;
   let loaded = false;
   try {
-    const project = prefetched || await fetchProject(state.projectId);
+    const project = prefetched || await fetchProject(state.projectId, { includeGenerationLogs });
     applyProject(project);
     loaded = true;
     const params = new URLSearchParams(location.search);
@@ -717,7 +717,20 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
   }
   // 序列化必须显式接住：它发生在 fetch 之前，抛错会让本函数返回 rejected promise，
   // 而从排程器/防抖定时器里调用时没人接这个拒绝 —— 重试链会在这里静默断掉。
-  const snapshot = serializeProject();
+  let savedProject;
+  let snapshot;
+  if (options.deletion) {
+    try {
+      savedProject = projectSnapshot();
+      savedProject.generationLogs = [...savedProject.generationLogs];
+      removeGenerationRecords(savedProject, options.deletion);
+      snapshot = { ok: true, serialized: JSON.stringify(savedProject) };
+    } catch (error) {
+      snapshot = { ok: false, error };
+    }
+  } else {
+    snapshot = serializeProject();
+  }
   if (!snapshot.ok) {
     setProjectSaveStatus(false);
     projectSaveFailures += 1;
@@ -740,7 +753,7 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
   // 必须在 await 之前取：此前是在响应之后重算 projectDataHash()，取到的是**响应时刻内存**
   // 的哈希（可能已含在途期间的编辑），却被记成已落盘 —— 于是那些编辑会被判成「无变化」
   // 而永不落盘，UI 还显示「已保存」。
-  const sentHash = projectDataHash();
+  const sentHash = savedProject ? projectDataHash(savedProject) : projectDataHash();
   // 记录真实状态码：catch 里需要区分「4xx 请求本身有问题，重试不会自愈」与「5xx/网络错误」
   let saveStatus = 0;
   // [R-28] 超时保护：后端挂起时 fetch 永不 settle，projectSaveBusy 会永久为 true，
@@ -754,8 +767,8 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
     const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID },
-      body: serialized,
-      keepalive: force && new Blob([serialized]).size <= 60 * 1024,
+      body: savedProject ? JSON.stringify({ ...savedProject, deleteAssets: [...options.deletion.urls] }) : serialized,
+      keepalive: !savedProject && force && new Blob([serialized]).size <= 60 * 1024,
       signal: controller.signal,
     });
     saveStatus = response.status;
@@ -782,12 +795,18 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
         const stashed = stashPendingProject(serializeProject().serialized || serialized);
         errorHandler.show(`画布版本冲突，已暂停自动保存并保留当前画布；${stashed ? '本地草稿已保存' : '本地草稿缓存失败，请勿关闭页面'}。请先导出画布并核对远端版本，不要重新执行 Agent 操作`, 15000);
       } else {
-        await loadProject({ recoverPending: false });
+        await loadProject({ recoverPending: false, includeGenerationLogs: state.generationLogsLoaded });
       }
       return false;
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.projectRevision = Number((await response.json()).revision) || state.projectRevision;
+    const revision = Number((await response.json()).revision) || state.projectRevision;
+    if (revision < state.projectRevision) return true;
+    state.projectRevision = revision;
+    if (savedProject) {
+      removeGenerationRecords({ generationLogs: state.generationLogs, nodes: state.nodeManager?.nodes?.values() || [] }, options.deletion, true);
+      state.generationLog?.render?.();
+    }
     lastSavedProject = serialized;
     lastSavedDataHash = sentHash;
     clearPendingProject();
@@ -991,97 +1010,93 @@ async function persistImageUrl(url, kind = 'output') {
   }
 }
 
-function localAssetParts(url) {
-  const match = String(url || '').split(/[?#]/)[0].match(/^\/api\/projects\/([a-f0-9]{32})\/assets\/(input|output)\/([^/]+)$/);
-  if (match) return { projectId: match[1], kind: match[2], filename: match[3] };
-  const legacy = String(url || '').split(/[?#]/)[0].match(/^\/api\/assets\/(input|output)\/([^/]+)$/);
-  return legacy ? { projectId: state.projectId, kind: legacy[1], filename: legacy[2] } : null;
-}
-
-async function deleteImageEverywhere(image) {
-  const url = String(image?.url || '');
-  if (!url) return false;
-  try {
-    await loadProjectGenerationLogs();
-  } catch (error) {
-    console.warn('无法加载生成记录，未删除图片：', error);
-    errorHandler.show('生成记录加载失败，图片未删除，请稍后重试');
-    return false;
-  }
-  const outputId = image?.logOutputId || image?.sourceResultId || null;
-  const logId = image?.logId;
-  const logs = state.generationLogs;
+function removeGenerationRecords(project, { ids, image, urls }, live = false) {
+  const logs = project.generationLogs;
   for (let index = logs.length - 1; index >= 0; index -= 1) {
     const log = logs[index];
-    const matchesLog = logId ? String(log.id) === String(logId) : true;
-    const outputs = Array.isArray(log.outputs) ? log.outputs : [];
-    const nextOutputs = outputs.filter((output) => {
-      const matches = matchesLog && (outputId
-        ? String(output.id) === String(outputId)
-        : String(output.url) === url);
-      return !matches;
-    });
-    if (nextOutputs.length !== outputs.length) log.outputs = nextOutputs;
-    if (!log.outputs.length && (nextOutputs.length !== outputs.length || matchesLog && logId)) logs.splice(index, 1);
+    if (ids?.has(String(log.id))) {
+      logs.splice(index, 1);
+    } else if (image && (!image.logId || String(log.id) === String(image.logId))) {
+      const field = Array.isArray(log.outputs) ? 'outputs' : 'images';
+      const outputs = log[field] || [];
+      const outputId = image.logOutputId || image.sourceResultId;
+      const remaining = outputs.filter((output) => !(outputId ? String(output?.id) === String(outputId) : output?.url === image.url));
+      if (remaining.length === outputs.length) continue;
+      if (remaining.length) logs[index] = { ...log, [field]: remaining };
+      else logs.splice(index, 1);
+    }
   }
 
-  for (const node of state.nodeManager?.nodes?.values?.() || []) {
+  if (!urls.size) return;
+  const manager = state.nodeManager;
+  for (const node of project.nodes) {
     if (node.type === 'preview') {
-      const indexes = (node.data.images || []).map((item, index) => item?.url === url ? index : -1).filter((index) => index >= 0).reverse();
-      indexes.forEach((index) => state.nodeManager.removePreviewImage(node.id, index));
+      const images = node.data.images || [];
+      let changed = false;
+      for (let index = images.length - 1; index >= 0; index -= 1) {
+        if (!urls.has(images[index]?.url)) continue;
+        manager.removePreviewImage(node, index, { refresh: false });
+        changed = true;
+      }
+      if (live && changed) manager.refreshNode(node);
     } else if (node.type === 'image-generation') {
-      const data = state.nodeManager.ensureGenerationData(node);
-      const indexes = data.results.map((result, index) => result?.url === url ? index : -1).filter((index) => index >= 0).reverse();
-      const hadImage = data.image === url;
+      const data = node.data;
+      const results = data.results || [];
+      const hadImage = urls.has(data.image);
       const references = data.localReferences || [];
-      data.localReferences = references.filter((reference) => reference !== url);
+      const remaining = references.filter((reference) => !urls.has(reference));
+      if (remaining.length !== references.length) data.localReferences = remaining;
       if (hadImage) {
         data.image = null;
         data.idleImageRatio = null;
         data.idleImageWidth = null;
         data.idleImageHeight = null;
-        if (!data.results.length) {
+        if (!results.length) {
           node.w = node.minW || 300;
           node.h = node.minH || 300;
         }
       }
-      indexes.forEach((index) => state.nodeManager.removeGenerationResult(node.id, index));
-      if (!indexes.length && (hadImage || data.localReferences.length !== references.length)) {
-        state.nodeManager.refreshGenerationNode(node);
+      let removedResult = false;
+      for (let index = results.length - 1; index >= 0; index -= 1) {
+        if (!urls.has(results[index]?.url)) continue;
+        manager.removeGenerationResult(node, index, { refresh: false });
+        removedResult = true;
+      }
+      if (live && (removedResult || hadImage || remaining.length !== references.length)) {
+        if (removedResult && !data.results.length) manager.generationController?.clearGenerationTimer(node.id);
+        manager.refreshGenerationNode(node);
       }
     }
   }
-
-  const asset = localAssetParts(url);
-  if (asset) {
-    try {
-      const assetUrl = asset.projectId ? `/api/projects/${asset.projectId}/assets/${asset.kind}/${encodeURIComponent(asset.filename)}` : `/api/assets/${asset.kind}/${encodeURIComponent(asset.filename)}`;
-      const response = await fetch(assetUrl, { method: 'DELETE' });
-      if (!response.ok) console.warn('本地图片删除失败：', response.status);
-    } catch (error) {
-      console.warn('本地图片删除失败：', error);
-    }
-  }
-  state.generationLog?.render?.();
-  await saveProject();
-  return true;
 }
 
-async function deleteLogEverywhere(log) {
-  const outputs = Array.isArray(log?.outputs) ? [...log.outputs] : [];
-  if (!outputs.length) {
-    const index = state.generationLogs.indexOf(log);
-    if (index >= 0) state.generationLogs.splice(index, 1);
-    state.generationLog?.render?.();
-    await saveProject();
-    return true;
+async function persistGenerationDeletion(deletion) {
+  if (state.deletingGenerationRecords) return false;
+  state.deletingGenerationRecords = true;
+  try {
+    await loadProjectGenerationLogs();
+    const saved = await saveProject(true, { deletion });
+    if (!saved) errorHandler.show('生成记录删除未完成，请稍后重试');
+    return saved;
+  } catch (error) {
+    console.warn('生成记录删除失败：', error);
+    errorHandler.show('生成记录删除未完成，请稍后重试');
+    return false;
+  } finally {
+    state.deletingGenerationRecords = false;
   }
-  for (const output of outputs) await deleteImageEverywhere({ ...output, logId: log.id, logOutputId: output.id });
-  const index = state.generationLogs.indexOf(log);
-  if (index >= 0) state.generationLogs.splice(index, 1);
-  state.generationLog?.render?.();
-  await saveProject();
-  return true;
+}
+
+function deleteImageEverywhere(image) {
+  if (!image?.url) return false;
+  return persistGenerationDeletion({ image, urls: new Set([image.url]) });
+}
+
+function deleteLogsEverywhere(logs) {
+  const ids = new Set(logs.map((log) => String(log.id)));
+  const urls = new Set(logs.flatMap((log) => [...(log.outputs || []), ...(log.images || [])]
+    .map((output) => output?.url).filter((url) => typeof url === 'string' && url)));
+  return persistGenerationDeletion({ ids, urls });
 }
 
 function imageFilesFromTransfer(transfer) {
@@ -1456,7 +1471,6 @@ async function init() {
   state.endHistoryBatch = endCanvasHistoryBatch;
   state.connectionFlowEnabled = readSetting('connectionFlow');
   state.onDeleteImage = deleteImageEverywhere;
-  state.onDeleteLog = deleteLogEverywhere;
   state.nodeManager = new NodeManager(state);
   const generationController = new GenerationController({ nodeManager: state.nodeManager, state });
   state.nodeManager.generationController = generationController;
@@ -1481,7 +1495,7 @@ async function init() {
     icons: svgIcons,
     imageLightbox: state.imageLightbox,
     onDeleteImage: deleteImageEverywhere,
-    onDeleteLog: deleteLogEverywhere,
+    onDeleteLogs: deleteLogsEverywhere,
     onImageAction: (action, context) => state.nodeManager.handlePreviewImageAction(action, context),
     onLoadError: (message) => errorHandler.show(message),
   });

@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 
 from services.common import now_iso
 from services.thumbnails import ThumbnailService
+from utils.file_utils import temp_path
 
 logger = logging.getLogger(__name__)
 
@@ -25,13 +27,14 @@ class AssetService:
         return self.config.asset_dir
 
 
-    def conversation_assets(self, conversation_id):
+    def conversation_assets(self, conversation_id, *, allow_retained=False):
         if not re.fullmatch(r"[a-f0-9]{32}", str(conversation_id)):
             raise HTTPException(status_code=400, detail="无效的会话 ID")
         directory = self.config.data_dir / "conversations" / conversation_id
-        if not (directory / "conversation.json").is_file():
+        assets = directory / "assets"
+        if not (directory / "conversation.json").is_file() and not (allow_retained and assets.is_dir()):
             raise HTTPException(status_code=404, detail="会话不存在")
-        return directory / "assets"
+        return assets
 
     def output_location(self, project_id=None, conversation_id=None):
         if conversation_id:
@@ -40,76 +43,99 @@ class AssetService:
             return self.project_assets(project_id), f"/api/projects/{project_id}/assets"
         return self.config.asset_dir, "/api/assets"
 
-    def project_asset_refs(self, project_id):
-        path = self.index._project_path(project_id) / "project.json"
-        if not path.is_file():
-            return set()
-        try:
-            project = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return set()
-        refs = set()
+    @staticmethod
+    def asset_ref(value):
+        match = re.fullmatch(r"/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#]+)(?:[?#].*)?", value)
+        if match:
+            filename = unquote(match.group(2))
+            if filename not in ("", ".", "..") and filename == Path(filename).name and not any(char in filename for char in "/\\\x00"):
+                return match.group(1), filename
+        return None
 
-        def collect(value):
+    @classmethod
+    def asset_refs(cls, payload):
+        refs = set()
+        pending = [payload]
+        while pending:
+            value = pending.pop()
             if isinstance(value, dict):
-                for item in value.values(): collect(item)
+                pending.extend(value.values())
             elif isinstance(value, list):
-                for item in value: collect(item)
-            elif isinstance(value, str):
-                match = re.match(r"^/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#]+)", value)
-                if match:
-                    filename = unquote(match.group(2))
-                    if filename == Path(filename).name: refs.add((match.group(1), filename))
-
-        collect(project)
+                pending.extend(value)
+            elif isinstance(value, str) and (ref := cls.asset_ref(value)):
+                refs.add(ref)
         return refs
 
+    def project_asset_refs(self, project_id):
+        return self._stored_asset_refs(self.index._project_path(project_id) / "project.json")
 
-    def prompt_template_asset_refs(self):
-        payload = self.templates._read_prompt_templates() or {}
-        refs = set()
-        for template in payload.get("templates", []):
-            image = template.get("image") if isinstance(template, dict) else ""
-            match = re.match(r"^/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#]+)", str(image))
-            if match:
-                filename = unquote(match.group(2))
-                if filename == Path(filename).name:
-                    refs.add((match.group(1), filename))
-        return refs
+    def _stored_asset_refs(self, path):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("存储内容不是 JSON 对象")
+        except FileNotFoundError:
+            return set()
+        except (OSError, ValueError):
+            logger.warning("无法读取共享素材引用，保留素材: %s", path, exc_info=True)
+            return None
+        return self.asset_refs(payload)
 
-
-    def retained_asset_refs(self, index):
-        refs = self.prompt_template_asset_refs()
+    def retained_asset_refs(self, index, exclude_project=None):
+        refs = self.asset_refs(self.templates._read_prompt_templates())
         directory = self.config.data_dir / "conversations"
-        if directory.is_dir():
-            for path in directory.glob("*/conversation.json"):
-                try:
-                    text = path.read_text(encoding="utf-8")
-                    for match in re.finditer(r'/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#"\\\\]+)', text):
-                        filename = unquote(match.group(2))
-                        if filename == Path(filename).name:
-                            refs.add((match.group(1), filename))
-                except OSError:
-                    logger.warning("无法读取会话资产引用: %s", path)
-                    # 无法确认引用时，保留全部共享资源。
-                    for kind in self.config.asset_types:
-                        refs.update((kind, file.name) for file in (self.config.asset_dir / kind).glob("*") if file.is_file())
-        for project in index.get("projects", []):
-            refs.update(self.project_asset_refs(project["id"]))
+        paths = [*directory.glob("*/conversation.json"), *(
+            self.index._project_path(project["id"]) / "project.json"
+            for project in index.get("projects", []) if project["id"] != exclude_project
+        )]
+        for path in paths:
+            stored = self._stored_asset_refs(path)
+            if stored is None:
+                return None
+            refs.update(stored)
         return refs
 
+    @contextmanager
+    def stage_unreferenced_assets(self, urls, project_id, index, existing, payload):
+        requested = {ref for url in urls if (ref := self.asset_ref(url))}
+        candidates = (requested & self.asset_refs(existing)) - self.asset_refs(payload)
+        if candidates:
+            retained = self.retained_asset_refs(index, exclude_project=project_id)
+            candidates = candidates - retained if retained is not None else set()
+        staged = {}
+        try:
+            for kind, filename in sorted(candidates):
+                path = self.asset_path(kind, filename)
+                temporary = temp_path(path)
+                try:
+                    path.replace(temporary)
+                except FileNotFoundError:
+                    continue
+                staged[path] = temporary
+            yield staged
+        except BaseException:
+            for path, temporary in staged.items():
+                temporary.replace(path)
+            raise
+        else:
+            for temporary in staged.values():
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    logger.exception("无法清理已删除的素材暂存文件: %s", temporary)
 
-    def trash_project(self, project_id, retained_assets):
+    def trash_project(self, project_id, retained_assets, delete_assets=True):
         moved = []
         stamp = f"{now_iso().replace(':', '-')}-{project_id}"
-        for kind, filename in self.project_asset_refs(project_id) - retained_assets:
-            source = self.config.asset_dir / kind / filename
-            if source.is_file():
-                target = self.config.data_dir / "trash" / "assets" / kind / filename
-                target.parent.mkdir(parents=True, exist_ok=True)
-                identity = source.resolve()
-                shutil.move(str(source), str(target))
-                moved.append(identity)
+        if delete_assets and retained_assets is not None:
+            for kind, filename in (self.project_asset_refs(project_id) or set()) - retained_assets:
+                source = self.config.asset_dir / kind / filename
+                if source.is_file():
+                    target = self.config.data_dir / "trash" / "assets" / kind / filename
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    identity = source.resolve()
+                    shutil.move(str(source), str(target))
+                    moved.append(identity)
         source = self.index._project_path(project_id)
         if source.exists():
             self.config.trash_dir.mkdir(parents=True, exist_ok=True)
