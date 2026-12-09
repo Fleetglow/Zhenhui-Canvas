@@ -1,7 +1,6 @@
 import { escapeHtml, isVisibleImageTrigger } from './utils.js';
-import { errorHandler } from './ErrorHandler.js';
 import { trapFocus } from './focusTrap.js';
-import { imageDownloadExtension } from './imageDownload.js';
+import { downloadImage } from './imageDownload.js';
 import { generationDisplayNames } from './PlatformResolver.js';
 import { mountLightboxCompare } from './ImageCompare';
 import { playDrag } from './click-sfx.js';
@@ -49,8 +48,10 @@ function themedIcon(svgText) {
 }
 
 export class ImageLightbox {
-  constructor({ icons, onAction, state, getPlatforms, allowedActions }) {
+  constructor({ icons, onAction, state, getPlatforms, allowedActions, actionContent }) {
+    this.events = new AbortController();
     this.allowedActions = allowedActions;
+    this.actionContent = actionContent;
     this.icons = icons;
     this.onAction = onAction;
     this.getPlatforms = getPlatforms || (() => state?.nodeManager?.apiSettings?.platforms || []);
@@ -85,6 +86,13 @@ export class ImageLightbox {
     if (this.root?.classList.contains('is-open')) this.updateGenerationNames(this.currentImage()?.meta || {});
   }
 
+  updateFavorite(id, favorite) {
+    const image = this.images.find((entry) => entry.id === id);
+    if (!image) return;
+    image.favorite = favorite;
+    if (this.isOpen() && this.currentImage() === image) this.renderFavorite();
+  }
+
   icon(name) {
     return themedIcon(this.icons[name]);
   }
@@ -100,6 +108,7 @@ export class ImageLightbox {
           <div class="il-meta-pill"><span data-il="resolution">--</span><span class="il-separator" data-il="elapsed-separator">丨</span><span data-il="elapsed">0s</span></div>
           <div class="il-stage-actions">
             <button class="il-compare-button" type="button" hidden aria-pressed="false">${this.icon('compare')}<span>对比</span></button>
+            <button class="il-favorite inspiration-preview-fav" type="button" hidden>${this.icon('inspiration-favorite')}</button>
             <button class="il-download" type="button">${this.icon('preview-download')}<span>下载</span></button>
           </div>
           <button class="il-nav il-prev" type="button" aria-label="上一张" title="上一张" hidden>${this.icon('previewArrowLeft')}</button>
@@ -141,9 +150,11 @@ export class ImageLightbox {
               </div>
             </section>
             <div class="il-created" data-il="created"></div>
+            <p class="il-action-error" data-il="action-error" role="alert" hidden></p>
             <div class="il-actions">
               <button type="button" data-action="rerun">${this.icon('template-replace')}<span>再次运行</span></button>
               <button type="button" data-action="img2img">${this.icon('img2img')}<span>用做参考图</span></button>
+              <button type="button" data-action="source" hidden>${this.icon('agent-locate')}<span>打开来源</span></button>
               <button type="button" data-action="send">${this.icon('preview-send')}<span>发送到画布</span></button>
               <button type="button" data-action="delete">${this.icon('template-delete')}<span>彻底删除</span></button>
             </div>
@@ -162,10 +173,25 @@ export class ImageLightbox {
     document.body.appendChild(this.root);
     this.elements = Object.fromEntries(Array.from(this.root.querySelectorAll('[data-il]')).map((element) => [element.dataset.il, element]));
     this.stage = this.root.querySelector('.il-stage');
+    if (this.actionContent) {
+      const main = document.createElement('div');
+      main.className = 'il-stage-with-content';
+      this.stage.before(main);
+      main.append(this.stage, this.actionContent);
+      this.stageResize = new ResizeObserver(() => {
+        if (!this.isOpen()) return;
+        this.applyResultGeometry(this.currentImage());
+        this.applyTransform();
+      });
+      this.stageResize.observe(this.stage);
+    }
+    this.favoriteButton = this.root.querySelector('.il-favorite');
     this.pager = this.stage.querySelector('.il-pager');
     this.prevButton = this.stage.querySelector('.il-prev');
     this.nextButton = this.stage.querySelector('.il-next');
-    this.renderCompare = mountLightboxCompare(this.stage.querySelector('.il-image-compare'));
+    const compare = mountLightboxCompare(this.stage.querySelector('.il-image-compare'));
+    this.renderCompare = compare.render;
+    this.unmountCompare = compare.unmount;
     this.result = this.stage.querySelector('.il-result');
     this.original = this.stage.querySelector('.il-original');
     this.compareButton = this.root.querySelector('.il-compare-button');
@@ -173,8 +199,6 @@ export class ImageLightbox {
     this.promptSection = this.root.querySelector('.il-prompt-section');
     this.refsSection = this.root.querySelector('.il-refs-section');
     this.paramsSection = this.root.querySelector('.il-params-section');
-    this.rerunButton = this.root.querySelector('[data-action="rerun"]');
-    this.sendButton = this.root.querySelector('[data-action="send"]');
     this.expandButton = this.root.querySelector('.il-expand');
     this.copyButton = this.root.querySelector('.il-copy');
     this.copyNotice = this.root.querySelector('.il-copy-notice');
@@ -195,6 +219,7 @@ export class ImageLightbox {
       playDrag();
       this.navigate(1);
     });
+    this.favoriteButton.addEventListener('click', () => this.runAction('favorite', this.favoriteButton));
     this.root.querySelector('.il-download').addEventListener('click', () => this.download());
     this.root.querySelector('.il-copy').addEventListener('click', () => this.copyPrompt());
     this.expandButton.addEventListener('click', () => this.togglePrompt());
@@ -227,19 +252,31 @@ export class ImageLightbox {
     this.stage.addEventListener('pointercancel', (event) => this.endPan(event));
     const resizeHandle = this.root.querySelector('.il-panel-resize-handle');
     resizeHandle.addEventListener('pointerdown', (event) => this.startPanelResize(event));
-    document.addEventListener('pointermove', (event) => this.movePanelResize(event));
-    document.addEventListener('pointerup', (event) => this.endPanelResize(event));
-    document.addEventListener('pointercancel', (event) => this.endPanelResize(event));
-    document.addEventListener('keydown', (event) => this.handleKeydown(event), true);
+    const { signal } = this.events;
+    document.addEventListener('pointermove', (event) => this.movePanelResize(event), { signal });
+    document.addEventListener('pointerup', (event) => this.endPanelResize(event), { signal });
+    document.addEventListener('pointercancel', (event) => this.endPanelResize(event), { signal });
+    document.addEventListener('keydown', (event) => this.handleKeydown(event), { capture: true, signal });
+  }
+
+  destroy() {
+    this.close();
+    this.events.abort();
+    this.stageResize?.disconnect();
+    this.unmountCompare?.();
+    this.root?.remove();
+    this.root = null;
+    this.images = [];
   }
 
   isOpen() {
     return Boolean(this.root?.classList.contains('is-open'));
   }
 
-  open({ nodeId, imageId, images, compare = false, trigger = null, returnFocusFallback = null }) {
+  open({ nodeId, imageId, images, compare = false, trigger = null, returnFocusFallback = null, allowedActions = this.allowedActions }) {
     if (this.isOpen()) return;
     this.ensureRoot();
+    this.openActions = allowedActions;
     this.nodeId = nodeId;
     this.images = Array.isArray(images) ? images : [];
     this.index = Math.max(0, this.images.findIndex((image) => String(image.id) === String(imageId)));
@@ -256,6 +293,7 @@ export class ImageLightbox {
   close() {
     if (!this.root?.classList.contains('is-open')) return;
     this.root.classList.remove('is-open', 'is-compare', 'is-panning');
+    if (this.actionContent) this.actionContent.hidden = true;
     this.focusTrap?.release();
     this.focusTrap = null;
     clearTimeout(this.copyNoticeTimer);
@@ -264,13 +302,16 @@ export class ImageLightbox {
     this.copyButton?.classList.remove('is-success');
     this.hideDeleteConfirmation();
     if (this.copyNotice) this.copyNotice.textContent = '';
-    this.result.src = '';
-    this.original.src = '';
+    this.result.onload = null;
+    this.result.onerror = null;
+    this.result.removeAttribute('src');
+    this.original.removeAttribute('src');
     this.original.alt = '';
     this.renderCompare(false, ++this.renderVersion);
     const focusTarget = isVisibleImageTrigger(this.returnFocus) ? this.returnFocus : this.returnFocusFallback?.();
     this.returnFocus = null;
     this.returnFocusFallback = null;
+    this.images = [];
     if (isVisibleImageTrigger(focusTarget)) focusTarget.focus();
   }
 
@@ -299,7 +340,9 @@ export class ImageLightbox {
       this.renderMeasuredData();
       this.updateZoomReadout();
     };
-    this.result.src = image.url;
+    this.result.onerror = () => {
+      if (version === this.renderVersion) this.showActionError('图片加载失败，请重新打开预览');
+    };
     this.renderCompare(this.compare, version);
     if (this.compare) {
       this.original.alt = '参考图';
@@ -316,10 +359,20 @@ export class ImageLightbox {
     this.elements.elapsed.hidden = !hasElapsed;
     if (this.elements['elapsed-separator']) this.elements['elapsed-separator'].hidden = !hasElapsed;
     this.renderInfo(image, version);
+    this.result.src = image.url;
     if (this.result.complete && this.result.naturalWidth) this.result.onload();
   }
 
+  renderFavorite() {
+    const favorite = Boolean(this.currentImage()?.favorite);
+    this.favoriteButton.hidden = !this.openActions?.includes('favorite');
+    this.favoriteButton.setAttribute('aria-pressed', String(favorite));
+    this.favoriteButton.title = this.favoriteButton.ariaLabel = favorite ? '取消收藏' : '收藏';
+  }
+
   renderInfo(image, version) {
+    this.renderFavorite();
+    this.showActionError('');
     clearTimeout(this.copyNoticeTimer);
     this.copyNoticeTimer = null;
     this.copyNotice.classList.remove('is-visible');
@@ -342,12 +395,11 @@ export class ImageLightbox {
     
     // 上传的图片没有生成参数，不显示"再次运行"和"发送到画布"按钮
     const hasGenerationMeta = Boolean(meta.platform || meta.model || meta.request?.platformId || meta.request?.model);
-    if (this.rerunButton) this.rerunButton.hidden = !hasGenerationMeta;
-    if (this.sendButton) this.sendButton.hidden = !hasGenerationMeta;
-    if (this.allowedActions) {
-      for (const button of this.root.querySelectorAll('.il-actions [data-action]')) {
-        button.hidden ||= !this.allowedActions.includes(button.dataset.action);
-      }
+    for (const button of this.root.querySelectorAll('.il-actions [data-action]')) {
+      const action = button.dataset.action;
+      button.hidden = Boolean((action === 'rerun' || action === 'send') && !hasGenerationMeta
+        || action === 'source' && !this.openActions?.includes('source')
+        || this.openActions && !this.openActions.includes(action));
     }
     const hasGenerationNames = this.updateGenerationNames(meta);
     const params = {
@@ -638,7 +690,7 @@ export class ImageLightbox {
     const extension = cleanUrl.match(/\.([a-z0-9]+)$/i)?.[1];
     if (extension && /^(png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(extension)) return normalizeFormat(extension);
     try {
-      const response = await fetch(image.url);
+      const response = await fetch(image.url, { signal: this.events.signal });
       if (!response.ok) return '';
       return normalizeFormat((await response.blob()).type);
     } catch {
@@ -646,29 +698,20 @@ export class ImageLightbox {
     }
   }
 
+  showActionError(message) {
+    const notice = this.elements['action-error'];
+    notice.textContent = message;
+    notice.hidden = !message;
+  }
+
   async download() {
     const image = this.currentImage();
     if (!image?.url) return;
-    // [M12] 此前既没有 try/catch、也不看 `!response.ok` 之外的分支：fetch 失败（断网 /
-    // 资源已被清理 / 后端未启动）会让本方法抛出**未处理的 Promise 拒绝** ——
-    // 用户点「下载」后什么都没发生，控制台之外没有任何提示。
+    this.showActionError('');
     try {
-      const response = await fetch(image.url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
-      const format = await imageDownloadExtension(blob, image.url);
-      const link = document.createElement('a');
-      const objectUrl = URL.createObjectURL(blob);
-      try {
-        link.href = objectUrl;
-        link.download = `image-${Date.now()}${format ? `.${format}` : ''}`;
-        link.click();
-      } finally {
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      }
+      await downloadImage(image.url, this.events.signal);
     } catch (error) {
-      console.error('下载图片失败', error);
-      errorHandler.show('图片下载失败，请检查网络后重试', 6000);
+      if (this.isOpen() && this.currentImage() === image) this.showActionError('图片下载失败，请重试');
     }
   }
 
@@ -695,23 +738,33 @@ export class ImageLightbox {
 
   async runAction(action, button) {
     const image = this.currentImage();
-    if (!image || typeof this.onAction !== 'function' || this.allowedActions && !this.allowedActions.includes(action)) return;
+    if (!image || typeof this.onAction !== 'function' || this.openActions && !this.openActions.includes(action)) return;
     button.disabled = true;
+    this.showActionError('');
     try {
       const completed = await this.onAction(action, {
         nodeId: this.nodeId,
         image,
+        trigger: button,
         naturalWidth: Number(image.width) || this.result.naturalWidth,
         naturalHeight: Number(image.height) || this.result.naturalHeight,
       });
       if (completed !== false) this.close();
+    } catch (error) {
+      if (this.isOpen() && this.currentImage() === image) {
+        const message = error.name === 'TimeoutError' ? '操作超时，请重试' : error instanceof TypeError ? '连接失败，请重试' : error.message;
+        this.showActionError(message || '操作失败，请重试');
+      }
     } finally {
       button.disabled = false;
+      if (action === 'favorite' && this.isOpen()) this.renderFavorite();
     }
   }
 
   handleKeydown(event) {
     if (!this.root?.classList.contains('is-open')) return;
+    if (this.actionContent?.contains(event.target)
+        && (event.key !== 'Escape' || event.target.closest('details[open]'))) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopImmediatePropagation();

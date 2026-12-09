@@ -33,8 +33,16 @@ export function createImageLightboxLoader(options, onLoadError) {
       ++requestId;
       lightbox?.close();
     },
+    destroy() {
+      ++requestId;
+      lightbox?.destroy();
+      lightbox = undefined;
+    },
     refreshGenerationNames() {
       lightbox?.refreshGenerationNames();
+    },
+    updateFavorite(id, favorite) {
+      lightbox?.updateFavorite(id, favorite);
     },
   };
 }

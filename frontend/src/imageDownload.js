@@ -16,3 +16,20 @@ export async function imageDownloadExtension(blob, url) {
   const urlMatch = String(url || '').split(/[?#]/)[0].match(/\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i);
   return urlMatch ? urlMatch[1].toLowerCase().replace('jpeg', 'jpg') : '';
 }
+
+export async function downloadImage(url, signal) {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error('图片下载失败，请重试');
+  const blob = await response.blob();
+  const format = await imageDownloadExtension(blob, url);
+  signal?.throwIfAborted();
+  const link = document.createElement('a');
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    link.href = objectUrl;
+    link.download = `image-${Date.now()}${format ? `.${format}` : ''}`;
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+}

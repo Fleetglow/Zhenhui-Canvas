@@ -102,10 +102,15 @@ class AssetService:
         if candidates:
             retained = self.retained_asset_refs(index, exclude_project=project_id)
             candidates = candidates - retained if retained is not None else set()
+        with self.stage_asset_paths(self.asset_path(kind, filename) for kind, filename in sorted(candidates)) as staged:
+            yield staged
+
+    @staticmethod
+    @contextmanager
+    def stage_asset_paths(paths):
         staged = {}
         try:
-            for kind, filename in sorted(candidates):
-                path = self.asset_path(kind, filename)
+            for path in paths:
                 temporary = temp_path(path)
                 try:
                     path.replace(temporary)

@@ -115,8 +115,8 @@ class StorageService:
                                     destination.write(file, f"{root}/conversations/{directory.name}/assets/{kind}/{file.name}")
             history = self._history_service()
             if history is not None:
-                favorites = self._validate_favorites(history.export_favorites())
-                destination.writestr(f"{root}/history/favorites.json", json.dumps(favorites))
+                for name, ids in history.export_state().items():
+                    destination.writestr(f"{root}/history/{name}.json", json.dumps(self._validate_history_ids(ids)))
 
 
     def _history_service(self):
@@ -124,11 +124,11 @@ class StorageService:
 
 
     @staticmethod
-    def _validate_favorites(ids):
+    def _validate_history_ids(ids):
         if (not isinstance(ids, list)
                 or any(not isinstance(item, str) or not re.fullmatch(r"[a-f0-9]{64}", item) for item in ids)
                 or len(set(ids)) != len(ids)):
-            raise HTTPException(status_code=400, detail="历史收藏数据格式无效")
+            raise HTTPException(status_code=400, detail="历史备份数据格式无效")
         return ids
 
 
@@ -396,7 +396,7 @@ class StorageService:
                        or (len(relative.parts) == 5 and relative.parts[2] == "assets"
                            and relative.parts[3] in self.config.asset_types))):
                 target = staging / relative
-            elif relative == Path("history/favorites.json"):
+            elif relative in (Path("history/favorites.json"), Path("history/deleted_items.json")):
                 target = staging / relative
             elif len(relative.parts) == 3 and relative.parts[0] == "assets" and relative.parts[1] in self.config.asset_types and relative.parts[2] == Path(relative.parts[2]).name:
                 target = staging / "assets" / relative.relative_to("assets")
@@ -404,7 +404,7 @@ class StorageService:
                 target = staging / relative
             else:
                 continue
-            if relative == Path("history/favorites.json"):
+            if relative.parent == Path("history"):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(self._read_zip_member(archive, name, budget))
             else:
@@ -493,23 +493,23 @@ class StorageService:
                     jobs = json.loads(path.read_text(encoding="utf-8"))
                     if not isinstance(jobs, dict) or any(not isinstance(job, dict) for job in jobs.values()):
                         raise HTTPException(status_code=400, detail="数据包内任务数据格式无效")
-        favorites = staging / "history" / "favorites.json"
-        if favorites.is_file():
-            self._validate_favorites(json.loads(favorites.read_text(encoding="utf-8")))
-            if self._history_service() is None:
-                raise HTTPException(status_code=400, detail="历史收藏服务不可用，无法导入收藏")
+        for name in ("favorites", "deleted_items"):
+            path = staging / "history" / f"{name}.json"
+            if path.is_file():
+                self._validate_history_ids(json.loads(path.read_text(encoding="utf-8")))
+                if self._history_service() is None:
+                    raise HTTPException(status_code=400, detail="历史服务不可用，无法导入历史状态")
 
 
     def _swap_imported_project_dirs(self, staging: Path):
         history = self._history_service()
         favorites_file = staging / "history" / "favorites.json"
-        favorites = None
+        deleted_file = staging / "history" / "deleted_items.json"
         if history is not None:
-            # 旧包不含收藏时也先保留集合，避免重建缓存期间清理掉有效收藏。
-            favorites = self._validate_favorites(
-                json.loads(favorites_file.read_text(encoding="utf-8")) if favorites_file.is_file()
-                else history.export_favorites()
-            )
+            # 旧包保留此前的收藏兼容行为。缺少删除清单表示备份中没有隐藏记录。
+            favorites = (json.loads(favorites_file.read_text(encoding="utf-8")) if favorites_file.is_file()
+                         else history.export_state()["favorites"])
+            deleted_items = json.loads(deleted_file.read_text(encoding="utf-8")) if deleted_file.is_file() else []
         self._replace_directory(self.config.projects_dir, staging / "projects")
         self._replace_directory(self.config.asset_dir, staging / "assets")
         self._replace_directory(self.config.templates_dir, staging / "templates")
@@ -519,11 +519,7 @@ class StorageService:
             self._replace_directory(Path(self.config.data_dir) / "conversations", staging / "conversations")
         self.jobs.reindex_job_stores()
         if history is not None:
-            invalidate = getattr(history, "invalidate_index", None)
-            if callable(invalidate):
-                invalidate()
-            history.ensure_index()
-            history.import_favorites(favorites)
+            history.restore_state(favorites, deleted_items)
 
 
     def _rollback_import(self, backup: Path | None, include_config: bool, include_project: bool) -> bool:

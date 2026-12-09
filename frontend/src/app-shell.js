@@ -25,7 +25,7 @@ export const pages = [
   { id: 'inspiration', label: '灵感', icon: 'generate', description: '灵感内容即将上线，先从画布开始创作。' },
   { id: 'chat', label: '对话', icon: 'agent-new-chat', description: '独立对话即将上线，现有对话仍可在画布中使用。' },
   { id: 'projects', label: '画布', icon: 'grid' },
-  { id: 'history', label: '历史', icon: 'folder', description: '历史图库即将上线，现有生成记录仍可在画布中查看。' },
+  { id: 'history', label: '历史', icon: 'folder' },
 ];
 
 const icon = (name) => String(icons[name] || '').replaceAll('#1C2024', 'currentColor').replaceAll('#1F2533', 'currentColor');

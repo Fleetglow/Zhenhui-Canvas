@@ -784,7 +784,13 @@ export function createConversationStore({ onChange, onError, onQuestion, onBackg
           }
         } else if (live(scope) && jobs.some((job) => job.jobId === jobId)) {
           const payload = await markUnconfirmed(kind, jobId, scope, error);
-          if (payload && !TERMINAL.has(payload.status)) void launch(kind, jobId, scope, payload, true);
+          if (payload) {
+            if (current.pending && payload.status !== 'cancelled') current = { ...current, pending: false };
+            if (!TERMINAL.has(payload.status)) void launch(kind, jobId, scope, payload, true);
+            return copy(payload);
+          }
+          // A failed lookup leaves the submitted job recorded for GET-only recovery in the conversation.
+          error.unconfirmedJobId = jobId;
         }
         throw error;
       } finally { if (!disposed && scope.epoch === epoch) { submitting = false; emit(); } }

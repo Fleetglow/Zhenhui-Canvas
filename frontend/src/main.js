@@ -28,7 +28,7 @@ import { mergePrompt } from './promptTemplateState.js';
 import { AgentPanel } from './AgentPanel.js';
 import { errorHandler } from './ErrorHandler.js';
 import { EventRouter } from './EventRouter.js';
-import { escapeHtml, migrateLegacyStorageKeys } from './utils.js';
+import { escapeHtml, migrateLegacyStorageKeys, scopedImageAsset } from './utils.js';
 import { switchThemeWithReveal } from './theme-reveal.js';
 
 migrateLegacyStorageKeys();
@@ -1397,7 +1397,9 @@ async function init() {
   // 初始化错误处理器
   errorHandler.init();
 
-  const requestedProjectId = new URLSearchParams(location.search).get('projectId');
+  const startupParams = new URLSearchParams(location.search);
+  const requestedProjectId = startupParams.get('projectId');
+  const requestedAsset = scopedImageAsset(startupParams.get('asset'), 'projects', requestedProjectId);
   const settingsRequest = loadGeneralSettings();
   if (!requestedProjectId) {
     await settingsRequest;
@@ -1566,6 +1568,11 @@ async function init() {
   // 初始变换
   updateInteractionMode();
   updateTransform();
+  if (requestedAsset && projectReady && state.projectId === requestedProjectId) {
+    // 历史页已提供归属明确的原图地址，无需加载画布的全部生成记录。
+    const image = { id: requestedAsset, url: requestedAsset };
+    void state.imageLightbox.open({ imageId: image.id, images: [image], allowedActions: ['img2img'] });
+  }
   void importInspiration();
 }
 

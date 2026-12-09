@@ -3,6 +3,19 @@ export function isVisibleImageTrigger(element) {
     && (element.checkVisibility?.({ visibilityProperty: true }) ?? element.getClientRects().length));
 }
 
+export function scopedImageAsset(value, collection, sourceId) {
+  if (!value || !/^[a-f0-9]{32}$/.test(sourceId)) return '';
+  try {
+    const url = new URL(value, location.origin);
+    const prefix = `/api/${collection}/${sourceId}/assets/`;
+    if (url.origin === location.origin && url.pathname.startsWith(prefix)
+        && /^[^/]+\/[^/]+$/.test(url.pathname.slice(prefix.length))) {
+      return url.pathname + url.search;
+    }
+  } catch {}
+  return '';
+}
+
 export function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')

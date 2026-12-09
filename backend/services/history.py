@@ -8,9 +8,10 @@ import math
 import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi import HTTPException
 
@@ -43,16 +44,24 @@ class HistoryService:
                     image_id TEXT NOT NULL, prompt TEXT NOT NULL,
                     created_at INTEGER NOT NULL, url TEXT NOT NULL,
                     thumbnail_url TEXT NOT NULL, parameters TEXT NOT NULL,
-                    source_name TEXT NOT NULL, model TEXT NOT NULL
+                    source_name TEXT NOT NULL, model TEXT NOT NULL, asset_key TEXT
                 );
                 CREATE INDEX IF NOT EXISTS history_order ON items(created_at, id);
                 CREATE INDEX IF NOT EXISTS history_source ON items(source_type, source_id);
                 CREATE TABLE IF NOT EXISTS favorites (item_id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS deleted_items (item_id TEXT PRIMARY KEY);
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(sources)")}
             for column, definition in (("mtime_ns", "INTEGER"), ("size", "INTEGER"), ("name", "TEXT NOT NULL DEFAULT ''")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE sources ADD COLUMN {column} {definition}")
+            if not any(row[1] == "asset_key" for row in db.execute("PRAGMA table_info(items)")):
+                with db:
+                    db.execute("ALTER TABLE items ADD COLUMN asset_key TEXT")
+                    db.executemany("UPDATE items SET asset_key = ? WHERE id = ?", (
+                        (self._asset_key(row["url"]), row["id"]) for row in db.execute("SELECT id, url FROM items")
+                    ))
+            db.execute("CREATE INDEX IF NOT EXISTS history_asset ON items(asset_key)")
             with db:
                 yield db
         finally:
@@ -127,7 +136,8 @@ class HistoryService:
             if not thumbnail:
                 thumbnail = url + "/thumbnail" if url.startswith(("/api/assets/", "/api/projects/", "/api/conversations/")) and "/assets/" in url else url
             rows[item_id] = (item_id, source_type, source_id, record_id, image_id, prompt,
-                             created_at, url, thumbnail, json.dumps(parameters, ensure_ascii=False), source_name, model)
+                             created_at, url, thumbnail, json.dumps(parameters, ensure_ascii=False), source_name, model,
+                             self._asset_key(url))
             image_keys.add((record_id, image_id))
 
         for position, record in enumerate(payload.get("generationLogs", [])):
@@ -183,7 +193,7 @@ class HistoryService:
 
     def _replace(self, db, source_type, source_id, rows, signature, name):
         db.execute("DELETE FROM items WHERE source_type = ? AND source_id = ?", (source_type, source_id))
-        db.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        db.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
         db.execute("INSERT OR REPLACE INTO sources (source_type, source_id, mtime_ns, size, name) VALUES (?, ?, ?, ?, ?)",
                    (source_type, source_id, *signature, name))
 
@@ -323,7 +333,8 @@ class HistoryService:
             where.append(f"(i.created_at, i.id) {operator} (?, ?)")
             values.extend(position)
         direction = "DESC" if sort == "newest" else "ASC"
-        sql = "SELECT i.*, f.item_id IS NOT NULL AS favorite FROM items i LEFT JOIN favorites f ON f.item_id = i.id"
+        sql = "SELECT i.*, f.item_id IS NOT NULL AS favorite FROM items i LEFT JOIN favorites f ON f.item_id = i.id LEFT JOIN deleted_items d ON d.item_id = i.id"
+        where.append("d.item_id IS NULL")
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += f" ORDER BY i.created_at {direction}, i.id {direction} LIMIT ?"
@@ -345,24 +356,24 @@ class HistoryService:
             next_cursor = base64.urlsafe_b64encode(json.dumps(token, separators=(",", ":")).encode()).decode().rstrip("=")
         return {"items": items, "nextCursor": next_cursor, "hasMore": has_more}
 
-    def invalidate_index(self):
-        """Drop rebuildable caches after a restore, preserving independent favorites."""
+    def export_state(self) -> dict[str, list[str]]:
         with self._lock, self._database(Path(self.config.data_dir)) as db:
+            return {table: [row[0] for row in db.execute(f"SELECT item_id FROM {table} ORDER BY item_id")
+                            if isinstance(row[0], str) and _ITEM_ID.fullmatch(row[0])]
+                    for table in ("favorites", "deleted_items")}
+
+    def restore_state(self, favorites, deleted_items):
+        """Replace history state and rebuild the index from the restored sources."""
+        data_dir = Path(self.config.data_dir)
+        projects = self._projects()
+        with self._lock, self._database(data_dir) as db:
             db.execute("DELETE FROM items")
             db.execute("DELETE FROM sources")
-
-    def export_favorites(self) -> list[str]:
-        with self._lock, self._database(Path(self.config.data_dir)) as db:
-            return [row[0] for row in db.execute("SELECT item_id FROM favorites ORDER BY item_id")
-                    if isinstance(row[0], str) and _ITEM_ID.fullmatch(row[0])]
-
-    def import_favorites(self, ids) -> None:
-        if not isinstance(ids, list) or any(not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id) for item_id in ids):
-            raise HTTPException(status_code=400, detail="无效的历史收藏备份")
-        values = sorted(set(ids))
-        with self._lock, self._database(Path(self.config.data_dir)) as db:
             db.execute("DELETE FROM favorites")
-            db.executemany("INSERT INTO favorites (item_id) VALUES (?)", [(item_id,) for item_id in values])
+            db.execute("DELETE FROM deleted_items")
+            db.executemany("INSERT INTO favorites VALUES (?)", ((item_id,) for item_id in favorites))
+            db.executemany("INSERT INTO deleted_items VALUES (?)", ((item_id,) for item_id in deleted_items))
+            self._ensure_index(db, data_dir, projects)
 
     def set_favorite(self, item_id, favorite):
         if not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id) or type(favorite) is not bool:
@@ -376,9 +387,105 @@ class HistoryService:
                 self._ensure_index(db, data_dir, projects)
                 if db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
                     raise HTTPException(status_code=404, detail="历史图片不存在")
+                if db.execute("SELECT 1 FROM deleted_items WHERE item_id = ?", (item_id,)).fetchone():
+                    raise HTTPException(status_code=404, detail="历史图片不存在")
                 if favorite:
                     db.execute("INSERT OR IGNORE INTO favorites VALUES (?)", (item_id,))
                 else:
                     db.execute("DELETE FROM favorites WHERE item_id = ?", (item_id,))
                 row = db.execute("SELECT i.*, f.item_id IS NOT NULL AS favorite FROM items i LEFT JOIN favorites f ON f.item_id = i.id WHERE i.id = ?", (item_id,)).fetchone()
                 return self._item(row)
+
+    def delete(self, ids, delete_assets=False, assets_service=None):
+        if (not isinstance(ids, list) or not ids or len(ids) > 1000
+                or any(not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id) for item_id in ids)
+                or type(delete_assets) is not bool):
+            raise HTTPException(status_code=400, detail="无效的历史删除参数")
+        ids = list(dict.fromkeys(ids))
+        data_dir = Path(self.config.data_dir)
+        projects = self._projects()
+        with self._lock:
+            if data_dir != Path(self.config.data_dir):
+                raise HTTPException(status_code=409, detail="数据目录已切换，请重试")
+            staged = {}
+            try:
+                # 数据库先提交。提交失败时，外层暂存上下文会把素材放回原位。
+                with ExitStack() as assets, self._database(data_dir) as db:
+                    self._ensure_index(db, data_dir, projects)
+                    rows = db.execute(
+                        f"SELECT i.*, d.item_id AS deleted FROM items i LEFT JOIN deleted_items d ON d.item_id = i.id WHERE i.id IN ({','.join('?' for _ in ids)})",
+                        ids,
+                    ).fetchall()
+                    if len(rows) != len(ids):
+                        raise HTTPException(status_code=404, detail="部分历史图片已不存在，请刷新后重试")
+                    if delete_assets:
+                        if assets_service is None:
+                            raise HTTPException(status_code=500, detail="素材服务不可用")
+                        paths = self._deletable_assets(db, rows, set(ids), projects, assets_service)
+                        staged = assets.enter_context(assets_service.stage_asset_paths(paths))
+                    db.executemany("INSERT OR IGNORE INTO deleted_items VALUES (?)", ((item_id,) for item_id in ids))
+                    db.executemany("DELETE FROM favorites WHERE item_id = ?", ((item_id,) for item_id in ids))
+            except OSError:
+                logger.exception("删除历史图片素材失败")
+                raise HTTPException(status_code=500, detail="本地图片删除失败，请重试") from None
+            for path in staged:
+                assets_service.thumbnails._invalidate(data_dir.resolve(), path)
+        return {"deleted": ids}
+
+    def _deletable_assets(self, db, rows, selected_ids, projects, assets_service):
+        paths = set()
+        retained_by_project = {}
+        shared_keys = set()
+        for row in rows:
+            key = row["asset_key"]
+            if not key or row["deleted"] or key in shared_keys:
+                continue
+            scope, kind, filename = key.split("/", 2)
+            source_id = row["source_id"]
+            if row["source_type"] == "conversation" and scope != source_id:
+                continue
+            if row["source_type"] == "project" and (scope != "project" or not row["url"].startswith(("/api/assets/", f"/api/projects/{source_id}/assets/"))):
+                continue
+            references = db.execute(
+                "SELECT i.id FROM items i LEFT JOIN deleted_items d ON d.item_id = i.id WHERE i.asset_key = ? AND d.item_id IS NULL",
+                (key,),
+            )
+            if any(reference[0] not in selected_ids for reference in references):
+                shared_keys.add(key)
+                continue
+            if scope == "project":
+                if source_id not in retained_by_project:
+                    retained_by_project[source_id] = assets_service.retained_asset_refs({"projects": projects}, exclude_project=source_id)
+                retained = retained_by_project[source_id]
+                if retained is None or (kind, filename) in retained:
+                    continue
+            path = self._local_asset_path(row, kind, filename, assets_service)
+            if path is not None:
+                paths.add(path)
+        return sorted(paths)
+
+    @staticmethod
+    def _asset_key(url):
+        match = re.fullmatch(r"/api/(?:(?:projects/[a-f0-9]{32}|conversations/([a-f0-9]{32}))/)?assets/(input|output)/([^/?#]+)(?:[?#].*)?", url)
+        if not match:
+            return None
+        scope, kind, filename = match.groups()
+        filename = unquote(filename)
+        if filename in ("", ".", "..") or any(char in filename for char in "/\\\x00"):
+            return None
+        return f"{scope or 'project'}/{kind}/{filename}"
+
+    @staticmethod
+    def _local_asset_path(row, kind, filename, assets_service):
+        source_type, source_id = row["source_type"], row["source_id"]
+        try:
+            root = assets_service.project_assets(source_id) if source_type == "project" else assets_service.conversation_assets(source_id, allow_retained=True)
+        except HTTPException:
+            return None
+        path = assets_service.asset_path(kind, filename) if source_type == "project" else root / kind / filename
+        try:
+            resolved = path.resolve(strict=False)
+            resolved.relative_to(root.resolve())
+        except (OSError, ValueError, RuntimeError):
+            raise HTTPException(status_code=400, detail="无效的图片资源路径") from None
+        return None if path.is_symlink() or resolved.is_dir() else resolved

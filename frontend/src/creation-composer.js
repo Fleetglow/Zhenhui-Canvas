@@ -491,7 +491,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
       if (currentCount + accepted.length >= MAX_FILES) { reportError(new Error('最多添加 32 张参考图片')); break; }
       accepted.push(file);
     }
-    if (accepted.length) onFiles?.(accepted);
+    if (accepted.length) return onFiles?.(accepted);
   };
   listen(fileInput, 'change', () => { acceptFiles([...fileInput.files]); fileInput.value = ''; });
   listen(root, 'dragover', (event) => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); root.classList.add('is-dragging'); } });
@@ -641,6 +641,7 @@ export function mountCreationComposer(container, { onChange, onSubmit, onFiles, 
 
   return {
     getValue: snapshot,
+    addFiles: acceptFiles,
     getPlatforms: () => platforms,
     platformName: (id) => platforms.find((item) => item.id === id)?.name || id || '未知平台',
     setValue(next, { reset = false } = {}) {

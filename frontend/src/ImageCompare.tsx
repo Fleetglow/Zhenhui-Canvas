@@ -235,5 +235,5 @@ export function mountLightboxCompare(host: HTMLElement) {
     <ImageCompare before={before} after={after} active={active} resetKey={resetKey} labels={false} corner={0} w="100%" h="100%" />,
   );
   flushSync(() => render(false, 0));
-  return render;
+  return { render, unmount: () => root.unmount() };
 }

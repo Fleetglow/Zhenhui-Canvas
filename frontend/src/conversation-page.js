@@ -13,6 +13,7 @@ import { readSetting } from './settingsStore.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 import { mountEyeTracker } from './mount-eye-tracker.js';
 import { mountConversationBackground } from './conversation-background.js';
+import { scopedImageAsset } from './utils.js';
 import { generationDisplayNames } from './PlatformResolver.js';
 import progressLoading from './assets/navigation/progress-loading.svg';
 import progressDownSvg from './assets/navigation/progress-down.svg?raw';
@@ -72,7 +73,7 @@ function templates() {
   });
 }
 
-export function mountConversationPage(container) {
+export function mountConversationPage(container, { conversationId, asset, reference, clearConversationTarget } = {}) {
   const root = document.createElement('section');
   root.className = 'conversation-page';
   root.innerHTML = `<aside class="conversation-sidebar" aria-label="对话列表">
@@ -540,6 +541,15 @@ export function mountConversationPage(container) {
   function imageRecords() {
     return generationRecords().flatMap((record) => (record.outputs || []).map((image, position) => ({ ...image, id: image.id || `${record.id}-${image.index ?? position}`, recordId: record.id, url: safeImage(image.url), meta: { ...record, refs: (record.refs || []).map((ref) => typeof ref === 'string' ? { url: ref } : ref) } })).filter((image) => image.url).sort((a, b) => (a.index ?? 0) - (b.index ?? 0)));
   }
+  function addReference(image) {
+    const value = composer.getValue();
+    const attachments = normalizeConversationAttachments([...value.attachments, { id: image.id, name: image.name || '参考图片', url: image.url }]);
+    if (attachments.length > 32) throw new Error('最多添加 32 张参考图');
+    if (attachments.length === value.attachments.length) return false;
+    composer.setValue({ attachments });
+    editDraft(composer.getValue());
+    return true;
+  }
   function preview(imageId, trigger, attachments = false) {
     const recordId = attachments ? null : trigger.closest('[data-record]')?.dataset.record;
     const images = attachments ? composer.getValue().attachments.map((image) => ({ ...image, url: pendingFiles.get(image.id)?.url || safeImage(image.url) })).filter((image) => image.url) : imageRecords().filter((image) => String(image.recordId) === recordId);
@@ -547,12 +557,8 @@ export function mountConversationPage(container) {
     lightboxHost = async (action, { image }) => {
       if (!active) return false;
       if (action === 'img2img') {
-        const value = composer.getValue();
-        const attachments = normalizeConversationAttachments([...value.attachments, { id: image.id, name: image.name || '参考图片', url: image.url }]);
-        if (attachments.length > 32) { error(new Error('最多添加 32 张参考图')); return false; }
-        if (attachments.length === value.attachments.length) return true;
-        composer.setValue({ attachments });
-        editDraft(composer.getValue());
+        try { addReference(image); }
+        catch (cause) { error(cause); return false; }
       } else if (action === 'rerun') {
         if (submitting || uploading) { error(new Error('请等待当前提交或上传完成')); return false; }
         const generation = records.querySelector(`[data-record="${CSS.escape(String(image.recordId))}"]`);
@@ -651,6 +657,7 @@ export function mountConversationPage(container) {
         await store.submit(value);
         if (!active) return;
         rememberConversation(store.current.id);
+        clearConversationTarget?.();
         // Do not erase text typed while the request was in flight.
         if (composer.getValue().prompt === value.prompt) {
           composer.setValue({ prompt: '', attachments: [], ...(value.mode === 'agent' && composer.getValue().skillId === value.skillId ? { skillId: '' } : {}) });
@@ -1026,8 +1033,14 @@ export function mountConversationPage(container) {
       root.querySelector(`[data-action="${collapsed ? 'expand' : 'collapse'}"]`).focus({ preventScroll: true });
     }
     if (action === 'bottom') { bottom(); composer.focus(); }
-    if (action === 'select' && !submitting && !uploading) await select(id);
-    if (action === 'new' && !submitting && !uploading) await newConversation();
+    if (action === 'select' && !submitting && !uploading) {
+      await select(id);
+      if (active && conversation?.id === id) clearConversationTarget?.();
+    }
+    if (action === 'new' && !submitting && !uploading) {
+      await newConversation();
+      if (active && !conversation) clearConversationTarget?.();
+    }
     if (action === 'preview') preview(id, target);
     if (action === 'download') {
       const image = imageRecords().find((item) => String(item.id) === id);
@@ -1039,13 +1052,7 @@ export function mountConversationPage(container) {
     }
     if (action === 'reference') {
       const image = imageRecords().find((item) => String(item.id) === id);
-      const value = composer.getValue();
-      if (image) {
-        const attachments = normalizeConversationAttachments([...value.attachments, { id: image.id, name: '生成图片', url: image.url }]);
-        if (attachments.length > 32) throw new Error('最多添加 32 张参考图');
-        if (attachments.length === value.attachments.length) return;
-        composer.setValue({ attachments }); editDraft(composer.getValue()); composer.focus();
-      }
+      if (image && addReference({ ...image, name: '生成图片' })) composer.focus();
     }
     if ((action === 'edit' || action === 'retry') && record) {
       const request = record.request || {};
@@ -1188,6 +1195,42 @@ export function mountConversationPage(container) {
     startupError = '';
     startupDismissed = false;
     if (resolvedStartup && noticeText.textContent === resolvedStartup) hideNotice();
+    if (conversationId === 'new') {
+      await newConversation();
+      if (active && !conversation && selectedVersion === initialSelectionVersion + 1 && reference instanceof File) {
+        await composer.addFiles([reference]);
+      }
+      return;
+    }
+    if (conversationId) {
+      await select(conversationId);
+      if (!active || selectedVersion !== initialSelectionVersion + 1 || conversation?.id !== conversationId) return;
+      if (reference) {
+        if (reference instanceof File) {
+          await composer.addFiles([reference]);
+        } else {
+          const url = scopedImageAsset(reference.url, 'conversations', conversationId);
+          if (!url) throw new Error('参考图不属于当前对话');
+          if (addReference({ ...reference, url })) await flushDraft();
+        }
+        if (active && conversation?.id === conversationId) composer.focus();
+      } else {
+        const url = scopedImageAsset(asset, 'conversations', conversationId);
+        if (!url) return;
+        const image = imageRecords().find((item) => item.url === url) || { id: url, url };
+        lightboxHost = (action, { image }) => {
+          if (!active || conversation?.id !== conversationId || action !== 'img2img') return false;
+          addReference(image);
+          return true;
+        };
+        lightboxPlatforms = composer.getPlatforms;
+        lightboxError = error;
+        void lightbox().open({
+          imageId: image.id, images: [image], allowedActions: ['img2img'], returnFocusFallback: () => scroll,
+        }, () => active && conversation?.id === conversationId && selectedVersion === initialSelectionVersion + 1);
+      }
+      return;
+    }
     if (!entries.length || rememberedConversation === 'new') return;
     const entry = entries.find((item) => item.id === rememberedConversation) || entries[0];
     await select(entry.id);

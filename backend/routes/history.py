@@ -4,7 +4,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class HistoryFavoriteRequest(BaseModel):
@@ -13,7 +13,13 @@ class HistoryFavoriteRequest(BaseModel):
     favorite: StrictBool
 
 
-def build_router(history_service):
+class HistoryDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+def build_router(history_service, assets_service=None):
     router = APIRouter()
 
     @router.get("/api/history")
@@ -27,6 +33,12 @@ def build_router(history_service):
         return await asyncio.to_thread(
             history_service.query,
             cursor=cursor, limit=limit, search=search, sort=sort, favorites=favorites,
+        )
+
+    @router.delete("/api/history")
+    async def delete_history(request: HistoryDeleteRequest):
+        return await asyncio.to_thread(
+            history_service.delete, request.ids, True, assets_service,
         )
 
     @router.put("/api/history/{item_id}/favorite")

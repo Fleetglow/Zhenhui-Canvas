@@ -12,6 +12,7 @@
 }
 
 .il-root.is-open { display: flex; }
+.il-action-error { margin: 0; color: var(--Text-Main); font-size: 14px; }
 
 .il-shell {
   display: flex;
@@ -23,12 +24,16 @@
   box-shadow: none;
 }
 
+.il-stage-with-content { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+
+.il-stage-with-content,
+.il-stage { background: var(--Background-Canvas); }
+
 .il-stage {
   position: relative;
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  background: var(--Background-Canvas);
   cursor: grab;
   user-select: none;
   touch-action: none;
@@ -61,6 +66,7 @@
 [data-il="elapsed"][hidden],
 [data-il="elapsed-separator"][hidden],
 .il-actions button[hidden],
+.il-favorite[hidden],
 .il-compare-button[hidden] { display: none !important; }
 
 .il-meta-pill,
@@ -115,6 +121,7 @@
   top: calc(var(--Spacing-16) * 1px);
   right: calc(var(--Spacing-16) * 1px);
   display: flex;
+  align-items: center;
   gap: calc(var(--Spacing-8) * 1px);
 }
 
@@ -133,6 +140,10 @@
   letter-spacing: calc(var(--Typography-Letter-spacing-1) * 1px);
 }
 
+.il-favorite { padding: 0; color: var(--Text-Main); cursor: pointer; }
+.il-favorite:disabled { opacity: .5; cursor: wait; }
+
+.il-favorite svg,
 .il-download svg,
 .il-compare-button svg,
 .il-actions svg,
