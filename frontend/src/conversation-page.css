@@ -101,7 +101,9 @@
 .conversation-prompt .conversation-message-attachment>img:not(.conversation-attachment-preview) { width:16px; height:16px; }
 .conversation-images { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:start; gap:4px; }
 .conversation-image { position:relative; width:100%; min-width:0; max-width:100%; overflow:hidden; background:#fff; }
-.conversation-image-generating { display:flex; box-sizing:border-box; width:min(100%,calc(480px * var(--placeholder-ratio,1))); flex-direction:column; align-items:center; justify-content:center; gap:24px; aspect-ratio:var(--placeholder-ratio,1); max-height:480px; border-radius:var(--Radius-12); background:var(--Colors-Accent-Accent-3); }
+.conversation-image-generating,.conversation-image.is-load-failed { display:flex; box-sizing:border-box; width:min(100%,calc(480px * var(--placeholder-ratio,1))); flex-direction:column; align-items:center; justify-content:center; aspect-ratio:var(--placeholder-ratio,1); max-height:480px; border-radius:var(--Radius-12); }
+.conversation-image-generating { gap:24px; background:var(--Colors-Accent-Accent-3); }
+.conversation-image.is-load-failed { min-height:40px; padding:8px; background:var(--Colors-Neutral-Neutral-Alpha-3); color:var(--Text-Second); font-size:12px; line-height:16px; text-align:center; }
 .conversation-image-status { color:var(--Text-Disable); font-size:12px; line-height:16px; }
 .conversation-image.is-failed { padding:16px; background:var(--Colors-Neutral-Neutral-Alpha-3); text-align:center; overflow-wrap:anywhere; }
 .conversation-image.is-failed .conversation-image-status { color:var(--Text-danger,#ca3838); }

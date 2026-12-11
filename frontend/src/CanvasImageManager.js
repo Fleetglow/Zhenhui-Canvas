@@ -513,13 +513,14 @@ export class CanvasImageManager {
 
   setError(record, failed) {
     if (!failed) { record.errorLabel?.remove(); record.errorLabel = null; return; }
-    if (!record.image.parentElement || record.errorLabel) return;
-    const label = document.createElement('span');
-    label.setAttribute('data-canvas-image-error', '');
-    label.textContent = record.current ? '更新失败' : '加载失败';
+    const parent = record.image.parentElement;
+    const state = record.current ? 'update' : 'load';
+    if (!parent || record.errorLabel?.getAttribute('data-canvas-image-error') === state) return;
+    const label = record.errorLabel || document.createElement('span');
+    label.setAttribute('data-canvas-image-error', state);
+    label.textContent = record.current ? '更新失败' : '图片加载失败';
     label.setAttribute('aria-label', record.current ? '图片更新失败，保留已有预览，将自动重试' : '图片加载失败，将自动重试');
-    label.style.cssText = 'position:absolute;left:2px;bottom:2px;max-width:calc(100% - 4px);z-index:2;pointer-events:none;background:#542c2c;color:#fff;font-size:11px;line-height:1.4;padding:2px 4px;border-radius:3px;';
-    record.image.parentElement.appendChild(label);
+    if (!record.errorLabel) parent.appendChild(label);
     record.errorLabel = label;
   }
 

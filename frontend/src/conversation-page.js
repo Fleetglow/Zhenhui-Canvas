@@ -100,6 +100,17 @@ export function mountConversationPage(container, { conversationId, asset, refere
   const list = root.querySelector('.conversation-list');
   const scroll = root.querySelector('.conversation-scroll');
   const records = root.querySelector('.conversation-records');
+  records.addEventListener('error', ({ target: image }) => {
+    if (!image.matches('.conversation-image > button > img')) return;
+    const tile = image.closest('.conversation-image');
+    const ratio = Number(image.getAttribute('width')) / Number(image.getAttribute('height'));
+    tile.style.setProperty('--placeholder-ratio', Number.isFinite(ratio) && ratio > 0 ? ratio : 1);
+    tile.classList.add('is-load-failed');
+    const notice = document.createElement('span');
+    notice.setAttribute('role', 'status');
+    notice.textContent = '图片加载失败';
+    tile.replaceChildren(notice);
+  }, { capture: true, signal });
   let referencePreview;
   function closeReferencePreview() { referencePreview?.remove(); referencePreview = null; }
   records.addEventListener('pointerover', (event) => {
@@ -812,7 +823,7 @@ export function mountConversationPage(container, { conversationId, asset, refere
       const loader = `<span class="generation-loader-boxes" aria-hidden="true">${Array.from({ length: 4 }, () => '<span class="generation-loader-box"><span></span><span></span><span></span><span></span></span>').join('')}</span>`;
       const footerError = imageFooterError(record, slots, generating);
       return `${heading}<article class="conversation-generation" data-group="${escape(groupId)}" data-record="${escape(record.id)}">${record.parentJobId ? '' : `<div class="conversation-prompt"><span class="conversation-prompt-preview" tabindex="0"><span class="conversation-prompt-text">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))}</span><span class="conversation-prompt-full">${messageAttachments(record.refs, true)}${escape((record.prompt || '').replace(/[\r\n]+/g, ' '))} ${button('use-prompt', '使用提示词', 'edit', 'class="conversation-use-prompt"')}</span></span><small>${escape([record.displayNames.platform, record.displayNames.model, specLabel].filter(Boolean).join(' 丨 '))}</small></div>`}
-        <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" style="--placeholder-ratio:${placeholderRatio}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : record.status === 'unconfirmed' ? '任务状态未确认' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : record.status === 'unconfirmed' ? '任务状态未确认' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url))}" alt="${escape(record.prompt || '生成图片')}" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
+        <div class="conversation-images">${slots.map((image, index) => !image ? `<div class="conversation-image conversation-image-generating${generating ? '' : ' is-failed'}" style="--placeholder-ratio:${placeholderRatio}" role="status" aria-label="第 ${index + 1} 张图片${generating ? '生成中' : record.status === 'unconfirmed' ? '任务状态未确认' : '未生成'}">${generationTimeBadge(null, record, generating)}${generating ? loader : icon('image')}<span class="conversation-image-status">${generating ? '图片生成中' : escape((record.failed || []).find((failure) => Number(failure.index) === index)?.reason || record.error || (record.status === 'cancelled' ? '已停止' : record.status === 'unconfirmed' ? '任务状态未确认' : '未生成图片'))}</span></div>` : `<div class="conversation-image"><button type="button" data-action="preview" data-id="${escape(image.id || `${record.id}-${index}`)}" aria-label="预览生成图片"><img loading="lazy" src="${escape(thumbnail(image.url) || safeImage(image.url))}" alt="" width="${Number(image.width) || 512}" height="${Number(image.height) || 512}"></button>${generationTimeBadge(image, record, false)}<div class="conversation-image-tools">${button('download', '下载', 'preview-download', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}${button('reference', '用作参考', 'image', `data-id="${escape(image.id || `${record.id}-${index}`)}"`)}</div></div>`).join('')}</div>
         ${footerError ? `<p class="conversation-error">${escape(footerError)}</p>` : ''}<div class="conversation-generation-actions">${button('edit', '重新编辑', 'edit')}${outputs.length ? button('retry', '再次生成', 'template-replace') : ''}${generating ? '' : button('delete', '删除本批次', 'delete')}</div></article>`;
     }).join('');
     for (const message of messages.filter((item) => item.role === 'assistant')) {

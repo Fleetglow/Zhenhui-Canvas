@@ -2820,6 +2820,37 @@
     img[data-canvas-original]:not([src]) {
       opacity: 0;
     }
+    [data-canvas-image-error] {
+      position: absolute;
+      z-index: 2;
+      pointer-events: none;
+    }
+    [data-canvas-image-error='load'] {
+      inset: 0;
+      display: grid;
+      place-content: center;
+      padding: 2px;
+      background: var(--Colors-Neutral-Neutral-Alpha-3);
+      color: var(--Text-Second);
+      font-size: 12px;
+      line-height: 16px;
+      text-align: center;
+    }
+    .generation-input-preview [data-canvas-image-error='load'] {
+      font-size: 10px;
+      line-height: 12px;
+    }
+    [data-canvas-image-error='update'] {
+      left: 2px;
+      bottom: 2px;
+      max-width: calc(100% - 4px);
+      padding: 2px 4px;
+      border-radius: 3px;
+      background: #542c2c;
+      color: #fff;
+      font-size: 11px;
+      line-height: 1.4;
+    }
     .preview-image-media img {
       display: block;
       width: 100%;
