@@ -275,6 +275,13 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
                 moved_assets = tuple(staged)
         else:
             atomic_write_text(path, content)
+        asset_cleanup = {"deleted": len(moved_assets), "retained": 0}
+        if project.deleteAssets:
+            requested = {ref for url in project.deleteAssets if (ref := assets_service.asset_ref(url))}
+            existing_refs = assets_service.asset_refs(existing)
+            staged_refs = {(source.parent.name, source.name) for source in moved_assets}
+            retained_refs = (requested & existing_refs) - staged_refs
+            asset_cleanup["retained"] = sum(assets_service.asset_path(*ref).is_file() for ref in retained_refs)
         item = next((item for item in index["projects"] if item["id"] == project_id), None)
         if item:
             item["updatedAt"] = now_iso()
@@ -296,7 +303,7 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
             await sse_service.broadcast_project(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), exclude=request.headers.get("X-Client-Id"), project_id=project_id)
         except Exception:
             logger.exception("画布已保存，跨窗口同步失败: %s", project_id)
-        return {"success": True, "revision": payload["revision"]}
+        return {"success": True, "revision": payload["revision"], "assetCleanup": asset_cleanup}
 
 
     @router.get("/api/projects/{project_id}/assets/{kind}/{filename}")

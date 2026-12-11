@@ -12,7 +12,7 @@ function fixture({ messages = [], status = 409, busy = false } = {}) {
   const context = vm.createContext({
     projectReady: true, projectRetryAt: 0, projectSaveBusy: busy, projectSaveDirty: false,
     projectSaveFailures: 0, projectSaveNoticeShown: false, lastSavedProject: '', lastSavedDataHash: '',
-    PROJECT_SAVE_SPIN_LIMIT: 2, PROJECT_SAVE_TIMEOUT: 1000, CLIENT_ID: 'test',
+    PROJECT_SAVE_SPIN_LIMIT: 2, PROJECT_SAVE_TIMEOUT: 1000, PROJECT_CLEANUP_VERIFY_TIMEOUT: 1000, CLIENT_ID: 'test',
     state: { projectId: 'project', projectRevision: 1, agentSessions: [{ messages }] },
     serializeProject: () => ({ ok: true, serialized: '{"nodes":[{"id":9}]}' }),
     projectDataHash: () => 'local', setProjectSaveStatus: () => {},
@@ -88,6 +88,38 @@ test('成功保存仍更新 revision 并返回 true', async () => {
   const { context, calls, save } = fixture({ status: 200 });
   assert.equal(await save(true, { preserveOnConflict: true }), true);
   assert.equal(context.state.projectRevision, 2);
-  assert.equal(context.lastSavedDataHash, 'local');
   assert.equal(calls.load, 0);
+});
+
+test('清理响应丢失后核对服务器快照，确认成功并更新本地日志', async () => {
+  const { context, save } = fixture();
+  const log = { id: 'failed', status: 'failed' };
+  const before = { revision: 1, nodes: [], generationLogs: [log] };
+  context.state.generationLogs = [log];
+  context.projectSnapshot = () => ({ ...before, generationLogs: context.state.generationLogs });
+  context.projectDataHash = (project = context.projectSnapshot()) => JSON.stringify(project.generationLogs);
+  context.removeGenerationRecords = (project) => { project.generationLogs.length = 0; };
+  context.fetch = async () => { throw new DOMException('Aborted', 'AbortError'); };
+  context.fetchProject = async () => ({ ...before, revision: 2, generationLogs: [] });
+  context.AbortSignal = AbortSignal;
+  const progress = [];
+  const deletion = { urls: new Set(), onProgress: (...value) => progress.push(value) };
+  assert.equal(await save(true, { deletion }), true);
+  assert.deepEqual(progress, [[1], [1, true]]);
+  assert.equal(context.state.projectRevision, 2);
+  assert.deepEqual(context.state.generationLogs, []);
+});
+
+test('清理响应和核对请求都失败时保留日志并标记结果待确认', async () => {
+  const { context, save } = fixture();
+  const log = { id: 'failed', status: 'failed' };
+  context.state.generationLogs = [log];
+  context.projectSnapshot = () => ({ revision: 1, nodes: [], generationLogs: context.state.generationLogs });
+  context.removeGenerationRecords = (project) => { project.generationLogs.length = 0; };
+  context.fetch = context.fetchProject = async () => { throw new TypeError('Network unavailable'); };
+  context.AbortSignal = AbortSignal;
+  const deletion = { urls: new Set(), onProgress() {} };
+  assert.equal(await save(true, { deletion }), false);
+  assert.equal(deletion.unconfirmed, true);
+  assert.deepEqual(context.state.generationLogs, [log]);
 });

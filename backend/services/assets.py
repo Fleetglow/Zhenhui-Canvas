@@ -5,7 +5,7 @@ import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from fastapi import HTTPException
 
@@ -44,8 +44,17 @@ class AssetService:
         return self.config.asset_dir, "/api/assets"
 
     @staticmethod
-    def asset_ref(value):
-        match = re.fullmatch(r"/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#]+)(?:[?#].*)?", value)
+    def asset_ref(value, *, include_complete_urls=False):
+        asset_path_pattern = r"/api/(?:projects/[a-f0-9]{32}/)?assets/(input|output)/([^/?#]+)(?:[?#].*)?"
+        match = re.fullmatch(asset_path_pattern, value)
+        # 完整地址只用于保护素材。多个域名可能指向同一套画布数据。
+        if not match and include_complete_urls and "/api/" in value:
+            try:
+                url = urlsplit(value.strip())
+                if url.netloc and url.scheme in ("", "http", "https"):
+                    match = re.fullmatch(asset_path_pattern, url.path)
+            except ValueError:
+                return None
         if match:
             filename = unquote(match.group(2))
             if filename not in ("", ".", "..") and filename == Path(filename).name and not any(char in filename for char in "/\\\x00"):
@@ -62,7 +71,7 @@ class AssetService:
                 pending.extend(value.values())
             elif isinstance(value, list):
                 pending.extend(value)
-            elif isinstance(value, str) and (ref := cls.asset_ref(value)):
+            elif isinstance(value, str) and (ref := cls.asset_ref(value, include_complete_urls=True)):
                 refs.add(ref)
         return refs
 

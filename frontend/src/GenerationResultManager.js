@@ -185,22 +185,23 @@ export class GenerationResultManager {
   }
 
   async splitAllGenerationResults(nodeId) {
+    if (this.nm.state.cleaningUnusedGenerationLogs) return false;
     const node = this.nm.nodes.get(nodeId);
     const results = isGenerationNode(node)
       ? this.nm.ensureGenerationData(node).results.filter((result) => result?.url)
       : [];
     if (!results.length) return false;
-    const measuredResults = await Promise.all(results.map(async (result) => {
-      const size = await this.nm.measureImageSize(result.url, result.width, result.height);
-      return { ...result, width: size.width, height: size.height };
-    }));
-    const sizes = measuredResults.map((result) => this.nm.getIdleGenerationSize(result.width, result.height));
-    const cellWidth = Math.max(...sizes.map((size) => size.width));
-    const cellHeight = Math.max(...sizes.map((size) => size.height));
-    const gap = 32;
-    const start = this.nm.findFreeNodePosition(cellWidth * 2 + gap, cellHeight * 2 + gap);
     this.nm.state.beginHistoryBatch?.();
     try {
+      const measuredResults = await Promise.all(results.map(async (result) => {
+        const size = await this.nm.measureImageSize(result.url, result.width, result.height);
+        return { ...result, width: size.width, height: size.height };
+      }));
+      const sizes = measuredResults.map((result) => this.nm.getIdleGenerationSize(result.width, result.height));
+      const cellWidth = Math.max(...sizes.map((size) => size.width));
+      const cellHeight = Math.max(...sizes.map((size) => size.height));
+      const gap = 32;
+      const start = this.nm.findFreeNodePosition(cellWidth * 2 + gap, cellHeight * 2 + gap);
       for (const [index, result] of measuredResults.entries()) {
         await this.nm.createPreviewDerivedNode(result, 'split', {
           position: {

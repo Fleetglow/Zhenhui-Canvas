@@ -1,3 +1,8 @@
+// 旧记录使用 images，新版记录可能同时带有默认的空 outputs。
+export function generationLogOutputField(log) {
+  return Array.isArray(log.outputs) && (log.outputs.length || !Array.isArray(log.images)) ? 'outputs' : 'images';
+}
+
 export function appendGenerationLog(logs, record, sequence) {
   const data = {
     id: `generation-log-${Date.now()}-${sequence}`,

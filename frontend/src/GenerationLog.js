@@ -1,6 +1,6 @@
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
 import { trapFocus } from './focusTrap.js';
-import { appendGenerationLog } from './generation-log-loader.js';
+import { appendGenerationLog, generationLogOutputField } from './generation-log-loader.js';
 import { createZipArchive } from './zip-archive.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 
@@ -34,12 +34,15 @@ async function copyText(text) {
 }
 
 export class GenerationLog {
-  constructor({ logs, icons, imageLightbox, onDeleteLog, onDeleteLogs }) {
+  constructor({ logs, icons, imageLightbox, onDeleteLog, onDeleteLogs, onDeleteUnusedLogs }) {
     this.logs = logs;
     this.icons = icons;
     this.imageLightbox = imageLightbox;
     this.onDeleteLog = onDeleteLog;
     this.onDeleteLogs = onDeleteLogs;
+    this.onDeleteUnusedLogs = onDeleteUnusedLogs;
+    this.cleanupStatus = '';
+    this.cleaningLogs = false;
     this.batchMode = false;
     this.selectedLogIds = new Set();
     this.returnFocus = null;
@@ -56,6 +59,9 @@ export class GenerationLog {
     this.root.addEventListener('pointerdown', (event) => this.handleSelectionPointerDown(event));
     this.root.addEventListener('pointermove', (event) => this.handleSelectionPointerMove(event));
     this.root.addEventListener('pointerup', (event) => this.handleSelectionPointerUp(event));
+    this.root.addEventListener('keydown', (event) => {
+      if (this.cleaningLogs && event.key === 'Tab') event.preventDefault();
+    });
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && this.root.classList.contains('is-open')) this.close();
     });
@@ -83,9 +89,11 @@ export class GenerationLog {
   }
 
   close() {
-    if (!this.root.classList.contains('is-open')) return;
+    if (this.cleaningLogs || !this.root.classList.contains('is-open')) return;
     ++this.openVersion;
     this.batchMode = false;
+    this.confirmation = null;
+    this.cleanupStatus = '';
     this.selectedLogIds.clear();
     this.root.classList.remove('is-open');
     this.focusTrap?.release();
@@ -106,26 +114,39 @@ export class GenerationLog {
     this.render();
   }
 
-  async deleteLogs(logs) {
-    if (this.deletingLogIds) return;
+  async deleteLogs(logs, onProgress) {
+    if (this.deletingLogIds) return null;
     const ids = new Set(logs.map((log) => String(log.id)));
     const current = this.logs.filter((log) => ids.has(String(log.id)));
-    if (!current.length) return this.render();
+    if (!current.length) {
+      this.render();
+      return 0;
+    }
     // 先隐藏记录，保存成功后才从画布数据中移除。
     this.deletingLogIds = ids;
-    this.selectedLogIds.clear();
     this.render();
+    let count = current.length;
     try {
       if (this.onDeleteLogs) {
-        await this.onDeleteLogs(current);
+        const saved = await this.onDeleteLogs(current, onProgress && ((deletingCount, verifying) => {
+          count = deletingCount;
+          onProgress(deletingCount, verifying);
+        }));
+        if (saved === false) return null;
+        if (saved === 'unconfirmed') {
+          if (!onProgress) this.cleanupStatus = '清理结果待确认，请刷新页面后查看。';
+          return saved;
+        }
       } else {
+        onProgress?.(current.length);
         const completed = await Promise.all(current.map((log) => this.onDeleteLog?.(log)));
-        if (completed.every((result) => result !== false)) {
-          for (let index = this.logs.length - 1; index >= 0; index -= 1) {
-            if (ids.has(String(this.logs[index].id))) this.logs.splice(index, 1);
-          }
+        if (completed.includes(false)) return null;
+        for (let index = this.logs.length - 1; index >= 0; index -= 1) {
+          if (ids.has(String(this.logs[index].id))) this.logs.splice(index, 1);
         }
       }
+      for (const log of current) this.selectedLogIds.delete(log.id);
+      return count;
     } finally {
       this.deletingLogIds = null;
       this.render();
@@ -144,7 +165,7 @@ export class GenerationLog {
   async downloadSelectedLogs() {
     const outputs = this.logs
       .filter((log) => this.selectedLogIds.has(log.id))
-      .flatMap((log) => log.outputs || []);
+      .flatMap((log) => log[generationLogOutputField(log)] || []);
     if (!outputs.length) return window.alert('选中的记录没有可下载图片');
     try {
       const files = {};
@@ -172,7 +193,7 @@ export class GenerationLog {
   }
 
   handleSelectionPointerDown(event) {
-    if (!this.batchMode || event.button !== 0) return;
+    if (this.cleaningLogs || !this.batchMode || event.button !== 0) return;
     if (event.target.closest('.gl-delete, .gl-select, .gl-batch-actions, .gl-header-actions')) return;
     const grid = event.target.closest('.gl-grid');
     const card = event.target.closest('.gl-card');
@@ -242,10 +263,11 @@ export class GenerationLog {
     this.render();
   }
 
-  requestLogDeletion(logs, trigger) {
+  requestLogDeletion(logs, trigger, failed = false) {
     if (this.deletingLogIds || !logs.length) return;
-    this.confirmation = { logs, anchor: getConfirmationAnchor(trigger, 280, 170) };
+    this.confirmation = { logs, failed, anchor: getConfirmationAnchor(trigger, 280, 170) };
     this.render();
+    if (failed) this.root.querySelector('[data-action="cancel-delete-confirmation"]')?.focus();
   }
 
   deleteSelectedLogs(trigger) {
@@ -253,7 +275,63 @@ export class GenerationLog {
   }
 
   deleteFailedLogs(trigger) {
-    this.requestLogDeletion(this.logs.filter((log) => log.status === 'failed'), trigger);
+    if (this.deletingLogIds) return;
+    const logs = this.logs.filter((log) => log.status === 'failed');
+    this.cleanupStatus = '';
+    if (!logs.length) {
+      this.cleanupStatus = '没有需要清理的失败记录。';
+      this.render();
+      this.root.querySelector('[data-action="delete-failed-logs"]')?.focus();
+      return;
+    }
+    this.requestLogDeletion(logs, trigger, true);
+  }
+
+  requestUnusedLogDeletion(trigger) {
+    if (this.deletingLogIds || !this.onDeleteUnusedLogs) return;
+    this.cleanupStatus = '';
+    this.confirmation = { unused: true, anchor: getConfirmationAnchor(trigger, 280, 170) };
+    this.render();
+    this.root.querySelector('[data-action="cancel-delete-confirmation"]')?.focus();
+  }
+
+  async runCleanup({ unused, logs }) {
+    const action = unused ? 'delete-unused-logs' : 'delete-failed-logs';
+    this.cleaningLogs = true;
+    const unit = unused ? '张图片' : '条失败记录';
+    const progressText = (total, deleting) => `待清理 ${total} ${unit}，正在删除 ${deleting} ${unit}…`;
+    this.cleanupStatus = unused ? '正在统计待清理的图片…' : progressText(logs.length, 0);
+    this.render();
+    try {
+      const onProgress = (count, verifying) => {
+        this.cleanupStatus = verifying ? '正在核对服务器上的清理结果…' : progressText(count, count);
+        const status = this.root.querySelector('.gl-cleanup-status');
+        if (status) status.textContent = this.cleanupStatus;
+      };
+      const result = unused ? await this.onDeleteUnusedLogs(onProgress) : await this.deleteLogs(logs, onProgress);
+      if (result === 'unconfirmed') this.cleanupStatus = '清理结果待确认，请刷新页面后查看。';
+      else if (result === null) this.cleanupStatus = '清理未完成，请稍后重试。';
+      else if (unused) {
+        const { count, assetCleanup } = result;
+        this.cleanupStatus = count ? `已从生成日志清理 ${count} 张图片。` : '没有需要清理的图片。';
+        if (count && assetCleanup) {
+          this.cleanupStatus += `本地删除 ${assetCleanup.deleted} 张，保留 ${assetCleanup.retained} 张。`;
+        }
+        if (count) {
+          const remainingIds = new Set(this.logs.map((log) => log.id));
+          for (const id of this.selectedLogIds) if (!remainingIds.has(id)) this.selectedLogIds.delete(id);
+        }
+      } else {
+        this.cleanupStatus = result ? `已清理 ${result} 条失败记录。` : '没有需要清理的失败记录。';
+      }
+    } catch (error) {
+      console.warn('生成日志清理失败：', error);
+      this.cleanupStatus = '清理未完成，请稍后重试。';
+    } finally {
+      this.cleaningLogs = false;
+      this.render();
+      this.root.querySelector(`[data-action="${action}"]`)?.focus();
+    }
   }
 
   renderBatchActions() {
@@ -289,11 +367,13 @@ export class GenerationLog {
             </div>
             <div class="gl-header-actions">
               <button class="gl-text-button gl-batch-toggle" type="button" data-action="toggle-batch">${this.batchMode ? '完成' : '批量'}</button>
-              <button class="gl-text-button gl-danger-button" type="button" data-action="delete-failed-logs">删除失败记录</button>
+              <button class="gl-text-button gl-danger-button" type="button" data-action="delete-failed-logs" ${this.cleaningLogs || this.deletingLogIds ? 'disabled' : ''}>删除失败记录</button>
+              ${this.onDeleteUnusedLogs ? `<button class="gl-text-button gl-danger-button" type="button" data-action="delete-unused-logs" ${this.cleaningLogs || this.deletingLogIds ? 'disabled' : ''}>删除未在画布中的记录</button>` : ''}
             </div>
           </div>
-          <button class="gl-icon-button gl-close" type="button" data-action="close" aria-label="关闭">${this.icon('template-close')}</button>
+          <button class="gl-icon-button gl-close" type="button" data-action="close" aria-label="关闭" ${this.cleaningLogs ? 'disabled' : ''}>${this.icon('template-close')}</button>
         </header>
+        <p class="gl-cleanup-status" role="status" tabindex="-1"${this.cleanupStatus ? '' : ' hidden'}>${this.cleanupStatus}</p>
         ${this.renderBatchActions()}
         <div class="gl-grid"></div>
       </section>
@@ -308,6 +388,7 @@ export class GenerationLog {
         if (grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 240) this.loadMoreLogs(grid);
       });
     }
+    if (this.cleaningLogs) this.root.querySelector('.gl-cleanup-status')?.focus();
   }
 
   loadMoreLogs(grid) {
@@ -321,7 +402,7 @@ export class GenerationLog {
 
   // [R-25] 卡片内容签名：只有这些内容变了才重建卡片，否则整块 DOM 复用。
   cardSignature(log) {
-    const outputs = log.outputs || log.images || [];
+    const outputs = log[generationLogOutputField(log)] || [];
     const output = outputs[0];
     return JSON.stringify([
       log.status || '',
@@ -344,7 +425,7 @@ export class GenerationLog {
     template.innerHTML = this.renderCard(log).trim();
     const card = template.firstElementChild;
     const image = card.querySelector('.gl-media img');
-    const original = (log.outputs || log.images || [])[0]?.url;
+    const original = log[generationLogOutputField(log)]?.[0]?.url;
     if (image && original && image.getAttribute('src') !== original) {
       image.addEventListener('error', () => { image.src = original; }, { once: true });
     }
@@ -387,18 +468,19 @@ export class GenerationLog {
     const placementClass = confirmation.anchor.placement === 'above' ? ' is-above' : '';
     const count = confirmation.logs?.length || 1;
     return `<section class="prompt-delete-popover${placementClass}" style="left:${confirmation.anchor.left}px;top:${confirmation.anchor.top}px" role="alertdialog" aria-labelledby="generation-delete-title">
-      <h3 id="generation-delete-title">彻底删除生成记录</h3>
-      <p>将彻底删除 ${count} 条记录、本地图片和画布引用，删除后无法恢复。</p>
+      <h3 id="generation-delete-title">${confirmation.unused ? '删除未在画布中的记录' : '彻底删除生成记录'}</h3>
+      <p>${confirmation.unused
+        ? '只清理当前画布未使用的生成图片。画布中的图片、参考图和可通过撤销或重做找回的图片会保留。清理后无法恢复。'
+        : `将彻底删除 ${count} 条记录、本地图片和画布引用，删除后无法恢复。`}</p>
       <div class="prompt-confirm-actions">
-        <button class="prompt-danger-button" type="button" data-action="confirm-delete-log">彻底删除</button>
+        <button class="prompt-danger-button" type="button" data-action="confirm-delete-log">${confirmation.unused ? '确认清理' : '彻底删除'}</button>
         <button class="prompt-secondary-button" type="button" data-action="cancel-delete-confirmation">取消</button>
       </div>
     </section>`;
   }
 
   renderCard(log) {
-    // 兼容旧数据：Agent 早期使用了 images 字段
-    const outputs = log.outputs || log.images || [];
+    const outputs = log[generationLogOutputField(log)] || [];
     const output = outputs[0];
     const failed = log.status === 'failed';
     const media = output
@@ -429,6 +511,7 @@ export class GenerationLog {
   }
 
   async handleClick(event) {
+    if (this.cleaningLogs) return;
     const target = event.target.closest('[data-action]');
     const card = event.target.closest('.gl-card');
     if (this.batchMode && card && !['toggle-log', 'delete-log'].includes(target?.dataset.action)) {
@@ -460,6 +543,7 @@ export class GenerationLog {
     if (action === 'delete-selected-logs') return this.deleteSelectedLogs(target);
     if (action === 'download-selected-logs') return this.downloadSelectedLogs();
     if (action === 'delete-failed-logs') return this.deleteFailedLogs(target);
+    if (action === 'delete-unused-logs') return this.requestUnusedLogDeletion(target);
     if (action === 'close') return this.close();
     if (action === 'copy-log-error') {
       const text = target.dataset.error || '';
@@ -476,16 +560,19 @@ export class GenerationLog {
       return;
     }
     if (action === 'cancel-delete-confirmation') {
+      const confirmation = this.confirmation;
       this.confirmation = null;
       this.render();
+      if (confirmation?.unused) this.root.querySelector('[data-action="delete-unused-logs"]')?.focus();
+      if (confirmation?.failed) this.root.querySelector('[data-action="delete-failed-logs"]')?.focus();
       return;
     }
     if (action === 'confirm-delete-log') {
-      const logs = this.confirmation?.logs || [];
-      if (!logs.length) return;
+      const confirmation = this.confirmation;
+      if (!confirmation) return;
       this.confirmation = null;
-      await this.deleteLogs(logs);
-      return;
+      if (confirmation.unused || confirmation.failed) return this.runCleanup(confirmation);
+      return this.deleteLogs(confirmation.logs);
     }
     const log = this.logs.find((item) => item.id === target.dataset.logId);
     if (!log) return;
@@ -515,8 +602,7 @@ export class GenerationLog {
         runMs: item.runMs,
         run: item.run,
       };
-      // 兼容旧数据：Agent 早期使用了 images 字段
-      const outputs = item.outputs || item.images || [];
+      const outputs = item[generationLogOutputField(item)] || [];
       return outputs.map((output) => ({
         ...output,
         logId: item.id,

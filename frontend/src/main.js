@@ -14,7 +14,8 @@ import { GenerationController } from './GenerationController.js';
 import { icons as svgIcons } from './icons.js';
 import { createPromptTemplateLibraryLoader } from './prompt-template-library-loader.js';
 import { createImageLightboxLoader } from './image-lightbox-loader.js';
-import { createGenerationLogLoader } from './generation-log-loader.js';
+import { createGenerationLogLoader, generationLogOutputField } from './generation-log-loader.js';
+import { applyGenerationLogCleanup, planGenerationLogCleanup } from './generation-log-cleanup.js';
 import { createSettingsPanelLoader } from './settings-panel-loader.js';
 import { apiSettingsSnapshot, fetchApiSettings } from './api-settings-runtime.js';
 import { connectGeneralSettingsSync, loadGeneralSettings, readSetting, setSettingsErrorHandler } from './settingsStore.js';
@@ -163,10 +164,11 @@ const PROJECT_SAVE_DELAY = 300;
 // 等待在途请求的调用方随之无限自旋。超时后主动 abort，把「永不返回」变成一次可重试的失败。
 // 注意超时只覆盖 fetch + 读 body（计时器在 finally 才清），不覆盖 fetch 之前的序列化。
 const PROJECT_SAVE_TIMEOUT = 20000;
+const PROJECT_CLEANUP_VERIFY_TIMEOUT = 5000;
 // [R-28] 等待在途保存请求的自旋上限（次数 × 50ms）。
 // 必须覆盖在途请求自己的超时窗口：等待方若比被等待者先放弃，就会在请求其实即将成功时
 // 返回 false（force 路径尤其明显：调用方会据此认为保存失败）。所以按超时推导，再留一点余量。
-const PROJECT_SAVE_SPIN_LIMIT = Math.ceil(PROJECT_SAVE_TIMEOUT / 50) + 20;
+const PROJECT_SAVE_SPIN_LIMIT = Math.ceil((PROJECT_SAVE_TIMEOUT + PROJECT_CLEANUP_VERIFY_TIMEOUT) / 50) + 20;
 const CANVAS_HISTORY_LIMIT = 200;
 let projectReady = false;
 let projectSaveBusy = false;
@@ -719,11 +721,24 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
   // 而从排程器/防抖定时器里调用时没人接这个拒绝 —— 重试链会在这里静默断掉。
   let savedProject;
   let snapshot;
-  if (options.deletion) {
+  let deletionCount;
+  const deletion = options.deletion;
+  if (deletion) {
     try {
+      if (deletion.unused && canvasHistoryBatchDepth) return false;
       savedProject = projectSnapshot();
+      const logCount = savedProject.generationLogs.length;
       savedProject.generationLogs = [...savedProject.generationLogs];
-      removeGenerationRecords(savedProject, options.deletion);
+      if (deletion.unused) {
+        // 当前快照和撤销/重做里的图片都可能重新出现在画布中。
+        deletion.cleanup = planGenerationLogCleanup(savedProject, location.origin, [canvasHistoryCurrent, ...canvasUndoStack, ...canvasRedoStack]);
+        deletionCount = deletion.cleanup.count;
+        if (!deletionCount) return true;
+        applyGenerationLogCleanup(savedProject.generationLogs, deletion.cleanup.changes);
+      } else {
+        removeGenerationRecords(savedProject, deletion);
+        deletionCount = logCount - savedProject.generationLogs.length;
+      }
       snapshot = { ok: true, serialized: JSON.stringify(savedProject) };
     } catch (error) {
       snapshot = { ok: false, error };
@@ -764,15 +779,36 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), PROJECT_SAVE_TIMEOUT);
   try {
-    const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID },
-      body: savedProject ? JSON.stringify({ ...savedProject, deleteAssets: [...options.deletion.urls] }) : serialized,
-      keepalive: !savedProject && force && new Blob([serialized]).size <= 60 * 1024,
-      signal: controller.signal,
-    });
-    saveStatus = response.status;
-    if (response.status === 404) {
+    deletion?.onProgress?.(deletionCount);
+    let responsePayload;
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID },
+        body: savedProject ? JSON.stringify({ ...savedProject, deleteAssets: [...(deletion.cleanup?.urls || deletion.urls)] }) : serialized,
+        keepalive: !savedProject && force && new Blob([serialized]).size <= 60 * 1024,
+        signal: controller.signal,
+      });
+      saveStatus = response.status;
+      if (response.ok) responsePayload = await response.json();
+      else if (saveStatus >= 500) throw new Error(`HTTP ${saveStatus}`);
+    } catch (error) {
+      if (!deletion) throw error;
+      deletion.onProgress?.(deletionCount, true);
+      try {
+        const stored = await fetchProject(state.projectId, { includeGenerationLogs: true, signal: AbortSignal.timeout(PROJECT_CLEANUP_VERIFY_TIMEOUT) });
+        if (stored.revision > savedProject.revision && projectDataHash(stored) === sentHash) {
+          responsePayload = { revision: stored.revision };
+        }
+      } catch (verifyError) {
+        console.warn('无法核对生成日志清理结果：', verifyError);
+      }
+      if (!responsePayload) {
+        deletion.unconfirmed = true;
+        throw error;
+      }
+    }
+    if (saveStatus === 404) {
       // 终态：项目已不在服务器上，重试没有意义。不再走下面的通用提示，
       // 否则会补一条「将自动重试」，与这里的判定互相矛盾。
       projectRetryAt = Infinity;
@@ -783,28 +819,35 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
       console.warn('项目保存遇到 404：服务端项目不存在，已进入终态');
       return false;
     }
-    if (response.status === 409) {
+    if (saveStatus === 409) {
       const unconfirmedAgent = state.agentSessions?.some((session) => session.messages?.some(
         (message) => message.executingOperation || message.pendingSync?.length,
       ));
-      if (options.preserveOnConflict || unconfirmedAgent) {
-        // 未确认的执行结果不能被远端快照覆盖，也不能提升 revision 后强行覆盖远端。
+      const keepLocalCleanup = deletion?.unused && !canApplySyncedProject();
+      if (options.preserveOnConflict || unconfirmedAgent || keepLocalCleanup) {
+        // 保留与远端冲突的本地编辑，等待用户核对两个版本。
         projectRetryAt = Infinity;
         clearProjectRetry();
         setProjectSaveStatus(false);
         const stashed = stashPendingProject(serializeProject().serialized || serialized);
-        errorHandler.show(`画布版本冲突，已暂停自动保存并保留当前画布；${stashed ? '本地草稿已保存' : '本地草稿缓存失败，请勿关闭页面'}。请先导出画布并核对远端版本，不要重新执行 Agent 操作`, 15000);
+        const action = keepLocalCleanup ? '请先导出画布并核对远端版本' : '请先导出画布并核对远端版本，不要重新执行 Agent 操作';
+        errorHandler.show(`画布版本冲突，已暂停自动保存并保留当前画布；${stashed ? '本地草稿已保存' : '本地草稿缓存失败，请勿关闭页面'}。${action}`, 15000);
       } else {
         await loadProject({ recoverPending: false, includeGenerationLogs: state.generationLogsLoaded });
       }
       return false;
     }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const revision = Number((await response.json()).revision) || state.projectRevision;
+    if (!responsePayload) throw new Error(`HTTP ${saveStatus}`);
+    const revision = Number(responsePayload.revision) || state.projectRevision;
+    if (deletion?.cleanup) deletion.cleanup.assetCleanup = responsePayload.assetCleanup;
     if (revision < state.projectRevision) return true;
     state.projectRevision = revision;
     if (savedProject) {
-      removeGenerationRecords({ generationLogs: state.generationLogs, nodes: state.nodeManager?.nodes?.values() || [] }, options.deletion, true);
+      if (deletion.cleanup) {
+        applyGenerationLogCleanup(state.generationLogs, deletion.cleanup.changes);
+      } else {
+        removeGenerationRecords({ generationLogs: state.generationLogs, nodes: state.nodeManager?.nodes?.values() || [] }, deletion, true);
+      }
       state.generationLog?.render?.();
     }
     lastSavedProject = serialized;
@@ -1017,7 +1060,7 @@ function removeGenerationRecords(project, { ids, image, urls }, live = false) {
     if (ids?.has(String(log.id))) {
       logs.splice(index, 1);
     } else if (image && (!image.logId || String(log.id) === String(image.logId))) {
-      const field = Array.isArray(log.outputs) ? 'outputs' : 'images';
+      const field = generationLogOutputField(log);
       const outputs = log[field] || [];
       const outputId = image.logOutputId || image.sourceResultId;
       const remaining = outputs.filter((output) => !(outputId ? String(output?.id) === String(outputId) : output?.url === image.url));
@@ -1071,20 +1114,32 @@ function removeGenerationRecords(project, { ids, image, urls }, live = false) {
 }
 
 async function persistGenerationDeletion(deletion) {
-  if (state.deletingGenerationRecords) return false;
+  if (state.deletingGenerationRecords || (deletion.unused && canvasHistoryBatchDepth)) return false;
   state.deletingGenerationRecords = true;
+  state.cleaningUnusedGenerationLogs = Boolean(deletion.unused);
   try {
     await loadProjectGenerationLogs();
     const saved = await saveProject(true, { deletion });
-    if (!saved) errorHandler.show('生成记录删除未完成，请稍后重试');
+    if (!saved && !deletion.unused && !deletion.onProgress) {
+      errorHandler.show(deletion.unconfirmed ? '删除结果待确认，请刷新生成日志查看。' : '生成记录删除未完成，请稍后重试');
+    }
     return saved;
   } catch (error) {
     console.warn('生成记录删除失败：', error);
-    errorHandler.show('生成记录删除未完成，请稍后重试');
+    if (!deletion.unused) errorHandler.show('生成记录删除未完成，请稍后重试');
     return false;
   } finally {
     state.deletingGenerationRecords = false;
+    state.cleaningUnusedGenerationLogs = false;
   }
+}
+
+async function deleteUnusedGenerationLogs(onProgress) {
+  const deletion = { unused: true, onProgress };
+  if (await persistGenerationDeletion(deletion)) {
+    return { count: deletion.cleanup.count, assetCleanup: deletion.cleanup.assetCleanup };
+  }
+  return deletion.unconfirmed ? 'unconfirmed' : null;
 }
 
 function deleteImageEverywhere(image) {
@@ -1092,11 +1147,13 @@ function deleteImageEverywhere(image) {
   return persistGenerationDeletion({ image, urls: new Set([image.url]) });
 }
 
-function deleteLogsEverywhere(logs) {
+async function deleteLogsEverywhere(logs, onProgress) {
   const ids = new Set(logs.map((log) => String(log.id)));
   const urls = new Set(logs.flatMap((log) => [...(log.outputs || []), ...(log.images || [])]
     .map((output) => output?.url).filter((url) => typeof url === 'string' && url)));
-  return persistGenerationDeletion({ ids, urls });
+  const deletion = { ids, urls, onProgress };
+  const saved = await persistGenerationDeletion(deletion);
+  return deletion.unconfirmed ? 'unconfirmed' : saved;
 }
 
 function imageFilesFromTransfer(transfer) {
@@ -1498,6 +1555,7 @@ async function init() {
     imageLightbox: state.imageLightbox,
     onDeleteImage: deleteImageEverywhere,
     onDeleteLogs: deleteLogsEverywhere,
+    onDeleteUnusedLogs: deleteUnusedGenerationLogs,
     onImageAction: (action, context) => state.nodeManager.handlePreviewImageAction(action, context),
     onLoadError: (message) => errorHandler.show(message),
   });

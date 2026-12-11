@@ -138,3 +138,19 @@ def test_history_backup_restores_favorites_deleted_items_and_older_assets(tmp_pa
     assert {item['id'] for item in imported.query()['items']} == set(ids.values())
     assert imported.export_state() == {'favorites': [], 'deleted_items': []}
     assert (imported.config.asset_dir / 'output' / 'a.png').read_bytes() == b'a.png'
+
+
+def test_project_cleanup_protects_local_url_aliases_in_current_and_other_projects(tmp_path):
+    history, assets, _ = history_fixture(tmp_path)
+    source = write_source(history, 'project', ['/api/assets/output/shared.png'])
+    source.write_text(json.dumps({'nodes': [{'data': {'image': '//canvas.test/api/assets/output/shared.png?v=1'}}]}), encoding='utf-8')
+    urls = [f'/api/assets/output/{name}.png' for name in ('current', 'shared', 'unused')]
+    files = [assets.asset_path('output', url.rsplit('/', 1)[-1]) for url in urls]
+    files[0].parent.mkdir(parents=True)
+    for path in files:
+        path.write_bytes(b'image')
+    existing = {'generationLogs': [{'outputs': [{'url': url} for url in urls]}]}
+    payload = {'nodes': [{'data': {'image': 'https://canvas.test' + urls[0]}}]}
+    with assets.stage_unreferenced_assets(urls, 'cleaning', history.index._read_index(), existing, payload) as staged:
+        assert set(staged) == {files[2]}
+    assert [path.exists() for path in files] == [True, True, False]

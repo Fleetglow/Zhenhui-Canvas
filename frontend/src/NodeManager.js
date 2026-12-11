@@ -2008,6 +2008,7 @@ export class NodeManager {
   }
 
   async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null, focus = true } = {}) {
+    if (this.state.cleaningUnusedGenerationLogs) return false;
     this.state.beginHistoryBatch?.();
     try {
       const rerun = mode === 'rerun';

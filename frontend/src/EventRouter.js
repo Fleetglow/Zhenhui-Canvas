@@ -294,6 +294,7 @@ export class EventRouter {
       const agentImage = this.state.agentPanel?.draggingImage;
       if (![...(e.dataTransfer?.types || [])].includes('Files') && !agentImage) return;
       e.preventDefault();
+      if (this.state.cleaningUnusedGenerationLogs) return;
       const rect = canvas.getBoundingClientRect();
       const blocked = e.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu, #agent-panel');
       if (blocked || e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
@@ -358,8 +359,8 @@ export class EventRouter {
 
   // ===== 键盘快捷键 =====
   bindKeyboardShortcuts() {
-    const canvasShortcutsBlocked = () =>
-      this.state.nodeManager?.generationFullscreen || this.state.agentPanel?.isFullscreen;
+    const canvasShortcutsBlocked = () => this.state.cleaningUnusedGenerationLogs
+      || this.state.nodeManager?.generationFullscreen || this.state.agentPanel?.isFullscreen;
 
     // Ctrl+\ 切换 UI
     this.on(document, 'keydown', (e) => {
@@ -570,7 +571,7 @@ export class EventRouter {
     });
 
     this.on(document, 'paste', async (event) => {
-      if (this.state.agentPanel?.isFullscreen) return;
+      if (this.state.cleaningUnusedGenerationLogs || this.state.agentPanel?.isFullscreen) return;
       if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
       const transfer = event.clipboardData;
       const hasFiles = [...(transfer?.files || [])].length > 0 || [...(transfer?.items || [])].some((item) => item.kind === 'file');

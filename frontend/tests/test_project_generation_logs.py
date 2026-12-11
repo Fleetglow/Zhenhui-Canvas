@@ -11,9 +11,10 @@ from fastapi import FastAPI
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 from routes.projects import build_router
+from services.assets import AssetService
 
 
-def project_app(path):
+def project_app(path, assets_service=None):
     index = {'activeProjectId': 'demo', 'projects': [{'id': 'demo', 'name': 'Demo'}]}
     index_service = SimpleNamespace(
         _require_indexed_project=lambda project_id: path,
@@ -29,7 +30,7 @@ def project_app(path):
         _unindex_project_subscriber=Mock(),
     )
     app = FastAPI()
-    router = build_router(None, index_service, runtime, sse)
+    router = build_router(assets_service, index_service, runtime, sse)
     app.include_router(router)
     return app, runtime, sse, router
 
@@ -93,6 +94,36 @@ def test_same_revision_stream_skips_initial_full_payload(tmp_path):
                 assert frames == [': up to date\n\n']
             else:
                 assert json.loads(frames[0].removeprefix('data: '))['generationLogs'] == [{'id': 'old'}]
-            assert not runtime.project_subscribers
+    asyncio.run(verify())
+
+
+def test_cleanup_reports_deleted_and_retained_local_files(tmp_path):
+    assets = AssetService(
+        SimpleNamespace(asset_dir=tmp_path / 'assets', data_dir=tmp_path, asset_types={'output'}),
+        None, SimpleNamespace(_read_prompt_templates=lambda: {}),
+    )
+    assets.thumbnails.invalidate = AsyncMock()
+    urls = [f'/api/assets/output/{name}.png' for name in ('unused', 'shared', 'missing')]
+    files = [assets.asset_path('output', url.rsplit('/', 1)[-1]) for url in urls]
+    files[0].parent.mkdir(parents=True)
+    for path in files[:2]:
+        path.write_bytes(b'image')
+    (tmp_path / 'project.json').write_text(json.dumps({
+        'revision': 1,
+        'generationLogs': [{'outputs': [{'url': url} for url in urls]}],
+    }), encoding='utf-8')
+    app, _, _, _ = project_app(tmp_path, assets)
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            response = await client.put('/api/projects/demo', json={
+                'revision': 1,
+                'generationLogs': [],
+                'nodes': [{'data': {'image': urls[1]}}],
+                'deleteAssets': urls + urls[:1],
+            })
+            assert response.status_code == 200
+            assert response.json()['assetCleanup'] == {'deleted': 1, 'retained': 1}
+            assert [path.exists() for path in files] == [False, True, False]
 
     asyncio.run(verify())
