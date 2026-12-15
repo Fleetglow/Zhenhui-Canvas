@@ -54,7 +54,8 @@ export class PlatformResolver {
   }
 
   reconcilePlatformData(data, kind) {
-    if (!data) return null;
+    // 配置未返回时保留存档中的选择，等 updateApiSettings 再校验。
+    if (!data || this.nm.apiSettings.pending) return null;
     let platform = this.platformById(data.platformId);
     if (!platform && !data.platformId && data.platform) {
       platform = this.nm.apiSettings.platforms.find((item) => item.name === data.platform) || null;
@@ -79,10 +80,8 @@ export class PlatformResolver {
 
   recentPlatformSettings(settings, kind) {
     const data = { ...settings };
-    const platform = this.reconcilePlatformData(data, kind);
-    if (!platform) return this.defaultPlatformSettings(kind);
-    const models = this.platformModels(platform.id, kind);
-    if (!models.includes(data.model)) data.model = models[0] || '';
+    this.reconcilePlatformData(data, kind);
+    // 只继承平台和模型，配置加载中也不拿默认值覆盖它们。
     return { platformId: data.platformId, platform: data.platform, model: data.model };
   }
 

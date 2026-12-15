@@ -226,7 +226,8 @@ export class NodeManager {
     this.forceOpenGenerationParams = false;
     this.openTextMenu = null;
     this.openTextParamsNodeId = null;
-    this.apiSettings = { activePlatformId: '', platforms: [] };
+    // 画布可能先于平台配置恢复，首次 updateApiSettings 会用实际配置替换整个对象。
+    this.apiSettings = { pending: true, activePlatformId: '', platforms: [] };
     this.translationConfigured = false;
     this.optimizationStates = new WeakMap();
     this.translationNotice = null;
