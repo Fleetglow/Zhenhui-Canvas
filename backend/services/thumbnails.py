@@ -363,9 +363,18 @@ class ThumbnailService:
     async def close(self):
         self._closed = True
         try:
-            # Drain admitted work before shutdown GC; no new thumbnail jobs can enter.
-            await asyncio.gather(*self._flights.values(), return_exceptions=True)
             root = self.config.data_dir.resolve()
-            await asyncio.get_running_loop().run_in_executor(self._pool, self._gc, root)
+            gc_key = ("gc", str(root))
+            gc_future = self._flights.get(gc_key)
+            other_work_running = any(key != gc_key for key in self._flights)
+            # 启动期 GC 成功且期间没有其他缩略图任务时直接复用；否则关闭前再做一次最终清理。
+            await asyncio.gather(*self._flights.values(), return_exceptions=True)
+            gc_succeeded = (
+                gc_future is not None
+                and not gc_future.cancelled()
+                and gc_future.exception() is None
+            )
+            if not gc_succeeded or other_work_running:
+                await asyncio.get_running_loop().run_in_executor(self._pool, self._gc, root)
         finally:
             await asyncio.to_thread(self._pool.shutdown, wait=True)

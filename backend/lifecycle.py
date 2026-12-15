@@ -15,6 +15,15 @@ from utils import (
 logger = logging.getLogger(__name__)
 
 def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library):
+    async def collect_thumbnails():
+        started_at = monotonic()
+        try:
+            await assets.thumbnails.collect()
+        except Exception:
+            logger.exception("缩略图缓存清理失败")
+        else:
+            logger.info("缩略图缓存清理完成（%.1f 秒）", monotonic() - started_at)
+
     @asynccontextmanager
     async def lifespan(_app):
         logger.info("甄绘画布后端启动")
@@ -59,10 +68,7 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_l
         _app.state.list_agent_skills = AgentSkills(config).list_skills
         _app.state.request_agent_with_fallback = jobs.request_agent_with_fallback
         try:
-            # 缩略图清理与任务恢复互不依赖，并行处理，但都在对外服务前完成。
             started_at = monotonic()
-            thumbnail_task = asyncio.create_task(assets.thumbnails.collect())
-            await asyncio.sleep(0)  # 先让清理提交给后台线程，再开始读任务文件。
             await jobs.restore_generation_jobs()
             await jobs.restore_agent_chat_jobs()
             for store, kind in ((jobs.generation_store, "image"), (jobs.agent_chat_store, "agent")):
@@ -72,9 +78,8 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_l
                     logger.exception("启动时补齐会话任务记录失败: %s", kind)
             jobs.reindex_job_stores()
             logger.info("任务恢复与索引完成（%.1f 秒）", monotonic() - started_at)
-            cache_wait_at = monotonic()
-            await thumbnail_task
-            logger.info("缩略图缓存清理完成（额外等待 %.1f 秒）", monotonic() - cache_wait_at)
+            # 对外服务前只需完成任务恢复，缩略图缓存清理在后台进行。
+            thumbnail_task = asyncio.create_task(collect_thumbnails())
             gc_task = asyncio.create_task(jobs._job_gc_loop())
             inspiration_task = asyncio.create_task(inspiration_library.run())
             yield
