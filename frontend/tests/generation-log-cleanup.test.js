@@ -77,14 +77,16 @@ test('全部拆分在等待图片尺寸期间保持画布批处理保护', async
   let finishMeasure;
   let batchDepth = 0;
   const image = output('split');
-  const node = { id: 1, type: 'image-generation', data: { results: [image] } };
+  const node = { id: 1, type: 'image-generation', x: 100, y: 120, w: 360, data: { results: [image] } };
   const nodeManager = {
     nodes: new Map([[node.id, node]]),
     ensureGenerationData: (current) => current.data,
     measureImageSize: () => new Promise((resolve) => { finishMeasure = resolve; }),
     getIdleGenerationSize: (width, height) => ({ width, height }),
-    findFreeNodePosition: () => ({ x: 0, y: 0 }),
-    createPreviewDerivedNode: async () => 2,
+    async createPreviewDerivedNode(_image, _mode, { position }) {
+      assert.deepEqual(position, { x: 540, y: 120 });
+      return 2;
+    },
     state: {
       beginHistoryBatch() { batchDepth++; },
       endHistoryBatch() { batchDepth--; },

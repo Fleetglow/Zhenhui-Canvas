@@ -43,7 +43,7 @@ export function groupRowGeometry(rows, nodes, left, top) {
   return geometry;
 }
 
-export function groupDrop(rows, id, x, y, scale) {
+export function groupDrop(rows, ids, x, y, scale) {
   let index = 0;
   let column = 0;
   let newRow = true;
@@ -60,19 +60,15 @@ export function groupDrop(rows, id, x, y, scale) {
     index = i + 1;
   }
   const before = rows.map((row) => row.slots.map(({ member }) => member.id));
-  const next = before.map((row) => row.slice());
-  if (newRow) next.splice(index, 0, [id]);
-  else next[index].splice(column, 0, id);
-  // Remove the old slot after insertion so the preview and commit use the same geometry.
-  const sourceRow = before.findIndex((row) => row.includes(id));
-  if (sourceRow !== -1) {
-    const sourceColumn = before[sourceRow].indexOf(id);
-    const rowOffset = Number(newRow && index <= sourceRow);
-    const colOffset = Number(!newRow && index === sourceRow && column <= sourceColumn);
-    next[sourceRow + rowOffset].splice(sourceColumn + colOffset, 1);
-  }
+  const moving = new Set(ids);
+  const ordered = before.flat().filter((id) => moving.has(id));
+  const inserted = ordered.length ? ordered : ids;
+  const next = before.map((row) => row.filter((id) => !moving.has(id)));
+  // The pointer targets the saved slots, so count only the slots that stay before it.
+  if (newRow) next.splice(index, 0, inserted);
+  else next[index].splice(before[index].slice(0, column).filter((id) => !moving.has(id)).length, 0, ...inserted);
   const result = next.filter((row) => row.length);
   if (result.length === before.length && result.every((row, i) => row.length === before[i].length
     && row.every((memberId, j) => memberId === before[i][j]))) return null;
-  return { rows: result, newRow };
+  return { rows: result, newRow, firstId: inserted[0] };
 }

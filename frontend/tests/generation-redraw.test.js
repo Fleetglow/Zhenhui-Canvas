@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { ConnectionManager } from '../src/ConnectionManager.js';
 import { GenerationController } from '../src/GenerationController.js';
 import { GenerationResultManager } from '../src/GenerationResultManager.js';
 import { NodeManager } from '../src/NodeManager.js';
@@ -337,28 +338,169 @@ test('editing count on an old node remembers only the choice made there', () => 
   assert.deepEqual({ platformId, model, count, background }, { platformId: 'first', model: 'native', count: 2, background: 'transparent' });
 });
 
-test('historical img2img starts without current preferences and keeps its recorded ratio', async () => {
-  const nodes = new Map();
-  const f = {
-    nodes,
-    state: { connectionManager: { createConnection(_from, to) { assert.equal(nodes.get(to).data.ratioManuallySet, true); } } },
-    measureImageSize: async () => ({ width: 300, height: 400 }),
-    getIdleGenerationSize: (width, height) => ({ width, height }),
-    findFreeNodePosition: () => ({ x: 0, y: 0 }),
-    createNode(_type, _x, _y, options) {
-      assert.equal(options?.usePreferences, false);
-      const id = nodes.size + 1;
-      nodes.set(id, { id, data: {} });
+test('historical img2img keeps the recorded model but uses the reference image ratio, count and background', async () => {
+  for (const transparent of [true, false]) {
+    const nodes = new Map();
+    const f = Object.assign(Object.create(NodeManager.prototype), {
+      nodes,
+      state: { connectionManager: { createConnection(_from, to) { assert.equal(nodes.get(to).data.ratioManuallySet, true); } } },
+      measureImageSize: async (_url, _width, _height, checkTransparency) => {
+        assert.equal(checkTransparency, true);
+        return { width: 400, height: 300, transparent };
+      },
+      getIdleGenerationSize: (width, height) => ({ width, height }),
+      findFreeNodePosition: () => ({ x: 0, y: 0 }),
+      createNode(_type, _x, _y, options) {
+        assert.equal(options?.usePreferences, false);
+        const id = nodes.size + 1;
+        nodes.set(id, { id, data: {} });
+        return id;
+      },
+      reconcilePlatformData() {}, refreshGenerationNode() {}, selectNode() {},
+      hasConnectedTextInput: () => false,
+    });
+    const request = { ratio: '3:4', count: 4, background: transparent ? 'opaque' : 'transparent', model: 'recorded' };
+    await f.createPreviewDerivedNode({ url: '/history.png', meta: { request } }, 'img2img');
+    assert.equal(nodes.get(1).data.ratio, '3:4');
+    const data = nodes.get(2).data;
+    assert.equal(data.model, 'recorded');
+    assert.equal(data.ratio, '自定义');
+    assert.equal(data.fitImage, true);
+    assert.deepEqual([data.customRatioWidth, data.customRatioHeight], [4, 3]);
+    assert.equal(data.count, 1);
+    assert.equal(data.background, transparent ? 'transparent' : 'opaque');
+  }
+});
+
+function canvasResultFixture() {
+  const source = { id: 1, type: IMAGE_GENERATION_TYPE, x: 100, y: 120, w: 360, h: 300, data: {
+    status: 'success', selectedResultIndex: -1,
+    results: [{ status: 'error' },
+      { id: 'first', status: 'success', url: '/first.png', width: 400, height: 300 },
+      { id: 'second', status: 'success', url: '/second.png', width: 300, height: 500 }],
+  } };
+  const nodes = new Map([[source.id, source]]);
+  let nextId = 2;
+  const nm = Object.assign(Object.create(NodeManager.prototype), {
+    nodes, state: {}, selectedId: source.id,
+    measureImageSize: async (_url, width, height) => ({ width, height }),
+    createNode(type, x, y) {
+      const id = nextId++;
+      nodes.set(id, { id, type, x, y, w: 300, h: 200, data: {} });
       return id;
     },
-    ensureGenerationData: n => n.data,
-    getGenerationSettings: NodeManager.prototype.getGenerationSettings,
-    applyImageGenerationSettings: NodeManager.prototype.applyImageGenerationSettings,
-    reconcilePlatformData() {}, refreshGenerationNode() {}, calculateGenerationSize() {}, selectNode() {},
-    hasConnectedTextInput: () => false,
+    applyImageGenerationSettings() {}, refreshGenerationNode() {}, calculateGenerationSize() {},
+    selectNode(id) { this.selectedId = id; },
+    findFreeNodePosition: () => ({ x: 0, y: 0 }),
+  });
+  nm.results = new GenerationResultManager(nm);
+  return { nm, source, nodes };
+}
+
+for (const [action, measurement, replace] of [
+  ['splitGenerationResult', 1, true],
+  ['splitAllGenerationResults', 1, false],
+  ['splitAllGenerationResults', 3, true],
+]) test(`${action} stops if the source disappears during image measurement ${measurement}`, async () => {
+  const { nm, source, nodes } = canvasResultFixture();
+  let finishMeasure;
+  let calls = 0;
+  nm.measureImageSize = async (_url, width, height) => {
+    if (++calls === measurement) await new Promise(resolve => { finishMeasure = resolve; });
+    return { width, height };
   };
-  await NodeManager.prototype.createPreviewDerivedNode.call(f, { url: '/history.png', meta: { request: { ratio: '3:4' } } }, 'img2img');
-  assert.equal(nodes.get(2).data.ratio, '3:4');
+  const splitting = nm[action](source.id, 1);
+  while (!finishMeasure) await new Promise(resolve => setImmediate(resolve));
+  nodes.delete(source.id);
+  if (replace) nodes.set(source.id, { ...source });
+  finishMeasure();
+  assert.equal(await splitting, false);
+  assert.deepEqual([...nodes.keys()], replace ? [source.id] : []);
+});
+
+for (const [selectedIndex, expectedUrl, ratio, background] of [
+  [-1, '/first.png', [4, 3], 'transparent'],
+  [0, '/first.png', [4, 3], 'transparent'],
+  [2, '/second.png', [3, 5], 'opaque'],
+]) test(`toolbar reference uses exactly one result and its settings (selection ${selectedIndex})`, async (t) => {
+  const { nm, source, nodes } = canvasResultFixture();
+  source.data.selectedResultIndex = selectedIndex;
+  nm.measureImageSize = async (url, width, height) => ({ width, height, transparent: url === '/first.png' });
+  const connectionManager = Object.assign(Object.create(ConnectionManager.prototype), {
+    state: { nodeManager: nm }, connections: [],
+    createConnection(fromNodeId, toNodeId) { this.connections.push({ fromNodeId, toNodeId }); },
+  });
+  nm.state.connectionManager = connectionManager;
+  nm.inlineIcon = () => '';
+  let click;
+  const createElement = () => ({
+    dataset: {}, style: { setProperty() {} }, setAttribute() {}, getAttribute: () => '', appendChild() {}, append() {},
+    addEventListener(type, handler) { if (type === 'click') click = handler; },
+    classList: { remove() {} }, querySelectorAll: () => [],
+  });
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement, body: createElement() };
+  t.after(() => { globalThis.document = previousDocument; });
+  nm.floatingToolbar = nm.createFloatingToolbar();
+  await click({
+    target: { closest: (selector) => selector === '.floating-toolbar-btn' ? { dataset: { action: 'map' } } : null },
+    preventDefault() {}, stopPropagation() {},
+  });
+  const target = nodes.get(nm.selectedId);
+  assert.deepEqual(nm.getGenerationInputs(target).map(({ value }) => value), [expectedUrl]);
+  assert.deepEqual([target.data.customRatioWidth, target.data.customRatioHeight], ratio);
+  assert.equal(target.data.count, 1);
+  assert.equal(target.data.background, background);
+});
+
+test('canvas preview actions place derived nodes directly to the right even when occupied', async () => {
+  const source = { id: 1, type: 'preview', x: 100, y: 120, w: 360, h: 300 };
+  const blocker = { id: 2, x: 500, y: 100, w: 420, h: 260 };
+  const nodes = new Map([[1, source], [2, blocker]]);
+  const nm = Object.assign(Object.create(NodeManager.prototype), {
+    nodes, state: {},
+    measureImageSize: async () => ({ width: 400, height: 300 }),
+    createNode(type, x, y) {
+      const id = nodes.size + 1;
+      nodes.set(id, { id, type, x, y, w: 300, h: 200, data: {} });
+      return id;
+    },
+    applyImageGenerationSettings() {}, refreshGenerationNode() {}, selectNode() {},
+  });
+  const image = { url: '/preview.png', sourceNodeId: blocker.id };
+  const id = await nm.handlePreviewImageAction('send', { nodeId: source.id, image });
+  assert.deepEqual([nodes.get(id).x, nodes.get(id).y], [540, 120]);
+  const explicit = await nm.createPreviewDerivedNode(image, 'split', {
+    sourceNodeId: source.id, position: { x: 20, y: 40 },
+  });
+  assert.deepEqual([nodes.get(explicit).x, nodes.get(explicit).y], [20, 40]);
+});
+
+test('reference image transparency checks actual alpha values across the original image', async () => {
+  const oldImage = globalThis.Image;
+  const oldDocument = globalThis.document;
+  try {
+    globalThis.Image = class {
+      naturalWidth = 2;
+      naturalHeight = 257;
+      set src(_url) { this.onload(); }
+    };
+    for (const alpha of [255, 0, 128]) {
+      let currentY = 0;
+      globalThis.document = { createElement: () => ({
+        getContext: () => ({
+          clearRect() {},
+          drawImage(_image, _x, y) { currentY = y; },
+          getImageData() { return { data: [0, 0, 0, currentY === 256 ? alpha : 255, 0, 0, 0, 255] }; },
+        }),
+      }) };
+      const measured = await NodeManager.prototype.measureImageSize('/reference.png', 0, 0, true);
+      assert.deepEqual(measured, { width: 2, height: 257, transparent: alpha < 255 });
+    }
+  } finally {
+    globalThis.Image = oldImage;
+    globalThis.document = oldDocument;
+  }
 });
 
 test('count/background selections stay open, retain each other and save settings', () => {

@@ -27,6 +27,7 @@ import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERA
 
 const ALIGN_SNAP_PX = 6;
 const ALIGN_GUIDE_OVERHANG_PX = 12;
+const GROUP_MULTI_DRAG_THRESHOLD_PX = 5;
 
 function hexToNum(hex) {
   if (!hex || hex === 'transparent') return 0x000000;
@@ -589,7 +590,7 @@ export class NodeManager {
     if (!node || !isGenerationNode(node)) throw new Error('原图片节点已不存在');
     this.state.beginHistoryBatch?.();
     try {
-      const derivedId = await this.createPreviewDerivedNode({ ...source.result, id: `crop-${globalThis.crypto?.randomUUID?.() || Date.now()}`, url: persistedUrl, width, height }, 'split');
+      const derivedId = await this.createPreviewDerivedNode({ ...source.result, id: `crop-${globalThis.crypto?.randomUUID?.() || Date.now()}`, url: persistedUrl, width, height }, 'split', { sourceNodeId: nodeId });
       if (!this.state.connectionManager?.createConnection(nodeId, derivedId, false)) throw new Error('裁剪图片连接失败，请重试');
       this.scheduleHistory();
       await this.state.saveProject?.(true);
@@ -615,7 +616,7 @@ export class NodeManager {
       const sourceNode = this.nodes.get(sourceId);
       if (!sourceNode) throw new Error('原图片节点已不存在');
       const size = this.getIdleGenerationSize(width, height, width > height ? undefined : sourceNode.w);
-      const inputId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x, sourceNode.y + sourceNode.h + 80);
+      const inputId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x + sourceNode.w + 80, sourceNode.y);
       const inputNode = this.nodes.get(inputId);
       const inputData = this.ensureGenerationData(inputNode);
       Object.assign(inputData, {
@@ -682,7 +683,7 @@ export class NodeManager {
       const sourceNode = this.nodes.get(sourceId);
       if (!sourceNode) throw new Error('原图节点已不存在');
       const sourceSize = this.getIdleGenerationSize(width, height, width > height ? undefined : sourceNode.w);
-      const maskNodeId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x, sourceNode.y + sourceNode.h + 80);
+      const maskNodeId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x + sourceNode.w + 80, sourceNode.y);
       const maskNode = this.nodes.get(maskNodeId);
       const maskData = this.ensureGenerationData(maskNode);
       Object.assign(maskData, {
@@ -699,7 +700,7 @@ export class NodeManager {
       maskNode.h = sourceSize.height;
       this.refreshGenerationNode(maskNode);
 
-      const targetId = this.createNode(IMAGE_GENERATION_TYPE, sourceNode.x + sourceNode.w + 80, sourceNode.y);
+      const targetId = this.createNode(IMAGE_GENERATION_TYPE, maskNode.x + maskNode.w + 80, maskNode.y);
       const target = this.nodes.get(targetId);
       const targetData = this.ensureGenerationData(target);
       const ratio = this.ratioPartsFromDimensions(width, height);
@@ -744,7 +745,7 @@ export class NodeManager {
         url: persistedUrl,
         width,
         height,
-      }, 'split');
+      }, 'split', { sourceNodeId: nodeId });
       if (!this.state.connectionManager?.createConnection(nodeId, derivedId, false)) throw new Error('标注图片连接失败，请重试');
       this.scheduleHistory();
       await this.state.saveProject?.(true);
@@ -1217,17 +1218,22 @@ export class NodeManager {
           this.openGenerationParams(nodeId);
           break;
         case 'map': {
-          const data = this.ensureGenerationData(node);
-          const selectedIndex = Number.isInteger(data.selectedResultIndex) ? data.selectedResultIndex : -1;
-          const successResults = (data.results || []).filter((result) => result?.status === 'success' && result.url);
+          const selected = this.annotationSource(node);
+          if (!selected) break;
           let sourceId = nodeId;
-          if (successResults.length > 1 && selectedIndex >= 0 && data.results?.[selectedIndex]?.status === 'success') {
-            sourceId = await this.splitGenerationResult(nodeId, selectedIndex);
+          if (selected.successCount > 1) {
+            sourceId = await this.splitGenerationResult(nodeId, selected.resultIndex);
             if (!sourceId) break;
           }
           const source = this.nodes.get(sourceId);
-          if (!source) break;
+          const reference = this.annotationSource(source);
+          if (!reference) break;
+          const measured = await this.measureImageSize(reference.url,
+            reference.result?.width || source.data.idleImageWidth,
+            reference.result?.height || source.data.idleImageHeight, true);
+          if (this.nodes.get(sourceId) !== source || this.annotationSource(source)?.url !== reference.url) break;
           const generationId = this.createNode(IMAGE_GENERATION_TYPE, source.x + source.w + 80, source.y);
+          this.applyReferenceImageSettings(this.nodes.get(generationId), measured);
           this.state.connectionManager?.createConnection(sourceId, generationId);
           this.selectNode(generationId);
           this.state.focusSelection?.();
@@ -1986,33 +1992,80 @@ export class NodeManager {
     return this.results.closeGenerationResultMenu();
   }
 
-  measureImageSize(url, fallbackWidth = 0, fallbackHeight = 0) {
+  measureImageSize(url, fallbackWidth = 0, fallbackHeight = 0, checkTransparency = false) {
     const fallback = {
       width: Math.max(0, Number(fallbackWidth) || 0),
       height: Math.max(0, Number(fallbackHeight) || 0),
     };
     if (!url) return Promise.resolve(fallback);
-    const cleanUrl = url.split('?')[0];
+    const cleanUrl = checkTransparency ? url : url.split('?')[0];
     return new Promise((resolve) => {
       const image = new Image();
-      image.onload = () => resolve({
-        width: image.naturalWidth || fallback.width,
-        height: image.naturalHeight || fallback.height,
-      });
+      image.onload = () => {
+        const measured = {
+          width: image.naturalWidth || fallback.width,
+          height: image.naturalHeight || fallback.height,
+        };
+        if (checkTransparency) {
+          measured.transparent = false;
+          try {
+            // 分段读取原图像素，避免为大图额外分配整张画布和像素数组。
+            const canvas = document.createElement('canvas');
+            canvas.width = image.naturalWidth;
+            canvas.height = Math.min(image.naturalHeight, 256);
+            const context = canvas.getContext('2d', { willReadFrequently: true });
+            for (let y = 0; y < image.naturalHeight; y += canvas.height) {
+              const height = Math.min(canvas.height, image.naturalHeight - y);
+              context.clearRect(0, 0, canvas.width, height);
+              context.drawImage(image, 0, y, canvas.width, height, 0, 0, canvas.width, height);
+              const pixels = context.getImageData(0, 0, canvas.width, height).data;
+              let alpha = 3;
+              while (alpha < pixels.length && pixels[alpha] === 255) alpha += 4;
+              if (alpha < pixels.length) {
+                measured.transparent = true;
+                break;
+              }
+            }
+          } catch {
+            // 图片无法读取像素时使用默认背景，不继承其他节点的透明设置。
+          }
+        }
+        resolve(measured);
+      };
       image.onerror = () => resolve(fallback);
+      if (checkTransparency) image.crossOrigin = 'anonymous';
       image.src = cleanUrl;
     });
   }
 
-  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null, focus = true } = {}) {
-    if (this.state.cleaningUnusedGenerationLogs) return false;
+  applyReferenceImageSettings(node, { width, height, transparent }) {
+    const data = this.ensureGenerationData(node);
+    const ratio = this.ratioPartsFromDimensions(width || 1, height || 1);
+    Object.assign(data, {
+      count: 1,
+      background: transparent ? 'transparent' : 'opaque',
+      backgroundNotice: '',
+      fitImage: true,
+      ratioManuallySet: true,
+      ratio: '自定义',
+      customRatioWidth: ratio.width,
+      customRatioHeight: ratio.height,
+    });
+    this.calculateGenerationSize(node);
+    this.refreshGenerationNode(node);
+  }
+
+  async createPreviewDerivedNode(image, mode, { naturalWidth = 0, naturalHeight = 0, position: requestedPosition = null, sourceNodeId = null, focus = true } = {}) {
+    const source = this.nodes?.get(sourceNodeId);
+    if (this.state.cleaningUnusedGenerationLogs || (sourceNodeId != null && !source)) return false;
     this.state.beginHistoryBatch?.();
     try {
       const rerun = mode === 'rerun';
       const split = mode === 'split';
       const savedResult = split || mode === 'send' || mode === 'img2img';
       const meta = image.meta || {};
-      const measured = await this.measureImageSize(image.url, naturalWidth || image.width, naturalHeight || image.height);
+      const measured = await this.measureImageSize(image.url, naturalWidth || image.width, naturalHeight || image.height, mode === 'img2img');
+      if (source && this.nodes.get(sourceNodeId) !== source) return false;
       const storedWidth = Number(image.width);
       const storedHeight = Number(image.height);
       const imageWidth = Math.max(1, measured.width || storedWidth || Number(naturalWidth) || 1);
@@ -2020,7 +2073,9 @@ export class NodeManager {
       const imageSize = this.getIdleGenerationSize(imageWidth, imageHeight);
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
-      const position = requestedPosition || this.findFreeNodePosition(layoutWidth, layoutHeight);
+      const position = requestedPosition || (source
+        ? { x: source.x + source.w + 80, y: source.y }
+        : this.findFreeNodePosition(layoutWidth, layoutHeight));
       const nodeId = this.createNode(IMAGE_GENERATION_TYPE, position.x, position.y, { usePreferences: false });
       const node = this.nodes.get(nodeId);
       if (!node) return false;
@@ -2064,9 +2119,7 @@ export class NodeManager {
         const target = this.nodes.get(selectedId);
         if (target) {
           this.applyImageGenerationSettings(target, meta);
-          target.data.count = 1;
-          this.calculateGenerationSize(target);
-          this.refreshGenerationNode(target);
+          this.applyReferenceImageSettings(target, { ...measured, width: imageWidth, height: imageHeight });
         }
         this.state.connectionManager?.createConnection(nodeId, selectedId);
       }
@@ -2111,9 +2164,9 @@ export class NodeManager {
       }
       return false;
     }
-    if (action === 'rerun') return this.createPreviewDerivedNode(image, 'rerun');
-    if (action === 'img2img') return this.createPreviewDerivedNode(image, 'img2img', { naturalWidth, naturalHeight });
-    if (action === 'send') return this.createPreviewDerivedNode(image, 'send', { naturalWidth, naturalHeight });
+    if (action === 'rerun') return this.createPreviewDerivedNode(image, 'rerun', { sourceNodeId: nodeId });
+    if (action === 'img2img') return this.createPreviewDerivedNode(image, 'img2img', { sourceNodeId: nodeId, naturalWidth, naturalHeight });
+    if (action === 'send') return this.createPreviewDerivedNode(image, 'send', { sourceNodeId: nodeId, naturalWidth, naturalHeight });
     return false;
   }
 
@@ -4489,7 +4542,7 @@ export class NodeManager {
     const parent = this.nodes.get(this.containerParentId(id));
     const selectedIds = this.selectedIds.has(id) ? [...this.selectedIds] : [id];
     const ids = parent
-      ? (isCollectionNode(parent) || isFreeLayoutGroup(parent)) ? selectedIds.filter((nodeId) => memberIdsOf(parent.data).includes(nodeId)) : [id]
+      ? selectedIds.filter((nodeId) => memberIdsOf(parent.data).includes(nodeId))
       : includeDownstream ? [id] : selectedIds;
     if (includeDownstream && !parent) {
       const seen = new Set(ids);
@@ -4528,6 +4581,7 @@ export class NodeManager {
       id, nodeX, nodeY, pointerX, pointerY, items, container: node.container,
       draggedIds, excludedIds, startBounds, rawDx: 0, rawDy: 0,
       parentId: parent?.id ?? null,
+      memberIds: ids,
       bounds: parent && { x: parent.x, y: parent.y, w: parent.w, h: parent.h },
     };
     this.hideFloatingToolbar();
@@ -4845,9 +4899,14 @@ export class NodeManager {
 
   updateDrag(pointerX, pointerY) {
     if (!this.dragging) return;
-    const { pointerX: px, pointerY: py, items, startBounds } = this.dragging;
+    const { pointerX: px, pointerY: py, items, startBounds, parentId, id, memberIds } = this.dragging;
     const rawDx = pointerX - px;
     const rawDy = pointerY - py;
+    const parent = this.nodes.get(parentId);
+    if (isAutoLayoutGroup(parent) && memberIds.length > 1 && !this.dragging.groupMultiDragStarted) {
+      if (Math.hypot(rawDx, rawDy) * (this.state.scale || 1) < GROUP_MULTI_DRAG_THRESHOLD_PX) return;
+      this.dragging.groupMultiDragStarted = true;
+    }
     this.dragging.rawDx = rawDx;
     this.dragging.rawDy = rawDy;
     const alignment = this.computeAlignmentSnap(rawDx, rawDy);
@@ -4878,8 +4937,6 @@ export class NodeManager {
       node.container.style.left = `${node.x}px`;
       node.container.style.top = `${node.y}px`;
     });
-    const { parentId, id } = this.dragging;
-    const parent = this.nodes.get(parentId);
     const draggedNode = this.nodes.get(id);
     const draggedItem = items.find((item) => item.id === id);
     const dropProbe = draggedNode && draggedItem
@@ -4896,7 +4953,7 @@ export class NodeManager {
         ({ group, drop } = previousDrop);
         if (!parent) target = group;
       } else {
-        drop = this.groupDropAt(group, id, pointerX, pointerY, group === parent);
+        drop = this.groupDropAt(group, parent === group ? memberIds : [id], pointerX, pointerY, group === parent);
       }
     }
     let insertionGuide;
@@ -4936,9 +4993,9 @@ export class NodeManager {
       if (groupDrop || cancelled || !moved) this.layoutGroupMembers(parent.id, false);
     }
     if (!groupDrop && moved && dragged && parent && bounds && !cancelled) {
-      const members = (isCollectionNode(parent) || isFreeLayoutGroup(parent))
-        ? this.dragging.items.filter((item) => memberIdsOf(parent.data).includes(item.id)).map((item) => this.nodes.get(item.id))
-        : [dragged];
+      const members = this.dragging.memberIds
+        .map((id) => this.nodes.get(id))
+        .filter((member) => member && memberIdsOf(parent.data).includes(member.id));
       const outside = members.filter((member) => {
         const probe = preAlignPos(member);
         return probe.x + probe.w < bounds.x || probe.x > bounds.x + bounds.w
@@ -4985,6 +5042,7 @@ export class NodeManager {
     this.nodes.get(this.dragging?.dropTargetId)?.container.classList.remove('is-drop-target');
     this.clearAlignmentGuides();
     this.dragging = null;
+    this.updateMultiSelectionBounds();
     this.scheduleHistory();
     this.state.saveProject?.(true);
     this.updateFloatingToolbar();
@@ -5955,11 +6013,11 @@ export class NodeManager {
     return preview;
   }
 
-  groupDropAt(group, id, x, y, requireInside = true) {
+  groupDropAt(group, ids, x, y, requireInside = true) {
     if (!isAutoLayoutGroup(group) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     if (requireInside && (x < group.x || x > group.x + group.w || y < group.y + 40 || y > group.y + group.h)) return null;
     const rows = groupRowGeometry(groupRows(group.data), this.nodes, group.x + 12, group.y + 52);
-    return groupDrop(rows, id, x, y, this.state.scale || 1);
+    return groupDrop(rows, ids, x, y, this.state.scale || 1);
   }
 
   layoutGroupMembers(id = this.selectedId, save = true) {

@@ -27,7 +27,7 @@ export class GroupDragPreview {
       && x <= group.x + entry.to.w && y <= group.y + entry.to.h;
   }
 
-  show(group, drop, { id, draggedIds }) {
+  show(group, drop, { draggedIds }) {
     const targets = new Map();
     const left = group.x + 12;
     const rows = groupRowGeometry(drop.rows, this.nm.nodes, left, group.y + 52);
@@ -35,7 +35,7 @@ export class GroupDragPreview {
     let guide;
     for (const row of rows) {
       for (const { member, x, y } of row.slots) {
-        if (member.id === id) {
+        if (member.id === drop.firstId) {
           guide = drop.newRow
             ? { axis: 'y', pos: y - 4, start: left, end: right }
             : { axis: 'x', pos: x - 4, start: y, end: row.bottom };

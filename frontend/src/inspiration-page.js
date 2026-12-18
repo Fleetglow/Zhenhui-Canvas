@@ -28,7 +28,6 @@ const EXTERNAL_LINK = icon('external-link');
 const SYNC_ICON = icon('template-replace');
 const CHAT_ICON = chatOutline.replaceAll('#1C2024', 'currentColor');
 const PROJECTS_ICON = projectsOutline.replaceAll('#1C2024', 'currentColor');
-const TEST_SOURCE = { id: 'test-source', name: '占位来源', count: 0, canSync: false };
 const SOURCE_LICENSE_FALLBACK = '按原站与作者许可使用';
 const LEADER_CATEGORIES = new Map([
   ['建筑室内空间设计', '01_建筑室内空间设计'],
@@ -51,9 +50,9 @@ const LEADER_CATEGORIES = new Map([
 function readSourcePreferences() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.inspirationSourcePreferences) || 'null');
-    if (Array.isArray(saved)) return saved.filter((entry) => typeof entry?.id === 'string');
+    if (Array.isArray(saved)) return saved.filter((entry) => typeof entry?.id === 'string' && entry.id !== 'test-source');
     const hidden = localStorage.getItem(STORAGE_KEYS.inspirationHiddenSource);
-    if (hidden) return [{ id: hidden, enabled: false }];
+    if (hidden && hidden !== 'test-source') return [{ id: hidden, enabled: false }];
   } catch {}
   return [];
 }
@@ -208,6 +207,7 @@ export function mountInspirationPage(container) {
         </div>
       </div>
     </section>
+    <button type="button" class="inspiration-back-to-top" data-action="back-to-top" hidden>${icon('arrow-down')}<span>回到顶部</span></button>
     <div class="inspiration-dialog" hidden></div>
     <dialog class="inspiration-canvas-picker" closedby="any" aria-labelledby="inspiration-canvas-picker-title">
       <form>
@@ -293,6 +293,13 @@ export function mountInspirationPage(container) {
   const syncAllButton = root.querySelector('[data-action="sync-all"]');
   const waterfallHost = root.querySelector('.inspiration-waterfall-host');
   const waterfallEnd = root.querySelector('.inspiration-waterfall-end');
+  const backToTop = root.querySelector('.inspiration-back-to-top');
+  function updateBackToTop() {
+    backToTop.toggleAttribute('hidden', container.scrollTop <= container.clientHeight * 2);
+  }
+  container.addEventListener('scroll', updateBackToTop, { passive: true, signal });
+  const scrollResize = new ResizeObserver(updateBackToTop);
+  scrollResize.observe(container);
   const waterfallObserver = new IntersectionObserver(([entry]) => {
     if (!active || activeDialog?.kind === 'preview' || waterfallEnd.hidden || !entry?.isIntersecting) return;
     displayedCount += EXTERNAL_BATCH_SIZE;
@@ -348,7 +355,7 @@ export function mountInspirationPage(container) {
   }
 
   function managedSources() {
-    const sources = new Map([...externalSources, TEST_SOURCE].map((source) => [source.id, source]));
+    const sources = new Map(externalSources.map((source) => [source.id, source]));
     const ordered = [];
     for (const preference of sourcePreferences) {
       const source = sources.get(preference.id);
@@ -360,8 +367,7 @@ export function mountInspirationPage(container) {
   }
 
   const visibleSources = () => managedSources().filter((source) => source.enabled);
-  const currentSources = () => visibleSources().filter(({ id }) => selectedSource === 'all'
-    ? id !== TEST_SOURCE.id : id === selectedSource);
+  const currentSources = () => visibleSources().filter(({ id }) => selectedSource === 'all' || id === selectedSource);
   const currentSourceIds = () => currentSources().map(({ id }) => id).join(',');
 
   async function loadExternalItems(source) {
@@ -744,8 +750,7 @@ export function mountInspirationPage(container) {
       const hasFilters = allItems.length && (normalizedQuery || favoritesOnly || selectedCategory !== 'all');
       const message = loadError ? '内容加载失败：' + loadError
         : hasFilters ? '当前筛选条件下暂无内容'
-          : sources[0]?.id === TEST_SOURCE.id ? '此来源仅供测试'
-            : sources.length ? '暂未获取到案例' : '暂无可显示的来源';
+          : sources.length ? '暂未获取到案例' : '暂无可显示的来源';
       const action = !loadError && hasFilters ? '<button type="button" data-action="reset-filters">重置筛选</button>' : '';
       waterfallHost.innerHTML = `<div class="inspiration-empty"><p>${escapeHtml(message)}</p>${action}</div>`;
       return;
@@ -861,7 +866,7 @@ export function mountInspirationPage(container) {
       const text = dialogHost.contains(element) === inManager ? announcement : '';
       if (element.textContent !== text) element.textContent = text;
     }
-    const libraries = visibleSources().filter(({ id }) => id !== TEST_SOURCE.id);
+    const libraries = visibleSources();
     const count = libraries.reduce((sum, source) => sum + source.count, 0);
     libraryCount.textContent = externalSources.length ? `${libraries.length}个来源库` : '';
     catalogCount.textContent = externalSources.length ? `· ${String(count).replace(/\B(?=(\d{4})+$)/g, ',')} 个案例` : '';
@@ -870,10 +875,9 @@ export function mountInspirationPage(container) {
     managerStatus.textContent = sourceError || (sourcesLoaded ? '' : '正在加载来源…');
     managerStatus.hidden = !managerStatus.textContent;
     for (const row of dialogHost.querySelectorAll('[data-manage-source]')) {
-      const source = row.dataset.manageSource === TEST_SOURCE.id ? TEST_SOURCE
-        : externalSources.find((entry) => entry.id === row.dataset.manageSource);
+      const source = externalSources.find((entry) => entry.id === row.dataset.manageSource);
       if (!source) continue;
-      const note = source.id === TEST_SOURCE.id ? '仅供测试' : source.error || (source.checkedAt
+      const note = source.error || (source.checkedAt
         ? '同步于 ' + new Date(source.checkedAt * 1000).toLocaleString('zh-CN') : '等待首次同步');
       row.querySelector('.inspiration-managed-count').textContent = `${source.count.toLocaleString('zh-CN')} 条`;
       row.querySelector('.inspiration-managed-time').textContent = note;
@@ -1881,7 +1885,10 @@ export function mountInspirationPage(container) {
     }
     const { action, id, projectId } = actionButton.dataset;
 
-    if (action === 'manage-sources') {
+    if (action === 'back-to-top') {
+      container.focus({ preventScroll: true });
+      container.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+    } else if (action === 'manage-sources') {
       openSourceManager(actionButton);
     } else if (action === 'close-notice') {
       hideNotice();
@@ -2164,6 +2171,7 @@ export function mountInspirationPage(container) {
     if (canvasPicker.open) canvasPicker.close();
     closeDialog();
     waterfallObserver.disconnect();
+    scrollResize.disconnect();
     resizeObserver.disconnect();
     clearSidebarDrag();
     controller.abort();

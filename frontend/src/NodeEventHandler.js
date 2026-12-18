@@ -914,8 +914,9 @@ export class NodeEventHandler {
         return;
       }
       const currentNode = this.nm.getNode(id);
-      const isExpandedCollectionBg = currentNode?.type === 'collection' && !currentNode.data?.collapsed
-        && !e.target.closest('.canvas-collection-content, .canvas-node-resize-handle, .canvas-collection-toggle, .canvas-container-title-input');
+      const isCollection = currentNode?.type === 'collection';
+      const isExpandedCollectionBg = isCollection && !currentNode.data?.collapsed
+        && !e.target.closest('.canvas-collection-content, .canvas-node-resize-handle, .canvas-collection-toggle, .canvas-container-title-input, .canvas-node-port');
       const isGroupBg = currentNode?.type === 'group'
         && !e.target.closest('.preview-node-header, .preview-columns-control, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port');
       if ((isExpandedCollectionBg || isGroupBg) && !e.shiftKey && !e.altKey) {
@@ -929,6 +930,7 @@ export class NodeEventHandler {
             clientY: e.clientY,
             worldX: point.x,
             worldY: point.y,
+            collectionPointerDown: isExpandedCollectionBg ? e : null,
           };
           container.setPointerCapture?.(e.pointerId);
           document.addEventListener('pointermove', onDragMove, true);
@@ -937,6 +939,13 @@ export class NodeEventHandler {
           return;
         }
       }
+      // 展开收纳内部空白按画布模式框选或平移，只有顶部标题可以拖动收纳。
+      if (isExpandedCollectionBg) {
+        e.stopPropagation();
+        this.state.router.beginBackgroundDrag(e);
+        return;
+      }
+      if (isCollection && !titleHeader) return;
       e.target.closest('.generation-tile-success, .generation-idle-preview')?.classList.add('is-drag-source');
       e.preventDefault();
       e.stopPropagation();
@@ -968,6 +977,14 @@ export class NodeEventHandler {
         if (Math.hypot(event.clientX - pendingConnectionClick.clientX, event.clientY - pendingConnectionClick.clientY) < 5) return;
         const pending = pendingConnectionClick;
         pendingConnectionClick = null;
+        if (pending.collectionPointerDown) {
+          document.removeEventListener('pointermove', onDragMove, true);
+          document.removeEventListener('pointerup', onDragEnd, true);
+          document.removeEventListener('pointercancel', onDragEnd, true);
+          if (container.hasPointerCapture?.(event.pointerId)) container.releasePointerCapture(event.pointerId);
+          this.state.router.beginBackgroundDrag(pending.collectionPointerDown, event);
+          return;
+        }
         const dragNode = this.nm.getNode(id);
         if (!dragNode) {
           document.removeEventListener('pointermove', onDragMove, true);

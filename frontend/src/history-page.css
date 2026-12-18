@@ -38,26 +38,6 @@
 .history-batch button:hover:not(:disabled) { background: var(--Colors-Neutral-Neutral-Alpha-3); }
 .history-batch button:disabled { opacity: .5; cursor: default; }
 .history-scroll { min-height: 0; flex: 1; overflow: auto; padding: 16px var(--history-inset) 24px; }
-.history-back-to-top {
-  position: absolute;
-  z-index: 4;
-  right: var(--history-inset);
-  bottom: 24px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 12px;
-  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
-  border-radius: 8px;
-  background: var(--Panel-solid);
-  color: var(--Text-Main);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.history-back-to-top[hidden] { display: none; }
-.history-back-to-top:hover { background: var(--Colors-Neutral-Neutral-4); }
-.history-back-to-top svg { transform: rotate(180deg); }
 .history-page, .history-page * { user-select: none !important; -webkit-user-select: none !important; }
 .history-page input { user-select: text !important; -webkit-user-select: text !important; }
 .history-page.is-selecting, .history-page.is-selecting * { cursor: crosshair; }

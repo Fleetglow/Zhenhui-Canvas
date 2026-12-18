@@ -90,6 +90,16 @@ export class EventRouter {
     return false;
   }
 
+  beginBackgroundDrag(e, moveEvent = null) {
+    if (e.shiftKey || this.state.interactionMode === 'select') {
+      this.callbacks.beginBoxSelect(e);
+      if (moveEvent) this.callbacks.updateBoxSelect(moveEvent);
+    } else {
+      this.callbacks.beginPan(e, true);
+      if (moveEvent) this.callbacks.handleDocumentPointerMove(moveEvent);
+    }
+  }
+
   // ===== 画布交互事件 =====
   bindCanvasInteraction() {
     const canvas = this.state.app.canvas;
@@ -194,12 +204,7 @@ export class EventRouter {
         return;
       }
 
-      if (e.shiftKey || this.state.interactionMode === 'select') {
-        this.callbacks.beginBoxSelect(e);
-        return;
-      }
-
-      this.callbacks.beginPan(e, true);
+      this.beginBackgroundDrag(e);
     });
 
     // 画布 pointermove：切割/框选/平移/节点拖拽

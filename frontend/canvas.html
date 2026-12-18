@@ -3015,6 +3015,8 @@
     [data-theme="dark"] .canvas-collection-color-yellow { --collection-fill: var(--Colors-Yellow-Alpha-4); --collection-border: var(--Colors-Yellow-Alpha-8); }
     .canvas-collection-color-red { --collection-fill: var(--Colors-Red-Alpha-3); --collection-border: var(--Colors-Red-Alpha-8); }
     .canvas-node-collection.is-drop-target { --collection-fill: var(--Colors-Green-Alpha-5); --collection-border: var(--Colors-Green-Alpha-9); }
+    .canvas-node-collection:not(.dragging):not(.resizing) { cursor: default; }
+    .canvas-node-collection:not(.dragging) .canvas-collection-content { cursor: grab; }
     .canvas-node-collection .canvas-node-port { display: none; }
     .canvas-node-collection .canvas-node-card,
     .canvas-node-collection.selected .canvas-node-card,

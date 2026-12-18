@@ -181,7 +181,7 @@ export class GenerationResultManager {
       height: result.height,
       elapsed: result.elapsed,
       meta: result.meta,
-    }, 'split', { position });
+    }, 'split', { position, sourceNodeId: nodeId });
   }
 
   async splitAllGenerationResults(nodeId) {
@@ -197,18 +197,23 @@ export class GenerationResultManager {
         const size = await this.nm.measureImageSize(result.url, result.width, result.height);
         return { ...result, width: size.width, height: size.height };
       }));
+      if (this.nm.nodes.get(nodeId) !== node) return false;
       const sizes = measuredResults.map((result) => this.nm.getIdleGenerationSize(result.width, result.height));
       const cellWidth = Math.max(...sizes.map((size) => size.width));
       const cellHeight = Math.max(...sizes.map((size) => size.height));
       const gap = 32;
-      const start = this.nm.findFreeNodePosition(cellWidth * 2 + gap, cellHeight * 2 + gap);
+      const columns = Math.min(2, measuredResults.length);
+      const start = { x: node.x + node.w + 80, y: node.y };
       for (const [index, result] of measuredResults.entries()) {
-        await this.nm.createPreviewDerivedNode(result, 'split', {
+        if (this.nm.nodes.get(nodeId) !== node) return false;
+        const derivedId = await this.nm.createPreviewDerivedNode(result, 'split', {
+          sourceNodeId: nodeId,
           position: {
-            x: start.x + (index % 2) * (cellWidth + gap),
-            y: start.y + Math.floor(index / 2) * (cellHeight + gap),
+            x: start.x + (index % columns) * (cellWidth + gap),
+            y: start.y + Math.floor(index / columns) * (cellHeight + gap),
           },
         });
+        if (!derivedId) return false;
       }
       await this.nm.state.saveProject?.(true);
       return true;

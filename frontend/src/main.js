@@ -2474,7 +2474,6 @@ function ensureBoxSelectElement() {
 
 function beginBoxSelect(e) {
   e.preventDefault();
-  state.connectionManager?.clearSelection();
   state.isBoxSelecting = true;
   state.didPan = false;
   state.boxSelectStart = getCanvasPointFromEvent(e);
@@ -2523,6 +2522,8 @@ function finishBoxSelect(e) {
     state.app.canvas.releasePointerCapture(e.pointerId);
   }
 
+  if (e?.type === 'pointercancel') return true;
+  state.connectionManager?.clearSelection();
   if (!didSelectBox || !start || !end) {
     // 选择模式下单击空白处 → 取消选中所有节点
     if (state.interactionMode === 'select') {

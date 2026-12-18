@@ -1017,7 +1017,7 @@ export class SettingsPanel {
       'add-model': () => this.openModelEditor(target),
       'edit-model': () => this.openModelEditor(target, Number(target.dataset.modelIndex)),
       'fetch-models': () => this.fetchModels(target.dataset.groupId),
-      'test-connection': () => this.testConnection(target.dataset.groupId),
+      'test-connection': () => this.testConnection(),
       'test-model-connection': () => this.testModelConnection(target.dataset.modelType, Number(target.dataset.modelIndex), target.dataset.groupId),
       'detect-protocol': () => this.detectProtocol(),
       'set-default-model': () => {
@@ -1319,7 +1319,6 @@ export class SettingsPanel {
     this.apiVerifying = '';
     this.apiVerifyResult = '';
     this.apiVerifyType = '';
-    this.apiVerifyGroupId = undefined;
   }
 
   async testModelConnection(type, index, groupId) {
@@ -1358,29 +1357,27 @@ export class SettingsPanel {
     }
   }
 
-  async testConnection(groupId) {
+  async testConnection() {
     const platform = this.activePlatform();
-    const group = this.activeGroup(groupId);
-    if (!platform || (groupId !== undefined && !group)) return;
-    if (this.apiVerifying === 'address' && this.apiVerifyGroupId === groupId) {
+    if (!platform) return;
+    if (this.apiVerifying === 'address') {
       this.cancelApiVerification();
       this.render({ preserveScroll: true });
       return;
     }
-    if (!this.checkSupplierConnection(platform, { group })) return;
+    if (!this.checkSupplierConnection(platform)) return;
     this.cancelFetch();
     this.cancelApiVerification();
     const controller = new AbortController();
     this.apiVerifyController = controller;
     this.apiVerifying = 'address';
-    this.apiVerifyGroupId = groupId;
     this.render({ preserveScroll: true });
     try {
       const platformId = platform.id;
       const response = await fetch(`/api/settings/platforms/${encodeURIComponent(platformId)}/test-connection`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(this.connectionDraft(platform, group)),
+        body: JSON.stringify(this.connectionDraft(platform)),
         signal: controller.signal,
       });
       const data = await response.json();
@@ -2217,7 +2214,6 @@ export class SettingsPanel {
     const groups = active.groups.map((group, index) => {
       const collapsed = this.collapsedGroups.has(group.id);
       const fetching = Boolean(this.fetchController && this.fetchingGroupId === group.id);
-      const verifying = this.apiVerifying === 'address' && this.apiVerifyGroupId === group.id;
       const attrs = `data-group-id="${escapeHtml(group.id)}"`;
       return `<section class="settings-group-card">
         <header>
@@ -2226,7 +2222,6 @@ export class SettingsPanel {
           </button>
           <div class="settings-group-actions">
             <button type="button" class="settings-outline-button" data-action="fetch-models" ${attrs} ${fetching ? 'aria-busy="true"' : ''}>${this.icon('settings-cloud-download')}${fetching ? '取消获取' : '获取模型'}</button>
-            <button type="button" class="settings-outline-button" data-action="test-connection" ${attrs} ${verifying ? 'aria-busy="true"' : ''}>${this.icon('settings-test-connection')}${verifying ? '取消验证' : '验证地址'}</button>
             <button type="button" class="settings-group-icon-button" data-action="add-group" aria-label="添加分组" title="添加分组">${this.icon('template-add')}</button>
             <button type="button" class="settings-group-icon-button" data-action="move-group" ${attrs} data-direction="-1" ${index === 0 ? 'disabled' : ''} aria-label="上移分组" title="上移分组">${this.icon('settings-move-up')}</button>
             <button type="button" class="settings-group-icon-button" data-action="move-group" ${attrs} data-direction="1" ${index === active.groups.length - 1 ? 'disabled' : ''} aria-label="下移分组" title="下移分组">${this.icon('settings-move-down')}</button>
@@ -2234,7 +2229,6 @@ export class SettingsPanel {
             <button type="button" class="settings-group-icon-button" data-action="delete-group" ${attrs} ${active.groups.length <= 1 ? 'disabled' : ''} aria-label="删除分组" title="删除分组">${this.icon('template-delete')}</button>
           </div>
         </header>
-        ${this.apiVerifyGroupId === group.id && this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType}" role="status">${escapeHtml(this.apiVerifyResult)}</div>` : ''}
         ${collapsed ? '' : `<div class="settings-group-models">${modelList(group, 'image')}${modelList(group, 'text')}</div>`}
       </section>`;
     }).join('');
@@ -2253,7 +2247,7 @@ export class SettingsPanel {
       <label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(keyPlaceholder)}" autocomplete="new-password"></label>
       <div class="settings-verify-action-row">
         <div class="settings-validation-controls">
-          <button type="button" class="settings-outline-button" data-action="test-connection">${this.apiVerifying === 'address' && this.apiVerifyGroupId === undefined ? '取消验证' : '验证地址'}</button>
+          <button type="button" class="settings-outline-button" data-action="test-connection">${this.apiVerifying === 'address' ? '取消验证' : '验证地址'}</button>
           <button type="button" class="settings-outline-button" data-action="detect-protocol">${this.apiVerifying === 'protocol' ? '取消验证' : '验证协议'}</button>
           <label class="settings-api-protocol"><span>协议</span><span class="settings-protocol-selector">
             <select data-field="protocol">
@@ -2264,7 +2258,7 @@ export class SettingsPanel {
         </div>
         ${this.renderConnectionMode(active)}
       </div>
-      ${this.apiVerifyGroupId === undefined && this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType}" role="status">${escapeHtml(this.apiVerifyResult)}</div>` : ''}
+      ${this.apiVerifyResult ? `<div class="settings-verify-result is-${this.apiVerifyType}" role="status">${escapeHtml(this.apiVerifyResult)}</div>` : ''}
     </section>
     ${groups || `<button type="button" class="settings-outline-button" data-action="add-group">${this.icon('template-add')}添加分组</button>`}`;
   }

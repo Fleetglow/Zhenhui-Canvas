@@ -165,21 +165,77 @@ test('拖动未选中的收纳成员时只移动当前成员', () => {
   assert.deepEqual([nm.nodes.get(1).x, nm.nodes.get(2).x, nm.nodes.get(3).x], [60, 180, 320]);
 });
 
-test('群组成员仍保持单成员拖动', () => {
-  const nm = fixture([node(10, 'group', 0, 0, [1, 2]), node(1, 'text', 40, 80), node(2, 'text', 180, 80)]);
-  nm.startDrag(1, 40, 80, 40, 80);
-  assert.deepEqual(nm.dragging.items.map((item) => item.id), [1]);
+test('自由布局群组拖动多选成员时保留相对位置，只带动同组成员', () => {
+  const group = node(10, 'group', 0, 0, [1, 2, 3]);
+  group.w = 500;
+  group.h = 400;
+  group.data.layoutMode = 'free';
+  const nm = fixture([group, node(1, 'text', 40, 80), node(2, 'text', 180, 80),
+    node(3, 'text', 320, 80), node(4, 'text', 800, 80)], [1, 2, 4, 10]);
+  drag(nm, 1, 20, 30);
+  nm.endDrag();
+  assert.deepEqual([1, 2, 3, 4].map((id) => nm.nodes.get(id).x), [60, 200, 320, 800]);
+  assert.deepEqual([1, 2, 3, 4].map((id) => nm.nodes.get(id).y), [110, 110, 80, 80]);
+  assert.deepEqual(group.data.memberIds, [1, 2, 3]);
 });
 
-function groupFixture() {
+function groupFixture(selected = [1]) {
   const group = node(10, 'group', 0, 0, [1, 2, 3, 4]);
   group.data.columns = 2;
   const wide = node(4, 'text', 0, 0);
   wide.w = 300;
-  const nm = fixture([group, node(1, 'image-generation', 0, 0), node(2, 'text', 0, 0), node(3, 'text', 0, 0), wide], [1]);
+  const nm = fixture([group, node(1, 'image-generation', 0, 0), node(2, 'text', 0, 0), node(3, 'text', 0, 0), wide], selected);
   nm.layoutGroupMembers(10, false);
   return { nm, group };
 }
+
+test('自动布局群组跨行多选时，缩放后的轻微抖动不会改变分行', () => {
+  for (const scale of [0.5, 1, 2]) {
+    const { nm, group } = groupFixture([1, 3]);
+    group.data.rowSizes = [2, 2];
+    nm.state.scale = scale;
+    nm.startDrag(1, 12, 52, 52, 82);
+    nm.updateDrag(52 + 1 / scale, 82);
+    nm.endDrag();
+    assert.deepEqual(group.data.memberIds, [1, 2, 3, 4], `缩放 ${scale}`);
+    assert.deepEqual(group.data.rowSizes, [2, 2]);
+    assert.deepEqual([nm.nodes.get(1).x, nm.nodes.get(3).x], [12, 12]);
+  }
+});
+
+for (const [title, pointerY, memberIds, rowSizes] of [
+  ['插入现有行', 150, [2, 4, 1, 3], [1, 3]],
+  ['插入新行', 116, [2, 1, 3, 4], [1, 2, 1]],
+]) {
+  test(`自动布局群组的多选成员一起移动并按原行序${title}`, () => {
+    const { nm, group } = groupFixture([3, 1]);
+    let guide;
+    nm.renderAlignmentGuides = ([first]) => { guide = first; };
+    nm.startDrag(3, 12, 120, 52, 150);
+    nm.updateDrag(355, pointerY);
+    assert.equal(nm.nodes.get(3).x, nm.nodes.get(1).x);
+    assert.equal(nm.nodes.get(3).y - nm.nodes.get(1).y, 68);
+    assert.equal(guide?.insertion, true);
+    assert.deepEqual(group.data.memberIds, [1, 2, 3, 4]);
+    nm.endDrag();
+    assert.deepEqual(group.data.memberIds, memberIds);
+    assert.deepEqual(group.data.rowSizes, rowSizes);
+    assert.equal(nm.nodes.get(1).y, nm.nodes.get(3).y);
+  });
+}
+
+test('自动布局群组的多选拖动取消时恢复位置，拖出后一起脱组', () => {
+  const { nm, group } = groupFixture([1, 3]);
+  drag(nm, 1, 100, 100);
+  nm.endDrag({ cancelled: true });
+  assert.deepEqual([1, 3].map((id) => nm.nodes.get(id).y), [52, 120]);
+  assert.deepEqual(group.data.memberIds, [1, 2, 3, 4]);
+  drag(nm, 1, 600, 0);
+  nm.endDrag();
+  assert.deepEqual(group.data.memberIds, [2, 4]);
+  assert.deepEqual(group.data.rowSizes, [1, 1]);
+  assert.deepEqual([1, 3].map((id) => nm.containerParentId(id)), [null, null]);
+});
 
 for (const [mode, selected, linkedId] of [['auto', [2], 2], ['free', [2], 2], ['free', [2, 3], 3]]) {
   test(`${mode} 群组拒绝包含已连线节点的拖入（${selected.length} 个节点），保留原连线`, (t) => {

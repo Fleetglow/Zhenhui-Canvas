@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { NodeManager } from '../src/NodeManager.js';
 import { ConnectionManager, getCurvePoint } from '../src/ConnectionManager.js';
 import { EventRouter } from '../src/EventRouter.js';
@@ -211,7 +213,42 @@ test('未发生拖拽的 Shift+右键 和 Ctrl+右键 不会抑制右键菜单',
   assert.equal(router.suppressGestureContextMenu, false);
 });
 
-test('NodeEventHandler 在展开收纳背景近线处左键点击选线，拖拽>=5px改为拖收纳，Shift保留多选', () => {
+test('框选取消时保留原选区和连线，并释放捕获、隐藏选框', () => {
+  const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const boxSelect = source.slice(source.indexOf('function beginBoxSelect('), source.indexOf('function isCanvasWheelTarget('));
+  const canvas = makeContainerEl();
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0 });
+  const connection = { fromNodeId: 1, toNodeId: 2 };
+  let selectedConnection = connection;
+  let selected = [3];
+  const state = {
+    interactionMode: 'select', app: { canvas }, boxSelectEl: { style: {} },
+    connectionManager: { clearSelection() { selectedConnection = null; } },
+    nodeManager: {
+      finishTextEditing() {},
+      deselectAll() { selected = []; },
+      selectNodesInRect() { selected = [4]; },
+    },
+  };
+  const callbacks = vm.runInNewContext(`${boxSelect}
+({ beginBoxSelect, updateBoxSelect, finishBoxSelect });`, {
+    state, ensureBoxSelectElement: () => state.boxSelectEl, applyBoxSelectTheme() {},
+    getCanvasPointFromEvent: ({ clientX, clientY }) => ({ sx: clientX, sy: clientY, wx: clientX, wy: clientY }),
+  });
+  const router = new EventRouter(state, callbacks);
+  const start = { clientX: 100, clientY: 100, pointerId: 1, preventDefault() {} };
+  for (const [type, move] of [['pointercancel', null], ['pointercancel', { clientX: 108, clientY: 108 }], ['pointerup', { clientX: 108, clientY: 108 }]]) {
+    router.beginBackgroundDrag(start, move);
+    assert.equal(callbacks.finishBoxSelect({ type, pointerId: 1 }), true);
+    assert.equal(canvas.hasPointerCapture(1), false);
+    assert.equal(state.boxSelectEl.style.display, 'none');
+    assert.equal(state.isBoxSelecting, false);
+    assert.deepEqual(selected, type === 'pointerup' ? [4] : [3]);
+    assert.equal(selectedConnection, type === 'pointerup' ? null : connection);
+  }
+});
+
+test('展开收纳背景单击选线，拖动框选或平移，顶部标题才拖动收纳', () => {
   const docTarget = new EventTarget();
   docTarget.querySelectorAll = () => [];
   const prevDoc = globalThis.document;
@@ -247,7 +284,14 @@ test('NodeEventHandler 在展开收纳背景近线处左键点击选线，拖拽
       clearSelection() {},
       setSnapConnection() {},
     };
-    const handler = new NodeEventHandler(nm, { isSpacePanning: false, connectionManager: cm });
+    const backgroundGestures = [];
+    const state = { isSpacePanning: false, connectionManager: cm, interactionMode: 'select' };
+    state.router = new EventRouter(state, {
+      beginBoxSelect: (e) => backgroundGestures.push(['box', e.clientX]),
+      updateBoxSelect: (e) => backgroundGestures.push(['update', e.clientX]),
+      beginPan: (e) => backgroundGestures.push(['pan', e.clientX]),
+    });
+    const handler = new NodeEventHandler(nm, state);
     handler.attachNodeEvents(colNode.container, 10, new AbortController().signal, colNode.container);
 
     // 1. 普通左键点击（无移动）：松手后才选线并清空节点选择
@@ -260,23 +304,43 @@ test('NodeEventHandler 在展开收纳背景近线处左键点击选线，拖拽
     assert.equal(selectedConn, 1);
     assert.equal(deselected, 1);
 
-    // 2. 普通左键按下后移动 >= 5px：不选线，转为拖拽收纳
+    // 2. 近线拖动达到阈值后，从原始按下位置开始框选。
     colNode.container.dispatchEvent({
       type: 'pointerdown', button: 0, pointerId: 2, clientX: 100, clientY: 100,
       target: colNode.container, preventDefault() {}, stopPropagation() {},
     });
     docTarget.dispatchEvent(Object.assign(new Event('pointermove'), { pointerId: 2, clientX: 108, clientY: 100 }));
-    assert.equal(startedDrags.length, 1);
+    assert.equal(startedDrags.length, 0);
     assert.equal(selectedConn, 1);
+    assert.deepEqual(backgroundGestures, [['box', 100], ['update', 108]]);
     docTarget.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 2 }));
 
-    // 3. Shift+左键：不触发选线拦截，直接走节点多选
+    // 3. Shift+左键直接框选，抓手模式下普通左键开始平移。
+    state.interactionMode = 'pan';
     colNode.container.dispatchEvent({
       type: 'pointerdown', button: 0, shiftKey: true, pointerId: 3, clientX: 100, clientY: 100,
       target: colNode.container, preventDefault() {}, stopPropagation() {},
     });
-    assert.deepEqual(selected.at(-1), [10, true]);
+    assert.deepEqual(backgroundGestures.at(-1), ['box', 100]);
+    assert.equal(startedDrags.length, 0);
     assert.equal(selectedConn, 1);
+    cm.findConnectionAt = () => null;
+    colNode.container.dispatchEvent({
+      type: 'pointerdown', button: 0, pointerId: 4, clientX: 100, clientY: 100,
+      target: colNode.container, preventDefault() {}, stopPropagation() {},
+    });
+    assert.deepEqual(backgroundGestures.at(-1), ['pan', 100]);
+    assert.equal(startedDrags.length, 0);
+
+    // 4. 标题仍可选择和拖动整个收纳。
+    colNode.container.dispatchEvent({
+      type: 'pointerdown', button: 0, pointerId: 5, clientX: 100, clientY: 20,
+      target: makeTarget([['canvas-collection-content'], ['canvas-node', 'canvas-node-collection']]),
+      preventDefault() {}, stopPropagation() {},
+    });
+    assert.deepEqual(selected.at(-1), [10, false]);
+    assert.equal(startedDrags.length, 1);
+    docTarget.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 5 }));
   } finally {
     globalThis.document = prevDoc;
   }
