@@ -1,16 +1,20 @@
 import asyncio
+import copy
 import logging
 import re
 import shutil
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
+from typing import Literal
 
 from constants import ROLLBACK_FAILED_SUFFIX
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from models import PromptTemplatesPayloadModel
+from pydantic import BaseModel, Field
 from services.common import _paths_overlap
+from services.disk_space import DiskAssetCategory, DiskAssetPeriod, DiskSafeCategory, DiskSpaceService
 from utils import (
     IMAGE_MIME_EXTENSIONS,
     asset_file_response,
@@ -21,12 +25,52 @@ from utils import (
 logger = logging.getLogger(__name__)
 
 
-def build_router(config, runtime, storage_service, templates_service, upstream_service):
+class DiskCleanupRequest(BaseModel):
+    category: Literal["safe", "orphans", "unused", "in-use", "thumbnails", "trash"]
+    dataDir: str
+    revision: str = ""
+    revisions: dict[DiskSafeCategory, str] = Field(default_factory=dict)
+    period: DiskAssetPeriod = "all"
+    startDate: date | None = None
+    endDate: date | None = None
+    assetIds: list[str] = Field(default_factory=list)
+
+
+def build_router(config, runtime, storage_service, templates_service, upstream_service, thumbnails, history):
     router = APIRouter()
+    disk_space = DiskSpaceService(config, thumbnails, runtime, storage_service.jobs, history)
+
+    def job_snapshots():
+        return copy.deepcopy(list(runtime.generation_jobs.values())), copy.deepcopy(list(runtime.agent_chat_jobs.values()))
 
     @router.get("/api/storage")
     async def get_storage():
         return storage_service.storage_layout()
+
+    @router.get("/api/storage/disk-space")
+    async def get_disk_space():
+        return await asyncio.to_thread(disk_space.usage, *job_snapshots())
+
+    @router.get("/api/storage/disk-space/assets")
+    async def get_disk_assets(category: DiskAssetCategory, period: DiskAssetPeriod = "quarter",
+                              startDate: date | None = None, endDate: date | None = None):
+        return await asyncio.to_thread(disk_space.list_assets, category, period, startDate, endDate, *job_snapshots())
+
+    @router.post("/api/storage/disk-space/cleanup")
+    async def cleanup_disk_space(request: DiskCleanupRequest):
+        if request.category in ("unused", "in-use") and not request.assetIds:
+            raise HTTPException(400, "请选择要清理的资产")
+        args = (request.category, request.dataDir, request.revision, request.period,
+                request.startDate, request.endDate, request.assetIds)
+        # Project and template writes run on the event loop. Keep the final reference check and
+        # removal on that same loop so no save or storage switch can interleave with either.
+        if request.category == "safe":
+            if not request.revisions or not all(request.revisions.values()):
+                raise HTTPException(400, "请刷新磁盘空间后重新确认")
+            return disk_space.cleanup_safe(request.dataDir, request.revisions)
+        if request.category != "thumbnails":
+            return disk_space.cleanup(*args)
+        return await asyncio.to_thread(disk_space.cleanup, *args)
 
 
     @router.get("/api/prompt-templates")

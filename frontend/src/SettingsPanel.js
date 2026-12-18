@@ -4,7 +4,10 @@ import { apiSettingsSnapshot, fetchApiSettings } from './api-settings-runtime.js
 import { modelDisplayName } from './PlatformResolver.js';
 import { generationCountMenu, generationParamOption, generationResolutionMenu } from './generation-param-menu.js';
 import { trapFocus } from './focusTrap.js';
+import { thumbnailUrl } from './CanvasImageManager.js';
 import diskIcon from './assets/settings-disk.svg?raw';
+import refreshIcon from './assets/settings-refresh.svg?raw';
+import eraseIcon from './assets/settings-erase.svg?raw';
 import storageIcon from './assets/settings-storage.svg?raw';
 import sortIcon from './assets/settings-sort.svg?raw';
 import testConnectionIcon from './assets/settings-test-connection.svg?raw';
@@ -16,6 +19,8 @@ import cloudDownloadIcon from './assets/settings-cloud-download.svg?raw';
 
 const SETTINGS_ICONS = {
   'settings-disk': diskIcon,
+  'settings-refresh': refreshIcon,
+  'settings-erase': eraseIcon,
   'settings-storage': storageIcon,
   'settings-sort': sortIcon,
   'settings-test-connection': testConnectionIcon,
@@ -25,6 +30,34 @@ const SETTINGS_ICONS = {
   'settings-move-down': moveDownIcon,
   'settings-cloud-download': cloudDownloadIcon,
 };
+
+const DISK_SPACE_URL = '/api/storage/disk-space';
+const DISK_SAFE_CATEGORIES = [
+  ['orphans', '未被引用的孤儿资产'],
+  ['thumbnails', '缩略图缓存', '缩略图会按需重新生成。'],
+  ['trash', '应用回收站', '清理后，回收站里的内容无法恢复。'],
+];
+const DISK_CATEGORIES = [
+  ['unused', '未使用资产', '目前未被画布、对话或模板使用，可能仍显示在历史中。<strong>请谨慎清理</strong>', '清理未使用资产'],
+  ['in-use', '在用资产', '画布、对话、模板及历史收藏仍在使用的图片，删除后可能无法加载。<strong>请谨慎清理</strong>', '清理在用资产'],
+  ['data', '其他数据', '包含画布文件、设置及其他应用数据，不可清理。'],
+];
+const DISK_ASSET_CATEGORIES = new Set(['unused', 'in-use']);
+const DISK_PERIODS = [
+  ['all', '全部'], ['week', '7天之前'], ['month', '1个月之前'],
+  ['quarter', '3个月之前'], ['half-year', '半年之前'], ['custom', '自定义时间'],
+];
+
+function formatDiskBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${bytes.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} ${units[unit]}`;
+}
 
 const PREFERENCE_SAVE_DELAY = 450;
 const connectionAddress = (value) => (value || '').trim().replace(/\/+$/, '');
@@ -104,6 +137,13 @@ export class SettingsPanel {
     this.storageExportProject = true;
     this.storageImportConfig = true;
     this.storageImportProject = true;
+    this.diskSpace = null;
+    this.diskRead = null;
+    this.diskReadError = '';
+    this.diskCleanup = '';
+    this.diskNotice = null;
+    this.diskConfirmation = null;
+    this.diskGenerated = null;
     this.draggedPlatformId = null;
     this.draggedModel = null;
     this.draggedPriority = null;
@@ -122,7 +162,7 @@ export class SettingsPanel {
     window.addEventListener('resize', this.handlePreferenceResize);
     window.addEventListener('pagehide', this.handlePreferencePageHide);
     this.root.addEventListener('focusout', (event) => {
-      const dropdown = event.target.closest('.settings-startup-dropdown[open]');
+      const dropdown = event.target.closest('.settings-startup-dropdown[open], .settings-disk-period[open]');
       if (dropdown && event.relatedTarget && !dropdown.contains(event.relatedTarget)) dropdown.open = false;
       if (this.preferenceMenu?.contains(event.target) && event.relatedTarget
         && event.relatedTarget !== this.preferenceTrigger && !this.preferenceMenu.contains(event.relatedTarget)) {
@@ -130,6 +170,11 @@ export class SettingsPanel {
       }
     });
     this.root.addEventListener('change', (event) => this.handleChange(event));
+    this.root.addEventListener('pointerdown', (event) => this.startDiskSelection(event));
+    this.root.addEventListener('pointermove', (event) => this.moveDiskSelection(event));
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      this.root.addEventListener(type, (event) => this.endDiskSelection(event));
+    }
     this.root.addEventListener('keydown', (event) => {
       const handle = event.target.closest('.settings-priority-drag');
       if (!handle || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
@@ -144,10 +189,12 @@ export class SettingsPanel {
     this.root.addEventListener('dragend', () => this.clearPlatformDrag());
     this.handleEscape = (event) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !this.root.classList.contains('is-open') || this.root.closest('[inert]')) return;
+      if (this.root.querySelector('.easy-date-trigger[aria-expanded="true"]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.repeat) return;
-      const dropdown = this.root.querySelector('.settings-startup-dropdown[open]');
+      const dropdown = this.root.querySelector('.settings-startup-dropdown[open], .settings-disk-period[open]');
+      if (this.endDiskSelection()) return;
       if (dropdown) {
         dropdown.open = false;
         dropdown.querySelector('summary').focus();
@@ -162,6 +209,8 @@ export class SettingsPanel {
         this.render();
       } else if (this.supplierConfirmation) {
         this.dismissSupplierConfirmation();
+      } else if (this.diskConfirmation || this.diskGenerated) {
+        this.dismissDiskDialog();
       } else if (this.storageConfirmation) {
         this.storageConfirmation = null;
         this.storageFile = null;
@@ -258,6 +307,322 @@ export class SettingsPanel {
     } catch (error) {
       this.storageNotice = `数据目录读取失败：${error.message}`;
       if (this.root.classList.contains('is-open') && this.page === 'data') this.render();
+    }
+  }
+
+  isDiskPageOpen() {
+    return this.page === 'disk' && this.root.classList.contains('is-open');
+  }
+
+  renderDiskUpdate() {
+    if (!this.isDiskPageOpen()) return;
+    const active = document.activeElement;
+    const diskButtonFocused = this.root.contains(active) && active.matches('[data-action^="disk-"]');
+    this.render({ preserveScroll: true });
+    if (diskButtonFocused && document.activeElement.matches('.settings-close')) {
+      const refresh = this.root.querySelector('[data-action="disk-refresh"]:not(:disabled)');
+      (refresh || this.root.querySelector('[data-page="disk"]'))?.focus({ preventScroll: true });
+    }
+  }
+
+  leaveDiskPage() {
+    this.diskRead?.abort();
+    this.diskGenerated?.controller?.abort();
+    this.diskGenerated?.datePicker?.destroy();
+    this.endDiskSelection();
+    this.diskRead = null;
+    this.diskSpace = null;
+    this.diskReadError = '';
+    this.diskConfirmation = null;
+    this.diskGenerated = null;
+  }
+
+  async loadDiskSpace() {
+    if (!this.isDiskPageOpen() || this.diskRead || this.diskCleanup || this.diskConfirmation) return;
+    const controller = new AbortController();
+    this.diskRead = controller;
+    this.diskReadError = '';
+    this.renderDiskUpdate();
+    try {
+      const response = await fetch(DISK_SPACE_URL, { signal: controller.signal, cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const snapshot = await response.json();
+      if (!Array.isArray(snapshot?.categories)) throw new Error('容量数据格式错误');
+      if (this.diskRead === controller) this.diskSpace = snapshot;
+    } catch (error) {
+      if (this.diskRead === controller) {
+        this.diskSpace = null;
+        this.diskReadError = `磁盘空间读取失败（${error.message}），请刷新重试。`;
+      }
+    } finally {
+      if (this.diskRead === controller) {
+        this.diskRead = null;
+        this.renderDiskUpdate();
+      }
+    }
+  }
+
+  canCleanDiskCategory(category) {
+    const snapshot = this.diskSpace;
+    if (!snapshot?.dataDir || this.diskRead || this.diskCleanup) return false;
+    if (category === 'safe') return DISK_SAFE_CATEGORIES.some(([id]) => this.canCleanDiskCategory(id));
+    if (snapshot.assetsUnavailable && (category === 'orphans' || DISK_ASSET_CATEGORIES.has(category))) return false;
+    const item = snapshot.categories.find(({ id }) => id === category);
+    if (!item?.cleanable || !(item.files > 0) || category === 'data') return false;
+    return DISK_ASSET_CATEGORIES.has(category) || Boolean(typeof item.revision === 'string' && item.revision);
+  }
+
+  openDiskCleanup(category) {
+    if (!this.isDiskPageOpen() || this.diskConfirmation || this.diskGenerated || !this.canCleanDiskCategory(category)) return;
+    if (DISK_ASSET_CATEGORIES.has(category)) {
+      this.diskGenerated = { category, period: 'quarter', selected: new Set() };
+      this.renderDiskUpdate();
+      return this.loadDiskGenerated();
+    }
+    const snapshot = this.diskSpace;
+    const items = snapshot.categories.filter(({ id }) =>
+      DISK_SAFE_CATEGORIES.some(([safeId]) => safeId === id) && this.canCleanDiskCategory(id));
+    this.diskConfirmation = { category, snapshot, items };
+    this.renderDiskUpdate();
+  }
+
+  dismissDiskDialog() {
+    const category = this.diskConfirmation?.category || this.diskGenerated?.category;
+    this.diskGenerated?.controller?.abort();
+    this.diskGenerated?.datePicker?.destroy();
+    this.endDiskSelection();
+    this.diskConfirmation = null;
+    this.diskGenerated = null;
+    this.renderDiskUpdate();
+    this.focusDiskCleanup(category);
+  }
+
+  focusDiskCleanup(category) {
+    const button = this.root.querySelector(`[data-action="disk-open-cleanup"][data-category="${category}"]:not(:disabled)`);
+    (button || this.root.querySelector('[data-page="disk"]'))?.focus({ preventScroll: true });
+  }
+
+  startDiskSelection(event) {
+    const dialog = this.diskGenerated;
+    if (!dialog?.snapshot?.items.length || this.diskCleanup || event.button !== 0 || event.pointerType !== 'mouse') return;
+    this.endDiskSelection();
+    const body = event.target.closest('[data-disk-generated-items]');
+    if (!body || event.target.closest('input')) return;
+    const viewport = body.getBoundingClientRect();
+    if (event.clientX >= viewport.left + body.clientWidth) return;
+    const overlay = body.closest('.settings-disk-generated');
+    dialog.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, body, overlay, active: false };
+  }
+
+  diskSelectionBounds(drag, event) {
+    const viewport = drag.body.getBoundingClientRect();
+    return {
+      left: Math.max(viewport.left, Math.min(drag.x, event.clientX)),
+      right: Math.min(viewport.left + drag.body.clientWidth, Math.max(drag.x, event.clientX)),
+      top: Math.max(viewport.top, Math.min(drag.y, event.clientY)),
+      bottom: Math.min(viewport.bottom, Math.max(drag.y, event.clientY)),
+    };
+  }
+
+  moveDiskSelection(event) {
+    const drag = this.diskGenerated?.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    if (!(event.buttons & 1)) return this.endDiskSelection();
+    if (!drag.active) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+      drag.overlay.setPointerCapture(drag.id);
+      drag.active = true;
+    }
+    const { left, right, top, bottom } = this.diskSelectionBounds(drag, event);
+    const origin = drag.overlay.getBoundingClientRect();
+    const box = drag.overlay.querySelector('.settings-disk-selection-box');
+    Object.assign(box.style, { left: `${left - origin.left}px`, top: `${top - origin.top}px`,
+      width: `${Math.max(0, right - left)}px`, height: `${Math.max(0, bottom - top)}px` });
+    box.hidden = false;
+  }
+
+  endDiskSelection(event) {
+    const dialog = this.diskGenerated;
+    const drag = dialog?.drag;
+    if (!drag || (event && drag.id !== event.pointerId)) return false;
+    dialog.drag = null;
+    if (!drag.active) return false;
+    drag.overlay.querySelector('.settings-disk-selection-box').hidden = true;
+    if (event?.type === 'pointerup') {
+      const { left, right, top, bottom } = this.diskSelectionBounds(drag, event);
+      for (const tile of drag.body.querySelectorAll('.settings-disk-generated-tile')) {
+        const rect = tile.getBoundingClientRect();
+        if (rect.left >= right || rect.right <= left || rect.top >= bottom || rect.bottom <= top) continue;
+        const checkbox = tile.querySelector('[data-disk-asset]');
+        checkbox.checked = true;
+        dialog.selected.add(checkbox.value);
+      }
+      this.updateDiskGeneratedSelection();
+      // Let the browser release capture after pointerup so the drag has no tile click.
+    } else if (drag.overlay.hasPointerCapture(drag.id)) {
+      drag.overlay.releasePointerCapture(drag.id);
+    }
+    return true;
+  }
+
+  async selectDiskPeriod(target) {
+    const dialog = this.diskGenerated;
+    const period = target.dataset.value;
+    if (!dialog || this.diskCleanup || !DISK_PERIODS.some(([value]) => value === period)) return;
+    const dropdown = target.closest('.settings-disk-period');
+    const summary = dropdown.querySelector('summary');
+    dialog.period = period;
+    const label = DISK_PERIODS.find(([value]) => value === period)[1];
+    summary.querySelector('.generation-option-label').textContent = label;
+    summary.setAttribute('aria-label', `资产时间范围：${label}`);
+    dropdown.open = false;
+    for (const button of dropdown.querySelectorAll('[data-value]')) {
+      const selected = button.dataset.value === period;
+      button.setAttribute('aria-pressed', String(selected));
+      button.classList.toggle('is-selected', selected);
+      button.querySelector('.generation-option-dot').classList.toggle('is-visible', selected);
+    }
+    const dateField = this.root.querySelector('.settings-disk-date');
+    dateField.hidden = period !== 'custom';
+    summary.focus({ preventScroll: true });
+    void this.loadDiskGenerated();
+    if (dateField.hidden) return;
+    if (!dialog.datePicker) {
+      try {
+        const { mountDiskDatePicker } = await import('./DatePicker.tsx');
+        if (this.diskGenerated !== dialog || dialog.period !== 'custom') return;
+        if (!dialog.datePicker) {
+          dialog.datePicker = mountDiskDatePicker(dateField, ({ from, to }) => {
+            if (this.diskCleanup) return;
+            const local = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
+            dialog.startDate = from ? local.format(from) : '';
+            dialog.endDate = to ? local.format(to) : '';
+            void this.loadDiskGenerated();
+          });
+        }
+      } catch (error) {
+        if (this.diskGenerated === dialog && dialog.period === 'custom') {
+          dialog.error = '日期选择器加载失败，请重新选择自定义时间。';
+          this.renderDiskGeneratedItems();
+        }
+        console.error('日期选择器加载失败', error);
+        return;
+      }
+    }
+    if (document.activeElement === summary) dateField.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  async loadDiskGenerated() {
+    const dialog = this.diskGenerated;
+    if (!dialog || this.diskCleanup) return;
+    dialog.controller?.abort();
+    this.endDiskSelection();
+    const { category, period } = dialog;
+    const startDate = period === 'custom' ? dialog.startDate || '' : '';
+    const endDate = period === 'custom' ? dialog.endDate || '' : '';
+    dialog.controller = null;
+    dialog.snapshot = null;
+    dialog.error = '';
+    dialog.selected.clear();
+    if (period === 'custom' && (!startDate || !endDate)) {
+      this.renderDiskGeneratedItems();
+      return;
+    }
+    const controller = new AbortController();
+    dialog.controller = controller;
+    this.renderDiskGeneratedItems();
+    const query = new URLSearchParams({ category, period });
+    if (period === 'custom') {
+      query.set('startDate', startDate);
+      query.set('endDate', endDate);
+    }
+    try {
+      const response = await fetch(`${DISK_SPACE_URL}/assets?${query}`, {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const snapshot = await response.json();
+      if (!snapshot?.dataDir || typeof snapshot.revision !== 'string' || !snapshot.revision
+        || !Array.isArray(snapshot.items)) throw new Error('资产列表格式错误');
+      if (this.diskGenerated !== dialog || dialog.controller !== controller) return;
+      if (snapshot.dataDir !== this.diskSpace?.dataDir) {
+        await this.loadDiskSpace();
+        if (this.diskGenerated !== dialog || dialog.controller !== controller) return;
+        if (snapshot.dataDir !== this.diskSpace?.dataDir) {
+          dialog.error = '无法核对当前数据目录，请重新选择时间范围。';
+          return;
+        }
+      }
+      dialog.snapshot = { ...snapshot, period, startDate, endDate };
+    } catch (error) {
+      if (this.diskGenerated === dialog && dialog.controller === controller) {
+        dialog.error = `资产读取失败（${error.message}）。请切换时间范围或关闭后重新打开。`;
+      }
+    } finally {
+      if (this.diskGenerated === dialog && dialog.controller === controller) {
+        dialog.controller = null;
+        this.renderDiskGeneratedItems();
+      }
+    }
+  }
+
+  async cleanDiskCategory(category) {
+    if (!this.isDiskPageOpen() || !this.canCleanDiskCategory(category)) return;
+    const snapshot = this.diskSpace;
+    const request = { category, dataDir: snapshot.dataDir };
+    const dialog = DISK_ASSET_CATEGORIES.has(category) ? this.diskGenerated : null;
+    if (DISK_ASSET_CATEGORIES.has(category)) {
+      if (dialog?.category !== category || !dialog.selected.size || dialog.snapshot?.dataDir !== snapshot.dataDir) return;
+      request.revision = dialog.snapshot.revision;
+      request.period = dialog.snapshot.period;
+      if (dialog.snapshot.period === 'custom') {
+        request.startDate = dialog.snapshot.startDate;
+        request.endDate = dialog.snapshot.endDate;
+      }
+      request.assetIds = [...dialog.selected];
+    } else {
+      if (this.diskConfirmation?.category !== category || this.diskConfirmation.snapshot !== snapshot) return;
+      request.revisions = Object.fromEntries(this.diskConfirmation.items.map(({ id, revision }) => [id, revision]));
+    }
+    const label = category === 'safe' ? '安全清理' : DISK_CATEGORIES.find(([id]) => id === category)[3];
+    this.diskCleanup = category;
+    this.diskNotice = null;
+    if (dialog) {
+      this.endDiskSelection();
+      dialog.notice = null;
+      this.updateDiskGeneratedSelection();
+    } else if (this.diskConfirmation) this.dismissDiskDialog();
+    else this.renderDiskUpdate();
+    try {
+      const response = await fetch(`${DISK_SPACE_URL}/cleanup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+      const result = await response.json().catch(() => null);
+      if (response.status === 409) {
+        this.diskNotice = { type: 'error', text: typeof result?.detail === 'string'
+          ? result.detail : '清理内容已变化，请刷新后重新确认。' };
+      } else {
+        if (!response.ok) throw new Error(typeof result?.detail === 'string' ? result.detail : `HTTP ${response.status}`);
+        const { deletedBytes, deletedFiles, skippedFiles } = result;
+        const skipped = skippedFiles > 0 ? `，跳过 ${skippedFiles} 个文件` : '';
+        this.diskNotice = { type: 'success', text: `${label}完成，已删除 ${deletedFiles} 个文件，释放 ${formatDiskBytes(deletedBytes)}${skipped}。` };
+      }
+    } catch (error) {
+      this.diskNotice = { type: 'error', text: `${label}失败（${error.message}）。` };
+    } finally {
+      this.diskCleanup = '';
+      if (dialog && this.diskGenerated === dialog) {
+        dialog.notice = this.diskNotice;
+        await this.loadDiskSpace();
+        if (this.diskGenerated === dialog) await this.loadDiskGenerated();
+      } else {
+        this.diskSpace = null;
+        await this.loadDiskSpace();
+        if (this.isDiskPageOpen() && document.activeElement.matches('[data-page="disk"]')) this.focusDiskCleanup(category);
+      }
     }
   }
 
@@ -473,6 +838,7 @@ export class SettingsPanel {
     });
     this.loadApiSettings();
     if (this.page === 'data') this.loadStorage();
+    if (this.page === 'disk') void this.loadDiskSpace();
   }
 
   close(force = false) {
@@ -488,6 +854,7 @@ export class SettingsPanel {
     this.supplierConfirmation = null;
     this.storageConfirmation = null;
     this.storageFile = null;
+    if (this.page === 'disk') this.leaveDiskPage();
     this.closeModelSelector();
     this.root.classList.remove('is-open');
     this.unmountLiquidToggles?.();
@@ -518,7 +885,7 @@ export class SettingsPanel {
       if (option) this.selectPreferenceOption(option);
       return;
     }
-    const dropdown = this.root.querySelector('.settings-startup-dropdown[open]');
+    const dropdown = this.root.querySelector('.settings-startup-dropdown[open], .settings-disk-period[open]');
     if (dropdown && !dropdown.contains(event.target)) dropdown.open = false;
     const target = event.target.closest('[data-action]');
     if (target?.dataset.action !== 'toggle-preference-menu') this.closePreferenceMenu();
@@ -526,6 +893,7 @@ export class SettingsPanel {
       this.dismissSupplierConfirmation();
       return;
     }
+    if ((this.diskConfirmation || this.diskGenerated) && !event.target.closest('.settings-disk-confirmation, .settings-disk-generated')) return;
     if (!target) return;
 
     const actions = {
@@ -551,14 +919,21 @@ export class SettingsPanel {
       'cancel-storage-action': () => { this.storageConfirmation = null; this.storageFile = null; this.render(); },
       'export-storage': () => this.exportStorage(),
       'import-storage': () => this.root.querySelector('[data-storage-import]')?.click(),
+      'disk-refresh': () => this.loadDiskSpace(),
+      'disk-period': () => this.selectDiskPeriod(target),
+      'disk-open-cleanup': () => this.openDiskCleanup(target.dataset.category),
+      'disk-confirm-cleanup': () => this.cleanDiskCategory(this.diskConfirmation?.category || this.diskGenerated?.category),
+      'disk-dismiss': () => this.dismissDiskDialog(),
       'page': () => {
         if (target.dataset.page === this.page || !this.leavePlatform()) return;
         if (this.page === 'preference' && this.preferenceSaveTimer !== null) void this.flushModelPreferences(true);
+        if (this.page === 'disk') this.leaveDiskPage();
         this.page = target.dataset.page;
         this.generalNotice = '';
         this.render();
         this.root.querySelector('[data-page="' + this.page + '"]')?.focus({ preventScroll: true });
         if (this.page === 'data') this.loadStorage();
+        if (this.page === 'disk') void this.loadDiskSpace();
       },
       'retry-api-load': () => this.loadApiSettings(),
       'select-platform': () => {
@@ -678,6 +1053,11 @@ export class SettingsPanel {
   }
 
   handleChange(event) {
+    const target = event.target;
+    if (target.matches('[data-disk-select-all], [data-disk-asset]')) {
+      this.selectDiskGeneratedItems(target);
+      return;
+    }
     const rememberGroup = event.target.dataset.preferenceRemember;
     if (rememberGroup) {
       this.updateNodePreference(rememberGroup, 'rememberSelection', event.target.checked, `[data-preference-remember="${rememberGroup}"]`);
@@ -2096,6 +2476,194 @@ export class SettingsPanel {
     </div>`;
   }
 
+  renderDiskSpace() {
+    const snapshot = this.diskSpace;
+    const busy = Boolean(this.diskRead || this.diskCleanup);
+    const safeStats = DISK_SAFE_CATEGORIES.map(([id]) => (
+      id === 'orphans' && snapshot?.assetsUnavailable ? undefined : snapshot?.categories.find((category) => category.id === id)
+    ));
+    const safeBytes = safeStats.every((item) => Number.isFinite(item?.bytes))
+      ? safeStats.reduce((total, item) => total + item.bytes, 0) : undefined;
+    const safeItems = DISK_SAFE_CATEGORIES.map(([id, name, description], index) => {
+      const item = safeStats[index];
+      const note = id === 'orphans' && snapshot?.assetsUnavailable ? '暂无法核对资产引用。' : description;
+      const details = [Number.isFinite(item?.files) ? `${item.files} 个文件` : '', note].filter(Boolean).join(' · ');
+      return `<li>
+        <h4>${name}</h4>
+        <strong class="settings-disk-size">${formatDiskBytes(item?.bytes)}</strong>
+        ${details ? `<p>${details}</p>` : ''}
+      </li>`;
+    }).join('');
+    const cards = DISK_CATEGORIES.map(([id, name, description, label]) => {
+      const item = snapshot?.categories.find((category) => category.id === id);
+      const unavailable = snapshot?.assetsUnavailable && DISK_ASSET_CATEGORIES.has(id);
+      return `<li class="settings-disk-category settings-disk-category-${id}">
+        <div>
+          <h3>${name}</h3>
+          <strong class="settings-disk-size">${formatDiskBytes(unavailable ? undefined : item?.bytes)}</strong>
+          <p>${unavailable ? '暂无法核对资产引用。' : description}</p>
+        </div>
+        ${label ? `<button type="button" class="settings-outline-button settings-disk-action" data-action="disk-open-cleanup" data-category="${id}" aria-label="${label}" ${this.canCleanDiskCategory(id) ? '' : 'disabled'}>${this.icon('settings-erase')}${this.diskCleanup === id ? '清理中…' : '清理'}</button>` : ''}
+      </li>`;
+    }).join('');
+    const notice = this.diskNotice;
+    const progress = this.diskCleanup ? '正在清理文件…' : this.diskRead ? '正在读取磁盘空间…' : '';
+    return `<div class="settings-data-page">
+      <section class="settings-disk-page" aria-labelledby="settings-disk-title">
+        <header class="settings-disk-heading">
+          <h2 id="settings-disk-title">磁盘空间</h2>
+          <p>了解空间占用，并管理本地文件与缓存。</p>
+        </header>
+        <div class="settings-disk-total">
+          <dl><dt>已使用</dt><dd>${formatDiskBytes(snapshot?.usedBytes)}</dd></dl>
+          <button type="button" class="settings-outline-button settings-disk-action" data-action="disk-refresh" ${busy ? 'disabled' : ''}>${this.icon('settings-refresh')}${this.diskRead ? '刷新中…' : '刷新'}</button>
+        </div>
+        ${notice ? `<p class="settings-disk-notice is-${notice.type}" role="${notice.type === 'error' ? 'alert' : 'status'}">${escapeHtml(notice.text)}</p>` : ''}
+        ${this.diskReadError ? `<p class="settings-disk-notice is-error" role="alert">${escapeHtml(this.diskReadError)}</p>` : ''}
+        ${progress ? `<p class="settings-disk-notice" role="status">${progress}</p>` : ''}
+        <ul class="settings-disk-categories">
+          <li class="settings-disk-category settings-disk-category-safe">
+            <header>
+              <div>
+                <h3>安全清理</h3>
+                <p>释放闲置文件和缓存占用的空间。</p>
+              </div>
+              <div class="settings-disk-safe-actions">
+                <dl><dt>合计占用</dt><dd>${formatDiskBytes(safeBytes)}</dd></dl>
+                <button type="button" class="settings-outline-button settings-disk-action" data-action="disk-open-cleanup" data-category="safe" aria-label="安全清理" ${this.canCleanDiskCategory('safe') ? '' : 'disabled'}>${this.icon('settings-erase')}${this.diskCleanup === 'safe' ? '清理中…' : '清理'}</button>
+              </div>
+            </header>
+            <ul class="settings-disk-safe-items">${safeItems}</ul>
+          </li>
+          ${cards}
+        </ul>
+      </section>
+    </div>`;
+  }
+
+  renderDiskConfirmation() {
+    if (!this.diskConfirmation) return '';
+    const { items } = this.diskConfirmation;
+    const list = items.map(({ id, bytes, files }) => {
+      const name = DISK_SAFE_CATEGORIES.find(([key]) => key === id)[1];
+      return `<li>${name} · ${escapeHtml(String(files))} 个文件（${formatDiskBytes(bytes)}）</li>`;
+    }).join('');
+    const deletesPermanently = items.some(({ id }) => id !== 'thumbnails');
+    return `<section class="settings-storage-popover settings-disk-confirmation" role="alertdialog" aria-modal="true" aria-labelledby="settings-disk-confirm-title" aria-describedby="settings-disk-confirm-description">
+      <h3 id="settings-disk-confirm-title">确认安全清理</h3>
+      <p id="settings-disk-confirm-description">${deletesPermanently ? '将清理以下项目。孤儿资产和回收站文件删除后无法恢复。' : '将清理以下缓存，缩略图会按需重新生成。'}</p>
+      <ul class="settings-disk-confirm-list">${list}</ul>
+      <div>
+        <button type="button" class="settings-outline-button" data-action="disk-dismiss">取消</button>
+        <button type="button" class="settings-danger-button" data-action="disk-confirm-cleanup">确认清理</button>
+      </div>
+    </section>`;
+  }
+
+  renderDiskGenerated() {
+    const { category, period } = this.diskGenerated;
+    const title = DISK_CATEGORIES.find(([id]) => id === category)[3];
+    const warning = category === 'in-use'
+      ? '所选资产将永久删除，引用它们的画布节点、对话、模板或历史记录可能无法加载图片。'
+      : '所选资产将永久删除，历史里的对应原图将无法查看。';
+    const label = DISK_PERIODS.find(([value]) => value === period)[1];
+    return `<div class="settings-disk-generated">
+      <section class="settings-disk-generated-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-disk-generated-title" aria-describedby="settings-disk-generated-warning">
+        <header>
+          <h2 id="settings-disk-generated-title">${title}</h2>
+          <button type="button" class="settings-close" data-action="disk-dismiss" aria-label="关闭">${this.icon('template-close')}</button>
+        </header>
+        <div class="settings-disk-generated-toolbar">
+          <label><input type="checkbox" data-disk-select-all disabled> 全选</label>
+          <div class="settings-disk-filters">
+            <div class="settings-disk-date" ${period === 'custom' ? '' : 'hidden'}></div>
+            <details class="settings-disk-period">
+              <summary class="generation-param-trigger" aria-label="资产时间范围：${label}"><span class="generation-option-label">${label}</span>${this.icon('arrow-down')}</summary>
+              <div class="generation-param-menu generation-param-menu-model" role="group" aria-label="资产时间范围">
+                ${DISK_PERIODS.map(([value, name]) => `<button type="button" class="generation-param-option${period === value ? ' is-selected' : ''}" data-action="disk-period" data-value="${value}" aria-pressed="${period === value}"><span class="generation-option-label">${name}</span><span class="generation-option-dot${period === value ? ' is-visible' : ''}"></span></button>`).join('')}
+              </div>
+            </details>
+          </div>
+        </div>
+        <div class="settings-disk-generated-body" data-disk-generated-items></div>
+        <div class="settings-disk-selection-box" aria-hidden="true" hidden></div>
+        <footer>
+          <div>
+            <span data-disk-selected-count role="status">已选 0 项</span>
+            <p id="settings-disk-generated-warning">${warning}</p>
+            <p class="settings-disk-notice" data-disk-generated-notice role="status" hidden></p>
+          </div>
+          <div class="settings-disk-generated-actions">
+            <button type="button" class="settings-outline-button" data-action="disk-dismiss">取消</button>
+            <button type="button" class="settings-disk-button settings-danger-button" data-action="disk-confirm-cleanup" disabled>永久删除</button>
+          </div>
+        </footer>
+      </section>
+    </div>`;
+  }
+
+  renderDiskGeneratedItems() {
+    const dialog = this.diskGenerated;
+    const body = this.root.querySelector('[data-disk-generated-items]');
+    const items = dialog.snapshot?.items ?? [];
+    if (items.length) {
+      body.innerHTML = `<div class="settings-disk-generated-grid">${items.map(({ id, url, bytes }, index) => {
+        const source = thumbnailUrl(url, 256) || url;
+        const size = formatDiskBytes(bytes);
+        return `<label class="settings-disk-generated-tile">
+          <img src="${escapeHtml(source)}" alt="" loading="lazy" decoding="async" draggable="false">
+          <input type="checkbox" data-disk-asset value="${escapeHtml(id)}" aria-label="资产 ${index + 1}，${size}">
+          <span>${size}</span>
+        </label>`;
+      }).join('')}</div>`;
+    } else {
+      const empty = dialog.period === 'custom' && !dialog.snapshot ? '请选择起始日期和结束日期。' : '这个时间范围内没有可清理的资产。';
+      const message = dialog.error || (dialog.controller ? '正在读取资产…' : empty);
+      body.innerHTML = `<p class="settings-disk-notice${dialog.error ? ' is-error' : ''}" role="${dialog.error ? 'alert' : 'status'}">${escapeHtml(message)}</p>`;
+    }
+    body.scrollTop = 0;
+    this.updateDiskGeneratedSelection();
+  }
+
+  selectDiskGeneratedItems(target) {
+    const dialog = this.diskGenerated;
+    if (!dialog?.snapshot || this.diskCleanup) return;
+    if (target.matches('[data-disk-select-all]')) {
+      dialog.selected = new Set(target.checked ? dialog.snapshot.items.map(({ id }) => id) : []);
+      for (const checkbox of this.root.querySelectorAll('[data-disk-asset]')) checkbox.checked = target.checked;
+    } else if (target.checked) {
+      dialog.selected.add(target.value);
+    } else {
+      dialog.selected.delete(target.value);
+    }
+    this.updateDiskGeneratedSelection();
+  }
+
+  updateDiskGeneratedSelection() {
+    const { category, selected, snapshot, notice } = this.diskGenerated;
+    const busy = this.diskCleanup === category;
+    const total = snapshot?.items.length ?? 0;
+    const dialog = this.root.querySelector('.settings-disk-generated');
+    const all = dialog.querySelector('[data-disk-select-all]');
+    all.disabled = busy || total === 0;
+    all.checked = total > 0 && selected.size === total;
+    all.indeterminate = selected.size > 0 && selected.size < total;
+    for (const control of dialog.querySelectorAll('[data-disk-asset], [data-action="disk-period"]')) {
+      control.disabled = busy;
+    }
+    this.diskGenerated.datePicker?.setDisabled(busy);
+    dialog.querySelector('[data-disk-selected-count]').textContent = `已选 ${selected.size} 项`;
+    const confirm = dialog.querySelector('[data-action="disk-confirm-cleanup"]');
+    if (busy && document.activeElement === confirm) dialog.querySelector('.settings-disk-period summary').focus({ preventScroll: true });
+    confirm.disabled = busy || selected.size === 0;
+    confirm.textContent = busy ? '清理中…' : '永久删除';
+    const feedback = dialog.querySelector('[data-disk-generated-notice]');
+    feedback.hidden = !busy && !notice;
+    feedback.textContent = busy ? '正在清理所选资产…' : notice?.text || '';
+    feedback.classList.toggle('is-error', notice?.type === 'error');
+    feedback.classList.toggle('is-success', notice?.type === 'success');
+  }
+
   renderAbout() {
     return `<div class="settings-about-page"><div class="settings-about">
       <span class="settings-logo">${this.icons.logo || ''}</span>
@@ -2153,7 +2721,7 @@ export class SettingsPanel {
 
   syncFocusTrap() {
     if (!this.root.classList.contains('is-open')) return;
-    const target = this.root.querySelector('.settings-supplier-editor, .model-selector-backdrop, .settings-storage-popover, .settings-supplier-popover, .settings-sponsor-backdrop') || this.root;
+    const target = this.root.querySelector('.settings-supplier-editor, .model-selector-backdrop, .settings-storage-popover, .settings-supplier-popover, .settings-sponsor-backdrop, .settings-disk-generated') || this.root;
     if (this.focusTrapTarget !== target) {
       this.focusTrap?.release();
       this.focusTrap = trapFocus(target, { restoreFocus: false });
@@ -2174,7 +2742,7 @@ export class SettingsPanel {
       api: () => this.renderApi(),
       preference: () => this.renderPreferences(),
       data: () => `<div class="settings-data-page">${this.renderData()}</div>`,
-      disk: () => '<div class="settings-data-page"><div class="settings-sections"><section><h3>磁盘空间</h3><p>磁盘空间管理将在后续版本开放。</p></section></div></div>',
+      disk: () => this.renderDiskSpace(),
       about: () => this.renderAbout(),
     };
     const groups = [
@@ -2192,7 +2760,10 @@ export class SettingsPanel {
     this.focusTrap?.release();
     this.focusTrap = null;
     this.focusTrapTarget = null;
-    this.root.innerHTML = `<div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav aria-label="设置分类">${nav}</nav><main>${pages[this.page]()}</main></div></div>${this.renderSupplierConfirmation()}${this.renderStorageConfirmation()}${sponsor}`;
+    const generated = this.diskGenerated && this.root.querySelector('.settings-disk-generated');
+    this.root.innerHTML = `<div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav aria-label="设置分类">${nav}</nav><main>${pages[this.page]()}</main></div></div>${this.renderSupplierConfirmation()}${this.renderStorageConfirmation()}${this.renderDiskConfirmation()}${sponsor}`;
+    if (generated) this.root.append(generated);
+    else if (this.diskGenerated) this.root.insertAdjacentHTML('beforeend', this.renderDiskGenerated());
     if (selector) this.root.append(selector);
     if (editor) this.root.append(editor);
     if (this.apiSaving) {

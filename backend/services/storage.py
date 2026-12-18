@@ -24,6 +24,7 @@ from models import ProjectLoadModel, ProjectModel
 from upstream.adapt import group_platform, model_connection, model_group, valid_connection_address
 from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_path
 
+from services.assets import RETAINED_ASSETS_FILE, parse_retained_assets
 from services.common import project_dict
 from services.conversations import ConversationService
 
@@ -93,6 +94,9 @@ class StorageService:
                     for file in directory.iterdir():
                         if file.is_file():
                             destination.write(file, f"{root}/assets/{kind}/{file.name}")
+            retained = self.config.asset_dir / RETAINED_ASSETS_FILE
+            if retained.is_file() and not retained.is_symlink():
+                destination.write(retained, f"{root}/assets/{RETAINED_ASSETS_FILE}")
             conversations = Path(self.config.data_dir) / "conversations"
             # 空索引也作显式快照标记，让回滚能还原「原来没有会话」。
             index_file = conversations / "index.json"
@@ -412,6 +416,11 @@ class StorageService:
         # 预算由调用方持有 —— manifest / settings / projects.json 走 _read_zip_member 时已计入。
         for name in names:
             relative = Path(name).relative_to(root)
+            if relative == Path("assets") / RETAINED_ASSETS_FILE:
+                content = self._read_zip_member(archive, name, budget)
+                parse_retained_assets(content.decode("utf-8"))
+                (staging / relative).write_bytes(content)
+                continue
             if len(relative.parts) == 3 and relative.parts[0] == "projects" and relative.parts[2] in ("project.json", *self._TASK_FILES) and re.fullmatch(r"[a-f0-9]{32}", relative.parts[1]):
                 target = staging / "projects" / relative.relative_to("projects")
             elif relative == Path("conversations/index.json"):

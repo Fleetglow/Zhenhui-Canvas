@@ -79,7 +79,7 @@ def create_application(config: AppConfig | None = None) -> Application:
     app.include_router(conversation_routes.build_router(conversations, runtime, config, settings, upstream))
     app.include_router(history_routes.build_router(history, assets))
     app.include_router(settings_routes.build_router(config, runtime, settings, sse))
-    app.include_router(storage_routes.build_router(config, runtime, storage, templates, upstream))
+    app.include_router(storage_routes.build_router(config, runtime, storage, templates, upstream, assets.thumbnails, history))
     app.include_router(misc.build_router(config, index, settings, sse))
     app.include_router(upstream_routes.build_router(app, config, settings, upstream))
 

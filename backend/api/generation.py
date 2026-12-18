@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 async def generate_image(request: ImageGenerateRequest, req: Request):
     generate_image_result = req.app.state.generate_image_result
     logger.info(f"图片生成请求: platform={request.platformId}, model={request.model}, count={request.count}, size={request.width}x{request.height}")
+    # Track immediate requests as well as queued jobs while they may hold references to local files.
+    reservations = req.app.state.reserved_job_slots
+    reservation = ("direct_generation", object())
+    reservations.add(reservation)
     try:
         result = await generate_image_result(request)
         logger.info(f"图片生成成功: count={len(result.get('images', []))}")
@@ -24,6 +28,8 @@ async def generate_image(request: ImageGenerateRequest, req: Request):
     except Exception as error:
         logger.error(f"图片生成失败: {error}", exc_info=True)
         raise
+    finally:
+        reservations.discard(reservation)
 
 
 # [R-36] job 三件套（create / get / cancel）改由工厂生成，实现见 api/job_routes.py。

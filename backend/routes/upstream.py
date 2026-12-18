@@ -175,12 +175,13 @@ def build_router(app, config, settings_service, upstream_service):
             raise HTTPException(status_code=500, detail="模型连接检测失败，服务端处理异常")
 
 
-    @router.post("/api/generate/text")
-    async def generate_text(request: TextGenerateRequest):
-        platform = upstream_service.resolve_text_platform(request, settings_service.load_settings(config.settings_file))
-        if request.imageUrls:
-            # 转换本地图片 URL 为 data URL
-            image_urls = []
+    async def convert_vision_references(request):
+        image_urls = []
+        reservations = app.state.reserved_job_slots
+        reservation = ("vision_references", object())
+        # Guard the entire list so disk cleanup cannot remove later images between reads.
+        reservations.add(reservation)
+        try:
             for index, image_url in enumerate(request.imageUrls, start=1):
                 original_url = image_url.strip()
                 if original_url.startswith(("/api/assets/", "/api/projects/")):
@@ -188,15 +189,23 @@ def build_router(app, config, settings_service, upstream_service):
                 elif original_url.startswith("data:"):
                     image_url = normalize_image_url(original_url)
                 else:
-                    # [R-08] 远程地址不再透传给上游（此前走 else 直通，等于把「让上游抓取哪个
-                    # 地址」的控制权交出去：内网探测 / 带外外传信道）。
+                    # [R-08] 不向上游转发远程地址。
                     image_url = ""
                 if not image_url:
                     raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效、不支持远程地址或图片超过 {MAX_ASSET_MB}MB")
                 image_urls.append(image_url)
+        finally:
+            reservations.discard(reservation)
+        return image_urls
+
+
+    @router.post("/api/generate/text")
+    async def generate_text(request: TextGenerateRequest):
+        platform = upstream_service.resolve_text_platform(request, settings_service.load_settings(config.settings_file))
+        if request.imageUrls:
+            image_urls = await convert_vision_references(request)
             return {"success": True, "text": await upstream_service.request_openai_vision(platform, request.model, image_urls, request.prompt)}
-        else:
-            return {"success": True, "text": await upstream_service.request_openai_text(platform, request.model, request.prompt)}
+        return {"success": True, "text": await upstream_service.request_openai_text(platform, request.model, request.prompt)}
 
 
     @router.post("/api/translate-optimize")
@@ -213,19 +222,7 @@ def build_router(app, config, settings_service, upstream_service):
     @router.post("/api/image-to-text")
     async def image_to_text(request: ImageToTextRequest):
         platform = upstream_service.resolve_text_platform(request, settings_service.load_settings(config.settings_file))
-        image_urls = []
-        for index, image_url in enumerate(request.imageUrls, start=1):
-            original_url = image_url.strip()
-            if original_url.startswith(("/api/assets/", "/api/projects/")):
-                image_url = await upstream_service.convert_reference_to_data_url(original_url, project_id=request.projectId)
-            elif original_url.startswith("data:"):
-                image_url = normalize_image_url(original_url)
-            else:
-                # [R-08] 远程地址不再透传给上游（同 /api/generate/text，两处策略保持一致）
-                image_url = ""
-            if not image_url:
-                raise HTTPException(status_code=400, detail=f"第 {index} 张图片地址无效、不支持远程地址或图片超过 {MAX_ASSET_MB}MB")
-            image_urls.append(image_url)
+        image_urls = await convert_vision_references(request)
         return {"success": True, "text": await upstream_service.request_openai_vision(platform, request.model, image_urls, request.prompt)}
 
     return router

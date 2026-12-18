@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import shutil
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
@@ -11,9 +12,47 @@ from fastapi import HTTPException
 
 from services.common import now_iso
 from services.thumbnails import ThumbnailService
-from utils.file_utils import temp_path
+from utils.file_utils import atomic_write_text, is_safe_basename, temp_path
 
 logger = logging.getLogger(__name__)
+
+RETAINED_ASSETS_FILE = "retained.json"
+
+
+def parse_retained_assets(text):
+    pairs = json.loads(text)
+    if not isinstance(pairs, list):
+        raise ValueError("保留素材清单不是数组")
+    refs = set()
+    for pair in pairs:
+        if (not isinstance(pair, list) or len(pair) != 2 or pair[0] not in ("input", "output")
+                or not is_safe_basename(pair[1])):
+            raise ValueError("保留素材清单包含无效路径")
+        refs.add(tuple(pair))
+    return refs
+
+
+def read_retained_assets(directory):
+    path = directory / RETAINED_ASSETS_FILE
+    try:
+        for entry in (directory, path):
+            info = entry.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("保留素材清单不可使用链接")
+        return parse_retained_assets(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+
+
+def retain_assets(directory, refs):
+    if not refs:
+        return
+    existing = read_retained_assets(directory)
+    retained = {ref for ref in existing | refs
+                if is_safe_basename(ref[1]) and (directory / ref[0] / ref[1]).is_file()}
+    if retained != existing:
+        atomic_write_text(directory / RETAINED_ASSETS_FILE, json.dumps(sorted(retained), ensure_ascii=False))
+
 
 class AssetService:
     def __init__(self, config, index, templates):
@@ -92,6 +131,11 @@ class AssetService:
 
     def retained_asset_refs(self, index, exclude_project=None):
         refs = self.asset_refs(self.templates._read_prompt_templates())
+        try:
+            refs.update(read_retained_assets(self.config.asset_dir))
+        except (OSError, ValueError):
+            logger.warning("无法读取保留素材清单，保留共享素材", exc_info=True)
+            return None
         directory = self.config.data_dir / "conversations"
         paths = [*directory.glob("*/conversation.json"), *(
             self.index._project_path(project["id"]) / "project.json"
@@ -141,7 +185,12 @@ class AssetService:
     def trash_project(self, project_id, retained_assets, delete_assets=True):
         moved = []
         stamp = f"{now_iso().replace(':', '-')}-{project_id}"
-        if delete_assets and retained_assets is not None:
+        if not delete_assets:
+            refs = self.project_asset_refs(project_id)
+            if refs is None:
+                raise HTTPException(409, "无法确认需要保留的画布素材，请修复画布数据后重试")
+            retain_assets(self.config.asset_dir, refs)
+        elif retained_assets is not None:
             for kind, filename in (self.project_asset_refs(project_id) or set()) - retained_assets:
                 source = self.config.asset_dir / kind / filename
                 if source.is_file():
