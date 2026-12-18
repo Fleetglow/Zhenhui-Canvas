@@ -274,7 +274,7 @@ function unlockAudio() {
 }
 
 function playSuccessSound() {
-  if (!successAudio || !audioUnlocked) return;
+  if (!successAudio || !audioUnlocked || readSetting('muteFeedback')) return;
   try {
     successAudio.currentTime = 0;
     successAudio.play().catch((error) => {
@@ -1441,7 +1441,7 @@ function inlineSvgIcons() {
 }
 
 function updateNodeHoverMotion(enabled = readSetting('nodeHoverMotion')) {
-  document.documentElement.classList.toggle('node-hover-motion-disabled', !enabled);
+  document.documentElement.classList.toggle('node-hover-motion-disabled', !enabled || readSetting('reduceMotion'));
 }
 
 function updateNodeCardRadius(enabled = readSetting('nodeCardRadius')) {
@@ -1457,11 +1457,12 @@ async function init() {
   const startupParams = new URLSearchParams(location.search);
   const requestedProjectId = startupParams.get('projectId');
   const requestedAsset = scopedImageAsset(startupParams.get('asset'), 'projects', requestedProjectId);
+  const restoreRecent = startupParams.get('restoreRecent') === '1' || startupParams.size === 0;
   const settingsRequest = loadGeneralSettings();
   if (!requestedProjectId) {
     await settingsRequest;
     if (!readSetting('loadRecent')) {
-      location.replace('/');
+      location.replace('/#/inspiration');
       return;
     }
   }
@@ -1470,8 +1471,25 @@ async function init() {
     state.projectId = requestedProjectId;
   });
   const earlyProject = requestedProjectId ? fetchProject(requestedProjectId).catch(() => null) : null;
-  const startupProject = indexRequest.then(() => state.projectId === requestedProjectId && earlyProject
-    ? earlyProject : (state.projectId ? fetchProject(state.projectId).catch(() => null) : null));
+  const startupProject = indexRequest.then(() => {
+    if (restoreRecent) {
+      const recentId = requestedProjectId || state.projectIndex?.activeProjectId;
+      if (!recentId || !state.projectIndex?.projects?.some((project) => project.id === recentId)) return null;
+    }
+    return state.projectId === requestedProjectId && earlyProject
+      ? earlyProject : (state.projectId ? fetchProject(state.projectId).catch(() => null) : null);
+  });
+  if (restoreRecent) {
+    if (!await startupProject) {
+      location.replace('/#/projects');
+      return;
+    }
+    if (startupParams.has('restoreRecent')) {
+      const url = new URL(location.href);
+      url.searchParams.delete('restoreRecent');
+      history.replaceState(history.state, '', url);
+    }
+  }
   await settingsRequest;
   applyStoredTheme();
   updateNodeHoverMotion();
@@ -1584,7 +1602,9 @@ async function init() {
   };
   const onGeneralSettingChange = (name, enabled) => {
     if (name === 'showGenerationTime') state.nodeManager?.refreshAllNodeVisuals();
-    if (name === 'nodeHoverMotion') updateNodeHoverMotion(enabled);
+    window.dispatchEvent(new CustomEvent('general-setting-changed', { detail: { name, value: enabled } }));
+    if (name === 'nodeHoverMotion' || name === 'reduceMotion') updateNodeHoverMotion();
+    if (name === 'reduceMotion') state.connectionManager?.setReducedMotion(enabled);
     if (name === 'nodeCardRadius') updateNodeCardRadius(enabled);
     if (name === 'connectionFlow') state.connectionManager?.setAnimationEnabled(enabled);
   };
@@ -1598,12 +1618,14 @@ async function init() {
     onChange: onGeneralSettingChange,
     onLoadError: (message) => errorHandler.show(message),
   });
-  // 保留启动时的模型配置加载，且不覆盖后来从面板收到的配置。
-  void fetchApiSettings().then((settings) => {
+  // 新画布的首节点使用已加载的偏好，且不覆盖后来从面板收到的配置。
+  const modelSettingsRequest = fetchApiSettings().then((settings) => {
     if (!apiSettingsFromPanel) onApiSettingsChange(apiSettingsSnapshot(settings));
   }).catch((error) => console.warn('API 配置读取失败', error));
 
-  await loadProject({ prefetched: await startupProject });
+  const prefetched = await startupProject;
+  if (startupParams.get('new') === '1' && !startupParams.has('inspiration') && !prefetched?.nodes?.length) await modelSettingsRequest;
+  await loadProject({ prefetched });
   resetCanvasHistory();
   startProjectAutosave();
   connectProjectSync();
@@ -1613,7 +1635,7 @@ async function init() {
   // 这里只负责「告诉用户」，不再越权整块重渲染面板。
   setSettingsErrorHandler((message) => errorHandler.show(message, 6000));
   connectGeneralSettingsSync((settings) => {
-    Object.entries(settings || {}).forEach(([name, value]) => onGeneralSettingChange(name, Boolean(value)));
+    Object.entries(settings || {}).forEach(([name, value]) => onGeneralSettingChange(name, value));
     state.settingsPanel.refreshGeneral();
   });
 

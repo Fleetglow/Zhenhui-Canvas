@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { GenerationController } from '../src/GenerationController.js';
 import { GenerationResultManager } from '../src/GenerationResultManager.js';
 import { NodeManager } from '../src/NodeManager.js';
@@ -227,9 +229,137 @@ function transparencyFixture() {
   Object.assign(f.node.data, { platformId: 'first', model: 'native' });
   f.nm.ensureGenerationData(f.node);
   f.saved = [];
+  f.nm.saveRecentNodeSettings = (kind, settings) => {
+    assert.equal(kind, 'image');
+    f.nm.lastGenerationSettings = { ...f.nm.lastGenerationSettings, ...settings };
+  };
   f.nm.state.saveProject = async () => { f.saved.push(structuredClone(f.node.data)); };
   return f;
 }
+
+test('automatic canvas recovery returns to the list if the requested canvas disappears', async () => {
+  const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const indexStart = source.indexOf('async function loadProjectIndex(');
+  const initStart = source.indexOf('async function init()');
+  const indexCode = source.slice(indexStart, source.indexOf('\nasync function savePromptTemplates(', indexStart));
+  const initCode = source.slice(initStart, source.indexOf('\n  applyStoredTheme();', initStart));
+  for (const [automatic, indexed, available, redirect] of [
+    [true, false, false, '/#/projects'],
+    [true, true, false, '/#/projects'],
+    [true, true, true, undefined],
+    [false, false, false, undefined],
+  ]) {
+    const search = `?projectId=recent${automatic ? '&restoreRecent=1' : ''}`;
+    const location = { search, href: `http://canvas.test/canvas.html${search}`, replace(path) { this.redirect = path; } };
+    const requests = [];
+    const history = { replaceState(_state, _unused, url) { location.href = url.href; } };
+    const context = {
+      URL, URLSearchParams, location, history, state: {}, console,
+      errorHandler: { init() {} }, document: { querySelector: () => null },
+      scopedImageAsset() {}, loadGeneralSettings: async () => {},
+      fetch: async () => ({ ok: true, json: async () => ({ activeProjectId: 'other', projects: [{ id: 'other' }, ...(indexed ? [{ id: 'recent' }] : [])] }) }),
+      fetchProject: async (id) => {
+        requests.push(id);
+        if (id === 'recent' && !available) throw new Error('HTTP 404');
+        return { nodes: [] };
+      },
+    };
+    vm.runInNewContext(`${indexCode}\n${initCode}\nawait startupProject;\n}`, context);
+    await context.init();
+    assert.equal(location.redirect, redirect);
+    assert.deepEqual(requests, automatic ? ['recent'] : ['recent', 'other']);
+    if (automatic && available) assert.equal(new URL(location.href).searchParams.has('restoreRecent'), false);
+  }
+});
+
+test('startup waits for model settings before loading a new empty canvas', async () => {
+  const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const start = source.indexOf('  const modelSettingsRequest =');
+  const startup = source.slice(start, source.indexOf('\n  resetCanvasHistory();', start));
+  const requests = [];
+  const settings = { modelPreferences: { image: { count: 2, background: 'transparent' } } };
+  let release;
+  const run = vm.runInNewContext(`(async () => { ${startup} })()`, {
+    console, apiSettingsFromPanel: false, apiSettingsSnapshot: value => value,
+    startupParams: new URLSearchParams('new=1'), startupProject: Promise.resolve({ nodes: [] }),
+    fetchApiSettings: () => new Promise(resolve => { release = resolve; }),
+    onApiSettingsChange: value => requests.push(value.modelPreferences.image),
+    loadProject: async () => { requests.push('load canvas'); },
+  });
+  await Promise.resolve();
+  assert.deepEqual(requests, []);
+  release(settings);
+  await run;
+  assert.deepEqual(requests, [settings.modelPreferences.image, 'load canvas']);
+});
+
+test('fixed 3:4 locks the ratio and a missing configured model names the fallback on a new node', () => {
+  const f = transparencyFixture();
+  Object.assign(f.nm, {
+    modelPreferences: { image: { rememberSelection: false, platformId: 'removed', modelId: 'old', ratio: '3:4' } },
+    fallbackPlatform: kind => f.nm.platforms.fallbackPlatform(kind),
+    calculateGenerationSize() {},
+  });
+  const data = NodeManager.prototype.getNewNodeSettings.call(f.nm, 'image');
+  assert.equal(data.ratio, '3:4');
+  assert.equal(data.ratioManuallySet, true);
+  assert.equal(data.model, 'native');
+  assert.match(data.modelSelectionNotice, /失效.*First.*native/);
+  f.nm.modelPreferences.image.ratio = '自动';
+  assert.equal(NodeManager.prototype.getNewNodeSettings.call(f.nm, 'image').ratioManuallySet, false);
+});
+
+test('an unavailable stored model keeps its original identity and cannot generate', async () => {
+  const f = transparencyFixture();
+  Object.assign(f.node.data, { platformId: 'removed', platform: 'Old provider', model: 'old' });
+  f.nm.platforms.reconcileNodePlatform(f.node);
+  assert.deepEqual([f.node.data.platformId, f.node.data.platform, f.node.data.model], ['removed', 'Old provider', 'old']);
+  assert.match(f.nm.generationConfigError(f.node.data), /失效.*重新选择/);
+  let requested = false;
+  f.controller.pollGenerationJob = async () => { requested = true; };
+  await f.controller.runGeneration(1);
+  assert.equal(requested, false);
+  assert.deepEqual([f.node.data.platformId, f.node.data.model], ['removed', 'old']);
+});
+
+test('editing count on an old node remembers only the choice made there', () => {
+  const f = transparencyFixture();
+  f.nm.lastGenerationSettings = { platformId: 'second', model: 'other', ratio: '1:1', background: 'opaque' };
+  Object.assign(f.node.data, { ratio: '4:3', background: 'transparent' });
+  f.nm.setGenerationOption(1, 'count', 2);
+  assert.deepEqual(f.nm.lastGenerationSettings, { platformId: 'second', model: 'other', ratio: '1:1', background: 'opaque', count: 2 });
+  Object.assign(f.nm, {
+    modelPreferences: { image: { rememberSelection: true, platformId: 'first', modelId: 'native', background: 'transparent' } },
+    readRecentNodeSettings: () => ({ image: { count: 2 } }),
+    calculateGenerationSize() {},
+  });
+  const { platformId, model, count, background } = NodeManager.prototype.getNewNodeSettings.call(f.nm, 'image');
+  assert.deepEqual({ platformId, model, count, background }, { platformId: 'first', model: 'native', count: 2, background: 'transparent' });
+});
+
+test('historical img2img starts without current preferences and keeps its recorded ratio', async () => {
+  const nodes = new Map();
+  const f = {
+    nodes,
+    state: { connectionManager: { createConnection(_from, to) { assert.equal(nodes.get(to).data.ratioManuallySet, true); } } },
+    measureImageSize: async () => ({ width: 300, height: 400 }),
+    getIdleGenerationSize: (width, height) => ({ width, height }),
+    findFreeNodePosition: () => ({ x: 0, y: 0 }),
+    createNode(_type, _x, _y, options) {
+      assert.equal(options?.usePreferences, false);
+      const id = nodes.size + 1;
+      nodes.set(id, { id, data: {} });
+      return id;
+    },
+    ensureGenerationData: n => n.data,
+    getGenerationSettings: NodeManager.prototype.getGenerationSettings,
+    applyImageGenerationSettings: NodeManager.prototype.applyImageGenerationSettings,
+    reconcilePlatformData() {}, refreshGenerationNode() {}, calculateGenerationSize() {}, selectNode() {},
+    hasConnectedTextInput: () => false,
+  };
+  await NodeManager.prototype.createPreviewDerivedNode.call(f, { url: '/history.png', meta: { request: { ratio: '3:4' } } }, 'img2img');
+  assert.equal(nodes.get(2).data.ratio, '3:4');
+});
 
 test('count/background selections stay open, retain each other and save settings', () => {
   const f = transparencyFixture();
@@ -254,6 +384,7 @@ test('count/background selections stay open, retain each other and save settings
 
 test('model/platform switches retain transparency through reconciliation and saved data', () => {
   const f = transparencyFixture();
+  f.nm.setGenerationOption(1, 'background', 'transparent');
   for (const [key, value] of [['model', 'unsupported'], ['model', 'unadvertised'], ['platformId', 'second']]) {
     f.node.data.backgroundNotice = 'stale notice';
     f.nm.setGenerationOption(1, key, value);

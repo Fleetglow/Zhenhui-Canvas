@@ -69,7 +69,7 @@ def create_application(config: AppConfig | None = None) -> Application:
     jobs = JobService(assets, config, persistence, runtime, settings, upstream, conversations)
     storage = StorageService(config, index, jobs, settings, sse, templates)
     inspiration_library = InspirationLibrary(config)
-    app.router.lifespan_context = build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library)
+    app.router.lifespan_context = build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library, settings)
 
     app.include_router(generation.router)
     app.include_router(agent.router)

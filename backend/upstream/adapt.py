@@ -8,6 +8,7 @@
 import base64
 import binascii
 import re
+from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
@@ -19,6 +20,48 @@ from utils import is_encrypted
 # 常量跟着需要它的函数走（IMAGE_MIME_EXTENSIONS 当初就是跟着 sniff_image_mime
 # 进 utils/media.py 的），main.py 再 import 回来，对外名字与取值都不变。
 MAX_ASSET_BYTES = 50 * 1024 * 1024
+
+
+def connection_address(value):
+    return str(value or "").strip().rstrip("/")
+
+
+def valid_connection_address(value):
+    try:
+        parsed = urlparse(connection_address(value))
+        parsed.port
+        return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
+def model_group(platform, model_id):
+    return next((group for group in platform.get("groups", [])
+                 if model_id in group["imageModels"] or model_id in group["textModels"]), {})
+
+
+def group_platform(platform, group):
+    base = platform.get("baseURL")
+    group_base = group.get("baseURL") or base
+    key = group.get("apiKey")
+    if not key and connection_address(group_base) == connection_address(base):
+        key = platform.get("apiKey")
+    return {**platform, "baseURL": group_base, "apiKey": key or ""}
+
+
+def model_connection(platform, model, group):
+    resolved = group_platform(platform, group)
+    model_base = model.get("baseURL") or resolved["baseURL"]
+    key = model.get("apiKey")
+    if not key:
+        if connection_address(model_base) == connection_address(resolved["baseURL"]):
+            key = resolved["apiKey"]
+        elif connection_address(model_base) == connection_address(platform.get("baseURL")):
+            key = platform.get("apiKey")
+        elif model.get("inheritPlatformKey") is not False and not (group.get("baseURL") or group.get("apiKey")):
+            # 保留旧模型在自己地址上继续使用原平台密钥的配置。
+            key = platform.get("apiKey")
+    return {**resolved, "baseURL": model_base, "apiKey": key or ""}
 
 
 def image_model_capabilities(platform, model: str):

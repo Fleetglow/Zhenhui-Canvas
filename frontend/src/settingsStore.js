@@ -1,4 +1,4 @@
-// 通用设置存储（无 DOM 依赖）
+// 通用设置存储与页面动画偏好同步
 //
 // 从 SettingsPanel.js 剥离（R7 / R16 第 3 步）：此前「设置面板 UI 模块」同时充当全局
 // 设置 store —— NodeManager.js:8、main.js、project-home.js 都要从 UI 模块导入存储 API，
@@ -22,6 +22,9 @@ import { STORAGE_KEYS } from './storageKeys.js';
 
 const SETTINGS = {
   loadRecent: [STORAGE_KEYS.loadRecent, true],
+  startupPage: [STORAGE_KEYS.startupPage, 'inspiration', 'string'],
+  reduceMotion: [STORAGE_KEYS.reduceMotion, false],
+  muteFeedback: [STORAGE_KEYS.muteFeedback, false],
   preserveConnections: [STORAGE_KEYS.copyPreserveConnections, true],
   showGenerationTime: [STORAGE_KEYS.showGenerationTime, true],
   wheelZoom: [STORAGE_KEYS.wheelZoom, true],
@@ -37,6 +40,9 @@ let syncedGeneralSettings;
 // 服务器真值。写入失败时以它为准对齐本地，而不是「回滚到调用前」—— 后者会连带撤销期间
 // 其他字段的改动，只回滚单个字段又会漏掉合并发送的部分。
 let serverConfirmedSettings = null;
+let serverRevision = null;
+let pendingSettings = {};
+let inFlightSettings = null;
 const GENERAL_SETTINGS_CLIENT_ID = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
 
 const SETTINGS_WRITE_RETRY_DELAY = 1500;
@@ -107,25 +113,47 @@ function writeStoredValue(key, value) {
   }
 }
 
-export function applyGeneralSettings(settings) {
-  syncedGeneralSettings = settings || {};
-  serverConfirmedSettings = { ...syncedGeneralSettings };
-  Object.entries(SETTINGS).forEach(([name, [key]]) => {
-    if (name in syncedGeneralSettings) writeStoredValue(key, syncedGeneralSettings[name] ? '1' : '0');
-  });
+const STARTUP_PAGES = new Set(['inspiration', 'chat', 'projects', 'history', 'recentCanvas']);
+
+function normalizeSetting(name, value) {
+  const setting = SETTINGS[name];
+  if (!setting) return value;
+  if (setting[2] === 'string') return STARTUP_PAGES.has(value) ? value : setting[1];
+  return Boolean(value);
 }
 
-// 与 applyGeneralSettings 的区别：这里**逐键全覆盖**（缺键回落默认值）。
-// 对齐的前提是「以服务器为准、丢弃本地」，所以不能像 apply 那样按 `name in` 跳过 ——
-// 跳过的键会把没保存成功的新值留在 localStorage 里，界面仍然显示改动后的状态。
+function storedSetting(name, value) {
+  return SETTINGS[name][2] === 'string' ? value : value ? '1' : '0';
+}
+
+export function prefersReducedMotion() {
+  return readSetting('reduceMotion') || Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+function applyGeneralSettings(settings, revision) {
+  const version = typeof revision === 'string' && /^\d+$/.test(revision) ? BigInt(revision) : null;
+  if (serverRevision === null || (version !== null && version >= serverRevision)) {
+    serverRevision = version;
+    serverConfirmedSettings = Object.fromEntries(Object.entries(SETTINGS).map(([name, [, fallback]]) =>
+      [name, normalizeSetting(name, settings?.[name] ?? fallback)]));
+  }
+  syncedGeneralSettings = { ...serverConfirmedSettings, ...inFlightSettings, ...pendingSettings };
+  Object.entries(SETTINGS).forEach(([name, [key]]) => {
+    writeStoredValue(key, storedSetting(name, syncedGeneralSettings[name]));
+  });
+  globalThis.document?.documentElement?.classList.toggle('reduce-motion', syncedGeneralSettings.reduceMotion);
+}
+
+// 保存失败时清除本地未确认的修改，恢复服务器设置。
 function alignLocalToServer(baseline) {
   const values = {};
   Object.entries(SETTINGS).forEach(([name, [key, fallback]]) => {
-    const value = name in baseline ? Boolean(baseline[name]) : fallback;
+    const value = normalizeSetting(name, name in baseline ? baseline[name] : fallback);
     values[name] = value;
-    writeStoredValue(key, value ? '1' : '0');
+    writeStoredValue(key, storedSetting(name, value));
   });
   syncedGeneralSettings = values;
+  globalThis.document?.documentElement?.classList.toggle('reduce-motion', Boolean(values.reduceMotion));
   serverConfirmedSettings = { ...values };
 }
 
@@ -134,9 +162,11 @@ const generalSettingsStream = createSseReconnect({
   label: '设置实时同步',
   onMessage: (event) => {
     try {
-      const settings = JSON.parse(event.data);
-      applyGeneralSettings(settings);
-      generalSettingsOnChange?.(settings);
+      const snapshot = JSON.parse(event.data);
+      // 未初始化的快照不能覆盖等待迁移的本地缓存。
+      if (snapshot.initialized === false) return;
+      applyGeneralSettings(snapshot.settings ?? snapshot, snapshot.revision);
+      generalSettingsOnChange?.(syncedGeneralSettings);
     } catch (err) {
       console.error('[settingsStore] 同步设置失败:', err);
     }
@@ -164,18 +194,29 @@ export function connectGeneralSettingsSync(onChange) {
 /** @returns {Promise<boolean>} 是否拿到了服务器真值（决定写入失败后有没有可对齐的基线） */
 export async function loadGeneralSettings() {
   try {
-    const response = await fetch('/api/settings/general');
+    const response = await fetch('/api/settings/general', { signal: AbortSignal.timeout(3000) });
     if (!response.ok) return false;
-    const data = await response.json();
-    if (!data.initialized) {
-      const migrated = Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => readStoredValue(SETTINGS[name][0]) != null).map(([name, [, fallback]]) => [name, readSetting(name) ?? fallback]));
+    let { settings, initialized, revision } = await response.json();
+    if (!initialized && serverRevision === null) {
+      const migrated = Object.fromEntries(Object.entries(SETTINGS).flatMap(([name, [key, , type]]) => {
+        const value = readStoredValue(key);
+        return value === null ? [] : [[name, type === 'string' ? normalizeSetting(name, value) : value === '1']];
+      }));
       if (Object.keys(migrated).length) {
-        applyGeneralSettings({ ...data.settings, ...migrated });
-        await fetch('/api/settings/general', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID }, body: JSON.stringify(syncedGeneralSettings) });
-        return true;
+        try {
+          ({ settings, revision } = await sendSettingsSnapshot(migrated));
+        } catch {
+          globalThis.document?.documentElement?.classList.toggle('reduce-motion', readSetting('reduceMotion'));
+          notifySettings('write-failed', '旧设置迁移失败，已保留本地设置');
+          return false;
+        }
       }
     }
-    applyGeneralSettings(data.settings);
+    const previous = syncedGeneralSettings;
+    applyGeneralSettings(settings, revision);
+    if (Object.keys(syncedGeneralSettings).some(name => previous?.[name] !== syncedGeneralSettings[name])) {
+      generalSettingsOnChange?.(syncedGeneralSettings);
+    }
     return true;
   } catch (err) {
     console.error('[settingsStore] 加载设置失败:', err);
@@ -186,28 +227,23 @@ export async function loadGeneralSettings() {
 export function readSetting(name) {
   const [key, fallback] = SETTINGS[name] || [];
   if (!key) return false;
-  if (syncedGeneralSettings && name in syncedGeneralSettings) return Boolean(syncedGeneralSettings[name]);
+  if (syncedGeneralSettings && name in syncedGeneralSettings) return normalizeSetting(name, syncedGeneralSettings[name]);
   const stored = readStoredValue(key);
-  return stored == null ? fallback : stored === '1';
+  if (stored == null) return fallback;
+  return SETTINGS[name][2] === 'string' ? normalizeSetting(name, stored) : stored === '1';
 }
 
-// PUT 串行化：并发写各自携带整份快照，先发的失败后重试会把后发的成功值覆盖掉（丢失更新）。
-// 这里保证同一时刻只有一个在途请求，且**在发送那一刻**才取当前快照，期间的新改动合并到下一轮。
-let settingsWriteInFlight = false;
-let settingsWritePending = false;
-
-function currentSettingsSnapshot() {
-  return { ...(syncedGeneralSettings || {}) };
-}
+// 每次只发送修改过的字段。同一窗口顺序提交，并保留等待期间的新修改。
 
 function sendSettingsSnapshot(snapshot) {
   return fetch('/api/settings/general', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'X-Client-Id': GENERAL_SETTINGS_CLIENT_ID },
     body: JSON.stringify(snapshot),
-  }).then((response) => {
+    signal: AbortSignal.timeout(10000),
+  }).then(async (response) => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    serverConfirmedSettings = { ...snapshot };
+    return { settings: await response.json(), revision: response.headers.get('X-Settings-Revision') };
   });
 }
 
@@ -218,44 +254,43 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // 此时若直接用空基线对齐，等于什么都没恢复，却告诉用户「已恢复」。
 async function alignToServerState() {
   if (!serverConfirmedSettings && !(await loadGeneralSettings())) return false;
+  pendingSettings = {};
   alignLocalToServer(serverConfirmedSettings);
+  generalSettingsOnChange?.(syncedGeneralSettings);
   return true;
 }
 
 async function sendWithRetry(snapshot) {
   try {
-    await sendSettingsSnapshot(snapshot);
+    return await sendSettingsSnapshot(snapshot);
   } catch {
     await delay(SETTINGS_WRITE_RETRY_DELAY);
-    await sendSettingsSnapshot(snapshot);
+    return sendSettingsSnapshot(snapshot);
   }
 }
 
 async function flushSettingsWrite() {
-  if (settingsWriteInFlight || !settingsWritePending) return;
-  settingsWriteInFlight = true;
-  settingsWritePending = false;
-  // [§5.6] 在加锁时立即捕获快照，而不是在 sendWithRetry 里才捕获
-  // 这样锁期间新来的 writeSetting 会累积到 syncedGeneralSettings，等本轮完成后下一轮 flush 再发
-  // 避免并发点击时后续修改被本轮的旧快照覆盖
-  const snapshot = currentSettingsSnapshot();
-  // 整个「发送 → 重试 → 失败对齐」都占住 in-flight：对齐里有一次 GET 往返，
-  // 若提前释放，期间新来的 writeSetting 会起另一轮 PUT，再被旧基线覆盖掉。
-  let failed = false;
+  if (inFlightSettings || !Object.keys(pendingSettings).length) return;
+  inFlightSettings = pendingSettings;
+  pendingSettings = {};
   try {
-    await sendWithRetry(snapshot);
+    const { settings, revision } = await sendWithRetry(inFlightSettings);
+    const previous = syncedGeneralSettings;
+    inFlightSettings = null;
+    applyGeneralSettings(settings, revision);
+    if (Object.keys(syncedGeneralSettings).some(name => previous?.[name] !== syncedGeneralSettings[name])) {
+      generalSettingsOnChange?.(syncedGeneralSettings);
+    }
   } catch {
-    failed = true;
-  }
-  if (failed) {
-    // 期间用户又改了别的设置也一并被丢弃 —— 措辞要说「未保存的修改」而不是「本次修改」。
+    pendingSettings = {};
     if (await alignToServerState()) {
+      pendingSettings = {};
       notifySettings('write-failed', '设置保存失败，已恢复为服务器上的值（未保存的修改已全部丢弃）');
     } else {
       notifySettings('baseline-unknown', '设置保存失败，且暂时无法从服务器确认当前值：界面显示可能与服务器不一致，请恢复网络后重新检查设置');
     }
+    inFlightSettings = null;
   }
-  settingsWriteInFlight = false;
   flushSettingsWrite();
 }
 
@@ -266,11 +301,13 @@ export function writeSetting(name, value) {
     console.error(`[settingsStore] 未知设置项「${name}」，未写入（请检查 SETTINGS 表）`);
     return;
   }
-  if (!writeStoredValue(key, value ? '1' : '0')) {
+  value = normalizeSetting(name, value);
+  if (!writeStoredValue(key, storedSetting(name, value))) {
     notifySettings('storage-unavailable', '本地设置缓存写入失败（可能是存储配额或隐私模式），本次修改未生效');
     return;
   }
   syncedGeneralSettings = { ...(syncedGeneralSettings || {}), [name]: value };
-  settingsWritePending = true;
+  if (name === 'reduceMotion') globalThis.document?.documentElement?.classList.toggle('reduce-motion', value);
+  pendingSettings[name] = value;
   flushSettingsWrite();
 }

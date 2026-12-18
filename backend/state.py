@@ -75,4 +75,4 @@ class RuntimeState:
             weakref.WeakKeyDictionary()
         )
 
-        self.general_settings = {'loadRecent': True, 'preserveConnections': True, 'showGenerationTime': True, 'wheelZoom': True, 'nodeHoverMotion': False, 'nodeCardRadius': True, 'connectionFlow': True, 'xDelete': False, 'outputToPreview': False}
+        self.general_settings = {'loadRecent': True, 'startupPage': 'inspiration', 'reduceMotion': False, 'muteFeedback': False, 'preserveConnections': True, 'showGenerationTime': True, 'wheelZoom': True, 'nodeHoverMotion': False, 'nodeCardRadius': True, 'connectionFlow': True, 'xDelete': False, 'outputToPreview': False}

@@ -3,6 +3,7 @@ import { mountProjectHome } from './project-home.js';
 import { mountConversationPage } from './conversation-page.js';
 import { mountInspirationPage } from './inspiration-page.js';
 import { migrateLegacyStorageKeys } from './utils.js';
+import { loadGeneralSettings, readSetting } from './settingsStore.js';
 
 migrateLegacyStorageKeys();
 
@@ -27,8 +28,9 @@ function clearConversationTarget() {
 function route() {
   const url = new URL(location.href);
   const [requested, ...query] = url.hash.slice(2).split('?');
+  const startupPage = !activeRoute && !url.hash && !url.search ? readSetting('startupPage') : '';
   const page = pages.find((item) => item.id === requested)
-    || pages.find((item) => item.id === (url.searchParams.get('home') === '1' ? 'projects' : 'inspiration'));
+    || pages.find((item) => item.id === (url.searchParams.get('home') === '1' || startupPage === 'recentCanvas' ? 'projects' : startupPage || 'inspiration'));
   const params = new URLSearchParams(page.id === 'chat' ? query.join('?') : '');
   const selected = params.get('conversationId');
   const conversationId = selected === 'new' || /^[a-f0-9]{32}$/.test(selected) ? selected : undefined;
@@ -83,6 +85,22 @@ async function start() {
       if ((response.ok && health.status === 'ok') || health.status === 'degraded') break;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  await loadGeneralSettings();
+  const url = new URL(location.href);
+  if (!url.hash && !url.search && readSetting('startupPage') === 'recentCanvas') {
+    try {
+      const response = await fetch('/api/projects', { signal: AbortSignal.timeout(3000) });
+      if (response.ok) {
+        const index = await response.json();
+        if (index.projects?.some(project => project.id === index.activeProjectId) && location.href === url.href) {
+          location.replace('/canvas.html?' + new URLSearchParams({ projectId: index.activeProjectId, restoreRecent: '1' }));
+          return;
+        }
+      }
+    } catch (error) {
+      console.warn('最近画布读取失败', error);
+    }
   }
   shell = createAppShell(document.getElementById('app-home'));
   window.addEventListener('hashchange', route);

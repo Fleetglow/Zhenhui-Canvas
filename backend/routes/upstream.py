@@ -201,12 +201,12 @@ def build_router(app, config, settings_service, upstream_service):
 
     @router.post("/api/translate-optimize")
     async def translate_optimize(request: TranslateOptimizeRequest):
-        platform, model = upstream_service.resolve_translation_platform(settings_service.load_settings(config.settings_file))
+        settings = settings_service.load_settings(config.settings_file)
         if request.action == "translate":
             system_prompt = """你是翻译助手。根据输入内容的主要语言和语义判断合适的目标语言：中文通常译为英文，英文和其他语言通常译为中文；中英文混合内容由你自行判断最自然、最有用的目标语言。保留原意、格式、专有名词和必要的换行。只输出翻译结果，不要解释。"""
         else:
             system_prompt = """你是文本与 AI 生图提示词专家。根据输入内容判断最佳优化方式：普通文本应润色得更清晰、自然、精炼并保留原意；涉及画面、风格、主体或创作意图的内容应扩写为具体、连贯、可直接用于 AI 生图的提示词。不得输出画幅比例、横竖版方向或构图说明。只输出优化结果，不要解释。"""
-        text = await upstream_service.request_text_with_fallback(platform, request.text, system_prompt, model)
+        text = await upstream_service.request_text_with_preferences(settings, request.text, system_prompt)
         return {"success": True, "text": text if request.action == "translate" else strip_prompt_layout_directives(text)}
 
 

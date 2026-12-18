@@ -42,11 +42,16 @@ from models import (
 from upstream.adapt import (
     MAX_ASSET_BYTES,
     _ensure_key_decryptable,
+    connection_address,
     extract_chat_content,
+    group_platform,
     image_model_capabilities,
+    model_connection,
+    model_group,
     normalize_image_url,
     normalize_model_list,
     normalize_chat_usage,
+    valid_connection_address,
 )
 from services.agent_runtime import (AgentToolDispatcher, CANVAS_READ_TOOLS, READ_ONLY_TOOLS, scope_agent_request,
                                     filter_canvas_context, filter_historical_context)
@@ -60,7 +65,7 @@ from utils import (
     upstream_error_message,
 )
 from utils.file_utils import is_safe_basename
-from utils.error_handlers import AgentCandidatePreflightRejected, ConfirmedImageFailure, UpstreamResponseError
+from utils.error_handlers import AgentCandidatePreflightRejected, ConfirmedImageFailure
 
 
 logger = logging.getLogger(__name__)
@@ -240,7 +245,7 @@ def build_agent_context(request, system, image_urls, capacity=None, *, skill_sna
 
 
 class ModelUnavailableError(HTTPException):
-    """上游明确拒绝该模型（403/404），可换同平台其他候选模型重试"""
+    """上游明确拒绝该模型（403/404）。"""
 
     def __init__(self, model, status):
         super().__init__(status_code=502, detail=f"模型 {model} 在上游不可用（HTTP {status}），请在 API 配置中更换模型")
@@ -425,7 +430,7 @@ class UpstreamService:
 
     def model_platform(self, platform, model_id):
         model = (platform.get("modelSettings") or {}).get(model_id) or {}
-        return {**platform, "baseURL": model.get("baseURL") or platform.get("baseURL"), "apiKey": model.get("apiKey") or platform.get("apiKey")}
+        return model_connection(platform, model, model_group(platform, model_id))
 
     def resolve_image_platform(self, request: ImageGenerateRequest, settings):
         platform = next((item for item in settings.get("platforms", []) if item.get("id") == request.platformId), None)
@@ -456,24 +461,55 @@ class UpstreamService:
         return platform
 
 
-    def resolve_translation_platform(self, settings):
-        platform = settings.get("translationPlatform")
-        if not platform:
-            raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
-        model = next((str(item).strip() for item in platform.get("textModels", []) if str(item).strip()), "")
-        selected = self.model_platform(platform, model)
-        parsed_url = urlparse(str(selected.get("baseURL") or "").strip())
-        if not model or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc or not str(selected.get("apiKey") or "").strip():
-            raise HTTPException(status_code=400, detail="请先在 API 配置的翻译优化中配置可用的默认模型")
-        _ensure_key_decryptable(str(selected.get("apiKey") or "").strip(), "翻译优化平台")
-        return platform, model
+    def translation_model_candidates(self, settings):
+        platforms = {platform["id"]: platform for platform in settings.get("platforms", [])}
+        preferences = settings.get("modelPreferences") or {}
+        ordered = dict.fromkeys((item["platformId"], item["modelId"]) for item in (preferences.get("priority") or []))
+        for platform in platforms.values():
+            ordered.update(dict.fromkeys((platform["id"], model) for model in platform.get("textModels", [])))
+        candidates = []
+        for platform_id, model in ordered:
+            platform = platforms.get(platform_id)
+            if not platform or model not in platform.get("textModels", []):
+                continue
+            try:
+                selected = self.model_platform(platform, model)
+                api_key = str(selected.get("apiKey") or "").strip()
+                if not valid_connection_address(selected.get("baseURL")) or not api_key:
+                    continue
+                _ensure_key_decryptable(api_key, "文本模型")
+            except HTTPException:
+                continue
+            candidates.append((selected, model))
+        return candidates
 
-
-    def text_model_candidates(self, platform, requested):
-        """首选调用方指定（或平台默认）的模型，其余按平台已配置顺序跟随"""
-        configured = [str(item).strip() for item in platform.get("textModels", []) if str(item).strip()]
-        requested = str(requested or "").strip()
-        return [requested, *(model for model in configured if model != requested)] if requested else configured
+    async def request_text_with_preferences(self, settings, prompt, system_prompt="", *, timeout=60):
+        candidates = self.translation_model_candidates(settings)
+        if not candidates:
+            raise HTTPException(status_code=400, detail="请先在设置的“供应商”中配置可用的文本模型")
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + timeout
+        last_error = None
+        for index, (platform, model) in enumerate(candidates):
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise HTTPException(status_code=504, detail="文本生成超时")
+            # 首选的时间不随候选数量缩短，备用候选共享整次调用的剩余时间。
+            budget = timeout if len(candidates) == 1 else timeout * (2 if index == 0 else 1) / 3
+            try:
+                request = self.request_openai_text(platform, model, prompt, system_prompt)
+                text = await asyncio.wait_for(request, min(budget, remaining))
+                if not isinstance(text, str) or not text.strip():
+                    raise HTTPException(status_code=502, detail="文本生成接口没有返回有效内容")
+                return text
+            except asyncio.TimeoutError:
+                last_error = HTTPException(status_code=504, detail="文本生成超时")
+            except HTTPException as error:
+                last_error = error
+            except (httpx.RequestError, httpx.InvalidURL, ValueError):
+                last_error = HTTPException(status_code=502, detail="文本生成服务未返回有效响应")
+            logger.warning("文本候选模型调用失败: %s / %s", platform.get("name") or platform.get("id"), model)
+        raise last_error
 
 
     async def request_openai_text(self, platform, model: str, prompt: str, system_prompt: str = ""):
@@ -584,33 +620,6 @@ class UpstreamService:
             raise HTTPException(status_code=502, detail=f"图像理解请求通信异常（{type(error).__name__}）")
         result = extract_chat_content(raw)
         return result["content"] if isinstance(result, dict) else result
-
-
-    async def request_text_with_fallback(self, platform, prompt, system_prompt="", requested=None, *, timeout=None):
-        """翻译、优化和智能命名按配置顺序切换不可用候选；显式选模型的文本节点不走这里。"""
-        models = self.text_model_candidates(platform, requested)
-        clock = asyncio.get_running_loop().time
-        deadline = None if timeout is None else clock() + timeout
-        last_error = None
-        for index, model in enumerate(models):
-            try:
-                request = self.request_openai_text(self.model_platform(platform, model), model, prompt, system_prompt)
-                if deadline is None:
-                    return await request
-                # 分配剩余时间，避免卡住的首选耗尽备用模型的时间。
-                return await asyncio.wait_for(request, (deadline - clock()) / (len(models) - index))
-            except asyncio.TimeoutError:
-                last_error = HTTPException(status_code=504, detail="文本生成超时")
-            except HTTPException as error:
-                if isinstance(error, UpstreamResponseError):
-                    retryable = error.upstream_status in {502, 503, 504}
-                else:
-                    retryable = isinstance(error, ModelUnavailableError) or error.status_code in {503, 504}
-                if not retryable:
-                    raise
-                last_error = error
-            logger.warning("优化候选模型暂不可用: %s", model)
-        raise last_error
 
 
     def parse_agent_payload(self, content: str):
@@ -1115,48 +1124,76 @@ class UpstreamService:
             return ""
 
 
-    def resolve_model_validation_draft(self, platform_id: str, draft: ModelConnectionDraft):
+    def _validation_platform(self, platform_id):
         settings = self.settings.load_settings(self.config.settings_file)
-        platform = settings.get("translationPlatform") if platform_id == "translation" else next(
-            (item for item in settings.get("platforms", []) if item.get("id") == platform_id), None
-        )
-        platform = platform or {}
-        saved_model = (platform.get("modelSettings") or {}).get(draft.sourceId or draft.model) or {}
-        platform_base = draft.baseURL if draft.baseURL is not None else platform.get("baseURL")
-        model_base = draft.modelBaseURL if draft.modelBaseURL is not None else saved_model.get("baseURL")
-        base_url = (str(model_base or "").strip() or str(platform_base or "").strip()).rstrip("/")
-        platform_key = str(draft.apiKey or "").strip() or str(platform.get("apiKey") or "").strip()
-        model_key = saved_model.get("apiKey") if draft.modelApiKey is None else draft.modelApiKey
-        api_key = str(model_key or "").strip() or platform_key
-        try:
-            parsed = urlparse(base_url)
-            valid = parsed.scheme in {"http", "https"} and bool(parsed.hostname)
-            parsed.port  # 畸形端口不能进入 httpx，也不把原地址放进错误。
-        except ValueError:
-            valid = False
-        if not valid:
-            raise HTTPException(status_code=400, detail="请输入有效的模型请求地址（或平台请求地址）")
-        if api_key:
-            _ensure_key_decryptable(api_key, "该模型")
-        connection_mode = draft.connectionMode or platform.get("connectionMode", "system")
-        return base_url, api_key, connection_mode
+        return next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), {})
 
+    def _validation_draft_connection(self, saved, draft, saved_group):
+        base = draft.baseURL if draft.baseURL is not None else saved.get("baseURL")
+        key = (draft.apiKey or "").strip()
+        if self.settings._is_blank_secret(key):
+            key = saved.get("apiKey") if connection_address(saved.get("baseURL")) == connection_address(base) else ""
+        platform = {**saved, "baseURL": (base or "").strip(), "apiKey": key or "",
+                    "connectionMode": draft.connectionMode or saved.get("connectionMode", "system")}
+        group_base = draft.groupBaseURL.strip() if draft.groupBaseURL is not None else saved_group.get("baseURL")
+        group_key = draft.groupApiKey
+        if group_key is None or (group_key != "" and self.settings._is_blank_secret(group_key)):
+            old_base = saved_group.get("baseURL") or saved.get("baseURL")
+            group_key = saved_group.get("apiKey") if connection_address(old_base) == connection_address(group_base or base) else ""
+        return platform, {"baseURL": group_base, "apiKey": (group_key or "").strip()}
+
+    def _validation_saved_group(self, saved, group_id):
+        return next((group for group in saved.get("groups", []) if group["id"] == group_id), {})
+
+    def _require_validation_key_for_new_address(self, old, resolved):
+        if not resolved["apiKey"]:
+            self.settings.reuse_connection_key(old["apiKey"], old["baseURL"], resolved["baseURL"], "该连接")
+
+    def _validated_connection(self, resolved, label):
+        base_url = connection_address(resolved["baseURL"])
+        if not valid_connection_address(base_url):
+            raise HTTPException(status_code=400, detail="请输入有效的请求地址")
+        api_key = str(resolved["apiKey"] or "").strip()
+        _ensure_key_decryptable(api_key, label)
+        return base_url, api_key, resolved["connectionMode"]
+
+    def resolve_model_validation_draft(self, platform_id: str, draft: ModelConnectionDraft):
+        saved = self._validation_platform(platform_id)
+        source_id = draft.sourceId or draft.model
+        saved_model = (saved.get("modelSettings") or {}).get(source_id) or {}
+        saved_group = model_group(saved, source_id)
+        target_group = self._validation_saved_group(saved, draft.groupId) if draft.groupId is not None else saved_group
+        platform, group = self._validation_draft_connection(saved, draft, target_group)
+        model = {**saved_model, "baseURL": draft.modelBaseURL.strip() if draft.modelBaseURL is not None else saved_model.get("baseURL"),
+                 "apiKey": draft.modelApiKey}
+        old = model_connection(saved, saved_model, saved_group)
+        if model["apiKey"] is None:
+            new = model_connection(platform, model, group)
+            model["apiKey"] = saved_model.get("apiKey") if connection_address(old["baseURL"]) == connection_address(new["baseURL"]) else ""
+        if not model["apiKey"] and model["baseURL"]:
+            model_base = connection_address(model["baseURL"])
+            platform_base = connection_address(platform["baseURL"])
+            group_base = connection_address(group_platform(platform, group)["baseURL"])
+            if model_base not in {connection_address(saved_model.get("baseURL")), platform_base, group_base}:
+                raise HTTPException(400, "模型使用独立请求地址，请填写该地址对应的 API Key")
+            if platform_base != connection_address(saved.get("baseURL")) and model_base not in {platform_base, group_base}:
+                model["inheritPlatformKey"] = False
+                if not saved_model.get("apiKey"):
+                    model["apiKey"] = old["apiKey"]
+        resolved = model_connection(platform, model, group)
+        if draft.modelApiKey != "" and draft.groupApiKey != "":
+            self._require_validation_key_for_new_address(old, resolved)
+        return self._validated_connection(resolved, "该模型")
 
     def resolve_platform_validation_draft(self, platform_id: str, draft: Optional[PlatformValidationDraft]):
-        settings = self.settings.load_settings(self.config.settings_file)
-        platform = next((item for item in settings.get("platforms", []) if item.get("id") == platform_id), None)
-        if platform_id == "translation":
-            platform = settings.get("translationPlatform")
-        saved_base = str((platform or {}).get("baseURL") or "").strip().rstrip("/")
-        draft_base = draft.baseURL if draft and draft.baseURL is not None else None
-        base_url = str(draft_base if draft_base is not None else saved_base).strip().rstrip("/")
-        draft_key = (draft.apiKey or "").strip() if draft and draft.apiKey else ""
-        # 验证时允许自由修改请求地址；未重新填写 API Key 时沿用已保存密钥。
-        api_key = str(draft_key or (platform or {}).get("apiKey") or "").strip()
-        if not base_url.startswith(("http://", "https://")):
-            raise HTTPException(status_code=400, detail="请输入有效的请求地址")
-        if api_key:
-            # [R-13] 本机解不开的密文不能当 Bearer 发出去。
-            _ensure_key_decryptable(api_key, str((platform or {}).get("name") or "该平台"))
-        connection_mode = draft.connectionMode if draft and draft.connectionMode is not None else (platform or {}).get("connectionMode", "system")
-        return base_url, api_key, connection_mode
+        saved = self._validation_platform(platform_id)
+        draft = draft or PlatformValidationDraft()
+        saved_group = self._validation_saved_group(saved, draft.groupId)
+        platform, group = self._validation_draft_connection(saved, draft, saved_group)
+        resolved = group_platform(platform, group)
+        if draft.groupApiKey != "":
+            old = group_platform(saved, saved_group)
+            if draft.groupApiKey is None or self.settings._is_blank_secret(draft.groupApiKey):
+                self.settings.reuse_connection_key(saved_group.get("apiKey"), old["baseURL"], resolved["baseURL"], "该分组")
+            self._require_validation_key_for_new_address(old, resolved)
+        return self._validated_connection(resolved, "该分组" if draft.groupId else "该平台")

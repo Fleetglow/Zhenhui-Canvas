@@ -1,5 +1,6 @@
 import { NODE_CONFIG, GROUP_TYPE } from './constants.js';
 import { groupRowGeometry } from './groupLayout.js';
+import { prefersReducedMotion } from './settingsStore.js';
 
 const DURATION = 300;
 const styleNames = { x: 'left', y: 'top', w: 'width', h: 'height' };
@@ -77,7 +78,7 @@ export class GroupDragPreview {
       started ||= !done;
     }
     if (!started) return;
-    if (typeof requestAnimationFrame !== 'function' || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    if (typeof requestAnimationFrame !== 'function' || prefersReducedMotion()) {
       if (this.frame !== null) cancelAnimationFrame(this.frame);
       this.tick(Infinity);
     } else if (this.frame === null) {

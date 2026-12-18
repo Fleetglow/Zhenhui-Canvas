@@ -8,8 +8,10 @@ export async function fetchApiSettings() {
 export function apiSettingsSnapshot(settings, persistedIds) {
   const platforms = (settings.platforms || [])
     .filter(({ id }) => !persistedIds || persistedIds.has(id))
-    .map(({ id, name, imageModels, textModels, modelSettings, baseURL, hasApiKey, imageCapabilities }) => {
-      const configured = (model) => /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey);
+    .map(({ id, name, imageModels, textModels, modelSettings, baseURL, hasApiKey, imageCapabilities, configuredModels }) => {
+      const available = Array.isArray(configuredModels) ? new Set(configuredModels) : null;
+      const configured = (model) => available ? available.has(model)
+        : /^https?:\/\//.test(modelSettings?.[model]?.baseURL || baseURL || '') && (modelSettings?.[model]?.hasApiKey || hasApiKey);
       return {
         id,
         name,
@@ -19,12 +21,12 @@ export function apiSettingsSnapshot(settings, persistedIds) {
         imageCapabilities: imageCapabilities || {},
       };
     }).filter((platform) => platform.imageModels.length || platform.textModels.length);
-  const translation = settings.translationPlatform;
   return {
     activePlatformId: platforms.some((platform) => platform.id === settings.activePlatformId)
       ? settings.activePlatformId
       : platforms[0]?.id || '',
     platforms,
-    translationConfigured: Boolean(translation?.textModels?.[0]?.trim() && (translation.modelSettings?.[translation.textModels[0]]?.hasApiKey || translation.hasApiKey) && /^https?:\/\//.test(translation.modelSettings?.[translation.textModels[0]]?.baseURL || translation.baseURL || '')),
+    modelPreferences: settings.modelPreferences || null,
+    translationConfigured: platforms.some((platform) => platform.textModels.length > 0),
   };
 }

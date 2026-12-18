@@ -14,7 +14,7 @@ from utils import (
 
 logger = logging.getLogger(__name__)
 
-def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library):
+def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library, settings):
     async def collect_thumbnails():
         started_at = monotonic()
         try:
@@ -28,6 +28,7 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_l
     async def lifespan(_app):
         logger.info("甄绘画布后端启动")
         logger.info(f"数据目录: {config.data_dir}")
+        settings.remove_legacy_translation_settings()
         gc_task = inspiration_task = thumbnail_task = None
         _app.state.generation_jobs = runtime.generation_jobs
         _app.state.generation_tasks = runtime.generation_tasks

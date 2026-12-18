@@ -101,11 +101,6 @@ export class NodeSerializer {
       this.nm.nodes.set(id, node);
       this.nm.layer?.appendChild(node.container);
       this.nm.nextId = Math.max(this.nm.nextId, id + 1);
-      if (type === 'text') this.nm.lastTextSettings = this.nm.recentPlatformSettings(data, 'text');
-      if (isGeneration) this.nm.lastGenerationSettings = {
-        ...this.nm.getGenerationSettings(data),
-        ...this.nm.recentPlatformSettings(data, 'image'),
-      };
     });
 
     this.nm.sanitizeContainerMembers();

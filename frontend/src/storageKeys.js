@@ -35,6 +35,9 @@ export const STORAGE_KEYS = {
 
   // ---- 通用设置（键名被 settingsStore 的 SETTINGS 表引用，默认值在那里）----
   loadRecent: 'zhenhui-load-recent-project',
+  startupPage: 'zhenhui-startup-page',
+  reduceMotion: 'zhenhui-reduce-motion',
+  muteFeedback: 'zhenhui-mute-feedback',
   copyPreserveConnections: 'zhenhui-copy-preserve-connections',
   showGenerationTime: 'zhenhui-show-generation-time',
   wheelZoom: 'zhenhui-wheel-zoom',
@@ -43,6 +46,7 @@ export const STORAGE_KEYS = {
   connectionFlow: 'zhenhui-connection-flow',
   xDelete: 'zhenhui-x-delete',
   outputToPreview: 'zhenhui-output-to-preview',
+  recentNodeSettings: 'zhenhui-recent-node-settings',
 
   // ---- 未保存草稿与恢复计数（前缀，后面拼 projectId）----
   draftPrefix: 'zhenhui-canvas-pending-project-save',

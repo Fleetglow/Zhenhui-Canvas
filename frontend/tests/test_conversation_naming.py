@@ -16,16 +16,16 @@ from services.upstream import UpstreamService
 
 
 @pytest.fixture
-def naming_client(tmp_path, monkeypatch):
+def naming_client(tmp_path):
     config = SimpleNamespace(data_dir=tmp_path, settings_file=tmp_path / 'settings.json')
     upstream = UpstreamService(None, None, config, None)
-    platform = dict(baseURL='https://example.invalid', apiKey='test-key', textModels=['first', 'second'])
-    monkeypatch.setattr(upstream, 'resolve_translation_platform', lambda _: (platform, 'first'))
-    settings = SimpleNamespace(load_settings=lambda _: {})
+    platform = dict(id='test', baseURL='https://example.invalid', apiKey='test-key', textModels=['second', 'first'])
+    preferences = {'priority': [{'platformId': 'test', 'modelId': 'first'}]}
+    settings = SimpleNamespace(load_settings=lambda _: {'platforms': [platform], 'modelPreferences': preferences})
     app = FastAPI()
     app.include_router(build_router(ConversationService(config), None, config, settings, upstream))
     with TestClient(app) as client:
-        yield client, upstream
+        yield client, upstream, settings
 
 
 def name_conversation(client):
@@ -42,7 +42,7 @@ def name_conversation(client):
 
 @pytest.mark.parametrize('cause', [httpx.ConnectError, httpx.ReadTimeout, 502, 503, 504])
 def test_naming_switches_to_backup_after_unavailable_primary(naming_client, monkeypatch, cause):
-    client, upstream = naming_client
+    client, upstream, _ = naming_client
     calls = []
 
     async def request(*args, json, **kwargs):
@@ -60,7 +60,7 @@ def test_naming_switches_to_backup_after_unavailable_primary(naming_client, monk
 
 
 def test_naming_keeps_original_title_when_both_gateways_time_out(naming_client, monkeypatch):
-    client, upstream = naming_client
+    client, upstream, _ = naming_client
     calls = []
 
     async def request(*args, json, **kwargs):
@@ -74,9 +74,41 @@ def test_naming_keeps_original_title_when_both_gateways_time_out(naming_client, 
     assert calls == ['first', 'second']
 
 
+def test_reasoning_only_response_falls_back(naming_client, monkeypatch):
+    client, upstream, _ = naming_client
+    calls = []
+
+    async def request(*args, json, **kwargs):
+        calls.append(json['model'])
+        content = '<thinking>草稿</thinking>' if json['model'] == 'first' else '春季新品海报'
+        return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
+
+    monkeypatch.setattr(upstream, 'request', request)
+    assert name_conversation(client)['title'] == '春季新品海报'
+    assert calls == ['first', 'second']
+
+
+def test_many_backups_do_not_divide_the_primary_budget(naming_client, monkeypatch):
+    _, upstream, settings = naming_client
+    data = settings.load_settings(None)
+    data['platforms'][0]['textModels'].extend(f'backup-{i}' for i in range(6))
+    budgets = []
+
+    async def request(*args):
+        return '标题'
+
+    async def wait_for(request, timeout):
+        budgets.append(timeout)
+        return await request
+
+    monkeypatch.setattr(upstream, 'request_openai_text', request)
+    monkeypatch.setattr(asyncio, 'wait_for', wait_for)
+    assert asyncio.run(upstream.request_text_with_preferences(data, '提示词', timeout=60)) == '标题'
+    assert len(budgets) == 1 and 35 <= budgets[0] < 60
+
+
 def test_slow_primary_cannot_use_the_backups_time_budget(naming_client, monkeypatch):
-    _, upstream = naming_client
-    platform, model = upstream.resolve_translation_platform({})
+    _, upstream, settings = naming_client
 
     async def request(*args, json, **kwargs):
         if json['model'] == 'first':
@@ -85,5 +117,5 @@ def test_slow_primary_cannot_use_the_backups_time_budget(naming_client, monkeypa
         return httpx.Response(200, json={'choices': [{'message': {'content': '备用标题'}}]})
 
     monkeypatch.setattr(upstream, 'request', request)
-    result = asyncio.run(upstream.request_text_with_fallback(platform, '提示词', requested=model, timeout=0.2))
+    result = asyncio.run(upstream.request_text_with_preferences(settings.load_settings(None), '提示词', timeout=0.2))
     assert result == '备用标题'

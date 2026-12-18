@@ -18,6 +18,7 @@ import { readSetting } from './settingsStore.js';
 import { STORAGE_KEYS } from './storageKeys.js';
 import { trapFocus } from './focusTrap.js';
 import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio, resolveAutomaticRatio } from './generationRatioResolver.js';
+import { generationCountMenu, generationParamOption, generationResolutionMenu } from './generation-param-menu.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { createZipArchive } from './zip-archive.js';
 import { imageDownloadExtension } from './imageDownload.js';
@@ -132,7 +133,6 @@ const EXPAND_PROMPT = '保持原图内容不变，扩展并填充白色空白区
 
 const GENERATION_SETTING_KEYS = ['platformId', 'platform', 'model', 'count', 'quality', 'background', 'resolution', 'ratio', 'fitImage', 'customRatioWidth', 'customRatioHeight', 'automaticRatioWidth', 'automaticRatioHeight', 'customWidth', 'customHeight', 'alignTo16'];
 
-const GENERATION_RATIOS = ['自动', '1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', '3:1', '1:3'];
 const GENERATION_SIZE_MAP = {
   '1:1': { '1K': '1024x1024', '2K': '2048x2048', '4K': '4096x4096' },
   '1:3': { '1K': '512x1536', '2K': '688x2048', '4K': '1280x3840' },
@@ -229,17 +229,17 @@ export class NodeManager {
     // 画布可能先于平台配置恢复，首次 updateApiSettings 会用实际配置替换整个对象。
     this.apiSettings = { pending: true, activePlatformId: '', platforms: [] };
     this.translationConfigured = false;
+    this.modelPreferences = { image: { rememberSelection: true }, text: { rememberSelection: true } };
     this.optimizationStates = new WeakMap();
     this.translationNotice = null;
     this.translationNoticeTimer = null;
     this.inputTextPreview = null;
-    this.lastTextSettings = { ...TEXT_DEFAULTS };
-    this.lastGenerationSettings = this.getGenerationSettings(GENERATION_DEFAULTS);
     this.lastTextPointerDown = { id: null, time: 0 };
     this.lastGenerationResultPointerDown = { id: null, index: -1, time: 0 };
     this.clipboard = { nodes: [], connections: [] };
     this.eventHandler = new NodeEventHandler(this, this.state);
     document.addEventListener('pointerdown', (event) => {
+      if (this.state.settingsPanel?.isOpen || event.target.closest('.settings-root, [data-action="open-settings"]')) return;
       if (!event.target.closest('.floating-toolbar')) this.closeFloatingMenus();
       if (!event.target.closest('.generation-param-menu, .generation-param-trigger')) this.closeGenerationMenu();
       if (!event.target.closest('.text-node-param-menu, .text-node-param-btn')) this.closeTextMenu();
@@ -291,17 +291,13 @@ export class NodeManager {
       })).filter((platform) => platform.id),
     };
     this.translationConfigured = Boolean(settings.translationConfigured);
+    this.modelPreferences = settings.modelPreferences || this.modelPreferences;
     for (const node of this.nodes.values()) this.reconcileNodePlatform(node);
-    this.lastTextSettings = this.recentPlatformSettings(this.lastTextSettings, 'text');
-    this.lastGenerationSettings = {
-      ...this.lastGenerationSettings,
-      ...this.recentPlatformSettings(this.lastGenerationSettings, 'image'),
-    };
     this.refreshAllNodeVisuals();
   }
 
   translationConfigError() {
-    return this.translationConfigured ? '' : '请先在 API 配置的“优化”中配置可用的默认模型';
+    return this.translationConfigured ? '' : '请先在设置的“供应商”中添加可用的文本模型';
   }
 
   showTranslationConfigNotice(trigger, message = this.translationConfigError()) {
@@ -498,10 +494,6 @@ export class NodeManager {
 
   reconcileNodePlatform(node) {
     return this.platforms.reconcileNodePlatform(node);
-  }
-
-  recentPlatformSettings(settings, kind) {
-    return this.platforms.recentPlatformSettings(settings, kind);
   }
 
   platformLabel(data) {
@@ -1727,6 +1719,10 @@ export class NodeManager {
     const id = this.nextId++;
     const cfg = NODE_CONFIG[type] || NODE_CONFIG.text;
     const isGeneration = isGenerationNode({ type });
+    const defaults = isGeneration ? GENERATION_DEFAULTS : TEXT_DEFAULTS;
+    const usesPreferences = options.usePreferences !== false && (isGeneration || type === 'text');
+    const { modelSelectionNotice, ...settings } = usesPreferences
+      ? this.getNewNodeSettings(isGeneration ? 'image' : 'text') : defaults;
     const node = {
       id,
       type,
@@ -1738,14 +1734,14 @@ export class NodeManager {
       minH: isGeneration ? 200 : cfg.h,
       data: {
         text: '', prompt: '', promptHeight: isGeneration ? 120 : 116,
-        ...(isGeneration ? this.lastGenerationSettings : this.lastTextSettings),
-        ...(isGeneration ? { count: 1, background: 'opaque' } : {}),
+        ...settings,
         ...(type === 'preview' ? { columns: PREVIEW_COLUMNS, images: [] } : {}),
         ...(type === COLLECTION_TYPE ? { memberIds: [], collapsed: false, color: 'blue', label: '收纳' } : {}),
         ...(type === GROUP_TYPE ? { memberIds: [], columns: GROUP_DEFAULT_COLUMNS, label: '群组', layoutMode: 'auto' } : {}),
         image: null, status: 'idle',
       },
       container: null,
+      modelSelectionNotice,
     };
     if (isGeneration) this.ensureGenerationData(node);
     this.reconcileNodePlatform(node);
@@ -2025,17 +2021,16 @@ export class NodeManager {
       const layoutWidth = rerun ? NODE_W : imageSize.width + (mode === 'img2img' ? 80 + NODE_W : 0);
       const layoutHeight = rerun ? NODE_H : Math.max(imageSize.height, NODE_H);
       const position = requestedPosition || this.findFreeNodePosition(layoutWidth, layoutHeight);
-      const nodeId = this.createNode(IMAGE_GENERATION_TYPE, position.x, position.y);
+      const nodeId = this.createNode(IMAGE_GENERATION_TYPE, position.x, position.y, { usePreferences: false });
       const node = this.nodes.get(nodeId);
       if (!node) return false;
       const data = this.ensureGenerationData(node);
       if (rerun || savedResult) {
-        Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
-        this.reconcilePlatformData(data, 'image');
-        data.prompt = meta.prompt || '';
+        this.applyImageGenerationSettings(node, meta);
         data.localReferences = [...new Set((meta.refs || []).map((ref) => ref?.url).filter(Boolean))];
         data.localRedraw = meta.request?.localRedraw ? { ...meta.request.localRedraw } : null;
       } else {
+        Object.assign(data, this.defaultPlatformSettings('image'));
         data.image = image.url;
         data.idleImageWidth = imageWidth;
         data.idleImageHeight = imageHeight;
@@ -2065,7 +2060,7 @@ export class NodeManager {
 
       let selectedId = nodeId;
       if (mode === 'img2img') {
-        selectedId = this.createNode(IMAGE_GENERATION_TYPE, position.x + node.w + 80, position.y);
+        selectedId = this.createNode(IMAGE_GENERATION_TYPE, position.x + node.w + 80, position.y, { usePreferences: false });
         const target = this.nodes.get(selectedId);
         if (target) {
           this.applyImageGenerationSettings(target, meta);
@@ -2133,7 +2128,15 @@ export class NodeManager {
 
   applyImageGenerationSettings(node, meta = {}) {
     const data = this.ensureGenerationData(node);
-    Object.assign(data, this.getGenerationSettings({ ...GENERATION_DEFAULTS, ...(meta.request || {}) }));
+    const request = meta.request || meta.run?.node || {};
+    Object.assign(data, this.getGenerationSettings({
+      ...GENERATION_DEFAULTS,
+      ...request,
+      platformId: request.platformId || meta.platformId || '',
+      platform: request.platform || meta.platform || '',
+      model: request.model || meta.model || '',
+    }));
+    data.ratioManuallySet = Boolean(request.ratio);
     if (this.hasConnectedTextInput(node)) data.prompt = '';
     else data.prompt = meta.prompt || data.prompt || '';
     this.reconcilePlatformData(data, 'image');
@@ -2331,13 +2334,13 @@ export class NodeManager {
         const parts = this.ratioPartsFromDimensions(image.naturalWidth, image.naturalHeight);
         const data = this.ensureGenerationData(node);
         if (automatic && data.ratioManuallySet) { resolve(false); return; }
-        data.ratioManuallySet = false;
+        data.ratioManuallySet = !automatic;
         data.fitImage = true;
         data.ratio = '自定义';
         data.customRatioWidth = parts.width;
         data.customRatioHeight = parts.height;
         this.calculateGenerationSize(node);
-        this.lastGenerationSettings = this.getGenerationSettings(data);
+        if (!automatic) this.rememberGenerationRatio(data);
         this.refreshGenerationNode(node);
         this.scheduleHistory();
         resolve(true);
@@ -2684,7 +2687,9 @@ export class NodeManager {
     } else {
       node.data[key] = value;
     }
-    this.lastTextSettings = this.recentPlatformSettings(node.data, 'text');
+    const { platformId, model } = node.data;
+    node.modelSelectionNotice = '';
+    this.saveRecentNodeSettings('text', { platformId, model });
     this.openTextMenu = null;
     this.refreshNode(node);
     this.scheduleHistory();
@@ -2694,6 +2699,61 @@ export class NodeManager {
     return Object.fromEntries(GENERATION_SETTING_KEYS.map((key) => [key, data[key]]));
   }
 
+  getNewNodeSettings(kind) {
+    const preference = this.modelPreferences[kind] || {};
+    const recent = preference.rememberSelection ? this.readRecentNodeSettings()[kind] : null;
+    const requestedPlatformId = recent?.platformId || preference.platformId;
+    const requestedModel = recent?.platformId ? recent.model : preference.modelId;
+    const validSelection = (platformId, model) => this.platformModels(platformId, kind).includes(model);
+    const useFixedModel = !validSelection(requestedPlatformId, requestedModel)
+      && validSelection(preference.platformId, preference.modelId);
+    const platformId = useFixedModel ? preference.platformId : requestedPlatformId;
+    const preferred = this.platformById(platformId);
+    const platform = this.platformModels(platformId, kind).length ? preferred : this.fallbackPlatform(kind);
+    const models = platform ? this.platformModels(platform.id, kind) : [];
+    const selectedModel = useFixedModel ? preference.modelId : requestedModel;
+    const model = platform?.id === platformId && models.includes(selectedModel) ? selectedModel : models[0] || '';
+    const selection = { platformId: platform?.id || '', platform: platform?.name || '', model };
+    if (model && (requestedPlatformId || requestedModel) && !validSelection(requestedPlatformId, requestedModel)) {
+      selection.modelSelectionNotice = `原模型已失效，已改用 ${platform.name} 的 ${this.platforms.modelDisplayName(platform.id, model)}`;
+    }
+    if (kind === 'text') return { ...TEXT_DEFAULTS, ...selection };
+    const { count, quality, resolution, ratio, background, alignTo16 } = { ...GENERATION_DEFAULTS, ...preference, ...recent };
+    const data = { ...GENERATION_DEFAULTS, count, quality, resolution, ratio, background, alignTo16, ...selection };
+    if (ratio === '自定义' && recent) {
+      for (const key of ['customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight']) {
+        data[key] = recent[key] ?? data[key];
+      }
+    } else {
+      if (ratio !== '自动') [data.customRatioWidth, data.customRatioHeight] = ratio.split(':').map(Number);
+      this.calculateGenerationSize({ data });
+    }
+    data.ratioManuallySet = ratio !== '自动' && (Boolean(recent?.ratio) || preference.rememberSelection === false || ratio !== GENERATION_DEFAULTS.ratio);
+    if (this.platforms.imageCapabilities(data).background === false) data.background = 'opaque';
+    return data;
+  }
+
+  readRecentNodeSettings() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEYS.recentNodeSettings)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveRecentNodeSettings(kind, settings) {
+    try {
+      const recent = this.readRecentNodeSettings();
+      localStorage.setItem(STORAGE_KEYS.recentNodeSettings, JSON.stringify({ ...recent, [kind]: { ...recent[kind], ...settings } }));
+    } catch {
+      // 本地存储不可用时仍可使用固定设置。
+    }
+  }
+
+  rememberGenerationRatio({ ratio, customRatioWidth, customRatioHeight, customWidth, customHeight }) {
+    this.saveRecentNodeSettings('image', { ratio, customRatioWidth, customRatioHeight, customWidth, customHeight });
+  }
+
   nativeRedrawPrompt(prompt) {
     const header = LOCAL_REDRAW_PROMPT.split('\n')[0];
     return prompt.startsWith(header)
@@ -2701,12 +2761,19 @@ export class NodeManager {
       : prompt;
   }
 
+  nodeModelNotice(node) {
+    if (this.apiSettings.pending) return '';
+    const configError = node.type === 'text' ? this.textConfigError(node.data) : this.generationConfigError(node.data);
+    return configError || node.modelSelectionNotice || '';
+  }
+
   renderGenerationInputs(node) {
     const inputs = this.getGenerationInputs(node);
     const notice = [
+      this.nodeModelNotice(node),
       this.emptyGroupInputNotice(node),
       node.data.backgroundNotice,
-    ].filter(Boolean).join('；');
+    ].filter(Boolean).join('。');
     if (!inputs.length) {
       return notice
         ? `<span class="generation-group-empty">${escapeHtml(notice)}</span>`
@@ -2733,15 +2800,7 @@ export class NodeManager {
 
   renderGenerationMenu(node, menu) {
     const data = this.ensureGenerationData(node);
-    const hasImageInput = this.getGenerationInputs(node).some((input) => input.kind === 'image' && input.value);
-    const option = (key, value, label = value) => {
-      const selected = String(data[key]) === String(value);
-      return `
-        <button class="generation-param-option${selected ? ' is-selected' : ''}" type="button" data-key="${key}" data-value="${escapeHtml(value)}" title="${escapeHtml(label)}">
-          <span class="generation-option-label">${escapeHtml(label)}</span><span class="generation-option-dot${selected ? ' is-visible' : ''}"></span>
-        </button>
-      `;
-    };
+    const option = (key, value, label) => generationParamOption(key, value, label, String(data[key]) === String(value));
 
     if (menu === 'platform') {
       const platforms = this.platformsForKind('image');
@@ -2755,42 +2814,10 @@ export class NodeManager {
         ? models.map((value) => option('model', value, this.platforms.modelDisplayName(data.platformId, value))).join('')
         : '<button class="generation-param-option" type="button" disabled><span class="generation-option-label">暂无生图模型</span></button>';
     }
-    if (menu === 'count') {
-      return `
-        <div class="generation-menu-section">
-          <span class="generation-menu-title">透明背景</span>
-          <div class="generation-menu-segment">${option('background', 'opaque', '默认')}${option('background', 'transparent', '透明')}</div>
-        </div>
-        <div class="generation-menu-section">
-          <span class="generation-menu-title">生成数量</span>
-          <div class="generation-menu-segment">${[1, 2, 4].map((value) => option('count', value)).join('')}</div>
-        </div>
-      `;
-    }
+    if (menu === 'count') return generationCountMenu(data);
     if (menu !== 'resolution') return '';
-
-    const ratioOption = (value) => {
-      const [width, height] = value === '自动' ? [1, 1] : value.split(':').map(Number);
-      return `
-        <button class="generation-param-option generation-ratio-option${data.ratio === value && !data.fitImage ? ' is-selected' : ''}" type="button" data-key="ratio" data-value="${value}">
-          <span class="generation-ratio-icon" style="--ratio-value:${width}/${height}"><span class="generation-ratio-shape"></span></span>
-          <span>${value}</span>
-        </button>
-      `;
-    };
-
-    return `
-      <div class="generation-menu-section">
-        <span class="generation-menu-title">质量</span>
-        <div class="generation-menu-segment">${['自动', '低', '中', '高'].map((value) => option('quality', value)).join('')}</div>
-      </div>
-      <div class="generation-menu-section">
-        <span class="generation-menu-title">清晰度</span>
-        <div class="generation-menu-segment">${['1K', '2K', '4K'].map((value) => option('resolution', value)).join('')}</div>
-      </div>
-      <div class="generation-menu-section">
-        <span class="generation-menu-title">比例</span>
-        <div class="generation-ratio-grid">${GENERATION_RATIOS.map(ratioOption).join('')}</div>
+    const hasImageInput = this.getGenerationInputs(node).some((input) => input.kind === 'image' && input.value);
+    return generationResolutionMenu(data, `
         <div class="generation-ratio-custom-row">
           <button class="generation-fit-image${data.fitImage ? ' is-selected' : ''}" type="button" ${hasImageInput ? '' : 'disabled title="请先连接图片节点"'}>适配图片</button>
           <div class="generation-custom-ratio" aria-label="自定义比例">
@@ -2799,8 +2826,7 @@ export class NodeManager {
             <input class="generation-param-input" type="number" min="1" data-key="customRatioHeight" value="${Math.max(1, Number(data.customRatioHeight) || 1)}">
           </div>
         </div>
-      </div>
-      <div class="generation-custom-size-heading">
+      `, `<div class="generation-custom-size-heading">
         <span>自定义尺寸</span>
         <span class="generation-align-control">16倍数对齐 <button class="generation-param-toggle${data.alignTo16 ? ' is-on' : ''}" type="button" data-key="alignTo16" data-value="${!data.alignTo16}" aria-pressed="${data.alignTo16}"><span></span></button></span>
       </div>
@@ -2808,7 +2834,7 @@ export class NodeManager {
         <label><span>W</span><input class="generation-param-input" type="number" min="16" step="${data.alignTo16 ? 16 : 1}" data-key="customWidth" value="${Math.max(1, Number(data.customWidth) || 1)}"></label>
         <label><span>H</span><input class="generation-param-input" type="number" min="16" step="${data.alignTo16 ? 16 : 1}" data-key="customHeight" value="${Math.max(1, Number(data.customHeight) || 1)}"></label>
       </div>
-    `;
+    `);
   }
 
   renderGenerationParamGroup(node, menu, icon, label) {
@@ -3785,7 +3811,14 @@ export class NodeManager {
     if (['ratio', 'resolution', 'customRatioWidth', 'customRatioHeight'].includes(key)) {
       this.calculateGenerationSize(node);
     }
-    this.lastGenerationSettings = this.getGenerationSettings(data);
+    if (key === 'platformId' || key === 'model') {
+      node.modelSelectionNotice = '';
+      this.saveRecentNodeSettings('image', { platformId: data.platformId, model: data.model });
+    } else if (['ratio', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight'].includes(key)) {
+      this.rememberGenerationRatio(data);
+    } else {
+      this.saveRecentNodeSettings('image', { [key]: data[key] });
+    }
     const keepOpen = ['quality', 'resolution', 'ratio', 'customRatioWidth', 'customRatioHeight', 'customWidth', 'customHeight', 'alignTo16'].includes(key);
     this.openGenerationMenu = keepOpen ? `${id}:resolution` : ['count', 'background'].includes(key) ? `${id}:count` : null;
     this.refreshGenerationNode(node);
@@ -3994,6 +4027,7 @@ export class NodeManager {
           const signature = JSON.stringify({
             inputs: this.getGenerationInputs(node, incomingByNode),
             notice: this.emptyGroupInputNotice(node, incomingByNode),
+            modelNotice: this.nodeModelNotice(node),
             backgroundNotice: node.data.backgroundNotice,
           });
           if (list.dataset.inputSignature === signature) return;

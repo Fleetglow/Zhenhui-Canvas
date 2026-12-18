@@ -1,9 +1,11 @@
 // 音效参数来自用户提供的 sfx.js：drag 为低通正弦，toss 为带通白噪声。
+import { readSetting } from './settingsStore.js';
+
 let context;
 let noiseBuffer;
 
 function play(synthesize) {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || readSetting('muteFeedback')) return;
   const AudioContext = window.AudioContext || window.webkitAudioContext;
   if (!AudioContext) return;
 

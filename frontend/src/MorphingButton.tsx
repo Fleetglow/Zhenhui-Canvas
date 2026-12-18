@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { readSetting } from './settingsStore.js';
 import { Check, CircleAlert, LoaderCircle } from 'lucide-react';
 
 /* Adapted from EasyUI Morphing Button: https://easyui.site/components/morphing-button
@@ -39,7 +40,8 @@ function MorphingButtonContent({ status, idleIcon, iconOnly }: {
   idleIcon: string;
   iconOnly: boolean;
 }) {
-  const reducedMotion = useReducedMotion();
+  const systemReducedMotion = useReducedMotion();
+  const reducedMotion = systemReducedMotion || readSetting('reduceMotion');
   const result = status === 'success' || status === 'error';
   const StatusIcon = { idle: null, loading: LoaderCircle, success: Check, error: CircleAlert }[status];
 

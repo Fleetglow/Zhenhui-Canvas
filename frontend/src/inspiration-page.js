@@ -14,6 +14,7 @@ import { thumbnailUrl } from './CanvasImageManager.js';
 import { STORAGE_KEYS } from './storageKeys.js';
 import { trapFocus } from './focusTrap.js';
 import { escapeHtml } from './utils.js';
+import { prefersReducedMotion } from './settingsStore.js';
 
 const CHAT_SELECTION_KEY = 'zhenhui:chat:active-conversation';
 const EXTERNAL_BATCH_SIZE = 16;
@@ -1107,7 +1108,7 @@ export function mountInspirationPage(container) {
 
   function animateSourceRow(row, previousTop) {
     row.getAnimations().forEach((animation) => animation.cancel());
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (prefersReducedMotion()) return;
     const offset = previousTop - row.getBoundingClientRect().top;
     if (!offset) return;
     row.animate([{ transform: 'translateY(' + offset + 'px)' }, { transform: 'none' }], {

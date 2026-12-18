@@ -11,6 +11,7 @@ import { agentCanvasMethods } from "./AgentCanvasOperations.js";
 import { localizeGenerationError } from "./ErrorHandler.js";
 import { mountEyeTracker } from "./mount-eye-tracker.js";
 import { playToss } from "./click-sfx.js";
+import { prefersReducedMotion } from './settingsStore.js';
 
 const SKILL_BOOK_ICON = sharedIcons.skill;
 // 等待节点生成结束的上限：后端重启/任务丢失时节点状态不会回写，没有超时就会永久 busy。
@@ -639,7 +640,7 @@ export class AgentPanel extends AgentCore {
       }
     };
     if (this.root.hidden || document.hidden || !document.startViewTransition
-      || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      || prefersReducedMotion()) {
       apply();
       return;
     }

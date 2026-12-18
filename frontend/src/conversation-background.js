@@ -1,3 +1,5 @@
+import { prefersReducedMotion } from './settingsStore.js';
+
 const PALETTES = {
   light: ['#a7f3d0', '#bae6fd', '#d9f99d', '#99f6e4'],
   dark: ['#143927', '#11275a', '#3a2e12', '#1c4a41'],
@@ -59,14 +61,14 @@ export function mountConversationBackground(canvas, toggle, signal) {
   }
 
   function sync() {
-    if (!visible || paused || motion.matches || document.hidden) {
+    if (!visible || paused || prefersReducedMotion() || document.hidden) {
       cancelAnimationFrame(frameId);
       frameId = last = 0;
     } else if (!frameId) {
       frameId = requestAnimationFrame(tick);
     }
     if (visible && !document.hidden) draw();
-    toggle.hidden = !visible || motion.matches;
+    toggle.hidden = !visible || prefersReducedMotion();
   }
 
   function resize() {
@@ -87,6 +89,9 @@ export function mountConversationBackground(canvas, toggle, signal) {
     };
   }, { signal, passive: true });
   workspace.addEventListener('pointerleave', () => { pointer = null; }, { signal });
+  window.addEventListener('general-setting-changed', (event) => {
+    if (event.detail?.name === 'reduceMotion') sync();
+  }, { signal });
   toggle.addEventListener('click', () => {
     paused = !paused;
     pointer = null;

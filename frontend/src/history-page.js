@@ -8,6 +8,7 @@ import { createHistoryCreation } from './history-creation.js';
 import { downloadImage, imageDownloadExtension } from './imageDownload.js';
 import { createZipBlob } from './zip-archive.js';
 import { escapeHtml, scopedImageAsset } from './utils.js';
+import { prefersReducedMotion } from './settingsStore.js';
 import './inspiration-page.css';
 import './history-page.css';
 
@@ -569,7 +570,7 @@ export function mountHistoryPage(container, { openConversation }) {
     const { action } = button.dataset;
     if (action === 'back-to-top') {
       scroll.focus({ preventScroll: true });
-      scroll.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+      scroll.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
       return;
     }
     if (action === 'retry') {

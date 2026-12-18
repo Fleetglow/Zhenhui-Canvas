@@ -10,9 +10,9 @@
 }
 
 .model-selector-dialog {
-  width: 700px;
+  width: min(700px, calc(100% - 32px));
   height: auto;
-  max-height: 520px;
+  max-height: min(520px, calc(100% - 32px));
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -36,7 +36,8 @@
 }
 
 .model-selector-title {
-  width: 532px;
+  min-width: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -60,24 +61,11 @@
   letter-spacing: .04px;
 }
 
-.model-selector-close {
-  position: relative;
+.model-selector-header .settings-close {
   width: 24px;
   height: 24px;
   flex: 0 0 24px;
-  overflow: hidden;
   padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--Text-Main);
-  cursor: pointer;
-}
-
-.model-selector-close svg {
-  position: absolute;
-  inset: 22.57%;
-  width: 54.86%;
-  height: 54.86%;
 }
 
 .model-selector-toolbar {
@@ -98,7 +86,7 @@
   min-width: 0;
 }
 
-.model-selector-search svg {
+.model-selector-search .settings-icon {
   position: absolute;
   left: 16px;
   top: 12px;
@@ -108,6 +96,8 @@
   color: var(--Text-Second);
   pointer-events: none;
 }
+
+.model-selector-search svg { width: 16px; height: 16px; }
 
 .model-selector-search input {
   width: 100%;
@@ -123,7 +113,7 @@
   line-height: 20px;
 }
 
-.model-selector-search input::placeholder { color: var(--Text-Second); }
+.model-selector-search input::placeholder { color: var(--Text-Disable); }
 .model-selector-search input:focus { border-color: var(--Colors-Accent-Accent-8); }
 
 .model-selector-filters {
@@ -156,26 +146,28 @@
 .model-selector-filter:first-child { padding-inline: 16px; }
 .model-selector-filter span { color: var(--Text-Second); }
 .model-selector-filter:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
-.model-selector-filter.is-active {
+.model-selector-filter[aria-pressed="true"] {
   background: var(--Colors-Neutral-Neutral-12);
   color: var(--Text-White);
   font-weight: 600;
 }
-.model-selector-filter.is-active span { color: inherit; }
+.model-selector-filter[aria-pressed="true"] span { color: inherit; }
 
 .model-selector-body {
   width: calc(100% - 32px);
   height: auto;
   max-height: 308px;
+  min-height: 0;
   flex: 0 1 auto;
   margin: 0 16px 12px;
   padding: 16px;
+  overflow-x: hidden;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
   border-radius: var(--Radius-8);
-  background: var(--Background-Canvas);
+  background: var(--Colors-Neutral-Neutral-2);
 }
 
 .model-selector-list {
@@ -190,14 +182,20 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  padding: 0;
+  border: 0;
   background: transparent;
-  color: var(--Tokens-Colors-text);
+  color: var(--Text-Main);
+  font: inherit;
+  text-align: left;
   cursor: pointer;
   user-select: none;
 }
 
+.model-selector-item:disabled { color: var(--Text-Disable); cursor: not-allowed; }
+
 .model-selector-item.is-select-all {
-  flex: 0 0 28px;
+  flex: 0 0 auto;
   min-height: 28px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
@@ -213,30 +211,38 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--Colors-Neutral-Neutral-Alpha-7);
-  background: var(--Tokens-Colors-surface);
+  background: var(--Panel-solid);
 }
 
-.model-selector-item.is-checked .model-selector-checkbox,
-.model-selector-item.is-indeterminate .model-selector-checkbox {
+.model-selector-item:is([aria-checked="true"], [aria-checked="mixed"]) .model-selector-checkbox {
   border-color: var(--Colors-Accent-Accent-12);
   background: var(--Colors-Accent-Accent-12);
+  color: var(--Text-White);
 }
 
+.model-selector-item:disabled .model-selector-checkbox {
+  border-color: var(--Colors-Neutral-Neutral-Alpha-6);
+  background: var(--Colors-Neutral-Neutral-Alpha-3);
+  color: var(--Text-Disable);
+}
+
+.model-selector-checkbox .settings-icon,
 .model-selector-checkbox svg {
   width: 12px;
   height: 12px;
-  color: var(--Text-White);
-  opacity: 0;
 }
 
-.model-selector-item.is-checked .model-selector-checkbox svg { opacity: 1; }
-.model-selector-checkbox i { display: none; width: 8px; height: 2px; background: var(--Text-White); }
-.model-selector-item.is-indeterminate .model-selector-checkbox i { display: block; }
+.model-selector-item:not([aria-checked="true"]) .model-selector-checkbox .settings-icon { display: none; }
+.model-selector-item[aria-checked="mixed"] .model-selector-checkbox::before {
+  content: '';
+  width: 8px;
+  height: 2px;
+  background: currentColor;
+}
 
 .model-selector-label {
   min-width: 0;
   flex: 1;
-  color: var(--Tokens-Colors-text);
   font-size: 14px;
   font-weight: 400;
   line-height: 20px;
@@ -280,43 +286,22 @@
   gap: 8px;
 }
 
-.model-selector-cancel,
-.model-selector-apply {
-  height: 36px;
-  padding: 0 12px;
-  border-radius: var(--Radius-8);
-  font: inherit;
-  font-size: 14px;
+.model-selector-actions button {
+  font-family: inherit;
   font-weight: 600;
-  line-height: 20px;
-  white-space: nowrap;
-  cursor: pointer;
 }
 
-.model-selector-cancel {
-  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
-  background: transparent;
-  color: var(--Text-Main);
+.model-selector-actions .settings-primary-button:disabled { background: var(--Colors-Neutral-Neutral-12); }
+
+@media (max-width: 560px) {
+  .model-selector-toolbar { height: auto; flex: 0 0 auto; flex-wrap: wrap; }
+  .model-selector-search { flex-basis: 100%; }
+  .model-selector-filters { height: auto; flex: 0 1 auto; flex-wrap: wrap; }
+  .model-selector-footer { height: auto; flex: 0 0 auto; flex-wrap: wrap; padding-left: 16px; }
+  .model-selector-status { flex: 1 1 120px; }
 }
 
-.model-selector-apply {
-  border: 1px solid var(--Colors-Neutral-Neutral-12);
-  background: var(--Colors-Neutral-Neutral-12);
-  color: var(--Text-White);
-}
-
-.model-selector-cancel:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }
-.model-selector-apply:hover { background: var(--Colors-Neutral-Neutral-11); }
-.model-selector-apply:disabled { opacity: .5; cursor: not-allowed; }
-
-@media (max-width: 740px) {
-  .model-selector-dialog { width: calc(100vw - 32px); }
-  .model-selector-toolbar { align-items: stretch; }
-  .model-selector-search { width: auto; }
-}
-
-/* [7.6 / WCAG 2.4.7 AA] 搜索框此前 `outline: 0` 且无替代 → 补键盘焦点环 */
-.model-selector-search input:focus-visible {
+.model-selector-dialog :is(button, input):focus-visible {
   outline: 2px solid var(--Colors-Accent-Accent-9);
   outline-offset: 1px;
 }

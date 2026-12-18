@@ -2,6 +2,7 @@ export function createSettingsPanelLoader({ onLoadError, ...options }) {
   let panel;
   let loading = false;
   return {
+    get isOpen() { return Boolean(panel?.root.classList.contains('is-open')); },
     async open(trigger) {
       if (panel) {
         if (!panel.root.classList.contains('is-open')) panel.open(trigger);

@@ -99,12 +99,14 @@ export class EventRouter {
 
     // 全局指针事件（捕获阶段）
     this.on(document, 'pointerdown', (e) => {
+      if (this.state.settingsPanel?.isOpen) return;
       if (e.button === 2) this.suppressGestureContextMenu = false;
       this.callbacks.unlockAudio();
       this.callbacks.handleDocumentPointerDown(e);
       this.tryStartRightDragGesture(e);
     }, { capture: true });
     this.on(document, 'pointermove', (e) => {
+      if (this.state.settingsPanel?.isOpen) return;
       if (this.state.isKnifeCutting) {
         const wasMoved = this.state.knifeMoved;
         this.callbacks.continueKnifeCut(e);
@@ -116,6 +118,7 @@ export class EventRouter {
       this.callbacks.handleDocumentPointerMove(e);
     }, { capture: true });
     const finishDocumentPointer = (e) => {
+      if (this.state.settingsPanel?.isOpen) return;
       this.finishJunctionSweep(e);
       this.callbacks.handleDocumentPointerUp(e);
       if (this.state.isKnifeCutting && this.state.knifeMoved) this.suppressGestureContextMenu = true;
@@ -294,7 +297,7 @@ export class EventRouter {
       const agentImage = this.state.agentPanel?.draggingImage;
       if (![...(e.dataTransfer?.types || [])].includes('Files') && !agentImage) return;
       e.preventDefault();
-      if (this.state.cleaningUnusedGenerationLogs) return;
+      if (this.state.cleaningUnusedGenerationLogs || this.state.settingsPanel?.isOpen) return;
       const rect = canvas.getBoundingClientRect();
       const blocked = e.target.closest?.('#project-controls, #toolbar, #map-controls, #context-menu, #agent-panel');
       if (blocked || e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
@@ -359,7 +362,7 @@ export class EventRouter {
 
   // ===== 键盘快捷键 =====
   bindKeyboardShortcuts() {
-    const canvasShortcutsBlocked = () => this.state.cleaningUnusedGenerationLogs
+    const canvasShortcutsBlocked = () => this.state.settingsPanel?.isOpen || this.state.cleaningUnusedGenerationLogs
       || this.state.nodeManager?.generationFullscreen || this.state.agentPanel?.isFullscreen;
 
     // Ctrl+\ 切换 UI
@@ -556,7 +559,7 @@ export class EventRouter {
 
     // 复制粘贴
     this.on(document, 'copy', (event) => {
-      if (this.state.agentPanel?.isFullscreen) return;
+      if (this.state.settingsPanel?.isOpen || this.state.agentPanel?.isFullscreen) return;
       if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
       if (!event.clipboardData || !this.state.nodeManager?.copySelectedNodes()) return;
       const serialized = this.state.nodeManager.serializeCopiedNodes();
@@ -571,7 +574,7 @@ export class EventRouter {
     });
 
     this.on(document, 'paste', async (event) => {
-      if (this.state.cleaningUnusedGenerationLogs || this.state.agentPanel?.isFullscreen) return;
+      if (this.state.settingsPanel?.isOpen || this.state.cleaningUnusedGenerationLogs || this.state.agentPanel?.isFullscreen) return;
       if (this.callbacks.isTextEditingTarget(event.target) || this.callbacks.isTextEditingTarget(document.activeElement) || window.getSelection?.().toString()) return;
       const transfer = event.clipboardData;
       const hasFiles = [...(transfer?.files || [])].length > 0 || [...(transfer?.items || [])].some((item) => item.kind === 'file');

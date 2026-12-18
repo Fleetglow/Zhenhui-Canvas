@@ -1,4 +1,5 @@
 import './theme-reveal.css';
+import { prefersReducedMotion } from './settingsStore.js';
 
 let switching = false;
 
@@ -7,7 +8,7 @@ export async function switchThemeWithReveal(button, applyTheme) {
   const root = document.documentElement;
   const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
   const apply = () => applyTheme(next);
-  if (!button || !document.startViewTransition || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (!button || !document.startViewTransition || document.hidden || prefersReducedMotion()) {
     apply();
     return;
   }

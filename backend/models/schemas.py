@@ -3,7 +3,7 @@ import math
 import json
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from typing import Any, Dict, Optional, List, Union
+from typing import Any, Dict, Literal, Optional, List, Union
 
 from utils.file_utils import is_safe_basename
 
@@ -171,8 +171,20 @@ class AgentSettingsModel(BaseModel):
 class ApiSettingsModel(BaseModel):
     activePlatformId: str = ""
     platforms: List[Dict[str, Any]] = Field(default_factory=list)
-    translationPlatform: Optional[Dict[str, Any]] = None
-    generalSettings: Dict[str, bool] = Field(default_factory=dict)
+    modelPreferences: Optional[Dict[str, Any]] = None
+    generalSettings: Dict[str, Union[bool, Literal['inspiration', 'chat', 'projects', 'history', 'recentCanvas']]] = Field(default_factory=dict)
+
+
+class SupplierSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    platform: Optional[Dict[str, Any]] = None
+    deleteId: Optional[str] = None
+    order: Optional[List[str]] = None
+
+
+class ModelPreferencesUpdate(BaseModel):
+    modelPreferences: Dict[str, Any]
 
 
 class PlatformValidationDraft(BaseModel):
@@ -181,6 +193,9 @@ class PlatformValidationDraft(BaseModel):
     baseURL: Optional[str] = None
     apiKey: Optional[str] = None
     connectionMode: Optional[str] = Field(default=None, pattern="^(system|direct)$")
+    groupId: Optional[str] = None
+    groupBaseURL: Optional[str] = None
+    groupApiKey: Optional[str] = None
 
 
 class ModelConnectionDraft(PlatformValidationDraft):
@@ -372,11 +387,14 @@ class WorkspaceUpdateRequest(BaseModel):
 
 class GeneralSettingsModel(BaseModel):
     """PUT /api/settings/general 请求体。键集合与 state.RuntimeState.general_settings 一一对应，
-    前端开关（SettingsPanel.renderGeneral 的 9 个 data-setting name）已逐键核对。"""
+    支持启动页面及布尔开关。"""
 
     model_config = ConfigDict(extra="forbid")
 
     loadRecent: bool = True
+    startupPage: str = 'inspiration'
+    reduceMotion: bool = False
+    muteFeedback: bool = False
     preserveConnections: bool = True
     showGenerationTime: bool = True
     wheelZoom: bool = True
@@ -385,6 +403,13 @@ class GeneralSettingsModel(BaseModel):
     connectionFlow: bool = True
     xDelete: bool = False
     outputToPreview: bool = False
+
+    @field_validator('startupPage')
+    @classmethod
+    def validate_startup_page(cls, value: str) -> str:
+        if value not in {'inspiration', 'chat', 'projects', 'history', 'recentCanvas'}:
+            raise ValueError('无效的启动页面')
+        return value
 
 
 class PromptTemplateGroupModel(BaseModel):

@@ -1,11 +1,13 @@
 import copy
 import json
 import logging
+import math
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
+from fastapi import HTTPException
 from models import ApiSettingsModel
-from upstream.adapt import image_model_capabilities
+from upstream.adapt import connection_address, group_platform, image_model_capabilities, model_connection, model_group, valid_connection_address
 from utils import (
     atomic_write_text,
     decrypt_api_key,
@@ -27,7 +29,7 @@ class SettingsService:
             {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
             {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
         ]
-        return {"activePlatformId": "plato-ai", "platforms": platforms, "translationPlatform": None, "generalSettings": dict(self.runtime.general_settings), "agentSettings": {"mode": "auto", "ratioAuto": True, "ratio": "自动", "resolution": "1K", "textPlatformId": "", "textModel": "", "imagePlatformId": "", "imageModel": "", "autoModel": True}}
+        return self.normalize_settings({"activePlatformId": "plato-ai", "platforms": platforms})
 
 
     def normalize_settings(self, payload):
@@ -37,8 +39,9 @@ class SettingsService:
             protocol = str(item.get("protocol") or "openai").strip().lower()
             if protocol not in {"apimart", "openai"}:
                 protocol = "openai"
-            image_models = [str(model) for model in item.get("imageModels", []) if str(model).strip()]
-            text_models = [str(model) for model in item.get("textModels", []) if str(model).strip()]
+            groups = self._normalize_groups(item)
+            image_models = [model for group in groups for model in group["imageModels"]]
+            text_models = [model for group in groups for model in group["textModels"]]
             platforms.append({
                 "id": platform_id,
                 "name": str(item.get("name") or "新API"),
@@ -46,6 +49,7 @@ class SettingsService:
                 "apiKey": str(item.get("apiKey") or ""),
                 "protocol": protocol,
                 "connectionMode": "direct" if item.get("connectionMode") == "direct" else "system",
+                "groups": groups,
                 "imageModels": image_models,
                 "textModels": text_models,
                 "modelSettings": self._normalize_model_settings(item, image_models + text_models),
@@ -53,24 +57,13 @@ class SettingsService:
         active = str(payload.get("activePlatformId") or "")
         if platforms and active not in {platform["id"] for platform in platforms}:
             active = platforms[0]["id"]
-        translation = payload.get("translationPlatform")
-        if isinstance(translation, dict):
-            protocol = str(translation.get("protocol") or "openai").strip().lower()
-            text_models = [str(model) for model in translation.get("textModels", []) if str(model).strip()]
-            model_settings = self._normalize_model_settings(translation, text_models)
-            translation = {
-                "name": str(translation.get("name") or "翻译优化"),
-                "baseURL": str(translation.get("baseURL") or "https://"),
-                "apiKey": str(translation.get("apiKey") or ""),
-                "protocol": protocol if protocol in {"apimart", "openai"} else "openai",
-                "connectionMode": "direct" if translation.get("connectionMode") == "direct" else "system",
-                "textModels": text_models,
-                "modelSettings": model_settings,
-            }
-        else:
-            translation = None
+        preferences = self.normalize_model_preferences(payload.get("modelPreferences"), platforms)
         general = payload.get("generalSettings")
-        general = {key: bool(general.get(key, default)) for key, default in self.runtime.general_settings.items()} if isinstance(general, dict) else dict(self.runtime.general_settings)
+        general = {
+            key: (general.get(key) if isinstance(general.get(key), str) and general.get(key) in {'inspiration', 'chat', 'projects', 'history', 'recentCanvas'} else default)
+            if key == 'startupPage' else bool(general.get(key, default))
+            for key, default in self.runtime.general_settings.items()
+        } if isinstance(general, dict) else dict(self.runtime.general_settings)
         agent = payload.get("agentSettings") if isinstance(payload.get("agentSettings"), dict) else {}
         agent = {
             "mode": "auto",
@@ -83,21 +76,121 @@ class SettingsService:
             "imageModel": str(agent.get("imageModel") or ""),
             "autoModel": bool(agent.get("autoModel", True)),
         }
-        return {"activePlatformId": active, "platforms": platforms, "translationPlatform": translation, "generalSettings": general, "agentSettings": agent}
+        return {"activePlatformId": active, "platforms": platforms, "modelPreferences": preferences, "generalSettings": general, "agentSettings": agent}
 
+
+    def normalize_model_preferences(self, preferences, platforms):
+        preferences = preferences if isinstance(preferences, dict) else {}
+        configured = {platform["id"]: set(platform["textModels"]) for platform in platforms}
+        priority = []
+        seen = set()
+        entries = preferences.get("priority")
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            platform_id, model_id = str(entry.get("platformId") or ""), str(entry.get("modelId") or "")
+            key = (platform_id, model_id)
+            if model_id in configured.get(platform_id, ()) and key not in seen:
+                seen.add(key)
+                priority.append({"platformId": platform_id, "modelId": model_id})
+        image = self._normalize_node_preference(preferences.get("image"), "image")
+        text = self._normalize_node_preference(preferences.get("text"), "text")
+        return {"priority": priority if isinstance(entries, list) else None, "image": image, "text": text}
+
+
+    def _normalize_node_preference(self, preference, kind):
+        preference = preference if isinstance(preference, dict) else {}
+        remember = preference.get("rememberSelection")
+        selection = {
+            "rememberSelection": remember if isinstance(remember, bool) else True,
+            "platformId": str(preference.get("platformId") or ""),
+            "modelId": str(preference.get("modelId") or ""),
+        }
+        if kind == "image":
+            options = {
+                "quality": ("自动", "低", "中", "高"),
+                "resolution": ("1K", "2K", "4K"),
+                "ratio": ("3:4", "自动", "1:1", "2:3", "3:2", "4:3", "16:9", "9:16", "21:9", "9:21", "3:1", "1:3"),
+                "count": (1, 2, 3, 4),
+                "background": ("opaque", "transparent"),
+            }
+            for field, values in options.items():
+                value = preference.get(field)
+                selection[field] = value if type(value) is type(values[0]) and value in values else values[0]
+        return selection
+
+
+    def _normalize_groups(self, platform, *, validate=False):
+        raw = platform.get("groups")
+        if not isinstance(raw, list):
+            raw = [{"id": "default", "name": "默认分组", "imageModels": platform.get("imageModels"), "textModels": platform.get("textModels")}]
+        groups, ids, owners = [], set(), {}
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            group_id = str(item.get("id") or f"group-{index + 1}")
+            if group_id in ids:
+                if validate:
+                    raise HTTPException(400, "分组编号重复")
+                group_id = f"group-{uuid.uuid5(uuid.NAMESPACE_OID, f'{index}:{group_id}').hex}"
+            ids.add(group_id)
+            group = {
+                "id": group_id,
+                "name": str(item.get("name") or "默认分组"),
+                "baseURL": str(item.get("baseURL") or "").strip(),
+                "apiKey": item.get("apiKey"),
+            }
+            for kind in ("imageModels", "textModels"):
+                group[kind] = []
+                models = item.get(kind)
+                for model in dict.fromkeys(str(value) for value in models if str(value).strip()) if isinstance(models, list) else ():
+                    owner = owners.setdefault(model, group)
+                    if owner is group:
+                        group[kind].append(model)
+                    elif validate:
+                        raise HTTPException(400, f"模型「{model}」已在「{owner['name']}」中")
+            groups.append(group)
+        return groups
 
     def _normalize_model_settings(self, platform, models):
         raw = platform.get("modelSettings") or {}
-        return {
-            model_id: {
-                "name": str(raw[model_id].get("name") or model_id),
-                "baseURL": str(raw[model_id].get("baseURL") or "").strip(),
-                "apiKey": raw[model_id].get("apiKey"),
-                **({"sourceId": raw[model_id]["sourceId"]} if raw[model_id].get("sourceId") else {}),
+        result = {}
+        for model_id in dict.fromkeys(models):
+            model = raw.get(model_id)
+            if not isinstance(model, dict):
+                continue
+            normalized = {
+                "name": str(model.get("name") or model_id),
+                "baseURL": str(model.get("baseURL") or "").strip(),
+                "apiKey": model.get("apiKey"),
             }
-            for model_id in dict.fromkeys(models)
-            if model_id in raw and isinstance(raw[model_id], dict)
-        }
+            if model.get("sourceId"):
+                normalized["sourceId"] = model["sourceId"]
+            if model.get("inheritPlatformKey") is False:
+                normalized["inheritPlatformKey"] = False
+            pricing = model.get("pricing")
+            if isinstance(pricing, dict):
+                prices = pricing.get("prices")
+                prices = prices if isinstance(prices, dict) else {}
+                normalized["pricing"] = {"enabled": bool(pricing.get("enabled")), "prices": {
+                    size: value if (type(value) is int and value >= 0) or (type(value) is float and math.isfinite(value) and value >= 0) else None
+                    for size in ("1K", "2K", "4K") for value in (prices.get(size),)
+                }}
+            result[model_id] = normalized
+        return result
+
+    def remove_legacy_translation_settings(self):
+        path = self.config.settings_file
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(settings, dict) and "translationPlatform" in settings:
+                del settings["translationPlatform"]
+                self._write_settings(settings)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            logger.exception("启动时未能移除旧优化平台配置")
+
 
     def load_settings(self, path: Optional[Path] = None, decrypt: bool = True) -> Dict[str, Any]:
         """读取设置。decrypt=False 时保留 enc:v2 密文（用于导出/备份，避免明文落盘；不写盘、无副作用）。"""
@@ -134,11 +227,8 @@ class SettingsService:
     def _api_key_holders(self, settings):
         for platform in settings.get("platforms") or []:
             yield platform
+            yield from (group for group in platform.get("groups") or [] if isinstance(group, dict))
             yield from (platform.get("modelSettings") or {}).values()
-        translation = settings.get("translationPlatform")
-        if isinstance(translation, dict):
-            yield translation
-            yield from (translation.get("modelSettings") or {}).values()
 
 
     def _decrypt_api_keys(self, settings):
@@ -184,93 +274,119 @@ class SettingsService:
         return not "".join(ch for ch in value if ch.isprintable()).strip()
 
 
-    def _reusable_saved_api_key(self, saved_key: str, saved_base: str, draft_base: str, label: str) -> str:
-        """保存设置时保留未重新填写的 API Key，不限制请求地址修改。"""
-        return saved_key
-
-
-    def save_settings(self, payload: Union[ApiSettingsModel, Dict], path: Optional[Path] = None) -> None:
-        existing = self.load_settings(path) if (path or self.config.settings_file).exists() else {"platforms": []}
-        existing_platforms = existing.get("platforms", [])
-        existing_keys = {platform["id"]: platform.get("apiKey", "") for platform in existing_platforms}
-        existing_bases = {platform["id"]: str(platform.get("baseURL") or "").strip() for platform in existing_platforms}
-        incoming = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict() if hasattr(payload, "dict") else payload
-        incoming = dict(incoming)
+    def save_settings(self, payload: Union[ApiSettingsModel, Dict], path: Optional[Path] = None):
+        existing = self.load_settings(path)
+        existing_platforms = {platform["id"]: platform for platform in existing.get("platforms", [])}
+        incoming = payload.model_dump(exclude_unset=True) if isinstance(payload, ApiSettingsModel) else dict(payload)
+        incoming.setdefault("activePlatformId", existing.get("activePlatformId", ""))
+        if incoming.get("modelPreferences") is None:
+            incoming["modelPreferences"] = existing.get("modelPreferences")
         incoming["generalSettings"] = existing.get("generalSettings", dict(self.runtime.general_settings))
         incoming["agentSettings"] = existing.get("agentSettings", {})
         # [SEC-P0-7] 前端修改 agentSettings 时只发 `{agentSettings: {...}}`，不含 platforms —— 若
         # 不保留 existing platforms 就会被 normalize_settings 初始化成空数组，清空全部平台配置。
         if "platforms" not in incoming:
             incoming["platforms"] = existing.get("platforms", [])
+        for item in incoming["platforms"]:
+            self._normalize_groups(item, validate=True)
         normalized = self.normalize_settings(incoming)
-        # API Key 未重新填写时沿用已保存值，保存不限制请求地址修改。
-        # [SEC-P0-8] 判空必须比 `.strip()` 更严（用 `_is_blank_secret`）：纯空白（`"   "`）是
-        # truthy，会**跳过整条护栏**并把已保存的真实密钥覆盖成空白 —— 既是护栏绕过也是密钥
-        # 丢失。零宽/格式类不可见字符（`\u200b` / `\ufeff` / `\x00` 等）`strip()` 去不掉，
-        # 是同一缺陷的残留面，一并封住。前端始终发 `""`，需构造请求才可达，
-        # 但按「不可见 = 未提供」处理是严格更正确的语义。
         for platform in normalized["platforms"]:
+            saved = existing_platforms.get(platform["id"], {})
             if self._is_blank_secret(platform["apiKey"]):
-                platform["apiKey"] = self._reusable_saved_api_key(
-                    existing_keys.get(platform["id"], ""),
-                    existing_bases.get(platform["id"], ""),
-                    str(platform.get("baseURL") or "").strip(),
-                    f"平台「{platform.get('name') or platform['id']}」",
-                )
-        for platform in normalized["platforms"] + ([normalized["translationPlatform"]] if normalized["translationPlatform"] else []):
-            saved = next((item for item in existing_platforms if item["id"] == platform.get("id")), None) if platform.get("id") else existing.get("translationPlatform")
-            saved_models = (saved or {}).get("modelSettings") or {}
+                platform["apiKey"] = self.reuse_connection_key(saved.get("apiKey"), saved.get("baseURL"),
+                    platform["baseURL"], f"平台「{platform['name']}」")
+            saved_groups = {group["id"]: group for group in saved.get("groups", [])}
+            for group in platform["groups"]:
+                old_group = saved_groups.get(group["id"])
+                key = group["apiKey"]
+                if key is not None and not self._is_blank_secret(str(key)):
+                    group["apiKey"] = str(key).strip()
+                    continue
+                if key != "" and old_group is not None:
+                    old = group_platform(saved, old_group)
+                    new = group_platform(platform, {**group, "apiKey": ""})
+                    label = f"分组「{group['name']}」"
+                    group["apiKey"] = self.reuse_connection_key(old_group.get("apiKey"), old["baseURL"], new["baseURL"], label)
+                    if not new["apiKey"]:
+                        self.reuse_connection_key(old["apiKey"], old["baseURL"], new["baseURL"], label)
+                else:
+                    group["apiKey"] = ""
+            saved_models = saved.get("modelSettings") or {}
             for model_id, model in platform["modelSettings"].items():
+                source_id = model.pop("sourceId", model_id)
+                old_model = saved_models.get(source_id) or {}
+                if old_model.get("inheritPlatformKey") is False:
+                    model["inheritPlatformKey"] = False
                 if model["apiKey"] is None:
-                    model["apiKey"] = (saved_models.get(model.get("sourceId", model_id)) or {}).get("apiKey", "")
+                    model["apiKey"] = old_model.get("apiKey") or ""
+                    if platform.get("id"):
+                        previous_group = model_group(saved or {}, source_id)
+                        current_group = model_group(platform, model_id)
+                        previous = model_connection(saved or {}, old_model, previous_group)
+                        current = model_connection(platform, model, current_group)
+                        model["apiKey"] = self.reuse_connection_key(model["apiKey"], previous["baseURL"], current["baseURL"], f"模型「{model_id}」")
                 else:
                     model["apiKey"] = str(model["apiKey"])
-                model.pop("sourceId", None)
-        if normalized["translationPlatform"] and self._is_blank_secret(normalized["translationPlatform"]["apiKey"]):
-            saved_translation = existing.get("translationPlatform") or {}
-            normalized["translationPlatform"]["apiKey"] = self._reusable_saved_api_key(
-                saved_translation.get("apiKey", ""),
-                str(saved_translation.get("baseURL") or "").strip(),
-                str(normalized["translationPlatform"].get("baseURL") or "").strip(),
-                "翻译优化平台",
-            )
-
+                if model["baseURL"] and not model["apiKey"]:
+                    current_group = model_group(platform, model_id)
+                    group_base = group_platform(platform, current_group)["baseURL"]
+                    old_model_base = connection_address(old_model.get("baseURL"))
+                    model_base = connection_address(model["baseURL"])
+                    platform_base = connection_address(platform["baseURL"])
+                    if model_base not in {connection_address(group_base), platform_base, old_model_base}:
+                        raise HTTPException(400, f"模型「{model_id}」使用独立请求地址，请填写该地址对应的 API Key")
+                    if platform_base != connection_address(saved.get("baseURL")) and model_base not in {connection_address(group_base), platform_base}:
+                        # 平台改址后，旧模型不能继承新地址的密钥。
+                        model["inheritPlatformKey"] = False
+                        if not old_model.get("apiKey"):
+                            model["apiKey"] = model_connection(saved, old_model, model_group(saved, source_id))["apiKey"]
         # _write_settings 内部 deepcopy：返回值保持明文，apiKeyMask 才能取到真实 key 尾 4 位
         self._write_settings(normalized, path)
         return normalized
 
 
+    def reuse_connection_key(self, key, saved_base, draft_base, label):
+        if key and connection_address(saved_base) != connection_address(draft_base):
+            raise HTTPException(400, f"{label}的请求地址已更改，请重新填写对应的 API Key")
+        return key or ""
+
+
+    def _public_key(self, item):
+        key = item.get("apiKey") or ""
+        usable = bool(key) and not is_encrypted(key)
+        return {"hasApiKey": usable, "apiKeyMask": f"••••••••••••{key[-4:]}" if usable else "", "hasSavedApiKey": bool(key)}
+
     def _public_model_settings(self, platform):
         result = {}
         for model_id, model in (platform.get("modelSettings") or {}).items():
-            api_key = model.get("apiKey") or ""
-            usable = bool(api_key) and not is_encrypted(api_key)
             result[model_id] = {
                 "name": model.get("name") or model_id,
                 "baseURL": model.get("baseURL") or "",
-                "hasApiKey": usable,
-                "apiKeyMask": f"••••••••••••{api_key[-4:]}" if usable else "",
+                **self._public_key(model),
             }
+            if "pricing" in model:
+                result[model_id]["pricing"] = model["pricing"]
         return result
 
     def public_settings(self, settings):
-        result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "translationPlatform": None, "generalSettings": settings.get("generalSettings", dict(self.runtime.general_settings)), "agentSettings": settings.get("agentSettings", {})}
+        preferences = settings.get("modelPreferences") or self.normalize_model_preferences(None, [])
+        result = {"activePlatformId": settings.get("activePlatformId", ""), "platforms": [], "modelPreferences": preferences, "generalSettings": settings.get("generalSettings", dict(self.runtime.general_settings)), "agentSettings": settings.get("agentSettings", {})}
         for item in settings.get("platforms", []):
-            platform = {key: value for key, value in item.items() if key not in {"apiKey", "modelSettings"}}
+            platform = {key: value for key, value in item.items() if key not in {"apiKey", "modelSettings", "groups"}}
             platform["modelSettings"] = self._public_model_settings(item)
+            platform["groups"] = [
+                {**{key: value for key, value in group.items() if key != "apiKey"}, **self._public_key(group)}
+                for group in item.get("groups", [])
+            ]
+            platform["configuredModels"] = []
+            for group in item.get("groups", []):
+                for model_id in dict.fromkeys(group["imageModels"] + group["textModels"]):
+                    resolved = model_connection(item, item["modelSettings"].get(model_id, {}), group)
+                    if self._public_key(resolved)["hasApiKey"] and valid_connection_address(resolved["baseURL"]):
+                        platform["configuredModels"].append(model_id)
             platform["imageCapabilities"] = {model: image_model_capabilities(item, model) for model in item.get("imageModels", [])}
-            api_key = item.get("apiKey", "")
-            usable = bool(api_key) and not is_encrypted(api_key)
-            platform["hasApiKey"] = usable
-            platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if usable else ""
+            platform.update(self._public_key(item))
             result["platforms"].append(platform)
-        translation = settings.get("translationPlatform")
-        if translation:
-            platform = {key: value for key, value in translation.items() if key not in {"apiKey", "modelSettings"}}
-            platform["modelSettings"] = self._public_model_settings(translation)
-            api_key = translation.get("apiKey", "")
-            usable = bool(api_key) and not is_encrypted(api_key)
-            platform["hasApiKey"] = usable
-            platform["apiKeyMask"] = f"••••••••••••{api_key[-4:]}" if usable else ""
-            result["translationPlatform"] = platform
+        if preferences["priority"] is None:
+            result["modelPreferences"] = {**preferences, "priority": []}
         return result

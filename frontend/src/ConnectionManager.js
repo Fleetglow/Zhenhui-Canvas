@@ -1,5 +1,6 @@
 import * as PIXI from 'pixi.js';
 import { icons as svgIcons } from './icons.js';
+import { prefersReducedMotion, readSetting } from './settingsStore.js';
 
 function closestPointOnSegment(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
@@ -118,9 +119,9 @@ export class ConnectionManager {
     this.reducedMotionQuery = typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-reduced-motion: reduce)')
       : null;
-    this.reducedMotion = Boolean(this.reducedMotionQuery?.matches);
+    this.reducedMotion = prefersReducedMotion();
     this.reducedMotionQuery?.addEventListener?.('change', (event) => {
-      this.reducedMotion = event.matches;
+      this.reducedMotion = event.matches || readSetting('reduceMotion');
       this.syncAnimationTicker();
     });
     if (this.state.connectionLayer) this.state.connectionLayer.sortableChildren = true;
@@ -332,6 +333,11 @@ export class ConnectionManager {
     });
     this.redraw();
     this.state.nodeManager?.updateParamPanels();
+  }
+
+  setReducedMotion(enabled) {
+    this.reducedMotion = Boolean(enabled || this.reducedMotionQuery?.matches);
+    this.syncAnimationTicker();
   }
 
   setAnimationEnabled(enabled) {

@@ -54,35 +54,23 @@ export class PlatformResolver {
   }
 
   reconcilePlatformData(data, kind) {
-    // 配置未返回时保留存档中的选择，等 updateApiSettings 再校验。
+    // 旧存档可能只保存了平台名称。仅在名称与型号能唯一确定平台时补齐编号。
     if (!data || this.nm.apiSettings.pending) return null;
     let platform = this.platformById(data.platformId);
-    if (!platform && !data.platformId && data.platform) {
-      platform = this.nm.apiSettings.platforms.find((item) => item.name === data.platform) || null;
-      if (platform) data.platformId = platform.id;
+    if (!data.platformId && data.platform && data.model) {
+      const matches = this.platformsForKind(kind).filter((item) => item.name === data.platform
+        && this.platformModels(item.id, kind).includes(data.model));
+      if (matches.length === 1) platform = matches[0];
     }
-    if (!platform || !this.platformModels(platform.id, kind).length) platform = this.fallbackPlatform(kind);
-    if (!platform) {
-      Object.assign(data, { platformId: '', platform: '', model: '' });
-      return null;
-    }
+    if (!platform) return null;
     data.platformId = platform.id;
     data.platform = platform.name;
-    const models = this.platformModels(platform.id, kind);
-    if (!models.includes(data.model)) data.model = models[0] || '';
     return platform;
   }
 
   reconcileNodePlatform(node) {
     if (node?.type === 'text') this.reconcilePlatformData(node.data, 'text');
     if (isGenerationNode(node)) this.reconcilePlatformData(node.data, 'image');
-  }
-
-  recentPlatformSettings(settings, kind) {
-    const data = { ...settings };
-    this.reconcilePlatformData(data, kind);
-    // 只继承平台和模型，配置加载中也不拿默认值覆盖它们。
-    return { platformId: data.platformId, platform: data.platform, model: data.model };
   }
 
   platformLabel(data) {
@@ -103,21 +91,21 @@ export class PlatformResolver {
     return this.platformById(data?.platformId)?.imageCapabilities?.[data?.model] || {};
   }
 
-  generationConfigError(data) {
-    const platform = this.platformById(data.platformId);
-    if (!platform) return '平台配置已失效，请重新选择';
-    const models = this.platformModels(platform.id, 'image');
-    if (!models.length) return '当前平台没有可用的生图模型';
-    if (!models.includes(data.model)) return '模型配置已失效，请重新选择';
+  configError(data, kind) {
+    if (this.nm.apiSettings.pending) return '正在读取模型配置，请稍后重试';
+    const label = kind === 'image' ? '生图模型' : '文本模型';
+    if (!this.platformsForKind(kind).length) return `请在设置的「供应商」中添加可用的${label}`;
+    if (!data.platformId && !data.platform && !data.model) return '请选择平台和模型';
+    if (!this.platformById(data.platformId)) return '平台配置已失效，请重新选择平台和模型';
+    if (!this.platformModels(data.platformId, kind).includes(data.model)) return '模型配置已失效，请重新选择平台或模型';
     return '';
   }
 
+  generationConfigError(data) {
+    return this.configError(data, 'image');
+  }
+
   textConfigError(data) {
-    const platform = this.platformById(data.platformId);
-    if (!platform) return '文本生成平台不可用';
-    const models = this.platformModels(platform.id, 'text');
-    if (!models.length) return '当前平台没有可用的文本模型';
-    if (!models.includes(data.model)) return '文本生成模型不可用';
-    return '';
+    return this.configError(data, 'text');
   }
 }

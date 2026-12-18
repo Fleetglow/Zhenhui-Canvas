@@ -7,7 +7,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from constants import (
     AGENT_CHAT_STORE_NAME,
@@ -21,6 +21,7 @@ from constants import (
 )
 from fastapi import HTTPException, Request
 from models import ProjectLoadModel, ProjectModel
+from upstream.adapt import group_platform, model_connection, model_group, valid_connection_address
 from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_path
 
 from services.common import project_dict
@@ -267,51 +268,24 @@ class StorageService:
 
 
     def _normalize_base_url(self, url) -> str:
-        """规范化 baseURL 后再比较：末尾斜杠 / 主机大小写 / 显式默认端口差异不该触发「地址不一致」。"""
-        parsed = urlparse(str(url or "").strip())
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        if not valid_connection_address(url):
             return ""
-        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{parsed.path.rstrip('/')}"
+        parsed = urlsplit(str(url).strip())
+        userinfo, separator, host = parsed.netloc.rpartition("@")
+        host = host.lower()
+        default_port = ":443" if parsed.scheme == "https" else ":80"
+        if host.endswith(default_port):
+            host = host[:-len(default_port)]
+        return parsed._replace(netloc=userinfo + separator + host, path=parsed.path.rstrip("/")).geturl()
 
 
-    def _merge_imported_settings(self, imported: dict) -> tuple[dict, list[str]]:
-        """[R-07] 导入配置时**不静默改写既有平台的连接目标**，返回 (合并后的配置, 提示列表)。
-
-        此前 settings.json 是整体覆盖：一份来自他人的数据包可以把 baseURL 指向攻击者主机，
-        用户随后按提示重填自己的 API Key，密钥就发到了那台机器上 —— 这是「分享数据包」
-        场景下最直接的密钥外发链路。
-
-        规则：
-          1. 同 id、且**本机已真正配置**（地址是合法 http(s) 且带 host，不是默认占位 `https://`）、
-             且地址不同 → 保留本机 baseURL + protocol + connectionMode + apiKey，差异记进提示。
-             「非空」不等于「已配置」：默认配置里的占位 `https://` 会把用户自己备份里的真实
-             地址覆盖掉，导致恢复备份后平台直接不可用（重填密钥也修不好）。
-          2. 本机没有的平台按原样导入，但逐条记入提示 —— 包内地址是不可信的。
-          3. 数据包把 activePlatformId 指向**本机原本不存在**的平台时不接管，否则
-             「新增一个 id + 设为默认」就绕过了规则 1 的改道防护。
-          4. 逐模型请求地址也按本机模型（未配置则按本机平台地址）保护，避免空模型 Key
-             回退到本机平台 Key 时发往数据包里的另一地址。
-        """
+    def _merge_imported_settings(self, imported: dict, *, has_preferences: bool = True, legacy_platforms=()) -> tuple[dict, list[str]]:
+        """保留本机已配置的连接地址，并按来源地址选择对应密钥。"""
         local = self.settings.load_settings()
-        local_platforms = {
-            str(item.get("id")): item
-            for item in local.get("platforms", [])
-            if isinstance(item, dict)
-        }
+        local_platforms = {item["id"]: item for item in local["platforms"]}
         notices: list[str] = []
-
-        def protect_model_urls(item, local_item, label):
-            local_models = local_item.get("modelSettings") or {}
-            local_base = self._normalize_base_url(local_item.get("baseURL"))
-            for model_id, model in (item.get("modelSettings") or {}).items():
-                local_model_base = str((local_models.get(model_id) or {}).get("baseURL") or "").strip()
-                trusted = self._normalize_base_url(local_model_base) or local_base
-                incoming = self._normalize_base_url(model.get("baseURL")) or self._normalize_base_url(item.get("baseURL"))
-                if trusted and incoming and trusted != incoming:
-                    model["baseURL"] = local_model_base
-                    notices.append(f"平台「{label}」的模型「{model_id}」接口地址与本机不一致，已保留本机地址")
-                    logger.warning("[R-07] 导入配置试图改写平台 %s 的模型 %s 接口地址，已保留本机值", label, model_id)
-
+        retained_models = set()
+        address = self._normalize_base_url
         merged = []
         for item in imported.get("platforms", []):
             if not isinstance(item, dict):
@@ -322,28 +296,103 @@ class StorageService:
             incoming_base = self._normalize_base_url(item.get("baseURL"))
             if local_item is None:
                 if incoming_base:
-                    notices.append(f"新增平台「{label}」的接口地址来自数据包（{incoming_base}），请确认可信后再填写 API Key")
+                    notices.append(f"新增平台「{label}」的接口地址来自数据包，请确认可信后再填写 API Key")
+                for group in item.get("groups", []):
+                    if self._normalize_base_url(group.get("baseURL")):
+                        notices.append(f"新增平台「{label}」的分组「{group['name']}」接口地址来自数据包，请确认可信后再填写 API Key")
                 for model_id, model in (item.get("modelSettings") or {}).items():
                     model_base = self._normalize_base_url(model.get("baseURL"))
                     if model_base and model_base != incoming_base:
-                        notices.append(f"新增平台「{label}」的模型「{model_id}」接口地址来自数据包（{model_base}），请确认可信后再填写 API Key")
+                        notices.append(f"新增平台「{label}」的模型「{model_id}」接口地址来自数据包，请确认可信后再填写 API Key")
                 merged.append(item)
                 continue
-            if local_base and incoming_base and local_base != incoming_base:
-                item = {**item, "baseURL": str(local_item.get("baseURL") or "").strip(), "connectionMode": local_item.get("connectionMode") or "system"}
-                # 地址、协议与连接方式成组保留，避免拼出未经验证的连接配置。
-                # 只换地址会拼出「本机地址 + 包内协议」这种从未验证过的组合
-                # （例：本机是 OpenAI 协议，包内同 id 平台是 APIMart 协议 → 用错协议打本机服务）。
-                local_protocol = str(local_item.get("protocol") or "").strip()
-                if local_protocol:
-                    item["protocol"] = local_protocol
-                if str(local_item.get("apiKey") or "").strip():
-                    item["apiKey"] = local_item["apiKey"]
+            # 保持备份与本机两份原始连接独立，最终地址确定后再处理下层凭据。
+            source = item
+            item = {**source, "groups": [], "modelSettings": {}}
+            if local_base and local_base != incoming_base:
+                item.update({field: local_item[field] for field in ("baseURL", "protocol", "connectionMode", "apiKey")})
                 notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址、协议与连接方式")
-                logger.warning("[R-07] 导入配置试图改写平台 %s 的接口地址，已保留本机值", label)
-            protect_model_urls(item, local_item, label)
+            local_groups = {group["id"]: group for group in local_item["groups"]}
+            archived_groups = {group["id"]: group for group in source["groups"]}
+            retained_groups = {
+                group_id: group for group_id, group in local_groups.items()
+                if source["id"] in legacy_platforms and group_id not in archived_groups
+            }
+            retained_ids = {model_id for group in retained_groups.values()
+                            for model_id in group["imageModels"] + group["textModels"]}
+            retained_models.update((item["id"], model_id) for model_id in retained_ids)
+            for group_id, original in {**archived_groups, **retained_groups}.items():
+                is_retained = group_id in retained_groups
+                group = dict(original)
+                if not is_retained:
+                    for kind in ("imageModels", "textModels"):
+                        group[kind] = [model_id for model_id in group[kind] if model_id not in retained_ids]
+                local_group = local_groups.get(group_id)
+                old = group_platform(local_item, local_group or {})
+                incoming = group_platform(local_item if is_retained else source, original)
+                final = group_platform(item, group)
+                trusted = address(old["baseURL"]) if local_group is not None else ""
+                if trusted and (trusted != address(incoming["baseURL"]) or trusted != address(final["baseURL"])):
+                    base = local_group["baseURL"] or (old["baseURL"] if trusted != address(item["baseURL"]) else "")
+                    key = local_group["apiKey"] or (old["apiKey"] if base and trusted != address(item["baseURL"]) else "")
+                    group.update(baseURL=base, apiKey=key)
+                    notices.append(f"平台「{label}」的分组「{group['name']}」接口地址与本机不一致，已保留本机地址")
+                elif address(incoming["baseURL"]) != address(final["baseURL"]):
+                    group["apiKey"] = ""
+                if local_group is None and address(group["baseURL"]):
+                    notices.append(f"平台「{label}」新增分组「{group['name']}」的接口地址来自数据包，请确认可信后再填写 API Key")
+                item["groups"].append(group)
+
+            for kind in ("imageModels", "textModels"):
+                item[kind] = [model_id for group in item["groups"] for model_id in group[kind]]
+            for model_id in dict.fromkeys(item["imageModels"] + item["textModels"]):
+                old_group = model_group(local_item, model_id)
+                old_model = local_item["modelSettings"].get(model_id, {})
+                model_source = local_item if model_id in retained_ids else source
+                original = model_source["modelSettings"].get(model_id, {})
+                incoming = model_connection(model_source, original, model_group(model_source, model_id))
+                group = model_group(item, model_id)
+                final = model_connection(item, original, group)
+                old = model_connection(local_item, old_model, old_group)
+                trusted = address(old["baseURL"]) if old_group else ""
+                model = dict(original)
+                if trusted and (trusted != address(incoming["baseURL"]) or trusted != address(final["baseURL"])):
+                    parent = group_platform(item, group)
+                    base = old_model.get("baseURL") or (old["baseURL"] if trusted != address(parent["baseURL"]) else "")
+                    key = old_model.get("apiKey") or old["apiKey"]
+                    inherited = model_connection(item, {**old_model, "baseURL": base, "apiKey": ""}, group)["apiKey"]
+                    if not old_model.get("apiKey") and inherited == key:
+                        key = ""
+                    model.update(baseURL=base, apiKey=key)
+                    if old_model.get("inheritPlatformKey") is False:
+                        model["inheritPlatformKey"] = False
+                    chosen = old
+                    notices.append(f"平台「{label}」的模型「{model_id}」接口地址与本机不一致，已保留本机地址")
+                else:
+                    chosen = incoming
+                    if address(incoming["baseURL"]) != address(final["baseURL"]) and model.get("apiKey"):
+                        model["apiKey"] = ""
+                if model.get("baseURL") and not model.get("apiKey"):
+                    resolved = model_connection(item, model, group)
+                    scoped = model_connection(item, {**model, "inheritPlatformKey": False}, group)
+                    if resolved["apiKey"] != scoped["apiKey"] and resolved["apiKey"] != chosen["apiKey"]:
+                        # 旧式跨地址继承只保留原本已经配对的密钥。
+                        model["inheritPlatformKey"] = False
+                        if address(resolved["baseURL"]) == address(chosen["baseURL"]):
+                            model["apiKey"] = chosen["apiKey"]
+                if not old_group and address(model.get("baseURL")) not in {"", address(group_platform(item, group)["baseURL"])}:
+                    notices.append(f"平台「{label}」新增模型「{model_id}」的接口地址来自数据包，请确认可信后再填写 API Key")
+                if model:
+                    item["modelSettings"][model_id] = {"name": model_id, **model}
             merged.append(item)
         imported = {**imported, "platforms": merged}
+        preferences = imported["modelPreferences"] if has_preferences else local["modelPreferences"]
+        if has_preferences and retained_models:
+            retained_priority = [entry for entry in local["modelPreferences"]["priority"] or []
+                                 if (entry["platformId"], entry["modelId"]) in retained_models]
+            if retained_priority:
+                preferences = {**preferences, "priority": (preferences["priority"] or []) + retained_priority}
+        imported["modelPreferences"] = self.settings.normalize_model_preferences(preferences, merged)
 
         active = str(imported.get("activePlatformId") or "")
         if active and active not in local_platforms:
@@ -352,29 +401,6 @@ class StorageService:
                 imported["activePlatformId"] = local_active
             notices.append(f"数据包指定的默认平台「{active}」在本机不存在，已保留本机当前平台")
 
-        translation = imported.get("translationPlatform")
-        local_translation = local.get("translationPlatform") or {}
-        if isinstance(translation, dict) and translation:
-            local_base = self._normalize_base_url(local_translation.get("baseURL"))
-            incoming_base = self._normalize_base_url(translation.get("baseURL"))
-            if not local_translation:
-                if incoming_base:
-                    notices.append(f"翻译优化平台的接口地址来自数据包（{incoming_base}），请确认可信后再填写 API Key")
-                for model_id, model in (translation.get("modelSettings") or {}).items():
-                    model_base = self._normalize_base_url(model.get("baseURL"))
-                    if model_base and model_base != incoming_base:
-                        notices.append(f"翻译优化模型「{model_id}」接口地址来自数据包（{model_base}），请确认可信后再填写 API Key")
-            if local_base and incoming_base and local_base != incoming_base:
-                translation = {**translation, "baseURL": str(local_translation.get("baseURL") or "").strip(), "connectionMode": local_translation.get("connectionMode") or "system"}
-                local_protocol = str(local_translation.get("protocol") or "").strip()
-                if local_protocol:
-                    translation["protocol"] = local_protocol
-                if str(local_translation.get("apiKey") or "").strip():
-                    translation["apiKey"] = local_translation["apiKey"]
-                imported["translationPlatform"] = translation
-                notices.append("翻译优化平台的接口地址与数据包内不一致，已保留本机地址、协议与连接方式")
-                logger.warning("[R-07] 导入配置试图改写翻译优化平台的接口地址，已保留本机值")
-            protect_model_urls(translation, local_translation, "翻译优化")
         return imported, notices
 
 
@@ -629,14 +655,20 @@ class StorageService:
         """
         imported = json.loads(self._read_zip_member(archive, f"{root}settings.json", budget).decode("utf-8"))
         self.settings._decrypt_api_keys(imported)
+        legacy_platforms = {str(item.get("id")) for item in imported.get("platforms", [])
+                            if not isinstance(item.get("groups"), list)}
         restored = self.settings.normalize_settings(imported)
-        # [R-07] 不静默改写既有平台的连接目标：见 _merge_imported_settings
-        restored, notices = self._merge_imported_settings(restored)
+        restored, notices = self._merge_imported_settings(
+            restored, has_preferences=isinstance(imported.get("modelPreferences"), dict), legacy_platforms=legacy_platforms,
+        )
         undecryptable = []
-        for platform in restored.get("platforms", []) + ([restored["translationPlatform"]] if restored.get("translationPlatform") else []):
-            label = platform.get("name") or platform.get("id") or "翻译优化"
+        for platform in restored.get("platforms", []):
+            label = platform.get("name") or platform.get("id") or "平台"
             if is_encrypted(str(platform.get("apiKey", ""))):
                 undecryptable.append(label)
+            for group in platform.get("groups", []):
+                if is_encrypted(str(group.get("apiKey") or "")):
+                    undecryptable.append(f"{label} / {group['name']}")
             for model_id, model in (platform.get("modelSettings") or {}).items():
                 if is_encrypted(str(model.get("apiKey", ""))):
                     undecryptable.append(f"{label} / {model_id}")
