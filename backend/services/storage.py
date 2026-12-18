@@ -24,8 +24,10 @@ from models import ProjectLoadModel, ProjectModel
 from upstream.adapt import group_platform, model_connection, model_group, valid_connection_address
 from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_path
 
-from services.assets import RETAINED_ASSETS_FILE, parse_retained_assets
+from services.assets import RETAINED_ASSETS_FILE, parse_retained_assets, read_retained_assets
 from services.common import project_dict
+from services.disk_assets import legacy_retained_project_assets
+from utils.file_utils import is_safe_basename
 from services.conversations import ConversationService
 
 logger = logging.getLogger(__name__)
@@ -59,7 +61,7 @@ class StorageService:
         }
 
 
-    def archive_paths(self, include_config: bool, include_project: bool, destination):
+    def archive_paths(self, include_config: bool, include_project: bool, destination, *, inspiration=None):
         root = "zhenhui-canvas-backup"
         manifest = {"version": 2, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
         destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -70,6 +72,8 @@ class StorageService:
             settings = self.settings.load_settings(decrypt=False) if self.config.settings_file.exists() else self.settings.default_settings()
             self.settings._encrypt_in_place(settings)
             destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
+            if inspiration is not None:
+                destination.writestr(f"{root}/inspiration-preferences.json", inspiration, compress_type=zipfile.ZIP_STORED)
         if include_project:
             templates = self.templates._read_prompt_templates()
             if self.config.prompt_templates_file.is_file():
@@ -79,7 +83,7 @@ class StorageService:
             if self.config.template_asset_dir.is_dir():
                 for file in self.config.template_asset_dir.iterdir():
                     if file.is_file():
-                        destination.write(file, f"{root}/templates/assets/{file.name}")
+                        destination.write(file, f"{root}/templates/assets/{file.name}", compress_type=zipfile.ZIP_STORED)
             index = self.index._read_index()
             destination.write(self.config.project_index_file, f"{root}/projects.json")
             for project in index.get("projects", []):
@@ -93,10 +97,14 @@ class StorageService:
                 if directory.is_dir():
                     for file in directory.iterdir():
                         if file.is_file():
-                            destination.write(file, f"{root}/assets/{kind}/{file.name}")
-            retained = self.config.asset_dir / RETAINED_ASSETS_FILE
-            if retained.is_file() and not retained.is_symlink():
-                destination.write(retained, f"{root}/assets/{RETAINED_ASSETS_FILE}")
+                            destination.write(file, f"{root}/assets/{kind}/{file.name}", compress_type=zipfile.ZIP_STORED)
+            # Older versions left the retention record only in the deleted canvas snapshot.
+            retained = read_retained_assets(self.config.asset_dir)
+            retained.update(ref for ref in legacy_retained_project_assets(self.config.data_dir)
+                            if is_safe_basename(ref[1]) and (self.config.asset_dir / ref[0] / ref[1]).is_file())
+            if retained:
+                destination.writestr(f"{root}/assets/{RETAINED_ASSETS_FILE}", json.dumps(sorted(retained), ensure_ascii=False),
+                                     compress_type=zipfile.ZIP_STORED)
             conversations = Path(self.config.data_dir) / "conversations"
             # 空索引也作显式快照标记，让回滚能还原「原来没有会话」。
             index_file = conversations / "index.json"
@@ -117,7 +125,8 @@ class StorageService:
                         if assets.is_dir():
                             for file in assets.iterdir():
                                 if file.is_file():
-                                    destination.write(file, f"{root}/conversations/{directory.name}/assets/{kind}/{file.name}")
+                                    destination.write(file, f"{root}/conversations/{directory.name}/assets/{kind}/{file.name}",
+                                                      compress_type=zipfile.ZIP_STORED)
             history = self._history_service()
             if history is not None:
                 for name, ids in history.export_state().items():
@@ -185,7 +194,8 @@ class StorageService:
                 self.config.project_index_file,
                 self.config.projects_dir,
                 self.config.asset_dir,
-                self.config.templates_dir,
+                self.config.template_asset_dir,
+                self.config.prompt_templates_file,
                 Path(self.config.data_dir) / "conversations",
                 Path(self.config.data_dir) / "history.sqlite3",
             ))
@@ -411,7 +421,7 @@ class StorageService:
     def _extract_import_projects(self, archive, names, root: str, staging: Path, budget: dict, index_bytes: bytes):
         (staging / "projects").mkdir(parents=True, exist_ok=True)
         (staging / "assets").mkdir(parents=True, exist_ok=True)
-        (staging / "templates").mkdir(parents=True, exist_ok=True)
+        (staging / "templates" / "assets").mkdir(parents=True, exist_ok=True)
         # [R-11] 全包共享一个「实际解压字节数」预算：声明值可伪造，实际写入量不可伪造。
         # 预算由调用方持有 —— manifest / settings / projects.json 走 _read_zip_member 时已计入。
         for name in names:
@@ -547,7 +557,9 @@ class StorageService:
             deleted_items = json.loads(deleted_file.read_text(encoding="utf-8")) if deleted_file.is_file() else []
         self._replace_directory(self.config.projects_dir, staging / "projects")
         self._replace_directory(self.config.asset_dir, staging / "assets")
-        self._replace_directory(self.config.templates_dir, staging / "templates")
+        # Only the active library is in the archive. Leave the local template trash in place.
+        self._replace_directory(self.config.template_asset_dir, staging / "templates" / "assets")
+        (staging / "templates" / "prompt-templates.json").replace(self.config.prompt_templates_file)
         self.index._write_index(json.loads((staging / "projects.json").read_text(encoding="utf-8")))
         # 旧 v2 包没有会话快照时保留现有独立会话。
         if (staging / "conversations").is_dir():

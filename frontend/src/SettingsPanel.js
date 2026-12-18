@@ -1,6 +1,7 @@
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
 import { loadGeneralSettings, readSetting, subscribeGeneralSettingsNotice, writeSetting } from './settingsStore.js';
 import { apiSettingsSnapshot, fetchApiSettings } from './api-settings-runtime.js';
+import { readInspirationBackup, restoreInspirationBackup } from './inspiration-preferences.js';
 import { modelDisplayName } from './PlatformResolver.js';
 import { generationCountMenu, generationParamOption, generationResolutionMenu } from './generation-param-menu.js';
 import { trapFocus } from './focusTrap.js';
@@ -666,7 +667,12 @@ export class SettingsPanel {
     this.storageNotice = '';
     this.render();
     try {
-      const response = await fetch(`/api/storage/export?includeConfig=${includeConfig}&includeProject=${includeProject}`, { method: 'POST' });
+      const options = { method: 'POST' };
+      if (includeConfig) {
+        options.headers = { 'Content-Type': 'application/json' };
+        options.body = JSON.stringify({ inspiration: readInspirationBackup() });
+      }
+      const response = await fetch(`/api/storage/export?includeConfig=${includeConfig}&includeProject=${includeProject}`, options);
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       this.storageNotice = data.cancelled ? '' : `数据已导出到：${data.path}${data.notice ? `。${data.notice}` : ''}`;
@@ -697,6 +703,13 @@ export class SettingsPanel {
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       this.storage = data;
       const imported = data.imported || {};
+      if (imported.config && data.inspiration) {
+        try {
+          restoreInspirationBackup(data.inspiration);
+        } catch {
+          data.notice = [data.notice, '浏览器无法保存灵感页偏好'].filter(Boolean).join('；');
+        }
+      }
       const parts = [];
       if (imported.config) parts.push('配置');
       if (imported.project) parts.push(`画布（${imported.projectCount || 0} 个）`);

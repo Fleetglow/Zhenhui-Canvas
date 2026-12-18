@@ -182,6 +182,26 @@ def trashed_project_asset_refs(root, files):
     return refs
 
 
+def legacy_retained_project_assets(root):
+    directory = root / "trash" / "projects"
+    try:
+        for path in (root / "trash", directory):
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return set()
+        snapshots = []
+        for owner in directory.iterdir():
+            info = owner.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            snapshot = owner / "project.json"
+            if snapshot.is_file() and not snapshot.is_symlink():
+                snapshots.append(snapshot)
+    except FileNotFoundError:
+        return set()
+    return trashed_project_asset_refs(root, snapshots)
+
+
 def asset_catalog(root, files):
     """Enumerate images in the application's live asset directories."""
     for path, info in files.items():

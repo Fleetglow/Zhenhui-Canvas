@@ -4,7 +4,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from zipfile import ZipFile
 
 import httpx
@@ -30,6 +30,8 @@ from state import RuntimeState
 from utils.config import AppConfig
 
 DISK = '/api/storage/disk-space'
+PROJECT_BACKUP = {'includeConfig': 'false', 'includeProject': 'true'}
+CONFIG_BACKUP = {'includeConfig': 'true', 'includeProject': 'false'}
 
 
 @pytest.fixture
@@ -147,6 +149,100 @@ def test_keep_assets_survives_emptying_trash_and_taking_backup(disk_app, tmp_pat
         _, orphans = category_snapshot(client, 'orphans')
         assert orphans['files'] == 0
         assert canvas_asset.exists() and chat_asset.exists()
+
+
+def export_backup(client, monkeypatch, target, options, **kwargs):
+    monkeypatch.setattr('tkinter.Tk', MagicMock())
+    monkeypatch.setattr('tkinter.filedialog.asksaveasfilename', lambda **_: str(target))
+    response = client.post('/api/storage/export', params=options, **kwargs)
+    assert response.is_success, response.text
+    return target.read_bytes()
+
+
+def test_exported_png_can_be_imported_even_when_highly_compressible(disk_app, tmp_path, monkeypatch):
+    app, _, _ = disk_app
+    asset = tmp_path / 'assets/input/white.png'
+    asset.parent.mkdir(parents=True)
+    Image.new('RGB', (4096, 4096), 'white').save(asset)
+    expected = asset.read_bytes()
+    with TestClient(app) as client:
+        packet = export_backup(client, monkeypatch, tmp_path / 'project.zip', PROJECT_BACKUP)
+        asset.unlink()
+        response = client.post('/api/storage/import', params=PROJECT_BACKUP, content=packet)
+        assert response.is_success, response.text
+        assert asset.read_bytes() == expected
+
+
+def test_export_preserves_old_canvas_retention_without_emptying_trash(disk_app, tmp_path, monkeypatch):
+    app, _, _ = disk_app
+    asset = old_image(tmp_path / 'assets/input/kept.png')
+    url = '/api/assets/input/kept.png'
+    with TestClient(app) as client:
+        index = client.get('/api/projects').json()
+        canvas = client.post('/api/projects', json={'workspaceId': index['defaultWorkspaceId']}).json()
+        canvas_url = f'/api/projects/{canvas["id"]}'
+        payload = client.get(canvas_url).json()
+        payload['generationLogs'] = [{'id': 'log', 'refs': [{'url': url}]}]
+        assert client.put(canvas_url, json=payload).is_success
+        assert client.delete(canvas_url, params={'delete_assets': 'false'}).is_success
+        manifest = tmp_path / 'assets/retained.json'
+        manifest.unlink()
+        packet = export_backup(client, monkeypatch, tmp_path / 'project.zip', PROJECT_BACKUP)
+        assert not manifest.exists()
+        data_dir, trash = category_snapshot(client, 'trash')
+        assert clean(client, 'trash', data_dir, trash['revision']).is_success
+        manifest.unlink()
+        assert client.post('/api/storage/import', params=PROJECT_BACKUP, content=packet).is_success
+        assert asset.is_file()
+        stamp = time.time() - 3 * 86400
+        os.utime(asset, (stamp, stamp))
+        assert url in asset_urls(client, 'unused')
+        assert category_snapshot(client, 'orphans')[1]['files'] == 0
+
+
+@pytest.mark.parametrize('fail_import', [False, True])
+def test_template_trash_survives_import_and_rollback(disk_app, tmp_path, monkeypatch, fail_import):
+    app, _, store = disk_app
+    incoming_asset = old_image(tmp_path / 'templates/assets/incoming.png')
+    with TestClient(app) as client:
+        packet = export_backup(client, monkeypatch, tmp_path / 'project.zip', PROJECT_BACKUP)
+        incoming_asset.unlink()
+        local_asset = old_image(tmp_path / 'templates/assets/local.png')
+        trash = old_image(tmp_path / 'templates/trash/assets/previous.png')
+        expected = trash.read_bytes()
+        if fail_import:
+            history = store._history_service()
+            restore_state = history.restore_state
+
+            def fail_once(*args):
+                monkeypatch.setattr(history, 'restore_state', restore_state)
+                raise RuntimeError('test failure after directory swap')
+
+            monkeypatch.setattr(history, 'restore_state', fail_once)
+        response = client.post('/api/storage/import', params=PROJECT_BACKUP, content=packet)
+        assert response.status_code == (500 if fail_import else 200), response.text
+        assert local_asset.exists() is fail_import
+        assert incoming_asset.exists() is not fail_import
+        assert trash.read_bytes() == expected
+
+
+def test_inspiration_preferences_travel_with_configuration(disk_app, tmp_path, monkeypatch):
+    app, _, _ = disk_app
+    inspiration = {
+        'favorites': {'builtin': ['sample'], 'skills': []},
+        'sources': [{'id': 'source-a', 'name': '收藏来源', 'enabled': False},
+                    {'id': 'source-b', 'enabled': True}],
+    }
+    with TestClient(app) as client:
+        packet = export_backup(client, monkeypatch, tmp_path / 'config.zip', CONFIG_BACKUP,
+                               json={'inspiration': inspiration})
+        response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=packet)
+        assert response.is_success, response.text
+        assert response.json().get('inspiration') == inspiration
+        old_packet = export_backup(client, monkeypatch, tmp_path / 'old.zip', CONFIG_BACKUP)
+        response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=old_packet)
+        assert response.is_success, response.text
+        assert 'inspiration' not in response.json()
 
 
 def test_thumbnail_cleanup_rejects_missing_or_stale_confirmation(disk_app, tmp_path):

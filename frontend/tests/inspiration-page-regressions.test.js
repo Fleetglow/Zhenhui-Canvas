@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { STORAGE_KEYS } from '../src/storageKeys.js';
+import { readInspirationBackup, readLocalFavorites, restoreInspirationBackup, writeLocalFavorites } from '../src/inspiration-preferences.js';
 import {
   createPromptTemplateState,
   duplicateTemplate,
@@ -105,18 +107,62 @@ test('inspiration forwards the first prompt when creating a conversation', async
 });
 
 test('external favorites round-trip without losing previously saved favorites', () => {
-  const key = 'zhenhui:inspiration:favorites';
-  const storage = new Map([[key, JSON.stringify({ builtin: ['leader-image:old'], skills: ['legacy-skill'] })]]);
-  const bindings = {
-    localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-    STORAGE_KEYS: { inspirationFavorites: key },
-  };
-  const read = localFunction('readLocalFavorites', bindings);
-  const write = localFunction('writeLocalFavorites', bindings);
-  const favorites = read();
+  const key = STORAGE_KEYS.inspirationFavorites;
+  const values = new Map([[key, JSON.stringify({ builtin: ['leader-image:old'], skills: ['legacy-skill'] })]]);
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const favorites = readLocalFavorites(storage);
   favorites.builtin.add('leader-image:new');
-  write(favorites);
-  assert.deepEqual(read(), { builtin: new Set(['leader-image:old', 'leader-image:new']), skills: new Set(['legacy-skill']) });
+  writeLocalFavorites(favorites, storage);
+  assert.deepEqual(readLocalFavorites(storage), { builtin: new Set(['leader-image:old', 'leader-image:new']), skills: new Set(['legacy-skill']) });
+});
+
+test('inspiration backup sends browser preferences and restores them only from a successful import', async () => {
+  const settings = await readFile(new URL('../src/SettingsPanel.js', import.meta.url), 'utf8');
+  const stored = new Map([
+    [STORAGE_KEYS.inspirationFavorites, JSON.stringify({ builtin: ['site:old'], skills: [] })],
+    [STORAGE_KEYS.inspirationHiddenSource, 'legacy-source'],
+  ]);
+  const storage = {
+    getItem: key => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+  };
+  const requests = [];
+  let result = { success: true, path: 'backup.zip' };
+  let ok = true;
+  const methods = settings.slice(settings.indexOf('  async exportStorage()'), settings.indexOf('  async loadApiSettings()'));
+  const makePanel = new Function('fetch', 'readInspirationBackup', 'restoreInspirationBackup', `return new (class {${methods}})()`);
+  const panel = makePanel(async (url, options) => {
+    requests.push({ url, options });
+    return { ok, json: async () => result };
+  }, () => readInspirationBackup(storage), data => restoreInspirationBackup(data, storage));
+  Object.assign(panel, {
+    storageExportConfig: true, storageExportProject: false,
+    storageImportConfig: true, storageImportProject: false,
+    render() {}, reloadProject() {},
+  });
+  await panel.exportStorage();
+  assert.deepEqual(JSON.parse(requests[0].options.body ?? 'null'), {
+    inspiration: { favorites: { builtin: ['site:old'], skills: [] }, sources: [{ id: 'legacy-source', enabled: false }] },
+  });
+  panel.storageExportConfig = false;
+  panel.storageExportProject = true;
+  await panel.exportStorage();
+  assert.equal(requests[1].options.body, undefined);
+
+  const favorites = { builtin: ['site:new'], skills: ['legacy-skill'] };
+  const sources = [{ id: 'first', name: '收藏来源', enabled: false }, { id: 'second', enabled: true }];
+  const unchanged = [...stored];
+  result = { imported: { config: true } };
+  await panel.importStorage(new Blob());
+  assert.deepEqual([...stored], unchanged);
+  result = { imported: { config: true }, inspiration: { favorites, sources } };
+  ok = false;
+  await panel.importStorage(new Blob());
+  assert.deepEqual([...stored], unchanged);
+  ok = true;
+  await panel.importStorage(new Blob());
+  assert.deepEqual(JSON.parse(stored.get(STORAGE_KEYS.inspirationFavorites)), favorites);
+  assert.deepEqual(JSON.parse(stored.get(STORAGE_KEYS.inspirationSourcePreferences)), sources);
 });
 
 test('inspiration project errors fit in the mobile layout', () => {

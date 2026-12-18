@@ -12,6 +12,7 @@ import { mountEyeTracker } from './mount-eye-tracker.js';
 import { mountConversationBackground } from './conversation-background.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 import { STORAGE_KEYS } from './storageKeys.js';
+import { readLocalFavorites, readSourcePreferences, writeLocalFavorites } from './inspiration-preferences.js';
 import { trapFocus } from './focusTrap.js';
 import { escapeHtml } from './utils.js';
 import { prefersReducedMotion } from './settingsStore.js';
@@ -47,16 +48,6 @@ const LEADER_CATEGORIES = new Map([
   ['表情包趣味拼图', '15_表情包趣味拼图'],
 ]);
 
-function readSourcePreferences() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.inspirationSourcePreferences) || 'null');
-    if (Array.isArray(saved)) return saved.filter((entry) => typeof entry?.id === 'string' && entry.id !== 'test-source');
-    const hidden = localStorage.getItem(STORAGE_KEYS.inspirationHiddenSource);
-    if (hidden && hidden !== 'test-source') return [{ id: hidden, enabled: false }];
-  } catch {}
-  return [];
-}
-
 function editableDraft(value = {}) {
   const fields = [
     'prompt', 'mode', 'platformId', 'model', 'count', 'resolution', 'ratio', 'quality', 'background',
@@ -69,27 +60,6 @@ function editableDraft(value = {}) {
     if (value[key]) draft[key] = { resolution: value[key].resolution, ratio: value[key].ratio };
   }
   return draft;
-}
-
-function readLocalFavorites() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.inspirationFavorites) || '{}');
-    return {
-      builtin: new Set(Array.isArray(parsed.builtin) ? parsed.builtin : []),
-      skills: new Set(Array.isArray(parsed.skills) ? parsed.skills : []),
-    };
-  } catch {
-    return { builtin: new Set(), skills: new Set() };
-  }
-}
-
-function writeLocalFavorites(favorites) {
-  try {
-    localStorage.setItem(STORAGE_KEYS.inspirationFavorites, JSON.stringify({
-      builtin: [...favorites.builtin],
-      skills: [...favorites.skills],
-    }));
-  } catch {}
 }
 
 function formatProjectTime(value) {

@@ -7,12 +7,12 @@ import uuid
 import zipfile
 from datetime import date, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from constants import ROLLBACK_FAILED_SUFFIX
+from constants import MAX_IMPORT_META_BYTES, ROLLBACK_FAILED_SUFFIX
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from models import PromptTemplatesPayloadModel
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from services.common import _paths_overlap
 from services.disk_space import DiskAssetCategory, DiskAssetPeriod, DiskSafeCategory, DiskSpaceService
 from utils import (
@@ -34,6 +34,32 @@ class DiskCleanupRequest(BaseModel):
     startDate: date | None = None
     endDate: date | None = None
     assetIds: list[str] = Field(default_factory=list)
+
+
+class InspirationFavorites(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    builtin: list[str]
+    skills: list[str]
+
+
+class InspirationSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: Annotated[str, Field(min_length=1)]
+    name: str | None = None
+    enabled: bool = True
+
+
+class InspirationPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    favorites: InspirationFavorites
+    sources: list[InspirationSource]
+
+
+class StorageExportRequest(BaseModel):
+    inspiration: InspirationPreferences
 
 
 def build_router(config, runtime, storage_service, templates_service, upstream_service, thumbnails, history):
@@ -153,9 +179,15 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
 
 
     @router.post("/api/storage/export")
-    async def export_storage(includeConfig: bool = True, includeProject: bool = True):
+    async def export_storage(includeConfig: bool = True, includeProject: bool = True,
+                             options: StorageExportRequest | None = None):
         if not includeConfig and not includeProject:
             raise HTTPException(status_code=400, detail="至少选择一项导出数据")
+        inspiration = None
+        if includeConfig and options is not None:
+            inspiration = options.inspiration.model_dump_json(exclude_unset=True).encode("utf-8")
+            if len(inspiration) > MAX_IMPORT_META_BYTES:
+                raise HTTPException(status_code=400, detail="灵感页偏好过大，无法导出")
 
         def choose():
             import tkinter as tk
@@ -185,7 +217,7 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
         target = Path(selected).expanduser().resolve()
         try:
             with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-                storage_service.archive_paths(includeConfig, includeProject, archive)
+                storage_service.archive_paths(includeConfig, includeProject, archive, inspiration=inspiration)
         except OSError as error:
             # [P0-9] OSError 原文含目标绝对路径，只写日志
             logger.exception("[P0-9] 导出数据包失败: %s", error)
@@ -211,6 +243,7 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
         applied_project = False
         undecryptable = []
         config_notices = []
+        inspiration = None
         try:
             # [R-34] 各阶段已拆成具名函数（见上方），本函数只保留**编排与失败语义**：
             # 哪个阶段会写盘、哪个阶段失败会留下半成品，这些都被封装进各自的实现了。
@@ -238,6 +271,12 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
                 index_bytes = b""
                 if includeProject:
                     index_bytes = storage_service._read_import_project_index(archive, root, budget)
+                if includeConfig and (name := f"{root}inspiration-preferences.json") in names:
+                    raw = storage_service._read_zip_member(archive, name, budget)
+                    try:
+                        inspiration = InspirationPreferences.model_validate_json(raw).model_dump(exclude_unset=True)
+                    except ValueError:
+                        raise HTTPException(status_code=400, detail="数据包内灵感页偏好格式无效") from None
                 backup = storage_service.create_backup(includeConfig, includeProject)
                 if includeConfig:
                     # 写盘发生在 _import_config_from_archive 内部，标记必须在调用前就置位
@@ -281,6 +320,9 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
             source.unlink(missing_ok=True)
             if staging:
                 shutil.rmtree(staging, ignore_errors=True)
-        return await storage_service._build_import_result(includeConfig, includeProject, undecryptable, config_notices)
+        result = await storage_service._build_import_result(includeConfig, includeProject, undecryptable, config_notices)
+        if inspiration is not None:
+            result["inspiration"] = inspiration
+        return result
 
     return router
