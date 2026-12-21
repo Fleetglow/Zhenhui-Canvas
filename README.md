@@ -16,7 +16,7 @@
 
 ### 环境要求
 
-- **操作系统：仅支持 Windows**（依赖 `%APPDATA%`、Windows DPAPI 加密、`SHGetKnownFolderPath` 以及 `netstat`/`taskkill` 命令）
+- **操作系统** — 桌面版可在 Windows 或 macOS 上打包，以下网页端启动步骤以 Windows 为例。
 - Python 3.10+
 - Node.js **≥ 22.12**（检查脚本需在 Node 下加载前端源码，`pixi.js` 8 依赖 Node 21+ 才有的 `navigator` 全局；构建工具 Vite 7 要求 `^20.19.0 || >=22.12.0`）
 - npm
@@ -53,9 +53,15 @@ python run.py
 python run.py --production
 ```
 
-访问 http://127.0.0.1:3004/
+在 http://127.0.0.1:3004/ 打开画布。如果端口被占用，先关闭占用它的服务再启动；网址固定，浏览器才能继续读取原有草稿和偏好。
 
-首次使用需在右上角设置面板配置 API 密钥（经 OpenAI 兼容 / APIMart 协议接入任意兼容网关）。API 密钥在本地加密存储（Windows DPAPI，绑定当前用户账户）。
+首次使用需在右上角设置面板配置 API 密钥（经 OpenAI 兼容 / APIMart 协议接入任意兼容网关）。Windows 使用绑定当前账户的 DPAPI 保护密钥，macOS 使用本机 `.key` 文件混淆。
+
+### 桌面版
+
+桌面版将首页固定在第一个标签，每个画布独立打开。切换标签会保留画布的缩放、选区和撤销记录。点击已打开的项目会回到原标签。拖动标签可调整顺序，`Ctrl+Tab` 切换标签，`Ctrl+W`（Mac 上为 `⌘W`）关闭当前画布。
+
+桌面版沿用同一系统账号下的数据目录、画布、图片和 API 配置。切换前，请先保存网页端或旧桌面版里的草稿，再退出原应用。桌面版有独立的草稿和偏好。灵感收藏和来源偏好可通过「设置 → 存储」导出，再导入桌面版。
 
 ## 使用指南
 
@@ -132,7 +138,7 @@ backend/
 
 ### 数据目录
 
-默认数据目录：`%APPDATA%\ZhenHui Canvas\`
+默认数据目录为系统「文档」下的 `ZhenHui Canvas`。自定义目录位置记在 `%APPDATA%\ZhenHui Canvas\data-location.json`。
 
 包含：
 - `projects.json` — 项目索引
@@ -195,6 +201,21 @@ python main.py
 
 > `python run.py` / `run.bat` 默认使用开发模式，支持热重载。`python run.py --production` 使用本次启动独立的构建目录，适合日常使用；取消启动或构建失败时，原服务继续运行。修改前端代码后需重新启动才能看到变化。
 
+### 构建桌面安装包
+
+在目标平台上准备同架构、带 Tcl/Tk 的 Python 3.13 或 3.14，以及 Node.js 22.12 以上。Python 必须能导入 `tkinter`，否则安装包里的数据目录选择和导出窗口无法打开。安装依赖和打包时使用同一个 Python。macOS 上将第一条命令里的 `python` 换成 `python3`。
+
+```bash
+python -m pip install -r desktop/requirements.txt
+npm --prefix frontend ci
+npm --prefix desktop ci
+npm --prefix desktop run dist
+```
+
+安装包输出到 `desktop/dist/`。Windows 生成 `.exe`，macOS 生成 `.dmg`。使用安装后的应用无需另装 Python 或 Node.js。
+
+本地开发时，先运行 `npm --prefix frontend run build`，再运行 `npm --prefix desktop start`。本地启动及安装包构建均可用 `ZHENHUI_PYTHON` 指定已安装对应依赖的 Python。桌面版启动时会自动分配可用端口。
+
 ### 构建
 
 ```bash
@@ -215,7 +236,7 @@ npm run tokens
 
 ### 日志与健康检查
 
-- **日志文件** — `%APPDATA%\ZhenHui Canvas\zhenhui-canvas.log`，单文件上限 2MB，保留 3 个轮转文件
+- **日志文件** — Windows 在 `%APPDATA%\ZhenHui Canvas\zhenhui-canvas.log`，macOS 在 `~/Library/Application Support/ZhenHui Canvas/zhenhui-canvas.log`。沿用旧设置的 macOS 安装使用原配置目录（`APPDATA` 指定的位置，默认 `~/AppData/Roaming/ZhenHui Canvas/`）。单文件上限 2MB，保留 3 个轮转文件。
 - **健康检查** — `GET /api/health` 返回服务运行状态
 
 ## 许可证

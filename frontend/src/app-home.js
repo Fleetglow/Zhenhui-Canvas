@@ -1,4 +1,5 @@
 import { createAppShell, pages } from './app-shell.js';
+import { openCanvasUrl } from './desktop-canvas.js';
 import { mountProjectHome } from './project-home.js';
 import { mountConversationPage } from './conversation-page.js';
 import { mountInspirationPage } from './inspiration-page.js';
@@ -94,8 +95,9 @@ async function start() {
       if (response.ok) {
         const index = await response.json();
         if (index.projects?.some(project => project.id === index.activeProjectId) && location.href === url.href) {
-          location.replace('/canvas.html?' + new URLSearchParams({ projectId: index.activeProjectId, restoreRecent: '1' }));
-          return;
+          const target = '/canvas.html?' + new URLSearchParams({ projectId: index.activeProjectId, restoreRecent: '1' });
+          await openCanvasUrl(target, (path) => location.replace(path));
+          if (!window.zhenhuiDesktop) return;
         }
       }
     } catch (error) {

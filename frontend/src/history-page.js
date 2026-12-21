@@ -9,6 +9,7 @@ import { downloadImage, imageDownloadExtension } from './imageDownload.js';
 import { createZipBlob } from './zip-archive.js';
 import { escapeHtml, scopedImageAsset } from './utils.js';
 import { prefersReducedMotion } from './settingsStore.js';
+import { openCanvasUrl } from './desktop-canvas.js';
 import './inspiration-page.css';
 import './history-page.css';
 
@@ -464,7 +465,7 @@ export function mountHistoryPage(container, { openConversation }) {
         const params = new URLSearchParams({ projectId: sourceId });
         const asset = scopedImageAsset(url, 'projects', sourceId);
         if (asset) params.set('asset', asset);
-        location.href = `/canvas.html?${params}`;
+        await openCanvasUrl(`/canvas.html?${params}`);
       } finally { opening = false; }
     }
   }

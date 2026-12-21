@@ -1185,9 +1185,6 @@ body #agent-panel.is-fullscreen {
   box-shadow: var(--panel-shadow);
   font-size: 13px;
 }
-#agent-entry {
-  position: relative;
-}
 #agent-entry.has-agent-task::after,
 #agent-entry.has-agent-result::after {
   content: "";

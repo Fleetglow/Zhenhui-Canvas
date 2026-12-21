@@ -1,4 +1,5 @@
 import { icons } from './icons.js';
+import { openCanvasUrl } from './desktop-canvas.js';
 import chatOutline from './assets/navigation/chat-outline.svg?raw';
 import projectsOutline from './assets/navigation/projects-outline.svg?raw';
 import { mountCreationComposer } from './creation-composer.js';
@@ -631,8 +632,10 @@ export function mountInspirationPage(container) {
       if (preview.version) params.set('inspirationVersion', preview.version);
       params.set('inspirationImport', crypto.randomUUID());
     }
-    if (destination.closed) throw new Error('画布标签页已关闭');
-    destination.location.href = new URL(`/canvas.html?${params}`, location.origin).href;
+    await openCanvasUrl(`/canvas.html?${params}`, (path) => {
+      if (destination.closed) throw new Error('画布标签页已关闭');
+      destination.location.href = new URL(path, location.origin).href;
+    });
   }
 
   function describeWaterfallControl(el) {
@@ -1759,13 +1762,14 @@ export function mountInspirationPage(container) {
     event.preventDefault();
     const target = canvasTargets.querySelector('input:checked');
     if (canvasSendButton.disabled || !target?.value || activeDialog?.kind !== 'preview') return;
-    const canvasWindow = window.open('about:blank', '_blank');
+    // 浏览器要在点击事件内预开标签页，Electron 由工作区打开画布。
+    const canvasWindow = window.zhenhuiDesktop || window.pywebview ? window : window.open('about:blank', '_blank');
     canvasPickerStatus.hidden = false;
     if (!canvasWindow) {
       canvasPickerStatus.textContent = '浏览器拦截了新标签页，请允许此站点打开新页面后重试。';
       return;
     }
-    canvasWindow.opener = null;
+    if (canvasWindow !== window) canvasWindow.opener = null;
     const preview = activeDialog;
     canvasSendButton.disabled = true;
     canvasTargets.disabled = true;
@@ -1780,9 +1784,9 @@ export function mountInspirationPage(container) {
       }
       await openCanvas(projectId, isNew, preview, canvasWindow);
       if (active && canvasPicker.open) canvasPicker.close();
-      else canvasWindow.close();
+      else if (canvasWindow !== window) canvasWindow.close();
     } catch (error) {
-      canvasWindow.close();
+      if (canvasWindow !== window) canvasWindow.close();
       if (active && canvasPicker.open) {
         const action = isNew && !target.dataset.createdProjectId ? '画布新建' : '画布打开';
         canvasPickerStatus.textContent = `${action}失败：${error.message}`;

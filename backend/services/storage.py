@@ -4,6 +4,7 @@ import re
 import shutil
 import uuid
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,8 +26,9 @@ from upstream.adapt import group_platform, model_connection, model_group, valid_
 from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_path
 
 from services.assets import RETAINED_ASSETS_FILE, parse_retained_assets, read_retained_assets
-from services.common import project_dict
+from services.common import _paths_overlap, project_dict
 from services.disk_assets import legacy_retained_project_assets
+from utils.data_lock import DATA_LOCK_NAME, DataDirectoryBusy, lock_data_directory
 from utils.file_utils import is_safe_basename
 from services.conversations import ConversationService
 
@@ -42,10 +44,55 @@ class StorageService:
         self.settings = settings
         self.sse = sse
         self.templates = templates
+        self._data_lock = None
 
-    def set_data_dir(self, path: Path, persist=True):
-        """Switch paths dynamically; no service captures directory aliases."""
-        self.config.set_data_dir(path, persist)
+    @contextmanager
+    def lock_current_directory(self):
+        self._data_lock = lock_data_directory(self.config.data_dir)
+        try:
+            yield
+        finally:
+            self._data_lock.close()
+            self._data_lock = None
+
+    def move_data_directory(self, target: Path):
+        """Reserve the empty destination before copying, then transfer the active lock."""
+        source = self.config.data_dir.resolve()
+        if target == source:
+            raise HTTPException(status_code=400, detail="选择的目录已经是当前数据目录")
+        if _paths_overlap(source, target):
+            raise HTTPException(status_code=400, detail="目标目录不能是当前数据目录的子目录或父目录")
+        if self.jobs.running_job_count():
+            raise HTTPException(status_code=409, detail="请等正在运行的任务结束后再更换数据目录")
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            new_lock = lock_data_directory(target)
+        except DataDirectoryBusy as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        copied = []
+        try:
+            if any(item.name != DATA_LOCK_NAME for item in target.iterdir()):
+                raise HTTPException(status_code=400, detail="目标目录必须为空")
+            for item in source.iterdir():
+                if item.name in (DATA_LOCK_NAME, "thumbnail-cache"):
+                    continue
+                destination = target / item.name
+                copied.append(destination)
+                shutil.copytree(item, destination) if item.is_dir() else shutil.copy2(item, destination)
+            self.config.set_data_dir(target)
+        except Exception:
+            try:
+                for item in copied:
+                    if item.is_dir():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink(missing_ok=True)
+            finally:
+                new_lock.close()
+            raise
+        self._data_lock, old_lock = new_lock, self._data_lock
+        if old_lock is not None:
+            old_lock.close()
         self.config.degraded = False
         self.config.degraded_reason = ""
         self.jobs.reindex_job_stores()

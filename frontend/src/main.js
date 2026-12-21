@@ -171,6 +171,9 @@ const PROJECT_CLEANUP_VERIFY_TIMEOUT = 5000;
 const PROJECT_SAVE_SPIN_LIMIT = Math.ceil((PROJECT_SAVE_TIMEOUT + PROJECT_CLEANUP_VERIFY_TIMEOUT) / 50) + 20;
 const CANVAS_HISTORY_LIMIT = 200;
 let projectReady = false;
+let unloadedProject = null;
+let activeDraft = null;
+let desktopCloseChecks = 0;
 let projectSaveBusy = false;
 // 在途保存期间又产生了新改动：结束后必须补存一次，否则这些改动要等下一次编辑才落盘
 // （fetch 在途时编辑事件触发的保存会被 busy 挡掉，见 saveProject 顶部）。
@@ -180,6 +183,9 @@ let lastSavedProject = '';
 let generationLogsRequest = null;
 let lastSavedDataHash = '';
 let projectSaveTimer = null;
+let pendingInspiration = Promise.resolve();
+const inspirationImports = new Map();
+const scheduledInspiration = new Set();
 let projectSaveFailures = 0;
 let projectSaveNoticeShown = false;
 // 加载失败提示只弹一次：loadProject 会被 409 冲突重载等路径反复调用，
@@ -521,12 +527,16 @@ async function loadProjectIndex(requestedProjectId) {
   const response = await fetch('/api/projects');
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   state.projectIndex = await response.json();
-  state.projectId = state.projectIndex.projects?.some((item) => item.id === requestedProjectId)
+  const desktop = globalThis.window?.zhenhuiDesktop;
+  const requested = state.projectIndex.projects?.find((item) => item.id === requestedProjectId);
+  // 桌面标签绑定指定画布，即使画布已被删除，也不能显示另一张画布。
+  state.projectId = requested || (desktop && requestedProjectId)
     ? requestedProjectId
     : state.projectIndex.activeProjectId || state.projectIndex.projects?.[0]?.id;
   const current = state.projectIndex.projects?.find((item) => item.id === state.projectId);
   const label = document.querySelector('.project-name-display');
   if (label && current) label.textContent = current.name;
+  if (current) desktop?.setCanvasTitle(current.name);
 }
 
 async function savePromptTemplates(payload) {
@@ -546,6 +556,7 @@ function draftProjectId() {
 function stashPendingProject(serialized) {
   // 注意：这里**不清**「恢复失败次数」。计数衡量的是跨会话的连续恢复失败，
   // 若每次写草稿都清零，「应用失败 → 关闭时又落了新草稿 → 计数归零」会让隔离永远触发不了。
+  activeDraft = serialized;
   if (projectDraftStore.writeDraft(localStorage, draftProjectId(), serialized)) return true;
   // 不能静默：配额超限时草稿会写不进去，而页面正在关闭、已无法可靠提示，
   // 因此落一个全局标记，下次启动时告知用户「上次关闭时有改动没能缓存」。
@@ -561,8 +572,21 @@ function readPendingProject() {
   return projectDraftStore.readDraft(localStorage, draftProjectId());
 }
 
-function clearPendingProject() {
-  projectDraftStore.clearDraft(localStorage, draftProjectId());
+function clearSavedDraft(draft) {
+  if (draft && readPendingProject() === draft) {
+    projectDraftStore.clearDraft(localStorage, draftProjectId());
+    projectDraftStore.clearRestoreAttempts(localStorage, draftProjectId());
+    projectDraftStore.clearCorruptDraft(localStorage, draftProjectId());
+  }
+  if (activeDraft === draft) activeDraft = null;
+}
+
+function preserveConflictingProject(serialized) {
+  projectRetryAt = Infinity;
+  clearProjectRetry();
+  setProjectSaveStatus(false);
+  const stashed = stashPendingProject(serialized);
+  errorHandler.show(`画布版本冲突，已暂停自动保存。${stashed ? '当前改动已保留为本地草稿。' : '草稿缓存失败，请勿关闭页面。'}`, 15000);
 }
 
 // 上次关闭时草稿都没写进去，说明那次会话很可能丢过数据——补一次可见提示。
@@ -604,7 +628,7 @@ function restoreSavedSnapshot() {
 
 async function recoverPendingDraft() {
   const pending = readPendingProject();
-  if (!pending || pending === lastSavedProject) return;
+  if (!pending) return;
   const parsed = projectDraftStore.parseDraft(pending);
   if (!parsed.ok) {
     // 解析失败时保留草稿：删了就再也找不回来。
@@ -612,6 +636,11 @@ async function recoverPendingDraft() {
     registerDraftFailure('未保存草稿内容已损坏、无法解析');
     return;
   }
+  if (lastSavedProject && sameCanvasSnapshot({ ok: true, serialized: pending }, { ok: true, serialized: lastSavedProject })) {
+    clearSavedDraft(pending);
+    return;
+  }
+  const savedRevision = state.projectRevision;
   try {
     applyProject(parsed.value);
   } catch (error) {
@@ -621,26 +650,27 @@ async function recoverPendingDraft() {
     registerDraftFailure('未保存草稿恢复失败');
     return;
   }
-  const saved = await saveProject(true);
-  if (!saved) {
-    console.warn('未保存草稿已恢复到画布，但尚未写回服务器，草稿继续保留以便下次重试');
+  activeDraft = pending;
+  if (!projectReady) return;
+  if (state.projectRevision !== savedRevision) {
+    preserveConflictingProject(pending);
     return;
   }
-  clearPendingProject();
-  projectDraftStore.clearRestoreAttempts(localStorage, draftProjectId());
-  // 本项目已有一份内容安全落到服务器，隔离副本不再是唯一副本，回收配额。
-  projectDraftStore.clearCorruptDraft(localStorage, draftProjectId());
+  if (!await saveProject(true, { preserveOnConflict: true })) {
+    console.warn('未保存草稿已恢复到画布，但尚未写回服务器，草稿继续保留以便下次重试');
+  }
 }
 
 async function fetchProject(projectId, { includeGenerationLogs = state.generationLogsLoaded, signal } = {}) {
   const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}?includeGenerationLogs=${includeGenerationLogs}`, { cache: 'no-store', signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return response.json();
 }
 
 async function loadProject({ recoverPending = true, prefetched = null, includeGenerationLogs = false } = {}) {
   let createdInitialNode = false;
   let loaded = false;
+  let missingOnDesktop = false;
   try {
     const project = prefetched || await fetchProject(state.projectId, { includeGenerationLogs });
     applyProject(project);
@@ -660,9 +690,13 @@ async function loadProject({ recoverPending = true, prefetched = null, includeGe
     console.warn('项目加载失败，已暂停自动保存以避免覆盖服务器数据：', error);
     projectReady = false;
     setProjectSaveStatus(false);
+    missingOnDesktop = Boolean(window.zhenhuiDesktop && error.status === 404);
     if (!projectLoadNoticeShown) {
       projectLoadNoticeShown = true;
-      errorHandler.show('画布加载失败，已暂停自动保存以避免覆盖服务器上的数据；请刷新页面重试', 10000);
+      const message = missingOnDesktop
+        ? '这张画布已不存在，可以关闭标签或返回首页'
+        : '画布加载失败，已暂停自动保存以避免覆盖服务器上的数据；请刷新页面重试';
+      errorHandler.show(message, 10000);
     }
   } finally {
     if (loaded) {
@@ -672,10 +706,11 @@ async function loadProject({ recoverPending = true, prefetched = null, includeGe
       setProjectSaveStatus(true);
       if (createdInitialNode) await saveProject(true);
     }
-    if (recoverPending) {
+    if (recoverPending && !missingOnDesktop) {
       await recoverPendingDraft();
       warnPendingSaveFailure();
     }
+    unloadedProject = !loaded && !missingOnDesktop && state.projectId ? serializeProject() : null;
   }
 }
 
@@ -758,6 +793,7 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
     return false;
   }
   const serialized = snapshot.serialized;
+  const draftAtSend = activeDraft;
   if (!force && serialized === lastSavedProject) {
     setProjectSaveStatus(true);
     return true;
@@ -824,14 +860,8 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
         (message) => message.executingOperation || message.pendingSync?.length,
       ));
       const keepLocalCleanup = deletion?.unused && !canApplySyncedProject();
-      if (options.preserveOnConflict || unconfirmedAgent || keepLocalCleanup) {
-        // 保留与远端冲突的本地编辑，等待用户核对两个版本。
-        projectRetryAt = Infinity;
-        clearProjectRetry();
-        setProjectSaveStatus(false);
-        const stashed = stashPendingProject(serializeProject().serialized || serialized);
-        const action = keepLocalCleanup ? '请先导出画布并核对远端版本' : '请先导出画布并核对远端版本，不要重新执行 Agent 操作';
-        errorHandler.show(`画布版本冲突，已暂停自动保存并保留当前画布；${stashed ? '本地草稿已保存' : '本地草稿缓存失败，请勿关闭页面'}。${action}`, 15000);
+      if (options.preserveOnConflict || desktopCloseChecks || window.zhenhuiDesktop || unconfirmedAgent || keepLocalCleanup) {
+        preserveConflictingProject(serializeProject().serialized || serialized);
       } else {
         await loadProject({ recoverPending: false, includeGenerationLogs: state.generationLogsLoaded });
       }
@@ -852,7 +882,7 @@ async function saveProject(force = false, options = {}, spinAttempt = 0) {
     }
     lastSavedProject = serialized;
     lastSavedDataHash = sentHash;
-    clearPendingProject();
+    clearSavedDraft(draftAtSend);
     projectRetryAt = 0;
     projectSaveFailures = 0;
     projectSaveNoticeShown = false;
@@ -904,13 +934,13 @@ function scheduleProjectRetry() {
 }
 
 function canApplySyncedProject() {
-  return projectDataHash() === lastSavedDataHash && !state.agentSessions?.some((session) => session.messages?.some(
+  return !(window.zhenhuiDesktop && projectSaveBusy) && projectDataHash() === lastSavedDataHash && !state.agentSessions?.some((session) => session.messages?.some(
     (message) => message.executingOperation || message.pendingSync?.length,
   ));
 }
 
 function applySyncedProject(project, { hydrateLogs = false } = {}) {
-  if ((Number(project?.revision) || 0) <= state.projectRevision || !canApplySyncedProject()) return;
+  if (projectRetryAt === Infinity || (Number(project?.revision) || 0) <= state.projectRevision || !canApplySyncedProject()) return;
 
   // 在替换节点前检测生成完成，保留跨窗口的成功音效。
   const oldNodes = state.nodeManager?.nodes;
@@ -919,8 +949,11 @@ function applySyncedProject(project, { hydrateLogs = false } = {}) {
   applyProject(project, true, hydrateLogs);
   resetCanvasHistory();
   if (new URLSearchParams(location.search).get('new') === '1' && project.nodes?.length === 1) state.nodeManager.selectNode(project.nodes[0].id);
-  lastSavedProject = JSON.stringify(projectSnapshot());
-  lastSavedDataHash = projectDataHash();
+  const snapshot = projectSnapshot();
+  // 实时同步保留当前视图。已保存的视图也要保留，关标签时才能发现这次缩放或平移尚未写入。
+  if (window.zhenhuiDesktop && lastSavedProject) snapshot.viewport = JSON.parse(lastSavedProject).viewport;
+  lastSavedProject = JSON.stringify(snapshot);
+  lastSavedDataHash = projectDataHash(snapshot);
   setProjectSaveStatus(true);
   if (hasNewSuccess) playSuccessSound();
 }
@@ -965,18 +998,80 @@ function scheduleProjectSave() {
   projectSaveTimer = setTimeout(() => saveProject(), PROJECT_SAVE_DELAY);
 }
 
+function sameCanvasSnapshot(current, saved) {
+  if (!current?.ok || !saved?.ok) return false;
+  const project = JSON.parse(current.serialized);
+  const baseline = JSON.parse(saved.serialized);
+  return current.serialized === JSON.stringify({ ...baseline, revision: project.revision, theme: project.theme });
+}
+
+function matchesSavedCanvas(snapshot) {
+  return !projectSaveBusy && Boolean(lastSavedProject)
+    && sameCanvasSnapshot(snapshot, { ok: true, serialized: lastSavedProject });
+}
+
+async function prepareDesktopClose() {
+  desktopCloseChecks++;
+  try {
+    const queuedImports = pendingInspiration;
+    let timeout;
+    // 导入请求挂起时依然保存画布，宿主会提示还有未完成的导入。
+    const importsFinished = await Promise.race([
+      queuedImports.then(() => true, () => false),
+      new Promise((resolve) => { timeout = setTimeout(resolve, 5000, false); }),
+    ]);
+    clearTimeout(timeout);
+    const savedStatus = () => importsFinished && pendingInspiration === queuedImports && !inspirationImports.size ? 'saved' : 'unknown';
+    const before = serializeProject();
+    if (!projectReady) {
+      if (!unloadedProject || sameCanvasSnapshot(before, unloadedProject)) return savedStatus();
+      return before.ok && stashPendingProject(before.serialized) ? 'draft' : 'unknown';
+    }
+    if (matchesSavedCanvas(before)) return savedStatus();
+    clearTimeout(projectSaveTimer);
+    try {
+      await saveProject(true, { preserveOnConflict: true });
+    } catch (error) {
+      console.warn('退出前保存画布失败：', error);
+    }
+    const snapshot = serializeProject();
+    if (!snapshot.ok) return 'unknown';
+    if (matchesSavedCanvas(snapshot)) return savedStatus();
+    return stashPendingProject(snapshot.serialized) ? 'draft' : 'unknown';
+  } finally {
+    desktopCloseChecks--;
+  }
+}
+
 function startProjectAutosave() {
   clearTimeout(projectSaveTimer);
+  window.prepareDesktopClose = prepareDesktopClose;
+  if (window.zhenhuiDesktop) {
+    window.addEventListener('beforeunload', (event) => {
+      const snapshot = serializeProject();
+      const saved = projectReady ? matchesSavedCanvas(snapshot)
+        : !unloadedProject || sameCanvasSnapshot(snapshot, unloadedProject);
+      if (saved && !inspirationImports.size) return;
+      // Electron 离开页面前再检查一次，防止保存后又有新的改动。
+      if (snapshot.ok && !saved) stashPendingProject(snapshot.serialized);
+      errorHandler.show('画布有新的改动或导入，请稍后重试。', 8000);
+      event.preventDefault();
+      event.returnValue = false;
+    });
+  }
   window.addEventListener('pagehide', () => {
+    const desktop = window.zhenhuiDesktop;
     const snapshot = serializeProject();
+    if (desktop && !projectReady && (!unloadedProject || sameCanvasSnapshot(snapshot, unloadedProject))) return;
+    if (matchesSavedCanvas(snapshot)) return;
     if (!snapshot.ok) {
       // 关闭时已经无法可靠提示用户；序列化失败意味着这次既落不了草稿也发不出 PUT，
       // 记日志，下一次进入项目时由退避链继续处理。
       console.error('[project] 关闭时序列化画布失败：', snapshot.error);
       return;
     }
-    if (snapshot.serialized !== lastSavedProject) stashPendingProject(snapshot.serialized);
-    saveProject(true);
+    stashPendingProject(snapshot.serialized);
+    if (!desktop) saveProject(true);
   });
 }
 
@@ -1203,18 +1298,14 @@ async function importImageFiles(files, canvasX, canvasY) {
   }
 }
 
-async function importInspiration() {
-  const url = new URL(location.href);
+async function importInspiration(url) {
   const id = url.searchParams.get('inspiration');
   if (!id || !projectReady || url.searchParams.get('projectId') !== state.projectId) return;
-  const importKey = url.searchParams.get('inspirationImport') || crypto.randomUUID();
-  if (!url.searchParams.has('inspirationImport')) {
-    url.searchParams.set('inspirationImport', importKey);
-    window.history.replaceState(window.history.state, '', url.href);
-  }
+  const importKey = url.searchParams.get('inspirationImport');
   const finish = () => {
-    for (const name of ['inspiration', 'inspirationImage', 'inspirationVersion', 'inspirationImport']) url.searchParams.delete(name);
-    window.history.replaceState(window.history.state, '', url.href);
+    inspirationImports.delete(importKey);
+    rememberInspirationImport(url, false);
+    updateInspirationUrl();
   };
   try {
     const manager = state.nodeManager;
@@ -1245,7 +1336,7 @@ async function importInspiration() {
         response.status === 404 && !imageIndex ? fetch(`/api/inspiration/thumbnail/${path}${versionQuery}`, options) : response),
       fetch(`/api/inspiration/prompt/${path}${versionQuery}`, options),
     ]);
-    if (imageResponse.status === 409 || promptResponse.status === 409) throw new Error('案例已更新，请返回灵感页重新发送');
+    if (imageResponse.status === 409 || promptResponse.status === 409) throw staleInspiration();
     if (!imageResponse.ok) throw new Error('图片不可用');
     if (!promptResponse.ok && promptResponse.status !== 404) throw new Error('提示词暂时无法加载');
     const detail = promptResponse.ok ? await promptResponse.json() : {};
@@ -1254,7 +1345,7 @@ async function importInspiration() {
       ? detail.referenceCount : 0;
     let totalBytes = 0;
     async function prepareImage(response, name) {
-      if (response.status === 409) throw new Error('案例已更新，请返回灵感页重新发送');
+      if (response.status === 409) throw staleInspiration();
       if (!response.ok) throw new Error(`${name}暂时无法加载`);
       const blob = await response.blob();
       totalBytes += blob.size;
@@ -1330,7 +1421,116 @@ async function importInspiration() {
     if (!await saveProject(true)) throw new Error('未确认导入已保存（画布可能已在其他窗口更新），请刷新页面重试');
     finish();
   } catch (error) {
+    if (error.status === 409) finish();
     errorHandler.show(`灵感导入失败：${error.message}`, 6000);
+  }
+}
+
+const inspirationParams = ['inspiration', 'inspirationImage', 'inspirationVersion', 'inspirationImport'];
+
+function staleInspiration() {
+  return Object.assign(new Error('案例已更新，请返回灵感页重新发送'), { status: 409 });
+}
+
+function inspirationStoragePrefix() {
+  return `${STORAGE_KEYS.inspirationImportPrefix}${state.projectId}:`;
+}
+
+function rememberInspirationImport(url, pending) {
+  const key = inspirationStoragePrefix() + url.searchParams.get('inspirationImport');
+  try {
+    if (pending) localStorage.setItem(key, url.search);
+    else localStorage.removeItem(key);
+  } catch {
+    if (pending) errorHandler.show('待导入的灵感无法保存到本地，请勿关闭画布，或稍后重新发送。', 8000);
+  }
+}
+
+function restoreInspirationImports() {
+  const searches = [];
+  try {
+    const prefix = inspirationStoragePrefix();
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(prefix)) searches.push(localStorage.getItem(key));
+    }
+  } catch { /* The current URL can still hold pending imports. */ }
+  return searches;
+}
+
+function updateInspirationUrl() {
+  const url = new URL(location.href);
+  for (const name of [...inspirationParams, 'pendingInspiration']) url.searchParams.delete(name);
+  const pending = [...inspirationImports.values()];
+  if (pending.length) {
+    for (const name of inspirationParams) {
+      if (pending[0].searchParams.has(name)) url.searchParams.set(name, pending[0].searchParams.get(name));
+    }
+    for (const target of pending.slice(1)) url.searchParams.append('pendingInspiration', target.searchParams.toString());
+  }
+  window.history.replaceState(window.history.state, '', url.href);
+}
+
+function queueInspirationImport(target) {
+  const current = new URL(location.href);
+  const targets = target ? [target] : [current, ...[
+    ...current.searchParams.getAll('pendingInspiration'), ...restoreInspirationImports(),
+  ].filter(Boolean).map((params) => {
+    const url = new URL(location.pathname, location.origin);
+    url.search = params;
+    return url;
+  })];
+  for (const url of targets) {
+    if (!url.searchParams.has('inspiration')) continue;
+    if (url.searchParams.get('projectId') !== state.projectId) {
+      errorHandler.show('原画布已不存在或不可用，请返回灵感页重新选择画布。', 8000);
+      continue;
+    }
+    const key = url.searchParams.get('inspirationImport') || crypto.randomUUID();
+    if (inspirationImports.has(key)) continue;
+    const request = new URL(location.pathname, location.origin);
+    request.searchParams.set('projectId', url.searchParams.get('projectId'));
+    for (const name of inspirationParams) {
+      if (url.searchParams.has(name)) request.searchParams.set(name, url.searchParams.get(name));
+    }
+    request.searchParams.set('inspirationImport', key);
+    inspirationImports.set(key, request);
+    rememberInspirationImport(request, true);
+  }
+  updateInspirationUrl();
+  if (!projectReady) return;
+  for (const [key, request] of inspirationImports) {
+    if (scheduledInspiration.has(key)) continue;
+    scheduledInspiration.add(key);
+    pendingInspiration = pendingInspiration.then(() => importInspiration(request)).catch((error) => {
+      errorHandler.show(`灵感导入失败：${error.message}`, 6000);
+    }).finally(() => scheduledInspiration.delete(key));
+  }
+}
+
+function openHistoryAsset(asset) {
+  // 历史页提供归属明确的原图地址，无需加载画布的全部生成记录。
+  const image = { id: asset, url: asset };
+  void state.imageLightbox.open({ imageId: image.id, images: [image], allowedActions: ['img2img'] });
+}
+
+function handleDesktopCanvasTarget(href) {
+  let target;
+  try { target = new URL(href); } catch { return; }
+  if (target.origin !== location.origin || target.pathname !== '/canvas.html'
+      || target.searchParams.get('projectId') !== state.projectId) return;
+  if (target.searchParams.get('inspiration')) queueInspirationImport(target);
+  const asset = scopedImageAsset(target.searchParams.get('asset'), 'projects', state.projectId);
+  if (asset) {
+    if (!projectReady) {
+      const current = new URL(location.href);
+      current.searchParams.set('asset', asset);
+      window.history.replaceState(window.history.state, '', current.href);
+      errorHandler.show('画布尚未加载，刷新后可查看这张历史图片。', 8000);
+      return;
+    }
+    state.imageLightbox.close();
+    openHistoryAsset(asset);
   }
 }
 
@@ -1458,11 +1658,13 @@ async function init() {
   const requestedProjectId = startupParams.get('projectId');
   const requestedAsset = scopedImageAsset(startupParams.get('asset'), 'projects', requestedProjectId);
   const restoreRecent = startupParams.get('restoreRecent') === '1' || startupParams.size === 0;
+  const desktop = globalThis.window?.zhenhuiDesktop;
   const settingsRequest = loadGeneralSettings();
   if (!requestedProjectId) {
     await settingsRequest;
     if (!readSetting('loadRecent')) {
-      location.replace('/#/inspiration');
+      if (desktop) await desktop.showHome('/#/inspiration');
+      else location.replace('/#/inspiration');
       return;
     }
   }
@@ -1480,8 +1682,9 @@ async function init() {
       ? earlyProject : (state.projectId ? fetchProject(state.projectId).catch(() => null) : null);
   });
   if (restoreRecent) {
-    if (!await startupProject) {
-      location.replace('/#/projects');
+    if (!(desktop && requestedProjectId) && !await startupProject) {
+      if (desktop) await desktop.showHome('/#/projects');
+      else location.replace('/#/projects');
       return;
     }
     if (startupParams.has('restoreRecent')) {
@@ -1608,27 +1811,34 @@ async function init() {
     if (name === 'nodeCardRadius') updateNodeCardRadius(enabled);
     if (name === 'connectionFlow') state.connectionManager?.setAnimationEnabled(enabled);
   };
-  let apiSettingsFromPanel = false;
   state.settingsPanel = createSettingsPanelLoader({
     icons: svgIcons,
     onApiSettingsChange: (settings) => {
-      apiSettingsFromPanel = true;
+      ++modelSettingsRequestId;
       onApiSettingsChange(settings);
     },
     onChange: onGeneralSettingChange,
     onLoadError: (message) => errorHandler.show(message),
   });
-  // 新画布的首节点使用已加载的偏好，且不覆盖后来从面板收到的配置。
-  const modelSettingsRequest = fetchApiSettings().then((settings) => {
-    if (!apiSettingsFromPanel) onApiSettingsChange(apiSettingsSnapshot(settings));
-  }).catch((error) => console.warn('API 配置读取失败', error));
+  let modelSettingsRequestId = 0;
+  const refreshModelSettings = () => {
+    const id = ++modelSettingsRequestId;
+    return fetchApiSettings().then((settings) => {
+      if (id === modelSettingsRequestId) onApiSettingsChange(apiSettingsSnapshot(settings));
+    }).catch((error) => console.warn('API 配置读取失败', error));
+  };
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORAGE_KEYS.modelPreferencesChanged) void refreshModelSettings();
+  });
+  // 新画布的首节点使用已加载的偏好。
+  const modelSettingsRequest = refreshModelSettings();
 
   const prefetched = await startupProject;
   if (startupParams.get('new') === '1' && !startupParams.has('inspiration') && !prefetched?.nodes?.length) await modelSettingsRequest;
   await loadProject({ prefetched });
   resetCanvasHistory();
   startProjectAutosave();
-  connectProjectSync();
+  if (!desktop || projectReady) connectProjectSync();
   // 设置保存/同步失败时给出可见提示：此前这类失败只进 console，
   // 用户会以为设置已保存，重启后又被后端值覆盖。
   // 界面一致性由 SettingsPanel 自己订阅 settingsStore 的回滚事件处理（两个宿主都覆盖），
@@ -1648,12 +1858,25 @@ async function init() {
   // 初始变换
   updateInteractionMode();
   updateTransform();
-  if (requestedAsset && projectReady && state.projectId === requestedProjectId) {
-    // 历史页已提供归属明确的原图地址，无需加载画布的全部生成记录。
-    const image = { id: requestedAsset, url: requestedAsset };
-    void state.imageLightbox.open({ imageId: image.id, images: [image], allowedActions: ['img2img'] });
+  if (requestedAsset && projectReady && state.projectId === requestedProjectId) openHistoryAsset(requestedAsset);
+  if (state.projectId) queueInspirationImport();
+  if (desktop) {
+    desktop.onCanvasTarget(handleDesktopCanvasTarget);
+    desktop.onCanvasRename?.(() => {
+      if (!state.projectId) return;
+      if (document.body.classList.contains('canvas-ui-collapsed')) toggleCanvasUi();
+      startEditProjectName();
+    });
+    function syncCanvasTheme() {
+      const previous = getCurrentThemeKey();
+      applyStoredTheme();
+      if (previous !== getCurrentThemeKey()) refreshCanvasTheme();
+    }
+    window.addEventListener('storage', (event) => {
+      if (event.key === STORAGE_KEYS.theme || event.key === null) syncCanvasTheme();
+    });
+    syncCanvasTheme();
   }
-  void importInspiration();
 }
 
 // ===== 绘制网格 =====
@@ -1964,18 +2187,22 @@ function updateThemeButton() {
   button.title = button.ariaLabel = isDark ? '亮色模式' : '暗色模式';
 }
 
+function refreshCanvasTheme() {
+  updateThemeButton();
+  state.nodeManager?.refreshTheme();
+  state.connectionManager?.redraw();
+  applyThemeToCanvas();
+  updateColorPanel();
+  // The new snapshot needs the repainted grid and connections in this frame.
+  state.app.render();
+}
+
 function toggleTheme(event) {
   return switchThemeWithReveal(event.currentTarget, (next) => {
     if (next === 'dark') document.documentElement.dataset.theme = 'dark';
     else delete document.documentElement.dataset.theme;
     localStorage.setItem(STORAGE_KEYS.theme, next);
-    updateThemeButton();
-    state.nodeManager?.refreshTheme();
-    state.connectionManager?.redraw();
-    applyThemeToCanvas();
-    updateColorPanel();
-    // The new snapshot needs the repainted grid and connections in this frame.
-    state.app.render();
+    refreshCanvasTheme();
   }).catch((error) => console.error('主题切换失败', error));
 }
 
@@ -2654,6 +2881,14 @@ function handleDocumentPointerUp(e) {
 }
 
 async function openProjectHome() {
+  if (window.zhenhuiDesktop) {
+    try {
+      await window.zhenhuiDesktop.showHome();
+    } catch (error) {
+      errorHandler.show(`无法返回首页：${error.message}`, 6000);
+    }
+    return;
+  }
   state.nodeManager?.deselectAll();
   state.nodeManager?.hideFloatingToolbar();
   if (projectReady) await saveProject(true);
@@ -2677,6 +2912,7 @@ async function renameProject(newName) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const label = document.querySelector('.project-name-display');
     if (label) label.textContent = trimmed;
+    window.zhenhuiDesktop?.setCanvasTitle(trimmed);
     return true;
   } catch (error) {
     console.error('重命名失败', error);

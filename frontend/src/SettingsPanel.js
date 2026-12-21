@@ -1,6 +1,7 @@
 import { escapeHtml, getConfirmationAnchor } from './utils.js';
 import { loadGeneralSettings, readSetting, subscribeGeneralSettingsNotice, writeSetting } from './settingsStore.js';
 import { apiSettingsSnapshot, fetchApiSettings } from './api-settings-runtime.js';
+import { STORAGE_KEYS } from './storageKeys.js';
 import { readInspirationBackup, restoreInspirationBackup } from './inspiration-preferences.js';
 import { modelDisplayName } from './PlatformResolver.js';
 import { generationCountMenu, generationParamOption, generationResolutionMenu } from './generation-param-menu.js';
@@ -2019,6 +2020,8 @@ export class SettingsPanel {
       this.savedApiSettings.modelPreferences = data.modelPreferences;
       this.apiSettings.modelPreferences = mergeModelPreferences(data.modelPreferences, this.pendingModelPreferences);
       this.onApiSettingsChange?.(apiSettingsSnapshot(data));
+      // Other windows fetch the saved settings; never store settings or credentials here.
+      try { localStorage.setItem(STORAGE_KEYS.modelPreferencesChanged, crypto.randomUUID()); } catch {}
       this.setPreferenceNotice(Object.keys(this.pendingModelPreferences).length ? '' : '已保存');
       return true;
     } catch (error) {
@@ -2768,7 +2771,7 @@ export class SettingsPanel {
     this.focusTrap = null;
     this.focusTrapTarget = null;
     const generated = this.diskGenerated && this.root.querySelector('.settings-disk-generated');
-    this.root.innerHTML = `<div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav aria-label="设置分类">${nav}</nav><main>${pages[this.page]()}</main></div></div>${this.renderSupplierConfirmation()}${this.renderStorageConfirmation()}${this.renderDiskConfirmation()}${sponsor}`;
+    this.root.innerHTML = `<div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav aria-label="设置分类">${nav}<button type="button" data-action="close" data-return>${this.icon('arrow-left')}<span>返回应用</span></button></nav><main>${pages[this.page]()}</main></div></div>${this.renderSupplierConfirmation()}${this.renderStorageConfirmation()}${this.renderDiskConfirmation()}${sponsor}`;
     if (generated) this.root.append(generated);
     else if (this.diskGenerated) this.root.insertAdjacentHTML('beforeend', this.renderDiskGenerated());
     if (selector) this.root.append(selector);

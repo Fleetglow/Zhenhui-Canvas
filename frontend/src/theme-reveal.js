@@ -7,7 +7,10 @@ export async function switchThemeWithReveal(button, applyTheme) {
   if (switching) return;
   const root = document.documentElement;
   const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
-  const apply = () => applyTheme(next);
+  const apply = () => {
+    applyTheme(next);
+    window.zhenhuiDesktop?.setTheme?.(next);
+  };
   if (!button || !document.startViewTransition || document.hidden || prefersReducedMotion()) {
     apply();
     return;

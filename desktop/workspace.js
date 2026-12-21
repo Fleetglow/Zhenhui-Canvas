@@ -1,0 +1,121 @@
+const tabs = document.querySelector('#tabs');
+const startup = document.querySelector('#startup');
+let draggedId;
+let dropTarget;
+let tabState;
+let shownTab;
+let closeIcon;
+
+document.body.classList.toggle('mac', navigator.platform.startsWith('Mac'));
+document.body.classList.toggle('mica', new URLSearchParams(location.search).get('mica') === '1');
+
+function clearDropTarget() {
+  dropTarget?.classList.remove('is-drop-before', 'is-drop-after');
+  dropTarget = undefined;
+}
+
+function createTab({ id, title }, active) {
+  const tab = document.createElement('div');
+  const home = id === 'home';
+  tab.className = 'tab';
+  tab.classList.toggle('is-selected', active);
+  tab.classList.toggle('tab-home', home);
+  tab.dataset.id = id;
+  tab.draggable = !home;
+
+  const select = document.createElement('button');
+  select.className = 'tab-select';
+  select.type = 'button';
+  select.setAttribute('aria-pressed', String(active));
+  select.title = title;
+  if (home) select.setAttribute('aria-label', title);
+  select.innerHTML = home
+    ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 7.5 8 2l6 5.5V14h-4V9.5H6V14H2z"/></svg>'
+    : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M1.84199 1.84199C4.82876 1.21224 11.0977 0.787705 13.7178 6.93679C13.9876 7.57009 14.4991 10.2886 14.4991 10.2886L10.2886 14.4991C10.2886 14.4991 7.57009 13.9876 6.93679 13.7178C0.787705 11.0977 1.21224 4.82876 1.84199 1.84199ZM1.84199 1.84199L6.05721 6.05721"/><circle cx="7.66992" cy="7.66992" r="2.25"/></svg>';
+  if (!home) {
+    const label = document.createElement('span');
+    label.className = 'tab-label';
+    label.textContent = title;
+    select.append(label);
+  }
+  select.addEventListener('click', () => window.workspace.select(id));
+  tab.append(select);
+
+  if (!home) {
+    const close = document.createElement('button');
+    close.className = 'tab-close';
+    close.type = 'button';
+    close.setAttribute('aria-label', `关闭 ${title}`);
+    close.title = '关闭画布标签';
+    close.innerHTML = closeIcon ?? '';
+    close.addEventListener('click', () => window.workspace.close(id));
+    tab.append(close);
+  }
+  return tab;
+}
+
+tabs.addEventListener('contextmenu', (event) => {
+  const tab = event.target.closest('.tab');
+  if (!tab) return;
+  event.preventDefault();
+  window.workspace.tabMenu(tab.dataset.id, event.clientX, event.clientY);
+});
+
+tabs.addEventListener('dragstart', (event) => {
+  const tab = event.target.closest('.tab[draggable="true"]');
+  if (!tab) return;
+  draggedId = tab.dataset.id;
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', draggedId);
+});
+
+tabs.addEventListener('dragover', (event) => {
+  if (!draggedId) return;
+  clearDropTarget();
+  const tab = event.target.closest('.tab[draggable="true"]');
+  if (!tab) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  const { left, width } = tab.getBoundingClientRect();
+  tab.classList.add(event.clientX < left + width / 2 ? 'is-drop-before' : 'is-drop-after');
+  dropTarget = tab;
+});
+
+tabs.addEventListener('drop', (event) => {
+  if (!draggedId || !dropTarget) return;
+  event.preventDefault();
+  const before = dropTarget.classList.contains('is-drop-before') ? dropTarget : dropTarget.nextElementSibling;
+  window.workspace.reorder(draggedId, before?.dataset.id);
+  clearDropTarget();
+});
+
+tabs.addEventListener('dragend', () => {
+  draggedId = undefined;
+  clearDropTarget();
+  if (tabState) renderTabs(...tabState);
+});
+
+tabs.addEventListener('wheel', (event) => {
+  if (!event.deltaY || tabs.scrollWidth <= tabs.clientWidth) return;
+  tabs.scrollLeft += event.deltaY;
+  event.preventDefault();
+}, { passive: false });
+
+function renderTabs(items, active) {
+  const scrollLeft = tabs.scrollLeft;
+  tabs.replaceChildren(...items.map((item) => createTab(item, item.id === active)));
+  tabs.scrollLeft = scrollLeft;
+  startup.hidden = items.length > 0;
+  if (shownTab !== active) tabs.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  shownTab = active;
+}
+
+window.workspace.onTabs((items, active) => {
+  tabState = [items, active];
+  if (!draggedId) renderTabs(items, active);
+});
+
+window.workspace.getCloseIcon().then((icon) => {
+  closeIcon = icon;
+  if (tabState && !draggedId) renderTabs(...tabState);
+}).catch((error) => console.error('标签图标加载失败', error));

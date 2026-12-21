@@ -3,6 +3,7 @@ import ctypes
 import json
 import logging
 import os
+import sys
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -48,7 +49,16 @@ class AppConfig:
     def load(cls, custom_data_dir: Optional[Path] = None) -> "AppConfig":
         """加载配置"""
         root_dir = Path(__file__).resolve().parents[2]
-        app_config_dir = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "ZhenHui Canvas"
+        home = Path.home()
+        legacy_config_dir = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming")) / "ZhenHui Canvas"
+        app_config_dir = legacy_config_dir
+        if sys.platform == "darwin":
+            app_config_dir = home / "Library" / "Application Support" / "ZhenHui Canvas"
+            # An empty directory or a log from a previous launch does not replace legacy settings.
+            config_entries = ("data-location.json", ".key", "skills")
+            if (not any((app_config_dir / name).exists() for name in config_entries)
+                    and any((legacy_config_dir / name).exists() for name in config_entries)):
+                app_config_dir = legacy_config_dir
         location_file = app_config_dir / "data-location.json"
 
         # 获取文档目录
@@ -58,7 +68,10 @@ class AppConfig:
             data_dir = custom_data_dir
             degraded_reason = ""
         else:
-            data_dir, degraded_reason = cls._load_configured_data_dir(location_file, default_data_dir)
+            # A new skills directory must not hide the old data directory choice.
+            legacy_location = legacy_config_dir / "data-location.json"
+            configured_location = legacy_location if sys.platform == "darwin" and not location_file.exists() else location_file
+            data_dir, degraded_reason = cls._load_configured_data_dir(configured_location, default_data_dir)
 
         return cls(
             root_dir=root_dir,
@@ -146,9 +159,8 @@ class AppConfig:
         Returns:
             规范化后的数据目录路径
         """
-        self._apply_data_dir(new_path.expanduser().resolve())
-
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        path = new_path.expanduser().resolve()
+        path.mkdir(parents=True, exist_ok=True)
 
         if persist:
             self.app_config_dir.mkdir(parents=True, exist_ok=True)
@@ -156,13 +168,17 @@ class AppConfig:
             temporary = self.location_file.with_name(
                 f".{self.location_file.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp"
             )
-            temporary.write_text(
-                json.dumps({"dataDir": str(self.data_dir)}, ensure_ascii=False, indent=2),
-                encoding="utf-8"
-            )
-            temporary.replace(self.location_file)
+            try:
+                temporary.write_text(
+                    json.dumps({"dataDir": str(path)}, ensure_ascii=False, indent=2),
+                    encoding="utf-8"
+                )
+                temporary.replace(self.location_file)
+            finally:
+                temporary.unlink(missing_ok=True)
 
-        return self.data_dir
+        self._apply_data_dir(path)
+        return path
 
     def initialize_storage(self):
         """[P0-7] 启动期初始化存储：**任何情况下都不抛异常**。

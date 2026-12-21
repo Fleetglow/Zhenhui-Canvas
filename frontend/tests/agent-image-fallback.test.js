@@ -1185,7 +1185,9 @@ test('VF-32 results 有失败项 或 存在 open 的失败工具步时都不折�
 });
 
 // ═══════════════ N3：用户 abort 优先于超时判定 ═══════════════
-test('N3 用户 abort 与超时同刻发生：判定为「已停止」，不切换平台', async () => {
+test('N3 用户 abort 与超时同刻发生：判定为「已停止」，不切换平台', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const posted = Promise.withResolvers();
   const { panel, calls } = fixture({
     platforms: [{ platformId: 'p1', model: 'm1' }, { platformId: 'p2', model: 'm2' }],
     timeouts: { fetchMs: 60, stallMs: 5000, totalMs: 5000, maxPlatforms: 3, enabled: true },
@@ -1201,6 +1203,7 @@ test('N3 用户 abort 与超时同刻发生：判定为「已停止」，不切�
     }
     if (init.method === 'POST') {
       posts += 1;
+      posted.resolve();
       // 挂死且不理会 abort signal —— 只能靠硬超时竞速淘汰。
       return new Promise(() => {});
     }
@@ -1213,7 +1216,10 @@ test('N3 用户 abort 与超时同刻发生：判定为「已停止」，不切�
   const running = panel.generateImages({ prompt: '一只猫' }, { id: 's', messages: [] });
   // 在超时（60ms）之前一点点 abort：竞速最终由超时赢下，
   // 但用户已停止 → 必须判定为 AbortError，而不是「可切换的超时失败」。
-  setTimeout(() => controller.abort(), 50);
+  await posted.promise;
+  t.mock.timers.tick(50);
+  controller.abort();
+  t.mock.timers.tick(10);
   const error = await running.then(() => null, (err) => err);
   assert.ok(error, '必须以错误结束');
   assert.equal(error.name, 'AbortError', '用户已停止时必须抛 AbortError，而不是超时错误');

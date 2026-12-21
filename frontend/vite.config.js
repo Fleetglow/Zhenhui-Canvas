@@ -60,31 +60,24 @@ const securityHeaders = {
   'Content-Security-Policy-Report-Only': cspReportOnly,
 };
 
+const localServer = {
+  // The browser origin owns local drafts and favorites. Do not silently move it.
+  port: 3004,
+  strictPort: true,
+  headers: securityHeaders,
+  proxy: {
+    // Preserve the browser Host so the backend can validate Origin after a port change.
+    '/api': {
+      target: `http://127.0.0.1:${process.env.ZHENHUI_BACKEND_PORT || 8000}`,
+      changeOrigin: false,
+    },
+  },
+};
+
 export default defineConfig({
   root: '.',
-  server: {
-    port: 3004,
-    strictPort: true,
-    open: false,
-    headers: securityHeaders,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:8000',
-        changeOrigin: true,
-      }
-    }
-  },
-  preview: {
-    port: 3004,
-    strictPort: true,
-    headers: securityHeaders,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:8000',
-        changeOrigin: true,
-      }
-    }
-  },
+  server: localServer,
+  preview: localServer,
   build: {
     outDir: 'dist',
     assetsDir: 'assets',

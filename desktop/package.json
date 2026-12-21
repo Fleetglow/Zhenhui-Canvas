@@ -1,0 +1,35 @@
+{
+  "name": "zhenhui-canvas-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "甄绘画布桌面客户端",
+  "author": "甄绘画布",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "npm --prefix ../frontend run build && node package-backend.cjs && electron-builder"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.zhenhui.canvas",
+    "productName": "甄绘画布",
+    "directories": { "output": "dist" },
+    "icon": "logo.png",
+    "files": ["main.cjs", "preload.cjs", "workspace.html", "workspace.css", "workspace.js", "saving.html", "logo.png"],
+    "extraResources": [
+      { "from": "build/backend", "to": "backend" },
+      { "from": "../frontend/src/icons.js", "to": "tab-icons/icons.mjs" }
+    ],
+    "win": { "target": "nsis" },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "installer.nsh",
+      "installerIcon": "installer.ico"
+    },
+    "mac": { "target": "dmg", "category": "public.app-category.graphics-design" }
+  }
+}

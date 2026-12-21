@@ -14,7 +14,7 @@ from utils import (
 
 logger = logging.getLogger(__name__)
 
-def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library, settings):
+def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library, settings, storage):
     async def collect_thumbnails():
         started_at = monotonic()
         try:
@@ -26,6 +26,13 @@ def build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_l
 
     @asynccontextmanager
     async def lifespan(_app):
+        # Acquire before migrations and task recovery; release after shutdown finishes.
+        with storage.lock_current_directory():
+            async with run(_app):
+                yield
+
+    @asynccontextmanager
+    async def run(_app):
         logger.info("甄绘画布后端启动")
         logger.info(f"数据目录: {config.data_dir}")
         settings.remove_legacy_translation_settings()

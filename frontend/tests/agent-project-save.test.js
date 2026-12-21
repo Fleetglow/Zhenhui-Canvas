@@ -6,18 +6,21 @@ import vm from 'node:vm';
 // main.js 启动整个画布；在受控环境中执行原保存函数，不启动 DOM 或真实服务。
 const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
 const saveSource = source.slice(source.indexOf('async function saveProject('), source.indexOf('\nfunction clearProjectRetry(', source.indexOf('async function saveProject(')));
+const conflictSource = source.slice(source.indexOf('function preserveConflictingProject('), source.indexOf('\n// 上次关闭时草稿'));
+const syncSource = source.slice(source.indexOf('function canApplySyncedProject('), source.indexOf('\nfunction connectProjectSync('));
 
 function fixture({ messages = [], status = 409, busy = false } = {}) {
   const calls = { load: 0, drafts: [], notices: [], retries: 0, requests: 0, cleared: 0 };
   const context = vm.createContext({
     projectReady: true, projectRetryAt: 0, projectSaveBusy: busy, projectSaveDirty: false,
     projectSaveFailures: 0, projectSaveNoticeShown: false, lastSavedProject: '', lastSavedDataHash: '',
+    activeDraft: null, desktopCloseChecks: 0, window: {},
     PROJECT_SAVE_SPIN_LIMIT: 2, PROJECT_SAVE_TIMEOUT: 1000, PROJECT_CLEANUP_VERIFY_TIMEOUT: 1000, CLIENT_ID: 'test',
     state: { projectId: 'project', projectRevision: 1, agentSessions: [{ messages }] },
     serializeProject: () => ({ ok: true, serialized: '{"nodes":[{"id":9}]}' }),
     projectDataHash: () => 'local', setProjectSaveStatus: () => {},
     scheduleProjectRetry: () => { calls.retries++; }, scheduleProjectSave: () => {},
-    clearProjectRetry: () => { calls.cleared++; }, clearPendingProject: () => {},
+    clearProjectRetry: () => { calls.cleared++; }, clearSavedDraft: () => {},
     stashPendingProject: (value) => { calls.drafts.push(value); return true; },
     loadProject: async () => { calls.load++; },
     errorHandler: { show: (value) => calls.notices.push(value) },
@@ -27,7 +30,7 @@ function fixture({ messages = [], status = 409, busy = false } = {}) {
     clearTimeout() {},
     fetch: async () => { calls.requests++; return { status, ok: status === 200, json: async () => ({ revision: 2 }) }; },
   });
-  vm.runInContext(saveSource, context);
+  vm.runInContext([saveSource, conflictSource, syncSource].join('\n'), context);
   return { context, calls, save: (force, options) => context.saveProject(force, options) };
 }
 
@@ -78,10 +81,68 @@ test('未确认 Agent 结果不被实时同步覆盖，即使快照已保存', (
     projectSnapshot: () => ({}), playSuccessSound() {},
     URLSearchParams, location: { search: '' },
   });
-  const start = source.indexOf('function handleSyncedProjectMessage(');
-  vm.runInContext(source.slice(start, source.indexOf('\nfunction connectProjectSync(', start)), context);
   context.handleSyncedProjectMessage({ data: '{"revision":3}' });
   assert.equal(applied, 0);
+  context.state.agentSessions[0].messages = [];
+  context.handleSyncedProjectMessage({ data: '{"revision":3}' });
+  assert.equal(applied, 1, '没有待确认回执时应正常应用实时同步');
+});
+
+test('桌面端同步远端内容后保留已保存的视图基线', () => {
+  const { context } = fixture();
+  context.window.zhenhuiDesktop = {};
+  context.lastSavedDataHash = 'local';
+  context.lastSavedProject = JSON.stringify({ revision: 1, viewport: { x: 0, y: 0, scale: 1 } });
+  const currentViewport = { x: 12, y: 18, scale: 1.1 };
+  Object.assign(context, {
+    applyProject: (project) => { context.state.projectRevision = project.revision; },
+    resetCanvasHistory() {},
+    projectSnapshot: () => ({ revision: context.state.projectRevision, viewport: currentViewport }),
+    URLSearchParams, location: { search: '' },
+  });
+  context.handleSyncedProjectMessage({ data: '{"revision":3}' });
+  assert.deepEqual(JSON.parse(context.lastSavedProject), { revision: 3, viewport: { x: 0, y: 0, scale: 1 } });
+  assert.deepEqual(context.projectSnapshot().viewport, currentViewport);
+});
+
+test('离开网页不为仅版本号或主题不同的已保存画布写草稿', () => {
+  const { context, calls } = fixture();
+  const handlers = {};
+  const snapshot = { revision: 2, theme: 'dark', nodes: [{ id: 9 }] };
+  const stringify = (project) => ({ ok: true, serialized: JSON.stringify(project) });
+  Object.assign(context, {
+    window: { addEventListener: (event, handler) => { handlers[event] = handler; } },
+    projectSaveTimer: null,
+    serializeProject: () => stringify(snapshot),
+    lastSavedProject: JSON.stringify({ ...snapshot, revision: 1, theme: 'light' }),
+  });
+  context.saveProject = () => { calls.requests++; };
+  vm.runInContext(source.slice(source.indexOf('function sameCanvasSnapshot('), source.indexOf('const IMAGE_EXT_MIME')), context);
+  context.startProjectAutosave();
+  handlers.pagehide();
+  assert.deepEqual(calls.drafts, []);
+  assert.equal(calls.requests, 0);
+  snapshot.nodes.push({ id: 10 });
+  handlers.pagehide();
+  assert.equal(calls.drafts.length, 1);
+  assert.equal(calls.requests, 1);
+});
+
+test('恢复草稿时清除已保存内容的旧版本副本而不进入冲突', async () => {
+  const { context } = fixture();
+  const saved = { revision: 2, theme: 'dark', nodes: [{ id: 9 }] };
+  const draft = JSON.stringify({ ...saved, revision: 1, theme: 'light' });
+  let cleared;
+  Object.assign(context, {
+    lastSavedProject: JSON.stringify(saved), readPendingProject: () => draft,
+    projectDraftStore: { parseDraft: (serialized) => ({ ok: true, value: JSON.parse(serialized) }) },
+    applyProject: () => assert.fail('已保存内容不应再次应用'),
+    clearSavedDraft: (value) => { cleared = value; },
+  });
+  vm.runInContext(source.slice(source.indexOf('function sameCanvasSnapshot('), source.indexOf('async function prepareDesktopClose(')), context);
+  vm.runInContext(source.slice(source.indexOf('async function recoverPendingDraft('), source.indexOf('async function fetchProject(')), context);
+  await context.recoverPendingDraft();
+  assert.equal(cleared, draft);
 });
 
 test('成功保存仍更新 revision 并返回 true', async () => {

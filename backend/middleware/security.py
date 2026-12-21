@@ -96,8 +96,8 @@ class SecurityHeadersMiddleware:
         # 换肤引导脚本外置为 public/theme-bootstrap.js；PixiJS 的 new Function 由
         # src/main.js 的 `import 'pixi.js/unsafe-eval'` 换成 polyfill。
         #
-        # ⚠️ 这份头挂在 /api/* 的 JSON 响应上，浏览器不执行也不上报 —— 它收不到任何违例，
-        # 真正产出上报的是 Vite 那份（dev / preview）。留着只为与前端逐字一致（有测试断言）。
+        # 桌面版由 FastAPI 提供前端页面，使用这里的头；浏览器版由 Vite 提供页面。
+        # 两份策略需保持一致（有测试断言）。
         #
         # 只给 report-uri、不给 report-to：report-to 需要配套的 Report-To 响应头才生效，
         # 只写指令等于死配置；report-uri 虽被标记为弃用，但仍是当前浏览器唯一可直接工作的通道。
@@ -142,7 +142,7 @@ class CrossSiteGuardMiddleware:
     """[P0-2] 拒绝来自非白名单 Origin / 明确跨站的请求。
 
     规则：
-      1. 带 Origin 且不在白名单 → 403；
+      1. 带 Origin 且既不在白名单也不是本机同源 → 403；
       2. Sec-Fetch-Site: cross-site → 403；
       3. 既无 Origin 也无 Sec-Fetch-Site（curl、本地脚本、健康检查）→ 放行，避免误伤。
     """
@@ -157,7 +157,13 @@ class CrossSiteGuardMiddleware:
         headers = {key.lower(): value for key, value in (scope.get("headers") or [])}
         origin = headers.get(b"origin", b"").decode("latin-1").strip()
         fetch_site = headers.get(b"sec-fetch-site", b"").decode("latin-1").strip().lower()
-        if (origin and origin not in _ALLOWED_ORIGINS) or fetch_site == "cross-site":
+        # Vite 保留浏览器的 Host，端口变化时同源请求仍可通过检查。
+        host = headers.get(b"host", b"").decode("latin-1")
+        same_local_origin = (
+            host.split(":", 1)[0] in {"127.0.0.1", "localhost"}
+            and origin == f"{scope.get('scheme', 'http')}://{host}"
+        )
+        if (origin and origin not in _ALLOWED_ORIGINS and not same_local_origin) or fetch_site == "cross-site":
             logger.warning("拦截跨站请求: path=%s origin=%r sec-fetch-site=%r", scope.get("path"), origin, fetch_site)
             await JSONResponse(status_code=403, content=_error_body("拒绝跨站请求"))(scope, receive, send)
             return

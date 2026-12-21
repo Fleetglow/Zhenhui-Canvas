@@ -171,10 +171,10 @@ test('inspiration project errors fit in the mobile layout', () => {
 
 test('canvas inspiration import keeps its retry link after a failed save and never duplicates a recovered send', async () => {
   const source = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
-  const start = source.indexOf('async function importInspiration()');
-  assert.ok(start >= 0);
-  const end = source.indexOf('\n}', start) + 2;
-  const location = { href: 'https://example.test/canvas.html?projectId=p&inspiration=leader-image%3Aitem&inspirationImage=2&inspirationVersion=17&inspirationImport=send-1' };
+  const start = source.indexOf('async function importInspiration(url)');
+  const end = source.indexOf('\nfunction openHistoryAsset(', start);
+  assert.ok(start >= 0 && end > start);
+  const location = new URL('https://example.test/canvas.html?projectId=p&inspiration=leader-image%3Aitem&inspirationImage=2&inspirationVersion=17&inspirationImport=send-1');
   const calls = [];
   const writes = [];
   const errors = [];
@@ -199,7 +199,8 @@ test('canvas inspiration import keeps its retry link after a failed save and nev
     app: { canvas: { getBoundingClientRect: () => ({ width: 1000, height: 800 }) } },
   };
   const bindings = {
-    state, location, projectReady: true,
+    state, location, projectReady: true, STORAGE_KEYS,
+    localStorage: { setItem() {}, removeItem() {} },
     window: { history: { replaceState: (_, __, href) => { location.href = href; } } },
     fetch: async (url) => {
       calls.push(url);
@@ -216,8 +217,14 @@ test('canvas inspiration import keeps its retry link after a failed save and nev
     IMPORTED_NODE_GAP: 40, DEFAULT_NODE_WIDTH: 240, NODE_H: 200,
     errorHandler: { show: (message) => errors.push(message) },
   };
-  const run = new Function(...Object.keys(bindings), `return (${source.slice(start, end)});`)(...Object.values(bindings));
-  await run();
+  const run = new Function(...Object.keys(bindings), `
+    let pendingInspiration = Promise.resolve();
+    const inspirationImports = new Map();
+    const scheduledInspiration = new Set();
+    ${source.slice(start, end)}
+    return () => { queueInspirationImport(); return pendingInspiration; };
+  `);
+  await run(...Object.values(bindings))();
   assert.equal(nodes.size, 1, 'missing prompt imports only the image');
   assert.match(location.href, /inspirationImport=send-1/);
   assert.match(errors[0], /未确认导入已保存/);
@@ -226,11 +233,44 @@ test('canvas inspiration import keeps its retry link after a failed save and nev
     '/api/inspiration/prompt/leader-image%3Aitem?v=17',
   ]);
   saved = true;
-  await run();
+  await run(...Object.values(bindings))();
   assert.equal(nodes.size, 1, 'a restored, already imported send is not inserted again');
   assert.equal(calls.length, 2);
   assert.deepEqual(writes, [{ kind: 'input', name: '灵感成品图.webp', size: 5 }]);
   assert.equal(location.href, 'https://example.test/canvas.html?projectId=p');
+});
+
+test('canvas only queues inspiration for the original project and restores queued deliveries after reopening', async () => {
+  const source = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
+  const storage = new Map();
+  const calls = [];
+  const notices = [];
+  const start = source.indexOf('const inspirationParams =');
+  const end = source.indexOf('\nfunction openHistoryAsset(', start);
+  const open = new Function('storage', 'calls', 'notices', 'location', 'projectReady', 'STORAGE_KEYS', `
+    const inspirationImports = new Map();
+    const scheduledInspiration = new Set();
+    let pendingInspiration = Promise.resolve();
+    const state = { projectId: 'current' };
+    const localStorage = {
+      get length() { return storage.size; }, key: (index) => [...storage.keys()][index],
+      getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key),
+    };
+    const errorHandler = { show: (message) => notices.push(message) };
+    const window = { history: { replaceState: (_, __, href) => { location.href = href; } } };
+    const importInspiration = (url) => { calls.push(url.searchParams.get('inspiration')); };
+    ${source.slice(start, end)}
+    return () => { queueInspirationImport(); return pendingInspiration; };
+  `);
+  const revisit = (url, ready) => open(storage, calls, notices, new URL(url), ready, STORAGE_KEYS)();
+  const base = 'https://example.test/canvas.html';
+  await revisit(`${base}?projectId=deleted&inspiration=wrong&inspirationImport=send-wrong`, true);
+  assert.deepEqual(calls, []);
+  assert.match(notices[0], /画布/);
+  await revisit(`${base}?projectId=current&inspiration=right&inspirationImport=send-right`, false);
+  assert.deepEqual(calls, []);
+  await revisit(`${base}?projectId=current`, true);
+  assert.deepEqual(calls, ['right']);
 });
 
 test('createPromptTemplateState initializes empty templates with default group', () => {

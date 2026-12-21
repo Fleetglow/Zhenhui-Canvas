@@ -47,11 +47,13 @@ export const STORAGE_KEYS = {
   xDelete: 'zhenhui-x-delete',
   outputToPreview: 'zhenhui-output-to-preview',
   recentNodeSettings: 'zhenhui-recent-node-settings',
+  modelPreferencesChanged: 'zhenhui-model-preferences-changed',
 
   // ---- 未保存草稿与恢复计数（前缀，后面拼 projectId）----
   draftPrefix: 'zhenhui-canvas-pending-project-save',
   stashFailure: 'zhenhui-pending-save-failed',
   restoreAttemptsPrefix: 'zhenhui-pending-restore-attempts',
+  inspirationImportPrefix: 'zhenhui:inspiration-import:',
 
   // ---- 面板视图状态 ----
   agentPanelWidth: 'zhenhui-agent-panel-width',

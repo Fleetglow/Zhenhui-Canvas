@@ -7,7 +7,7 @@ from pathlib import Path
 if __name__ == "__main__" and sys.platform == "win32":
     signal.signal(signal.SIGBREAK, lambda *_: signal.raise_signal(signal.SIGINT))
 
-# Also support the desktop launcher's `python backend/main.py` entry point.
+# Resolve backend modules for both direct execution and the desktop entry point.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import uvicorn
@@ -69,7 +69,7 @@ def create_application(config: AppConfig | None = None) -> Application:
     jobs = JobService(assets, config, persistence, runtime, settings, upstream, conversations)
     storage = StorageService(config, index, jobs, settings, sse, templates)
     inspiration_library = InspirationLibrary(config)
-    app.router.lifespan_context = build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library, settings)
+    app.router.lifespan_context = build_lifespan(assets, config, index, jobs, runtime, upstream, inspiration_library, settings, storage)
 
     app.include_router(generation.router)
     app.include_router(agent.router)
@@ -107,4 +107,20 @@ application = create_application()
 app = application.app
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_config=UVICORN_LOG_CONFIG)
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8000)
+
+    class LocalServer(uvicorn.Server):
+        async def startup(self, sockets=None):
+            await super().startup(sockets=sockets)
+            if self.started:
+                port = self.servers[0].sockets[0].getsockname()[1]
+                print(f"ZHENHUI_READY {port}", flush=True)
+
+    server = LocalServer(uvicorn.Config(
+        app, host="127.0.0.1", port=parser.parse_args().port, log_config=UVICORN_LOG_CONFIG,
+    ))
+    server.run()
+    sys.exit(0 if server.started else 1)

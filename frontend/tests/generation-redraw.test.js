@@ -275,13 +275,14 @@ test('automatic canvas recovery returns to the list if the requested canvas disa
 
 test('startup waits for model settings before loading a new empty canvas', async () => {
   const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  const start = source.indexOf('  const modelSettingsRequest =');
+  const start = source.indexOf('  let modelSettingsRequestId =');
   const startup = source.slice(start, source.indexOf('\n  resetCanvasHistory();', start));
   const requests = [];
   const settings = { modelPreferences: { image: { count: 2, background: 'transparent' } } };
   let release;
   const run = vm.runInNewContext(`(async () => { ${startup} })()`, {
-    console, apiSettingsFromPanel: false, apiSettingsSnapshot: value => value,
+    console, apiSettingsSnapshot: value => value,
+    window: { addEventListener() {} },
     startupParams: new URLSearchParams('new=1'), startupProject: Promise.resolve({ nodes: [] }),
     fetchApiSettings: () => new Promise(resolve => { release = resolve; }),
     onApiSettingsChange: value => requests.push(value.modelPreferences.image),

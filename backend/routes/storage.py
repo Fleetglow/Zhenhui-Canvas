@@ -13,7 +13,6 @@ from constants import MAX_IMPORT_META_BYTES, ROLLBACK_FAILED_SUFFIX
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from models import PromptTemplatesPayloadModel
 from pydantic import BaseModel, ConfigDict, Field
-from services.common import _paths_overlap
 from services.disk_space import DiskAssetCategory, DiskAssetPeriod, DiskSafeCategory, DiskSpaceService
 from utils import (
     IMAGE_MIME_EXTENSIONS,
@@ -157,25 +156,13 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
         if not selected:
             return {"cancelled": True, **storage_service.storage_layout()}
         target = Path(selected).expanduser().resolve()
-        source = config.data_dir.resolve()
-        if target == source:
-            raise HTTPException(status_code=400, detail="选择的目录已经是当前数据目录")
-        if _paths_overlap(source, target):
-            raise HTTPException(status_code=400, detail="目标目录不能是当前数据目录的子目录或父目录")
-        if target.exists() and any(target.iterdir()):
-            raise HTTPException(status_code=400, detail="目标目录必须为空")
         try:
-            target.mkdir(parents=True, exist_ok=True)
-            for item in [entry for entry in source.iterdir() if entry.resolve() != target and entry.name != "thumbnail-cache"]:
-                shutil.copytree(item, target / item.name) if item.is_dir() else shutil.copy2(item, target / item.name)
-            storage_service.set_data_dir(target)
-            return storage_service.storage_layout()
-        except Exception as error:
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
+            storage_service.move_data_directory(target)
+        except OSError as error:
             # [P0-9] 异常原文含本机绝对路径，只写日志
             logger.exception("[P0-9] 数据目录迁移失败: %s", error)
             raise HTTPException(status_code=500, detail="数据迁移失败，请检查目标目录是否可写后重试") from error
+        return storage_service.storage_layout()
 
 
     @router.post("/api/storage/export")

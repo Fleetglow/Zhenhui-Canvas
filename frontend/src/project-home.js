@@ -4,6 +4,7 @@ import { Search } from './Search';
 import { icons } from './icons.js';
 import { escapeHtml } from './utils.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
+import { openCanvasUrl } from './desktop-canvas.js';
 
 export function mountProjectHome(container) {
 const root = document.createElement('div');
@@ -140,9 +141,9 @@ function loadPreviews() {
 }
 
 const openCanvas = async (projectId, isNew = false) => {
-  await api(`/api/projects/${projectId}/activate`, { method: 'POST' });
+  if (!window.zhenhuiDesktop) await api(`/api/projects/${projectId}/activate`, { method: 'POST' });
   assertActive();
-  location.href = `/canvas.html?projectId=${encodeURIComponent(projectId)}${isNew ? '&new=1' : ''}`;
+  await openCanvasUrl(`/canvas.html?projectId=${encodeURIComponent(projectId)}${isNew ? '&new=1' : ''}`);
 };
 
 const orderedWorkspaces = () => index.workspaces
@@ -621,11 +622,13 @@ searchRoot.render(createElement(Search, {
     filterProjects();
   },
 }));
+window.zhenhuiDesktop?.onHomeShown(() => { if (!editingWorkspaceId && !editingProjectId) void refresh(); });
 void refresh();
 
 return function unmountProjectHome() {
   if (!active) return;
   active = false;
+  window.zhenhuiDesktop?.onHomeShown(null);
   ++renderVersion;
   ++refreshVersion;
   controller.abort();

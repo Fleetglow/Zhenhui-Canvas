@@ -1,0 +1,52 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html')) {
+  contextBridge.exposeInMainWorld('workspace', {
+    select: (id) => ipcRenderer.send('workspace:select', id),
+    close: (id) => ipcRenderer.send('workspace:close', id),
+    tabMenu: (id, x, y) => ipcRenderer.send('workspace:tab-menu', id, x, y),
+    reorder: (id, beforeId) => ipcRenderer.send('workspace:reorder', id, beforeId),
+    getCloseIcon: () => ipcRenderer.invoke('workspace:close-icon'),
+    onTabs: (callback) => {
+      ipcRenderer.on('workspace:tabs', (_event, tabs, active) => callback(tabs, active));
+      ipcRenderer.send('workspace:ready');
+    },
+  });
+} else if (location.origin === 'http://127.0.0.1:8000') {
+  let handleTarget;
+  let handleHomeShown;
+  let handleRename;
+  let pendingRename = false;
+  ipcRenderer.on('workspace:home-shown', () => handleHomeShown?.());
+  ipcRenderer.on('canvas:rename', () => {
+    if (handleRename) handleRename();
+    else pendingRename = true;
+  });
+  const pending = [];
+  ipcRenderer.on('canvas:target', (_event, url) => {
+    if (handleTarget) handleTarget(url);
+    else pending.push(url);
+  });
+  const setTheme = (theme) => ipcRenderer.send('workspace:theme', theme);
+  if (location.pathname === '/' || location.pathname === '/index.html') {
+    window.addEventListener('DOMContentLoaded', () => {
+      setTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+    }, { once: true });
+  }
+  contextBridge.exposeInMainWorld('zhenhuiDesktop', {
+    setTheme,
+    openCanvas: (url) => ipcRenderer.invoke('canvas:open', url),
+    showHome: (url) => ipcRenderer.invoke('workspace:home', url),
+    onHomeShown: (callback) => { handleHomeShown = callback; },
+    setCanvasTitle: (title) => ipcRenderer.send('canvas:title', title),
+    onCanvasRename: (callback) => {
+      handleRename = callback;
+      if (pendingRename) callback();
+      pendingRename = false;
+    },
+    onCanvasTarget: (callback) => {
+      handleTarget = callback;
+      pending.splice(0).forEach(callback);
+    },
+  });
+}

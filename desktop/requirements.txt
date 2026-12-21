@@ -1,0 +1,2 @@
+-r ../backend/requirements.lock
+PyInstaller==6.18.0
