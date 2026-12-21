@@ -125,7 +125,11 @@
 .settings-platform-item.is-drop-before { box-shadow: inset 0 2px 0 var(--Colors-Accent-Accent-9); }
 .settings-platform-item.is-drop-after { box-shadow: inset 0 -2px 0 var(--Colors-Accent-Accent-9); }
 .settings-supplier-popover, .settings-storage-popover { position: fixed; z-index: 5; width: min(280px, calc(100vw - 16px)); padding: 16px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-12); background: var(--Panel-solid); box-shadow: 0 8px 32px rgba(15, 23, 42, .14); }
-.settings-storage-popover { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+.settings-storage-popover { top: 50%; left: 50%; transform: translate(-50%, -50%); max-height: calc(100dvh - 16px); overflow-y: auto; }
+.settings-storage-popover > label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; color: var(--Text-Second); font-size: 13px; }
+.settings-storage-popover input { box-sizing: border-box; width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-8); background: var(--Colors-Neutral-Neutral-Alpha-2); color: var(--Text-Main); font: inherit; }
+.settings-storage-popover input:focus-visible { outline: 2px solid var(--Colors-Accent-Accent-8); outline-offset: 1px; }
+.settings-storage-popover .settings-storage-password-error { color: var(--Colors-Semantic-Error-11); overflow-wrap: anywhere; }
 .settings-supplier-popover.is-above { transform: translateY(-100%); }
 .settings-supplier-popover h3, .settings-storage-popover h3 { margin: 0 0 8px; font-size: 16px; line-height: 24px; }
 .settings-supplier-popover h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -131,6 +131,7 @@ export class SettingsPanel {
     this.modelConnectionResults = new Map();
     this.supplierConfirmation = null;
     this.storageConfirmation = null;
+    this.storageSession = 0;
     this.storage = { dataDir: '', defaultDataDir: '' };
     this.storageNotice = '';
     this.storageBusy = false;
@@ -153,6 +154,11 @@ export class SettingsPanel {
     this.root.className = 'settings-root';
     document.body.appendChild(this.root);
     this.root.addEventListener('click', (event) => this.handleClick(event));
+    this.root.addEventListener('submit', (event) => {
+      if (!event.target.matches('.settings-storage-popover')) return;
+      event.preventDefault();
+      void this.confirmStorageAction(event.target);
+    });
     this.root.addEventListener('scroll', (event) => {
       if (this.preferenceTrigger && event.target.matches('.settings-main > main')
         && this.preferenceTrigger.getBoundingClientRect().top !== this.preferenceTriggerTop) this.closePreferenceMenu();
@@ -213,10 +219,8 @@ export class SettingsPanel {
         this.dismissSupplierConfirmation();
       } else if (this.diskConfirmation || this.diskGenerated) {
         this.dismissDiskDialog();
-      } else if (this.storageConfirmation) {
-        this.storageConfirmation = null;
-        this.storageFile = null;
-        this.render();
+      } else if (this.storageConfirmation && this.page === 'data') {
+        this.dismissStorageConfirmation();
       } else if (this.fetchController || this.apiVerifyController) {
         this.cancelFetch();
         this.cancelApiVerification();
@@ -655,7 +659,41 @@ export class SettingsPanel {
     window.location.reload();
   }
 
-  async exportStorage() {
+  dismissStorageConfirmation() {
+    const action = { directory: 'choose-storage-directory', export: 'export-storage', import: 'import-storage' }[this.storageConfirmation?.action];
+    this.storageConfirmation = null;
+    this.storageFile = null;
+    this.render();
+    this.root.querySelector(`[data-action="${action}"]`)?.focus({ preventScroll: true });
+  }
+
+  confirmStorageAction(form) {
+    const action = this.storageConfirmation?.action;
+    if (!action || this.storageBusy) return;
+    const passwordInput = form.querySelector('[data-backup-password]');
+    const backupPassword = passwordInput?.value ?? '';
+    if (action === 'export') {
+      const confirmation = form.querySelector('[data-backup-password-confirmation]');
+      const length = [...backupPassword].length;
+      const invalidPassword = length < 6 || length > 128 || !backupPassword.trim();
+      if (invalidPassword || confirmation.value !== backupPassword) {
+        const error = form.querySelector('.settings-storage-password-error');
+        error.hidden = false;
+        error.textContent = invalidPassword ? '请输入 6 至 128 个字符，密码不能全为空白。' : '两次输入的备份密码不一致。';
+        (invalidPassword ? passwordInput : confirmation).focus();
+        return;
+      }
+    }
+    const file = this.storageFile;
+    this.storageConfirmation = null;
+    this.storageFile = null;
+    if (action === 'directory') return this.chooseStorageDirectory();
+    if (action === 'export') return this.exportStorage(backupPassword);
+    if (action === 'import') return this.importStorage(file, backupPassword);
+  }
+
+  async exportStorage(backupPassword) {
+    if (this.storageBusy) return;
     const includeConfig = this.storageExportConfig;
     const includeProject = this.storageExportProject;
     if (!includeConfig && !includeProject) {
@@ -671,7 +709,7 @@ export class SettingsPanel {
       const options = { method: 'POST' };
       if (includeConfig) {
         options.headers = { 'Content-Type': 'application/json' };
-        options.body = JSON.stringify({ inspiration: readInspirationBackup() });
+        options.body = JSON.stringify({ inspiration: readInspirationBackup(), backupPassword });
       }
       const response = await fetch(`/api/storage/export?includeConfig=${includeConfig}&includeProject=${includeProject}`, options);
       const data = await response.json();
@@ -686,7 +724,8 @@ export class SettingsPanel {
     }
   }
 
-  async importStorage(file) {
+  async importStorage(file, backupPassword = '') {
+    if (this.storageBusy) return;
     const includeConfig = this.storageImportConfig;
     const includeProject = this.storageImportProject;
     if (!file || (!includeConfig && !includeProject)) {
@@ -694,13 +733,29 @@ export class SettingsPanel {
       this.render();
       return;
     }
+    const storageSession = this.storageSession;
     this.storageBusy = true;
     this.storageAction = 'import';
     this.storageNotice = '';
     this.render();
     try {
-      const response = await fetch(`/api/storage/import?includeConfig=${includeConfig}&includeProject=${includeProject}`, { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file });
+      const headers = { 'Content-Type': 'application/zip' };
+      if (includeConfig && backupPassword) {
+        const bytes = new TextEncoder().encode(backupPassword);
+        headers['X-Backup-Password'] = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+      }
+      const response = await fetch(`/api/storage/import?includeConfig=${includeConfig}&includeProject=${includeProject}`, { method: 'POST', headers, body: file });
       const data = await response.json();
+      if (includeConfig && response.status === 400 && response.headers.get('X-Backup-Password-Required') === '1') {
+        if (this.storageSession === storageSession) {
+          this.storageFile = file;
+          this.storageConfirmation = { action: 'import', error: data.detail || '请输入正确的备份密码。' };
+        }
+        this.storageBusy = false;
+        this.storageAction = '';
+        this.render();
+        return;
+      }
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       this.storage = data;
       const imported = data.imported || {};
@@ -716,7 +771,7 @@ export class SettingsPanel {
       if (imported.project) parts.push(`画布（${imported.projectCount || 0} 个）`);
       this.storageNotice = parts.length > 0 ? `已导入：${parts.join('、')}，正在刷新` : '数据已导入，正在刷新';
       if (data.notice) {
-        // 密钥恢复提示必须送达（如跨机导入需重填 API Key）：延迟刷新给用户阅读时间
+        // 延迟刷新，留出阅读配置合并和旧备份密钥提示的时间。
         this.storageNotice += `。${data.notice}`;
         this.render();
         setTimeout(() => this.reloadProject(), 6000);
@@ -866,8 +921,10 @@ export class SettingsPanel {
     this.closeSupplierEditor();
     this.sponsorOpen = false;
     this.supplierConfirmation = null;
+    this.storageSession += 1;
     this.storageConfirmation = null;
     this.storageFile = null;
+    this.root.querySelector('.settings-storage-popover')?.remove();
     if (this.page === 'disk') this.leaveDiskPage();
     this.closeModelSelector();
     this.root.classList.remove('is-open');
@@ -923,15 +980,13 @@ export class SettingsPanel {
       'close-sponsor': () => { this.sponsorOpen = false; this.render(); },
       'close-sponsor-backdrop': () => { if (event.target === target) { this.sponsorOpen = false; this.render(); } },
       'choose-storage-directory': () => { this.storageConfirmation = { action: 'directory' }; this.render(); },
-      'confirm-storage-action': async () => {
-        const action = this.storageConfirmation?.action;
-        this.storageConfirmation = null;
+      'cancel-storage-action': () => this.dismissStorageConfirmation(),
+      'export-storage': () => {
+        if (this.storageBusy) return;
+        if (!this.storageExportConfig) return this.exportStorage();
+        this.storageConfirmation = { action: 'export' };
         this.render();
-        if (action === 'directory') await this.chooseStorageDirectory();
-        if (action === 'import') await this.importStorage(this.storageFile);
       },
-      'cancel-storage-action': () => { this.storageConfirmation = null; this.storageFile = null; this.render(); },
-      'export-storage': () => this.exportStorage(),
       'import-storage': () => this.root.querySelector('[data-storage-import]')?.click(),
       'disk-refresh': () => this.loadDiskSpace(),
       'disk-period': () => this.selectDiskPeriod(target),
@@ -2477,11 +2532,11 @@ export class SettingsPanel {
 
   renderData() {
     const busy = this.storageBusy ? 'disabled' : '';
-    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''}><span>全部画布和素材</span></label>`;
+    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''} ${busy}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''} ${busy}><span>全部画布和素材</span></label>`;
     return `<div class="settings-sections settings-storage-sections">
       <section class="settings-cache-card"><h3>数据目录</h3><input value="${escapeHtml(this.storage.dataDir || '正在读取...')}" disabled><div><button data-action="choose-storage-directory" ${busy}>${this.storageAction === 'directory' ? '处理中...' : '更换目录'}</button></div><p>更换目录会迁移全部数据；目标目录必须为空。</p></section>
-      <section class="settings-storage-card"><h3>导出数据</h3><div class="settings-storage-options">${options('storageExport')}</div><div><button data-action="export-storage" ${busy}>${this.storageAction === 'export' ? '<i class="settings-inline-spinner"></i>导出中...' : '导出 ZIP'}</button></div><p>勾选配置时，ZIP 中的 API Key 会加密保存。换设备导入后可能需要重新填写。</p></section>
-      <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据；仅支持当前版本导出的多画布数据包。</p></section>
+      <section class="settings-storage-card"><h3>导出数据</h3><div class="settings-storage-options">${options('storageExport')}</div><div><button data-action="export-storage" ${busy}>${this.storageAction === 'export' ? '<i class="settings-inline-spinner"></i>导出中...' : '导出 ZIP'}</button></div><p>勾选配置时，备份密码用于保护 ZIP 中的 API Key，换设备导入时也需要此密码。</p></section>
+      <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据。旧备份的 API Key 需在原电脑用新版重新导出才能迁移。</p></section>
       ${this.storageNotice ? `<p class="settings-storage-notice">${escapeHtml(this.storageNotice)}</p>` : ''}
     </div>`;
   }
@@ -2724,9 +2779,26 @@ export class SettingsPanel {
 
   renderStorageConfirmation() {
     const action = this.storageConfirmation?.action;
-    if (!action) return '';
+    if (!action || this.page !== 'data') return '';
+    const isExport = action === 'export';
     const isImport = action === 'import';
-    return `<section class="settings-storage-popover" role="alertdialog" aria-labelledby="settings-storage-title"><h3 id="settings-storage-title">${isImport ? '导入数据' : '更换数据目录'}</h3><p>${isImport ? '导入会覆盖所选配置或全部画布和素材，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。'}</p><div><button class="settings-primary-button" data-action="confirm-storage-action">继续</button><button class="settings-outline-button" data-action="cancel-storage-action">取消</button></div></section>`;
+    const showPassword = isExport || (isImport && this.storageImportConfig);
+    const title = isExport ? '导出数据' : isImport ? '导入数据' : '更换数据目录';
+    const description = isExport ? '请设置 6 至 128 个字符的备份密码。导入配置时需要此密码。'
+      : isImport ? '导入会覆盖所选配置或全部画布和素材，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。';
+    return `<form class="settings-storage-popover" role="alertdialog" aria-modal="true" aria-labelledby="settings-storage-title" aria-describedby="settings-storage-description">
+      <h3 id="settings-storage-title">${title}</h3>
+      <p id="settings-storage-description">${description}</p>
+      ${showPassword ? `<label>${isExport ? '备份密码' : '备份密码（旧包可留空）'}
+        <input type="password" data-backup-password autocomplete="${isExport ? 'new-password' : 'off'}">
+      </label>` : ''}
+      ${isExport ? '<label>确认备份密码<input type="password" data-backup-password-confirmation autocomplete="new-password"></label>' : ''}
+      <p class="settings-storage-password-error" role="alert" hidden></p>
+      <div>
+        <button type="submit" class="settings-primary-button">继续</button>
+        <button type="button" class="settings-outline-button" data-action="cancel-storage-action">取消</button>
+      </div>
+    </form>`;
   }
 
   syncFocusTrap() {
@@ -2771,7 +2843,16 @@ export class SettingsPanel {
     this.focusTrap = null;
     this.focusTrapTarget = null;
     const generated = this.diskGenerated && this.root.querySelector('.settings-disk-generated');
-    this.root.innerHTML = `<div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav aria-label="设置分类">${nav}<button type="button" data-action="close" data-return>${this.icon('arrow-left')}<span>返回应用</span></button></nav><main>${pages[this.page]()}</main></div></div>${this.renderSupplierConfirmation()}${this.renderStorageConfirmation()}${this.renderDiskConfirmation()}${sponsor}`;
+    const storagePopover = this.storageConfirmation && this.page === 'data' && this.root.querySelector('.settings-storage-popover');
+    this.root.innerHTML = `<div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置"><header><h1>设置</h1><button class="settings-close" data-action="close" aria-label="关闭">${this.icon('template-close')}</button></header><div class="settings-main"><nav aria-label="设置分类">${nav}<button type="button" data-action="close" data-return>${this.icon('arrow-left')}<span>返回应用</span></button></nav><main>${pages[this.page]()}</main></div></div>${this.renderSupplierConfirmation()}${storagePopover ? '' : this.renderStorageConfirmation()}${this.renderDiskConfirmation()}${sponsor}`;
+    if (storagePopover) this.root.append(storagePopover);
+    else if (this.storageConfirmation?.error) {
+      const error = this.root.querySelector('.settings-storage-password-error');
+      if (error) {
+        error.hidden = false;
+        error.textContent = this.storageConfirmation.error;
+      }
+    }
     if (generated) this.root.append(generated);
     else if (this.diskGenerated) this.root.insertAdjacentHTML('beforeend', this.renderDiskGenerated());
     if (selector) this.root.append(selector);

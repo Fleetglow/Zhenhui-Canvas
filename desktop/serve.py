@@ -2,9 +2,11 @@
 
 import asyncio
 import mimetypes
+import os
 import socket
 import sys
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 
@@ -44,9 +46,22 @@ def serve(listener):
     if not getattr(sys, "frozen", False):
         sys.path.insert(0, str(ROOT))
     from backend.main import application
+    from utils.data_lock import DataDirectoryBusy
 
     app = application.app
     port = listener.getsockname()[1]
+    lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def report_startup_error(app):
+        try:
+            async with lifespan(app):
+                yield
+        except DataDirectoryBusy as error:
+            print(error, file=sys.stderr, flush=True)
+            raise
+
+    app.router.lifespan_context = report_startup_error
 
     @app.get("/__desktop/running-jobs", include_in_schema=False)
     async def running_jobs():
@@ -58,22 +73,34 @@ def serve(listener):
 
     class DesktopServer(uvicorn.Server):
         async def startup(self, sockets=None):
+            try:
+                await super().startup(sockets=sockets)
+            except SystemExit:
+                if not self.lifespan.should_exit:
+                    raise
+                # Recent Uvicorn versions exit directly on lifespan startup failures.
+                self.should_exit = True
+            if not self.started or self.should_exit:
+                return
+
             loop = asyncio.get_running_loop()
             parent_closed = threading.Event()
+            parent_stdin = sys.stdin.fileno()
 
             def wait_for_parent():
                 try:
-                    sys.stdin.buffer.read()
+                    # Wait for EOF without holding Python's stdin buffer lock during shutdown.
+                    while os.read(parent_stdin, 4096):
+                        pass
                 finally:
                     parent_closed.set()
                     try:
                         loop.call_soon_threadsafe(setattr, self, "should_exit", True)
                     except RuntimeError:
-                        pass  # The event loop already closed after a startup failure.
+                        pass  # The event loop has already closed.
 
             threading.Thread(target=wait_for_parent, daemon=True).start()
-            await super().startup(sockets=sockets)
-            if self.started and not self.should_exit and not parent_closed.is_set():
+            if not parent_closed.is_set():
                 print(f"ZHENHUI_READY {port}", flush=True)
 
     server = DesktopServer(uvicorn.Config(

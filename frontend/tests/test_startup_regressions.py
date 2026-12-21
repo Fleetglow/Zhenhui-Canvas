@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -105,6 +106,39 @@ except DataDirectoryBusy:
         assert subprocess.run([*command, str(tmp_path)], timeout=10).returncode == 3
         assert subprocess.run([*command, str(other)], timeout=10).returncode == 0
     assert subprocess.run([*command, str(tmp_path)], timeout=10).returncode == 0
+
+
+def test_desktop_reports_busy_data_directory_without_parent_closing_stdin(tmp_path):
+    home = tmp_path / 'home'
+    data = tmp_path / 'data'
+    frontend = tmp_path / 'frontend'
+    config = (home / 'Library' / 'Application Support' if sys.platform == 'darwin' else home) / 'ZhenHui Canvas'
+    config.mkdir(parents=True)
+    data.mkdir()
+    frontend.mkdir()
+    (config / 'data-location.json').write_text(json.dumps({'dataDir': str(data)}), encoding='utf-8')
+    for page in ('index.html', 'canvas.html'):
+        (frontend / page).touch()
+    command = [sys.executable, '-c', '''
+import sys
+from pathlib import Path
+from desktop import serve
+serve.FRONTEND = Path(sys.argv[1])
+raise SystemExit(serve.main())
+''', str(frontend)]
+    env = {**os.environ, 'APPDATA': str(home), 'HOME': str(home)}
+    with lock_data_directory(data), (tmp_path / 'stderr.log').open('w+b') as stderr:
+        with subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr) as child:
+            try:
+                code = child.wait(timeout=20)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        stderr.seek(0)
+        errors = stderr.read().decode('utf-8', errors='replace')
+    assert code == 1, errors
+    assert '数据目录已由另一个网页端或桌面版使用' in errors
+    assert 'Fatal Python error' not in errors
 
 
 def test_moving_storage_transfers_the_lock_and_keeps_source_contents(tmp_path, monkeypatch):

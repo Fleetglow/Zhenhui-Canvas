@@ -28,6 +28,7 @@ from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_pat
 from services.assets import RETAINED_ASSETS_FILE, parse_retained_assets, read_retained_assets
 from services.common import _paths_overlap, project_dict
 from services.disk_assets import legacy_retained_project_assets
+from utils.backup_encryption import PORTABLE_SETTINGS_NAME, encrypt_backup_settings
 from utils.data_lock import DATA_LOCK_NAME, DataDirectoryBusy, lock_data_directory
 from utils.file_utils import is_safe_basename
 from services.conversations import ConversationService
@@ -108,17 +109,29 @@ class StorageService:
         }
 
 
-    def archive_paths(self, include_config: bool, include_project: bool, destination, *, inspiration=None):
+    def portable_settings(self, password: bytes) -> bytes:
+        settings = self.settings.load_settings()
+        if any(is_encrypted(str(item.get("apiKey") or "")) for item in self.settings._api_key_holders(settings)):
+            raise HTTPException(400, "部分 API Key 无法在本机读取，请在原电脑导出，或重新填写密钥后再导出")
+        raw = json.dumps(settings, ensure_ascii=False).encode("utf-8")
+        if len(raw) > MAX_IMPORT_META_BYTES:
+            raise HTTPException(400, "配置过大，无法导出")
+        return encrypt_backup_settings(raw, password)
+
+
+    def archive_paths(self, include_config: bool, include_project: bool, destination, *, inspiration=None, portable_settings=None):
         root = "zhenhui-canvas-backup"
-        manifest = {"version": 2, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
+        version = 3 if portable_settings is not None else 2
+        manifest = {"version": version, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
         destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         if include_config:
-            # 导出保留密文（decrypt=False 保留既有 enc:v2；_encrypt_in_place 补加密旧版
-            # settings.json 遗留的明文键），避免明文 API Key 落盘到备份包；
-            # 密文绑定本机 .key，跨机恢复时解不开，需在设置中重新填写 API Key。
-            settings = self.settings.load_settings(decrypt=False) if self.config.settings_file.exists() else self.settings.default_settings()
-            self.settings._encrypt_in_place(settings)
-            destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
+            if portable_settings is not None:
+                destination.writestr(f"{root}/{PORTABLE_SETTINGS_NAME}", portable_settings, compress_type=zipfile.ZIP_STORED)
+            else:
+                # 自动回滚备份只在本机使用，保留原来的本机加密格式。
+                settings = self.settings.load_settings(decrypt=False)
+                self.settings._encrypt_in_place(settings)
+                destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
             if inspiration is not None:
                 destination.writestr(f"{root}/inspiration-preferences.json", inspiration, compress_type=zipfile.ZIP_STORED)
         if include_project:
@@ -357,14 +370,14 @@ class StorageService:
             incoming_base = self._normalize_base_url(item.get("baseURL"))
             if local_item is None:
                 if incoming_base:
-                    notices.append(f"新增平台「{label}」的接口地址来自数据包，请确认可信后再填写 API Key")
+                    notices.append(f"新增平台「{label}」的接口地址来自数据包，请确认此地址可信")
                 for group in item.get("groups", []):
                     if self._normalize_base_url(group.get("baseURL")):
-                        notices.append(f"新增平台「{label}」的分组「{group['name']}」接口地址来自数据包，请确认可信后再填写 API Key")
+                        notices.append(f"新增平台「{label}」的分组「{group['name']}」接口地址来自数据包，请确认此地址可信")
                 for model_id, model in (item.get("modelSettings") or {}).items():
                     model_base = self._normalize_base_url(model.get("baseURL"))
                     if model_base and model_base != incoming_base:
-                        notices.append(f"新增平台「{label}」的模型「{model_id}」接口地址来自数据包，请确认可信后再填写 API Key")
+                        notices.append(f"新增平台「{label}」的模型「{model_id}」接口地址来自数据包，请确认此地址可信")
                 merged.append(item)
                 continue
             # 保持备份与本机两份原始连接独立，最终地址确定后再处理下层凭据。
@@ -372,7 +385,7 @@ class StorageService:
             item = {**source, "groups": [], "modelSettings": {}}
             if local_base and local_base != incoming_base:
                 item.update({field: local_item[field] for field in ("baseURL", "protocol", "connectionMode", "apiKey")})
-                notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址、协议与连接方式")
+                notices.append(f"平台「{label}」的接口地址与数据包内不一致，已保留本机地址、协议、连接方式和 API Key")
             local_groups = {group["id"]: group for group in local_item["groups"]}
             archived_groups = {group["id"]: group for group in source["groups"]}
             retained_groups = {
@@ -401,7 +414,7 @@ class StorageService:
                 elif address(incoming["baseURL"]) != address(final["baseURL"]):
                     group["apiKey"] = ""
                 if local_group is None and address(group["baseURL"]):
-                    notices.append(f"平台「{label}」新增分组「{group['name']}」的接口地址来自数据包，请确认可信后再填写 API Key")
+                    notices.append(f"平台「{label}」新增分组「{group['name']}」的接口地址来自数据包，请确认此地址可信")
                 item["groups"].append(group)
 
             for kind in ("imageModels", "textModels"):
@@ -442,7 +455,7 @@ class StorageService:
                         if address(resolved["baseURL"]) == address(chosen["baseURL"]):
                             model["apiKey"] = chosen["apiKey"]
                 if not old_group and address(model.get("baseURL")) not in {"", address(group_platform(item, group)["baseURL"])}:
-                    notices.append(f"平台「{label}」新增模型「{model_id}」的接口地址来自数据包，请确认可信后再填写 API Key")
+                    notices.append(f"平台「{label}」新增模型「{model_id}」的接口地址来自数据包，请确认此地址可信")
                 if model:
                     item["modelSettings"][model_id] = {"name": model_id, **model}
             merged.append(item)
@@ -701,8 +714,10 @@ class StorageService:
             version = int(manifest.get("version", 0))
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="只支持多画布数据包")
-        if version != 2:
+        if version not in (2, 3):
             raise HTTPException(status_code=400, detail="只支持多画布数据包")
+        if version == 3 and f"{root}{PORTABLE_SETTINGS_NAME}" not in names:
+            raise HTTPException(status_code=400, detail="数据包缺少加密配置")
         return root, names, budget
 
 
@@ -715,17 +730,28 @@ class StorageService:
         return index_bytes
 
 
-    def _import_config_from_archive(self, archive, root: str, budget: dict) -> tuple[list, list]:
-        """[R-34] 导入配置（**会改写线上设置**），返回 (无法解密的条目, 合并提示)。
-
-        调用方必须在调用**之前**把 applied_config 置位：本函数内部就会写盘，
-        等到它返回再置位，异常路径就会跳过回滚。
-        """
-        imported = json.loads(self._read_zip_member(archive, f"{root}settings.json", budget).decode("utf-8"))
-        self.settings._decrypt_api_keys(imported)
-        legacy_platforms = {str(item.get("id")) for item in imported.get("platforms", [])
-                            if not isinstance(item.get("groups"), list)}
-        restored = self.settings.normalize_settings(imported)
+    def _prepare_import_config(self, archive, root: str, budget: dict, *, portable_settings: bytes | None = None) -> tuple[dict, list[str], list[str]]:
+        """读取并合并导入配置，供创建回滚备份后写盘。"""
+        invalid = "数据包内的配置格式无效"
+        try:
+            raw = (self._read_zip_member(archive, f"{root}settings.json", budget)
+                   if portable_settings is None else portable_settings)
+            imported = json.loads(raw.decode("utf-8"))
+            if not isinstance(imported, dict) or not isinstance(imported.get("platforms"), list):
+                raise HTTPException(400, invalid)
+            if portable_settings is None:
+                self.settings._decrypt_api_keys(imported)
+            legacy_platforms = {str(item.get("id")) for item in imported["platforms"]
+                                if not isinstance(item.get("groups"), list)}
+            restored = self.settings.normalize_settings(imported)
+            for holder in self.settings._api_key_holders(restored):
+                key = holder.get("apiKey")
+                if key is not None and not isinstance(key, str):
+                    raise HTTPException(400, invalid)
+            # 确认归一化结果能按设置文件的格式写入，再创建回滚备份。
+            json.dumps(restored, ensure_ascii=False).encode("utf-8")
+        except (AttributeError, TypeError, ValueError, RecursionError):
+            raise HTTPException(400, invalid) from None
         restored, notices = self._merge_imported_settings(
             restored, has_preferences=isinstance(imported.get("modelPreferences"), dict), legacy_platforms=legacy_platforms,
         )
@@ -741,9 +767,8 @@ class StorageService:
                 if is_encrypted(str(model.get("apiKey", ""))):
                     undecryptable.append(f"{label} / {model_id}")
         if undecryptable:
-            logger.warning(f"备份中的 API Key 无法在本机解密（.key 不匹配），需在设置中重新填写: {undecryptable}")
-        self.settings._write_settings(restored)
-        return undecryptable, notices
+            logger.warning("旧备份中的 API Key 无法在本机解密：%s", undecryptable)
+        return restored, undecryptable, notices
 
 
     def _stage_import_projects(self, archive, names, root: str, budget: dict, index_bytes: bytes) -> Path:
@@ -771,7 +796,7 @@ class StorageService:
             result["imported"]["config"] = True
             notices = []
             if undecryptable:
-                notices.append(f"以下 API Key 无法在本机解密（备份密钥 .key 不匹配），需在设置中重新填写：{'、'.join(undecryptable)}")
+                notices.append(f"旧数据包中以下 API Key 无法在本机恢复：{'、'.join(undecryptable)}。请在原电脑用新版重新导出，或在设置中重新填写")
                 result["undecryptable"] = undecryptable
             # [R-07] 把「接口地址被保留为本机值」这类差异如实告诉用户，而不是静默处理
             notices.extend(config_notices)

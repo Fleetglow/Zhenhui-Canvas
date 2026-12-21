@@ -9,7 +9,7 @@
 #   传递依赖（starlette / anyio / h11 / httpcore / pydantic_core / certifi / idna 等）
 #   由这些直接依赖的元数据自动求解，无需在此重复登记。
 #
-# 生成命令：python -m pip freeze | grep -iE '^(fastapi|uvicorn|pydantic|httpx|pillow|python-multipart|pyyaml)=='
+# 生成命令：python -m pip freeze | grep -iE '^(fastapi|uvicorn|pydantic|httpx|pillow|python-multipart|pyyaml|pycryptodomex)=='
 # 更新方式：升级前先在干净虚拟环境执行同一命令，评审差异后再更新本文件。
 #
 # 已知局限：只锁直接依赖，传递依赖仍由解析器自由求解；
@@ -21,3 +21,4 @@ httpx==0.28.1
 Pillow==12.3.0
 python-multipart==0.0.32
 PyYAML==6.0.3
+pycryptodomex==3.24.2

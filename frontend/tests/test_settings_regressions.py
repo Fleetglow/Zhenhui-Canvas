@@ -52,7 +52,9 @@ def import_platform(storage, source):
     with zipfile.ZipFile(packet, 'w') as archive:
         archive.writestr('settings.json', json.dumps({'platforms': [source]}))
     with zipfile.ZipFile(packet) as archive:
-        return storage._import_config_from_archive(archive, '', {'extracted': 0})
+        restored, undecryptable, notices = storage._prepare_import_config(archive, '', {'extracted': 0})
+    storage.settings._write_settings(restored)
+    return undecryptable, notices
 
 
 def test_same_address_import_keeps_model_key(services):
@@ -75,6 +77,16 @@ def test_backup_keeps_local_connection_pair(services):
     resolved = model_connection(restored, restored['modelSettings']['text'], model_group(restored, 'text'))
     assert (resolved['baseURL'], resolved['apiKey']) == (local_group['baseURL'], 'fixture-local-model')
     assert notices
+
+
+def test_backup_reports_local_platform_key_retained_after_address_conflict(services):
+    settings, storage, _ = services
+    settings._write_settings(settings.normalize_settings({'platforms': [platform()]}))
+    _, notices = import_platform(storage, platform('https://archive.example.invalid/v1', apiKey='fixture-archive'))
+    restored = settings.load_settings()['platforms'][0]
+    assert restored['baseURL'] == 'https://supplier.example.invalid/v1'
+    assert restored['apiKey'] == 'fixture-platform'
+    assert any('API Key' in notice and '本机' in notice for notice in notices)
 
 
 def test_group_reuses_key_on_unchanged_address(services):

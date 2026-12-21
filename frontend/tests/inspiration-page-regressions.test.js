@@ -128,22 +128,47 @@ test('inspiration backup sends browser preferences and restores them only from a
   };
   const requests = [];
   let result = { success: true, path: 'backup.zip' };
-  let ok = true;
-  const methods = settings.slice(settings.indexOf('  async exportStorage()'), settings.indexOf('  async loadApiSettings()'));
+  let status = 200;
+  let headers = new Headers();
+  const methods = settings.slice(settings.indexOf('  confirmStorageAction('), settings.indexOf('  async loadApiSettings()'));
   const makePanel = new Function('fetch', 'readInspirationBackup', 'restoreInspirationBackup', `return new (class {${methods}})()`);
   const panel = makePanel(async (url, options) => {
     requests.push({ url, options });
-    return { ok, json: async () => result };
+    return { ok: status === 200, status, headers, json: async () => result };
   }, () => readInspirationBackup(storage), data => restoreInspirationBackup(data, storage));
   Object.assign(panel, {
     storageExportConfig: true, storageExportProject: false,
     storageImportConfig: true, storageImportProject: false,
     render() {}, reloadProject() {},
   });
-  await panel.exportStorage();
+  const backupPassword = ' 中文备份密码用于回归测试 ';
+  const passwordInput = { value: '', focus() {} };
+  const confirmationInput = { value: '', focus() {} };
+  const error = { hidden: true, textContent: '' };
+  const fields = {
+    '[data-backup-password]': passwordInput,
+    '[data-backup-password-confirmation]': confirmationInput,
+    '.settings-storage-password-error': error,
+  };
+  const form = { querySelector: selector => fields[selector] };
+  panel.storageConfirmation = { action: 'export' };
+  for (const [password, confirmation] of [['短密码', '短密码'], ['甲'.repeat(129), '甲'.repeat(129)], ['　'.repeat(6), '　'.repeat(6)], [backupPassword, backupPassword.trim()]]) {
+    passwordInput.value = password;
+    confirmationInput.value = confirmation;
+    panel.confirmStorageAction(form);
+    assert.equal(requests.length, 0);
+    assert.equal(error.hidden, false);
+  }
+  passwordInput.value = confirmationInput.value = backupPassword;
+  const exportRequest = panel.confirmStorageAction(form);
+  panel.confirmStorageAction(form);
+  assert.equal(requests.length, 1);
+  await exportRequest;
   assert.deepEqual(JSON.parse(requests[0].options.body ?? 'null'), {
     inspiration: { favorites: { builtin: ['site:old'], skills: [] }, sources: [{ id: 'legacy-source', enabled: false }] },
+    backupPassword,
   });
+  assert.equal(requests[0].url, '/api/storage/export?includeConfig=true&includeProject=false');
   panel.storageExportConfig = false;
   panel.storageExportProject = true;
   await panel.exportStorage();
@@ -152,17 +177,69 @@ test('inspiration backup sends browser preferences and restores them only from a
   const favorites = { builtin: ['site:new'], skills: ['legacy-skill'] };
   const sources = [{ id: 'first', name: '收藏来源', enabled: false }, { id: 'second', enabled: true }];
   const unchanged = [...stored];
-  result = { imported: { config: true } };
-  await panel.importStorage(new Blob());
-  assert.deepEqual([...stored], unchanged);
+  const file = new Blob();
+  status = 500;
   result = { imported: { config: true }, inspiration: { favorites, sources } };
-  ok = false;
-  await panel.importStorage(new Blob());
+  await panel.importStorage(file);
   assert.deepEqual([...stored], unchanged);
-  ok = true;
-  await panel.importStorage(new Blob());
+  assert.equal(panel.storageConfirmation, null);
+  assert.equal(requests[2].options.headers['X-Backup-Password'], undefined);
+
+  status = 400;
+  headers = new Headers({ 'X-Backup-Password-Required': '1' });
+  result = { detail: '备份密码不正确' };
+  await panel.importStorage(file, backupPassword);
+  assert.deepEqual(panel.storageConfirmation, { action: 'import', error: result.detail });
+  assert.equal(panel.storageFile, file);
+  assert.equal(panel.storageBusy, false);
+  assert.equal(requests[3].url, '/api/storage/import?includeConfig=true&includeProject=false');
+  assert.equal(requests[3].options.body, file);
+  assert.equal(requests[3].options.headers['X-Backup-Password'], Buffer.from(backupPassword, 'utf8').toString('base64'));
+  assert.deepEqual([...stored], unchanged);
+
+  status = 200;
+  result = { imported: { config: true } };
+  passwordInput.value = '';
+  await panel.confirmStorageAction(form);
+  assert.equal(panel.storageConfirmation, null);
+  assert.equal(panel.storageFile, null);
+  assert.equal(requests[4].options.body, file);
+  assert.equal(requests[4].options.headers['X-Backup-Password'], undefined);
+  assert.deepEqual([...stored], unchanged);
+  panel.storageBusy = false; // 浏览器刷新后会重新创建面板。
+  result = { imported: { config: true }, inspiration: { favorites, sources } };
+  await panel.importStorage(file, backupPassword);
   assert.deepEqual(JSON.parse(stored.get(STORAGE_KEYS.inspirationFavorites)), favorites);
   assert.deepEqual(JSON.parse(stored.get(STORAGE_KEYS.inspirationSourcePreferences)), sources);
+});
+
+test('closing settings discards an import password prompt that arrives after reopening', async () => {
+  const source = await readFile(new URL('../src/SettingsPanel.js', import.meta.url), 'utf8');
+  const importer = source.slice(source.indexOf('  async importStorage('), source.indexOf('  async loadApiSettings()'));
+  const lifecycle = source.slice(source.indexOf('  open(trigger) {'), source.indexOf('  closeModelSelector() {'));
+  const makePanel = new Function('fetch', 'document', 'loadGeneralSettings', `return new (class {${importer}${lifecycle}})()`);
+  let respond;
+  const panel = makePanel(() => new Promise(resolve => { respond = resolve; }), {}, async () => {});
+  const classes = new Set();
+  const noop = () => {};
+  Object.assign(panel, {
+    root: { classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) }, querySelector: noop },
+    storageImportConfig: true, storageFile: null, storageConfirmation: null, storageSession: 0,
+    render: noop, loadApiSettings: noop, closePreferenceMenu: noop, pendingModelPreferences: {},
+    cancelApiVerification: noop, cancelFetch: noop, closeSupplierEditor: noop, closeModelSelector: noop,
+  });
+  panel.open();
+  const pending = panel.importStorage(new Blob(), '测试用备份密码');
+  panel.close(true);
+  panel.open();
+  respond({
+    ok: false, status: 400, headers: new Headers({ 'X-Backup-Password-Required': '1' }),
+    json: async () => ({ detail: '备份密码不正确' }),
+  });
+  await pending;
+  assert.equal(panel.storageConfirmation, null);
+  assert.equal(panel.storageFile, null);
+  assert.equal(panel.storageBusy, false);
 });
 
 test('inspiration project errors fit in the mobile layout', () => {

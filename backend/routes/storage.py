@@ -1,12 +1,16 @@
 import asyncio
 import copy
 import logging
+import os
 import re
 import shutil
 import uuid
 import zipfile
+from base64 import b64decode
+from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
 
 from constants import MAX_IMPORT_META_BYTES, ROLLBACK_FAILED_SUFFIX
@@ -20,8 +24,32 @@ from utils import (
     atomic_write_bytes,
     sniff_image_mime,
 )
+from utils.backup_encryption import PORTABLE_SETTINGS_NAME, SETTINGS_OVERHEAD, decrypt_backup_settings
 
 logger = logging.getLogger(__name__)
+
+
+def _decrypt_portable_settings(request: Request, storage, archive, name: str, budget: dict) -> bytes:
+    retry = {"X-Backup-Password-Required": "1"}
+    encoded = request.headers.get("X-Backup-Password")
+    if not encoded:
+        raise HTTPException(400, "请输入此数据包的备份密码", headers=retry)
+    try:
+        # 128 Unicode characters fit in at most 512 UTF-8 bytes before Base64.
+        if len(encoded) > 684:
+            raise ValueError
+        password = b64decode(encoded, validate=True).decode("utf-8")
+        if not 6 <= len(password) <= 128 or not password.strip():
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, "备份密码无效，请重新输入", headers=retry) from None
+    payload = storage._read_zip_member(archive, name, budget, limit=MAX_IMPORT_META_BYTES + SETTINGS_OVERHEAD)
+    if len(payload) <= SETTINGS_OVERHEAD:
+        raise HTTPException(400, "数据包内的加密配置已损坏")
+    try:
+        return decrypt_backup_settings(payload, password.encode("utf-8"))
+    except ValueError:
+        raise HTTPException(400, "备份密码不正确，或加密配置已损坏", headers=retry) from None
 
 
 class DiskCleanupRequest(BaseModel):
@@ -58,7 +86,8 @@ class InspirationPreferences(BaseModel):
 
 
 class StorageExportRequest(BaseModel):
-    inspiration: InspirationPreferences
+    inspiration: InspirationPreferences | None = None
+    backupPassword: str = Field(default="", repr=False)
 
 
 def build_router(config, runtime, storage_service, templates_service, upstream_service, thumbnails, history):
@@ -171,10 +200,19 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
         if not includeConfig and not includeProject:
             raise HTTPException(status_code=400, detail="至少选择一项导出数据")
         inspiration = None
-        if includeConfig and options is not None:
-            inspiration = options.inspiration.model_dump_json(exclude_unset=True).encode("utf-8")
-            if len(inspiration) > MAX_IMPORT_META_BYTES:
-                raise HTTPException(status_code=400, detail="灵感页偏好过大，无法导出")
+        password = b""
+        if includeConfig:
+            value = options.backupPassword if options is not None else ""
+            if not 6 <= len(value) <= 128 or not value.strip():
+                raise HTTPException(400, "请设置 6 至 128 个字符的备份密码")
+            try:
+                password = value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise HTTPException(400, "备份密码含有无效字符") from None
+            if options.inspiration is not None:
+                inspiration = options.inspiration.model_dump_json(exclude_unset=True).encode("utf-8")
+                if len(inspiration) > MAX_IMPORT_META_BYTES:
+                    raise HTTPException(400, "灵感页偏好过大，无法导出")
 
         def choose():
             import tkinter as tk
@@ -202,17 +240,32 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
         if not selected:
             return {"cancelled": True}
         target = Path(selected).expanduser().resolve()
+        temporary = None
         try:
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-                storage_service.archive_paths(includeConfig, includeProject, archive, inspiration=inspiration)
+            portable_settings = storage_service.portable_settings(password) if includeConfig else None
+            with NamedTemporaryFile(dir=target.parent, prefix=".export-", suffix=".zip", delete=False) as file:
+                temporary = Path(file.name)
+                with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as archive:
+                    storage_service.archive_paths(includeConfig, includeProject, archive,
+                                                  inspiration=inspiration, portable_settings=portable_settings)
+                if os.name == "posix":
+                    # 新文件默认仅所有者读写。覆盖时也保留原文件更严格的权限。
+                    with suppress(FileNotFoundError):
+                        os.fchmod(file.fileno(), target.stat().st_mode & 0o600)
+            temporary.replace(target)
         except OSError as error:
             # [P0-9] OSError 原文含目标绝对路径，只写日志
             logger.exception("[P0-9] 导出数据包失败: %s", error)
             raise HTTPException(status_code=500, detail="导出失败，请检查目标位置是否可写") from error
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("无法清理导出临时文件", exc_info=True)
         result = {"success": True, "path": str(target)}
         if includeConfig:
-            result["notice"] = "API Key 随包加密（enc:v2），仅本机可还原；跨机恢复需重新填写 API Key"
-            logger.info("导出数据包：API Key 以 enc:v2 密文写入，跨机需重填")
+            result["notice"] = "在另一台电脑导入配置时，输入此备份密码即可恢复 API Key"
         return result
 
 
@@ -240,7 +293,8 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
             logger.info("导入包已接收 %d 字节", written)
             with zipfile.ZipFile(source) as archive:
                 root, names, budget = storage_service._validate_import_archive(archive)
-                has_config_in_zip = f"{root}settings.json" in names
+                portable_member = f"{root}{PORTABLE_SETTINGS_NAME}"
+                has_config_in_zip = portable_member in names or f"{root}settings.json" in names
                 has_project_in_zip = f"{root}projects.json" in names and f"{root}templates/prompt-templates.json" in names
                 will_import_config = includeConfig and has_config_in_zip
                 will_import_project = includeProject and has_project_in_zip
@@ -264,11 +318,16 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
                         inspiration = InspirationPreferences.model_validate_json(raw).model_dump(exclude_unset=True)
                     except ValueError:
                         raise HTTPException(status_code=400, detail="数据包内灵感页偏好格式无效") from None
+                if includeConfig:
+                    portable_settings = (_decrypt_portable_settings(request, storage_service, archive, portable_member, budget)
+                                         if portable_member in names else None)
+                    restored, undecryptable, config_notices = storage_service._prepare_import_config(
+                        archive, root, budget, portable_settings=portable_settings,
+                    )
                 backup = storage_service.create_backup(includeConfig, includeProject)
                 if includeConfig:
-                    # 写盘发生在 _import_config_from_archive 内部，标记必须在调用前就置位
                     applied_config = True
-                    undecryptable, config_notices = storage_service._import_config_from_archive(archive, root, budget)
+                    storage_service.settings._write_settings(restored)
                 if includeProject:
                     # staging 阶段不碰线上数据；真正替换是下面这句 swap
                     staging = storage_service._stage_import_projects(archive, names, root, budget, index_bytes)

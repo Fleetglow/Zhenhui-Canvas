@@ -193,7 +193,7 @@ class SettingsService:
 
 
     def load_settings(self, path: Optional[Path] = None, decrypt: bool = True) -> Dict[str, Any]:
-        """读取设置。decrypt=False 时保留 enc:v2 密文（用于导出/备份，避免明文落盘；不写盘、无副作用）。"""
+        """读取设置。decrypt=False 时保留本机密文，供回滚备份使用。"""
         if path is None:
             path = self.config.settings_file
         if not path.exists():

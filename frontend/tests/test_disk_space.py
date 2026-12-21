@@ -1,8 +1,11 @@
 """Exercise disk cleanup against disposable asset files and real API routes."""
 import asyncio
+import json
 import os
+import stat
 import sys
 import time
+from base64 import b64encode
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from zipfile import ZipFile
@@ -27,6 +30,7 @@ from services.storage import StorageService
 from services.templates import TemplateService
 from services.upstream import UpstreamService
 from state import RuntimeState
+from utils.backup_encryption import PORTABLE_SETTINGS_NAME, encrypt_backup_settings
 from utils.config import AppConfig
 
 DISK = '/api/storage/disk-space'
@@ -159,6 +163,23 @@ def export_backup(client, monkeypatch, target, options, **kwargs):
     return target.read_bytes()
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='requires POSIX file permissions')
+@pytest.mark.parametrize('previous_mode, expected', [(None, 0o600), (0o400, 0o400), (0o600, 0o600)])
+def test_export_does_not_broaden_backup_permissions(disk_app, tmp_path, monkeypatch, previous_mode, expected):
+    app, _, _ = disk_app
+    target = tmp_path / 'project.zip'
+    if previous_mode is not None:
+        target.touch()
+        target.chmod(previous_mode)
+    previous_umask = os.umask(0o022)
+    try:
+        with TestClient(app) as client:
+            export_backup(client, monkeypatch, target, PROJECT_BACKUP)
+    finally:
+        os.umask(previous_umask)
+    assert stat.S_IMODE(target.stat().st_mode) == expected
+
+
 def test_exported_png_can_be_imported_even_when_highly_compressible(disk_app, tmp_path, monkeypatch):
     app, _, _ = disk_app
     asset = tmp_path / 'assets/input/white.png'
@@ -226,23 +247,97 @@ def test_template_trash_survives_import_and_rollback(disk_app, tmp_path, monkeyp
         assert trash.read_bytes() == expected
 
 
+@pytest.mark.parametrize('portable', [False, True])
+def test_malformed_backup_settings_do_not_rotate_rollbacks(disk_app, tmp_path, portable):
+    app, _, store = disk_app
+    previous = {store.create_backup(True, False) for _ in range(3)}
+    before = store.config.settings_file.read_bytes() if store.config.settings_file.exists() else None
+    root = 'zhenhui-canvas-backup'
+    target = tmp_path / 'invalid.zip'
+    malformed = b'{"platforms":[null]}'
+    password = b'fixture-backup-password'
+    headers = {'X-Backup-Password': b64encode(password).decode()} if portable else {}
+    with ZipFile(target, 'w') as archive:
+        archive.writestr(f'{root}/manifest.json', json.dumps({'version': 3 if portable else 2}))
+        if portable:
+            archive.writestr(f'{root}/{PORTABLE_SETTINGS_NAME}', encrypt_backup_settings(malformed, password))
+        else:
+            archive.writestr(f'{root}/settings.json', malformed)
+
+    with TestClient(app) as client:
+        response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=target.read_bytes(), headers=headers)
+    assert response.status_code == 400, response.text
+    assert set(store.config.backup_dir.glob('backup-*.zip')) == previous
+    assert (store.config.settings_file.read_bytes() if store.config.settings_file.exists() else None) == before
+
+
 def test_inspiration_preferences_travel_with_configuration(disk_app, tmp_path, monkeypatch):
-    app, _, _ = disk_app
+    app, _, store = disk_app
     inspiration = {
         'favorites': {'builtin': ['sample'], 'skills': []},
         'sources': [{'id': 'source-a', 'name': '收藏来源', 'enabled': False},
                     {'id': 'source-b', 'enabled': True}],
     }
     with TestClient(app) as client:
+        password = '测试用备份密码不用于生产123'
         packet = export_backup(client, monkeypatch, tmp_path / 'config.zip', CONFIG_BACKUP,
-                               json={'inspiration': inspiration})
-        response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=packet)
+                               json={'inspiration': inspiration, 'backupPassword': password})
+        headers = {'X-Backup-Password': b64encode(password.encode()).decode()}
+        response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=packet, headers=headers)
         assert response.is_success, response.text
         assert response.json().get('inspiration') == inspiration
-        old_packet = export_backup(client, monkeypatch, tmp_path / 'old.zip', CONFIG_BACKUP)
+        old_packet = store.create_backup(True, False).read_bytes()
         response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=old_packet)
         assert response.is_success, response.text
         assert 'inspiration' not in response.json()
+
+
+def test_configuration_backup_restores_keys_in_another_local_protection_scope(disk_app, tmp_path, monkeypatch):
+    app, _, store = disk_app
+
+    def no_dpapi(*args, **kwargs):
+        raise OSError('use separate legacy key files to simulate different local protection scopes')
+
+    monkeypatch.setattr('utils.encryption._dpapi_crypt', no_dpapi)
+    source_keys = ['fixture-source-platform', 'fixture-source-group', 'fixture-source-model']
+    settings = store.settings
+    store.config.app_config_dir = tmp_path / 'source-account'
+    settings._write_settings(settings.normalize_settings({'platforms': [{
+        'id': 'supplier', 'baseURL': 'https://supplier.example.invalid', 'apiKey': source_keys[0],
+        'groups': [{'id': 'group', 'textModels': ['text'], 'apiKey': source_keys[1]}],
+        'modelSettings': {'text': {'apiKey': source_keys[2]}},
+    }]}))
+    source_bytes = store.config.settings_file.read_bytes()
+    password = ' 测试用备份密码不用于生产123 '
+    with TestClient(app) as client:
+        target = tmp_path / 'cross-machine.zip'
+        packet = export_backup(client, monkeypatch, target, CONFIG_BACKUP, json={'backupPassword': password})
+        with ZipFile(target) as archive:
+            for name in archive.namelist():
+                content = archive.read(name)
+                assert not any(key.encode() in content for key in (*source_keys, password))
+            assert 'zhenhui-canvas-backup/settings.json' not in archive.namelist()
+
+        store.config.app_config_dir = tmp_path / 'destination-account'
+        settings._write_settings(settings.normalize_settings({'platforms': [{
+            'id': 'supplier', 'baseURL': 'https://supplier.example.invalid', 'apiKey': 'fixture-destination',
+        }]}))
+        before_import = store.config.settings_file.read_bytes()
+        for attempt in (None, '错误的备份密码不用于生产123'):
+            headers = {'X-Backup-Password': b64encode(attempt.encode()).decode()} if attempt else {}
+            response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=packet, headers=headers)
+            assert response.status_code == 400
+            assert response.headers['X-Backup-Password-Required'] == '1'
+            assert store.config.settings_file.read_bytes() == before_import
+            assert not store.config.backup_dir.exists()
+        headers = {'X-Backup-Password': b64encode(password.encode()).decode()}
+        response = client.post('/api/storage/import', params=CONFIG_BACKUP, content=packet, headers=headers)
+        assert response.is_success, response.text
+        restored = settings.load_settings()['platforms'][0]
+        assert [restored['apiKey'], restored['groups'][0]['apiKey'], restored['modelSettings']['text']['apiKey']] == source_keys
+        restored_bytes = store.config.settings_file.read_bytes()
+        assert restored_bytes != source_bytes
+        assert not any(key.encode() in restored_bytes for key in source_keys)
 
 
 def test_thumbnail_cleanup_rejects_missing_or_stale_confirmation(disk_app, tmp_path):

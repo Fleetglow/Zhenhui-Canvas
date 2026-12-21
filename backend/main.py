@@ -88,6 +88,7 @@ def create_application(config: AppConfig | None = None) -> Application:
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:3004", "http://localhost:3004"],
         allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+        expose_headers=["X-Backup-Password-Required"],
     )
     app.add_middleware(RequestSizeLimitMiddleware)
     app.add_middleware(CrossSiteGuardMiddleware)
