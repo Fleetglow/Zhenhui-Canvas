@@ -46,15 +46,46 @@ class StorageService:
         self.sse = sse
         self.templates = templates
         self._data_lock = None
+        self._directory_switch_error = ""
 
     @contextmanager
     def lock_current_directory(self):
-        self._data_lock = lock_data_directory(self.config.data_dir)
+        self._data_lock = self._activate_pending_directory()
+        if self._data_lock is None:
+            self._data_lock = lock_data_directory(self.config.data_dir)
         try:
             yield
         finally:
             self._data_lock.close()
             self._data_lock = None
+
+    def _activate_pending_directory(self):
+        """启动时先锁定待切换目录，保存成功后才启用。"""
+        target = self.config.pending_data_dir
+        if target is None:
+            return None
+
+        try:
+            new_lock = lock_data_directory(target)
+            try:
+                self.config.save_data_location(target)
+            except BaseException:
+                new_lock.close()
+                raise
+        except DataDirectoryBusy:
+            self._directory_switch_error = "待切换目录正在使用，仍使用当前目录。关闭占用该目录的应用后重启即可重试。"
+        except FileNotFoundError:
+            self._directory_switch_error = "待切换目录不可用，仍使用当前目录。恢复该目录后重启即可重试。"
+        except (OSError, ValueError):
+            logger.exception("无法切换数据目录：%s", target)
+            self._directory_switch_error = "待切换目录或目录设置无法写入，仍使用当前目录。请检查后重启重试。"
+        else:
+            self.config.apply_data_dir(target)
+            self.config.degraded = False
+            self.config.degraded_reason = ""
+            self._directory_switch_error = ""
+            return new_lock
+        return None
 
     def choose_startup_directory(self, target: Path) -> bool:
         """保存桌面启动时的选择，返回是否需要重启以加载已有数据。"""
@@ -75,6 +106,26 @@ class StorageService:
         except DataDirectoryBusy as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return True
+
+    def select_data_directory(self, target: Path) -> None:
+        """保存下次启动的选择，或在重新选择当前目录时取消切换。"""
+        source = self.config.data_dir.resolve()
+        if target == source:
+            if self.config.pending_data_dir is not None:
+                self.config.save_data_location(self.config.saved_data_dir or source)
+                self._directory_switch_error = ""
+            return
+        if _paths_overlap(source, target):
+            raise HTTPException(status_code=400, detail="目标目录不能是当前数据目录的子目录或父目录")
+        if self.jobs.running_job_count():
+            raise HTTPException(status_code=409, detail="请等正在运行的任务结束后再更换数据目录")
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            with lock_data_directory(target):
+                self.config.save_data_location(self.config.saved_data_dir or source, pending=target)
+        except DataDirectoryBusy as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        self._directory_switch_error = ""
 
     def move_data_directory(self, target: Path):
         """Reserve the empty destination before copying, then transfer the active lock."""
@@ -120,13 +171,17 @@ class StorageService:
 
 
     def storage_layout(self):
-        # [P0-7] 暴露数据目录降级标志，供前端提示用户（配置目录不可达时已回退默认目录）
+        # 当前目录与重启后的选择分别返回，刷新设置页时也能显示待切换状态。
+        pending = self.config.pending_data_dir
         return {
             "dataDir": str(self.config.data_dir),
             "defaultDataDir": str(self.config.default_data_dir),
             "hasSavedDataDir": self.config.location_file.is_file(),
             "degraded": self.config.degraded,
             "degradedReason": self.config.degraded_reason,
+            "pendingDataDir": str(pending) if pending is not None else None,
+            "restartRequired": pending is not None,
+            "directorySwitchError": self._directory_switch_error if pending is not None else "",
         }
 
 

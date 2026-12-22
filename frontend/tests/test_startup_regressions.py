@@ -206,6 +206,86 @@ def test_desktop_startup_can_select_existing_data_without_merging(tmp_path, monk
     assert index.read_text(encoding='utf-8') == '{"projects": [], "workspaces": []}'
 
 
+@pytest.fixture
+def scheduled_storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(AppConfig, '_get_documents_dir', staticmethod(lambda: tmp_path / 'Documents'))
+    monkeypatch.delenv('ZHENHUI_DESKTOP', raising=False)
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'config'))
+    source, target = (tmp_path / name for name in ('current', 'selected'))
+    source.mkdir()
+    target.mkdir()
+    jobs = Mock()
+    jobs.running_job_count.return_value = 0
+    config = AppConfig.load(custom_data_dir=source)
+    config.save_data_location(source)
+    return StorageService(config, None, jobs, None, None, None), source, target
+
+
+@pytest.mark.parametrize('unavailable', ['busy', 'missing'])
+def test_pending_directory_falls_back_and_retries_on_restart(scheduled_storage, unavailable):
+    store, source, target = scheduled_storage
+    (source / 'settings.json').write_text('{}', encoding='utf-8')
+    with store.lock_current_directory():
+        store.select_data_directory(target)
+        assert store.config.data_dir == source
+
+    def assert_original_directory_is_used():
+        restarted = StorageService(AppConfig.load(), None, None, None, None, None)
+        with restarted.lock_current_directory():
+            layout = restarted.storage_layout()
+            assert layout['dataDir'] == str(source)
+            assert layout['pendingDataDir'] == str(target)
+            assert layout['directorySwitchError']
+            with pytest.raises(DataDirectoryBusy):
+                lock_data_directory(source)
+
+    if unavailable == 'busy':
+        with lock_data_directory(target):
+            assert_original_directory_is_used()
+    else:
+        detached = target.rename(target.with_name('detached'))
+        assert_original_directory_is_used()
+        assert not target.exists()
+        detached.rename(target)
+
+    restarted = StorageService(AppConfig.load(), None, None, None, None, None)
+    with restarted.lock_current_directory():
+        layout = restarted.storage_layout()
+        assert layout['dataDir'] == str(target)
+        assert layout['pendingDataDir'] is None
+        assert not layout['directorySwitchError']
+        assert restarted.config.settings_file == target / 'settings.json'
+        with pytest.raises(DataDirectoryBusy):
+            lock_data_directory(target)
+        lock_data_directory(source).close()
+    assert AppConfig.load().data_dir == target
+    assert (source / 'settings.json').read_text(encoding='utf-8') == '{}'
+    assert not (target / 'settings.json').exists()
+
+
+def test_selecting_current_directory_cancels_pending_switch(scheduled_storage):
+    store, source, target = scheduled_storage
+    with store.lock_current_directory():
+        store.select_data_directory(target)
+        store.select_data_directory(source)
+        assert store.storage_layout()['pendingDataDir'] is None
+    restarted = StorageService(AppConfig.load(), None, None, None, None, None)
+    with restarted.lock_current_directory():
+        assert restarted.config.data_dir == source
+
+
+def test_pending_directory_remains_visible_without_changing_current_storage(scheduled_storage):
+    store, source, target = scheduled_storage
+    with store.lock_current_directory():
+        store.select_data_directory(target)
+        layout = store.storage_layout()
+        assert layout['dataDir'] == str(source)
+        assert layout['pendingDataDir'] == str(target)
+        assert layout['restartRequired'] is True
+        assert AppConfig.load().data_dir == source
+
+
 def test_launcher_bounds_wait_for_backend(launcher, monkeypatch):
     _, processes = launcher
     ready = Mock()

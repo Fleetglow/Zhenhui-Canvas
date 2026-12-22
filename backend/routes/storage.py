@@ -184,13 +184,12 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
                 raise HTTPException(status_code=500, detail="无法打开目录选择窗口，请重试") from error
         if not selected:
             return {"cancelled": True, **storage_service.storage_layout()}
-        target = Path(selected).expanduser().resolve()
         try:
-            storage_service.move_data_directory(target)
+            storage_service.select_data_directory(Path(selected).expanduser().resolve())
         except OSError as error:
             # [P0-9] 异常原文含本机绝对路径，只写日志
-            logger.exception("[P0-9] 数据目录迁移失败: %s", error)
-            raise HTTPException(status_code=500, detail="数据迁移失败，请检查目标目录是否可写后重试") from error
+            logger.exception("[P0-9] 保存数据目录失败: %s", error)
+            raise HTTPException(status_code=500, detail="无法保存数据目录，请检查目标目录是否可写后重试") from error
         return storage_service.storage_layout()
 
 

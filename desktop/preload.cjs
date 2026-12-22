@@ -42,6 +42,7 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html
     setTheme,
     openCanvas: (url) => ipcRenderer.invoke('canvas:open', url),
     showHome: (url) => ipcRenderer.invoke('workspace:home', url),
+    restart: () => ipcRenderer.invoke('workspace:restart'),
     onHomeShown: (callback) => { handleHomeShown = callback; },
     setCanvasTitle: (title) => ipcRenderer.send('canvas:title', title),
     onCanvasRename: (callback) => {

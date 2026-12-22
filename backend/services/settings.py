@@ -24,12 +24,7 @@ class SettingsService:
         self.runtime = runtime
 
     def default_settings(self):
-        platforms = [
-            {"id": "63355", "name": "63355", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
-            {"id": "plato-ai", "name": "柏拉图AI", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": ["gpt-image-2", "gpt-image-gemini-3-flash"], "textModels": ["gpt-5.5", "deepseek-v3.2"]},
-            {"id": "apikui", "name": "APIkui", "baseURL": "https://", "apiKey": "", "protocol": "openai", "imageModels": [], "textModels": []},
-        ]
-        return self.normalize_settings({"activePlatformId": "plato-ai", "platforms": platforms})
+        return self.normalize_settings({"platforms": []})
 
 
     def normalize_settings(self, payload):

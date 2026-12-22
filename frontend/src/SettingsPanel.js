@@ -76,12 +76,8 @@ function mergeModelPreferences(base, changes) {
 
 function defaultApiSettings() {
   return {
-    activePlatformId: 'plato-ai',
-    platforms: [
-      { id: '63355', name: '63355', baseURL: 'https://', protocol: 'openai', imageModels: [], textModels: [] },
-      { id: 'plato-ai', name: '柏拉图AI', baseURL: 'https://', protocol: 'openai', imageModels: ['gpt-image-2', 'gpt-image-gemini-3-flash'], textModels: ['gpt-5.5', 'deepseek-v3.2'] },
-      { id: 'apikui', name: 'APIkui', baseURL: 'https://', protocol: 'openai', imageModels: [], textModels: [] },
-    ],
+    activePlatformId: '',
+    platforms: [],
     modelPreferences: {
       priority: [],
       image: { rememberSelection: true, platformId: '', modelId: '', quality: '自动', resolution: '1K', ratio: '3:4', count: 1, background: 'opaque' },
@@ -633,6 +629,8 @@ export class SettingsPanel {
   }
 
   async chooseStorageDirectory() {
+    if (this.storageBusy) return;
+    const storageSession = this.storageSession;
     this.storageBusy = true;
     this.storageAction = 'directory';
     this.storageNotice = '';
@@ -642,10 +640,13 @@ export class SettingsPanel {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       if (!data.cancelled) {
-        this.storage = data;
-        this.storageNotice = '数据目录已迁移，正在刷新';
-        this.reloadProject();
+        if (!data.restartRequired) {
+          this.storageNotice = this.storage.pendingDataDir ? '已取消待切换目录' : '已在使用所选目录';
+        } else if (this.storageSession === storageSession && this.page === 'data') {
+          this.storageConfirmation = { action: 'restart' };
+        }
       }
+      this.storage = data;
     } catch (error) {
       this.storageNotice = `更换目录失败：${error.message}`;
     } finally {
@@ -660,7 +661,7 @@ export class SettingsPanel {
   }
 
   dismissStorageConfirmation() {
-    const action = { directory: 'choose-storage-directory', export: 'export-storage', import: 'import-storage' }[this.storageConfirmation?.action];
+    const action = { restart: 'choose-storage-directory', export: 'export-storage', import: 'import-storage' }[this.storageConfirmation?.action];
     this.storageConfirmation = null;
     this.storageFile = null;
     this.render();
@@ -687,7 +688,6 @@ export class SettingsPanel {
     const file = this.storageFile;
     this.storageConfirmation = null;
     this.storageFile = null;
-    if (action === 'directory') return this.chooseStorageDirectory();
     if (action === 'export') return this.exportStorage(backupPassword);
     if (action === 'import') return this.importStorage(file, backupPassword);
   }
@@ -965,6 +965,7 @@ export class SettingsPanel {
       return;
     }
     if ((this.diskConfirmation || this.diskGenerated) && !event.target.closest('.settings-disk-confirmation, .settings-disk-generated')) return;
+    if (this.storageConfirmation?.action === 'restart' && !event.target.closest('.settings-storage-popover')) return;
     if (!target) return;
 
     const actions = {
@@ -979,8 +980,17 @@ export class SettingsPanel {
       'sponsor': () => { this.sponsorOpen = true; this.render(); },
       'close-sponsor': () => { this.sponsorOpen = false; this.render(); },
       'close-sponsor-backdrop': () => { if (event.target === target) { this.sponsorOpen = false; this.render(); } },
-      'choose-storage-directory': () => { this.storageConfirmation = { action: 'directory' }; this.render(); },
+      'choose-storage-directory': () => this.chooseStorageDirectory(),
       'cancel-storage-action': () => this.dismissStorageConfirmation(),
+      'restart-for-storage': async () => {
+        this.dismissStorageConfirmation();
+        try {
+          await window.zhenhuiDesktop.restart();
+        } catch {
+          this.storageNotice = '重启失败，请关闭应用后重新打开。';
+          this.render();
+        }
+      },
       'export-storage': () => {
         if (this.storageBusy) return;
         if (!this.storageExportConfig) return this.exportStorage();
@@ -2534,7 +2544,11 @@ export class SettingsPanel {
     const busy = this.storageBusy ? 'disabled' : '';
     const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''} ${busy}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''} ${busy}><span>全部画布和素材</span></label>`;
     return `<div class="settings-sections settings-storage-sections">
-      <section class="settings-cache-card"><h3>数据目录</h3><input value="${escapeHtml(this.storage.dataDir || '正在读取...')}" disabled><div><button data-action="choose-storage-directory" ${busy}>${this.storageAction === 'directory' ? '处理中...' : '更换目录'}</button></div><p>更换目录会迁移全部数据；目标目录必须为空。</p></section>
+      <section class="settings-cache-card"><h3>当前数据目录</h3><input value="${escapeHtml(this.storage.dataDir || '正在读取...')}" disabled><div><button data-action="choose-storage-directory" ${busy}>${this.storageAction === 'directory' ? '处理中...' : '更换目录'}</button></div>
+        <p>只更换保存位置，不迁移原目录数据。重启应用后生效。</p>
+        ${this.storage.pendingDataDir ? `<p>待切换目录 ${escapeHtml(this.storage.pendingDataDir)}</p><p>重新选择当前目录可取消切换。</p>` : ''}
+        ${this.storage.directorySwitchError ? `<p role="alert">${escapeHtml(this.storage.directorySwitchError)}</p>` : ''}
+      </section>
       <section class="settings-storage-card"><h3>导出数据</h3><div class="settings-storage-options">${options('storageExport')}</div><div><button data-action="export-storage" ${busy}>${this.storageAction === 'export' ? '<i class="settings-inline-spinner"></i>导出中...' : '导出 ZIP'}</button></div><p>勾选配置时，备份密码用于保护 ZIP 中的 API Key，换设备导入时也需要此密码。</p></section>
       <section class="settings-storage-card"><h3>导入数据</h3><div class="settings-storage-options">${options('storageImport')}</div><div><input data-storage-import type="file" accept=".zip,application/zip" hidden><button data-action="import-storage" ${busy}>${this.storageAction === 'import' ? '<i class="settings-inline-spinner"></i>导入中...' : '从 ZIP 导入'}</button></div><p>导入会覆盖所选数据，并自动备份当前数据。旧备份的 API Key 需在原电脑用新版重新导出才能迁移。</p></section>
       ${this.storageNotice ? `<p class="settings-storage-notice">${escapeHtml(this.storageNotice)}</p>` : ''}
@@ -2780,12 +2794,22 @@ export class SettingsPanel {
   renderStorageConfirmation() {
     const action = this.storageConfirmation?.action;
     if (!action || this.page !== 'data') return '';
+    if (action === 'restart') {
+      const canRestart = Boolean(window.zhenhuiDesktop?.restart);
+      return `<div class="settings-storage-popover" role="alertdialog" aria-modal="true" aria-labelledby="settings-storage-title" aria-describedby="settings-storage-description">
+        <h3 id="settings-storage-title">数据目录已保存</h3>
+        <p id="settings-storage-description">重启${canRestart ? '应用' : '服务'}后，新目录才会生效。</p>
+        <div>
+          <button type="button" class="settings-outline-button" data-action="cancel-storage-action">稍后重启</button>
+          ${canRestart ? '<button type="button" class="settings-primary-button" data-action="restart-for-storage">现在重启</button>' : ''}
+        </div>
+      </div>`;
+    }
     const isExport = action === 'export';
-    const isImport = action === 'import';
-    const showPassword = isExport || (isImport && this.storageImportConfig);
-    const title = isExport ? '导出数据' : isImport ? '导入数据' : '更换数据目录';
+    const showPassword = isExport || this.storageImportConfig;
+    const title = isExport ? '导出数据' : '导入数据';
     const description = isExport ? '请设置 6 至 128 个字符的备份密码。导入配置时需要此密码。'
-      : isImport ? '导入会覆盖所选配置或全部画布和素材，并自动创建备份。' : '更换目录会迁移全部数据，原目录将保留。';
+      : '导入会覆盖所选配置或全部画布和素材，并自动创建备份。';
     return `<form class="settings-storage-popover" role="alertdialog" aria-modal="true" aria-labelledby="settings-storage-title" aria-describedby="settings-storage-description">
       <h3 id="settings-storage-title">${title}</h3>
       <p id="settings-storage-description">${description}</p>

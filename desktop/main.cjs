@@ -535,7 +535,7 @@ function reorderTab(id, beforeId) {
   sendTabs();
 }
 
-async function quit() {
+async function quit(restart = false) {
   if (tabRequest) await tabRequest.catch(console.error);
   if (allowQuit || shuttingDown) return;
   shuttingDown = true;
@@ -554,7 +554,8 @@ async function quit() {
         const { response } = await dialog.showMessageBox(window, {
           type: 'warning', title: TITLE,
           message: count === null ? '暂时无法确认是否还有任务在运行。' : '还有生成或 Agent 任务在运行。',
-          detail: '退出会停止本地处理。', buttons: ['继续运行', '退出'], cancelId: 0, defaultId: 0,
+          detail: restart ? '重启会停止本地处理。' : '退出会停止本地处理。',
+          buttons: ['继续运行', restart ? '重启' : '退出'], cancelId: 0, defaultId: 0,
         });
         if (response !== 1) return;
       }
@@ -576,6 +577,7 @@ async function quit() {
     // Close the home renderer before shutting down the local server so its event streams can disconnect.
     if (tabs.has(HOME)) await removeTab(HOME, true);
     await stopBackend();
+    if (restart) app.relaunch();
     allowQuit = true;
   } catch (error) {
     if (backendOrigin && !tabs.size) createTab(HOME, '首页', `${ORIGIN}/`);
@@ -656,6 +658,9 @@ ipcMain.on('workspace:tab-menu', (event, id, x, y) => {
 ipcMain.on('workspace:reorder', (event, id, beforeId) => { if (trustedWorkspace(event)) reorderTab(id, beforeId); });
 ipcMain.handle('canvas:open', (event, url) => { if (sendingTab(event)) openCanvas(url); });
 ipcMain.handle('workspace:home', (event, url) => { if (sendingTab(event)) showHome(url); });
+ipcMain.handle('workspace:restart', (event) => {
+  if (sendingTab(event)) return quit(true);
+});
 ipcMain.on('canvas:title', (event, title) => {
   const tab = sendingTab(event);
   if (!tab || tab === tabs.get(HOME) || typeof title !== 'string' || !title.trim()) return;
