@@ -39,6 +39,7 @@ const themeFile = () => path.join(app.getPath('userData'), 'workspace-theme');
 const sessionFile = () => path.join(app.getPath('userData'), 'workspace-session.json');
 const storagePromptFile = () => path.join(app.getPath('userData'), 'storage-prompt-seen');
 let tabRequest;
+let storageSetup;
 const tabs = new Map();
 
 async function restoreWorkspace() {
@@ -116,43 +117,41 @@ async function promptForStorageDirectory() {
   const { dataDir, hasSavedDataDir, degradedReason } = await desktopJson('/api/storage');
   if ((shown === '1' && hasSavedDataDir && !degradedReason) || shuttingDown || window.isDestroyed()) return;
 
-  while (!shuttingDown && !window.isDestroyed()) {
-    const { response } = await dialog.showMessageBox(window, {
-      title: TITLE,
-      type: degradedReason ? 'warning' : 'info',
-      message: degradedReason ? '当前无法使用原数据目录' : '设置画布数据目录',
-      detail: `${degradedReason ? `${degradedReason}\n\n` : ''}当前目录为 ${dataDir}。画布、素材和设置将保存在这里，你也可以在设置中更换目录。`,
-      buttons: [degradedReason ? '继续打开' : '使用当前目录', '更换目录'], defaultId: 0, cancelId: 0,
-    });
-    if (shuttingDown || window.isDestroyed() || (response === 0 && degradedReason)) return;
-    let directory = null;
-    if (response === 1) {
-      const choice = await dialog.showOpenDialog(window, {
-        title: '选择甄绘画布数据目录', defaultPath: dataDir, properties: ['openDirectory', 'createDirectory'],
-      });
-      if (choice.canceled) continue;
-      [directory] = choice.filePaths;
-    }
-    if (shuttingDown || window.isDestroyed()) return;
-    let result;
-    try {
-      result = await desktopJson('/__desktop/storage-directory', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory }), signal: undefined,
-      });
-    } catch (error) {
-      if (!shuttingDown && !window.isDestroyed()) {
-        await dialog.showMessageBox(window, { title: TITLE, type: 'error', message: '无法保存数据目录', detail: error.message });
-      }
-      continue;
-    }
-    if (result.restart) {
-      await stopBackend();
-      if (shuttingDown || window.isDestroyed()) return;
-      await startBackend();
-    }
-    await writeFile(storagePromptFile(), '1').catch((error) => console.warn('无法记录数据目录提示状态：', error));
-    return;
-  }
+  const setup = { dataDir, degradedReason, directory: null };
+  storageSetup = setup;
+  updateCaption();
+  const result = await new Promise((resolve) => {
+    setup.done = resolve;
+    window.once('closed', resolve);
+    window.webContents.send('workspace:storage-setup', { dataDir, degradedReason });
+  });
+  window.removeListener('closed', setup.done);
+  storageSetup = undefined;
+  if (shuttingDown || window.isDestroyed()) return;
+  updateCaption();
+  if (!result?.restart) return;
+  await stopBackend();
+  if (!shuttingDown && !window.isDestroyed()) await startBackend();
+}
+
+async function chooseStorageDirectory(setup) {
+  const choice = await dialog.showOpenDialog(window, {
+    title: '选择甄绘画布数据目录', defaultPath: setup.directory ?? setup.dataDir,
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (choice.canceled || shuttingDown) return null;
+  [setup.directory] = choice.filePaths;
+  return setup.directory;
+}
+
+async function saveStorageDirectory({ directory, degradedReason }) {
+  // Continuing in a temporary directory must preserve the unavailable directory for next launch.
+  if (!directory && degradedReason) return { restart: false };
+  const result = await desktopJson('/__desktop/storage-directory', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory }), signal: undefined,
+  });
+  await writeFile(storagePromptFile(), '1').catch((error) => console.warn('无法记录数据目录提示状态：', error));
+  return result;
 }
 
 function routeDesktopRequests() {
@@ -205,7 +204,7 @@ function titleBarOverlay() {
   const loading = shuttingDown || !tabs.size;
   const dark = nativeTheme.shouldUseDarkColors && !loading;
   return {
-    color: loading ? '#ffffff' : USE_ACRYLIC ? '#00000000' : (dark ? '#24272d' : '#edf0f5'),
+    color: storageSetup || (!loading && USE_ACRYLIC) ? '#00000000' : loading ? '#ffffff' : (dark ? '#24272d' : '#edf0f5'),
     symbolColor: dark ? '#e5e8ef' : '#343a47',
     height: BAR_HEIGHT - 1,
   };
@@ -573,6 +572,7 @@ async function quit() {
     }
     await activation;
     await themeWrite;
+    await storageSetup?.saving?.catch(() => {});
     // Close the home renderer before shutting down the local server so its event streams can disconnect.
     if (tabs.has(HOME)) await removeTab(HOME, true);
     await stopBackend();
@@ -619,6 +619,29 @@ async function loadCloseIcon() {
 
 ipcMain.on('workspace:ready', (event) => { if (trustedWorkspace(event)) sendTabs(); });
 ipcMain.handle('workspace:close-icon', (event) => trustedWorkspace(event) ? loadCloseIcon() : null);
+ipcMain.handle('workspace:choose-storage', async (event) => {
+  const setup = storageSetup;
+  if (!trustedWorkspace(event) || !setup || shuttingDown || setup.choosing || setup.saving || setup.result) return null;
+  setup.choosing = true;
+  try { return await chooseStorageDirectory(setup); }
+  finally { setup.choosing = false; }
+});
+ipcMain.handle('workspace:save-storage', async (event) => {
+  const setup = storageSetup;
+  if (!trustedWorkspace(event) || !setup || shuttingDown || setup.choosing || setup.saving || setup.result) return { error: '暂时无法保存数据目录，请重试。' };
+  setup.saving = saveStorageDirectory(setup);
+  try {
+    setup.result = await setup.saving;
+    return {};
+  } catch (error) {
+    return { error: error.message };
+  } finally {
+    setup.saving = undefined;
+  }
+});
+ipcMain.on('workspace:storage-dismissed', (event) => {
+  if (trustedWorkspace(event) && storageSetup?.result) storageSetup.done(storageSetup.result);
+});
 ipcMain.on('workspace:theme', (event, theme) => {
   if ((theme !== 'light' && theme !== 'dark') || !sendingTab(event) || nativeTheme.themeSource === theme) return;
   nativeTheme.themeSource = theme;

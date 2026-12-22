@@ -18,7 +18,7 @@
     "productName": "甄绘画布",
     "directories": { "output": "dist" },
     "icon": "logo.png",
-    "files": ["main.cjs", "preload.cjs", "workspace.html", "workspace.css", "workspace.js", "orb-loading.svg", "logo.png"],
+    "files": ["main.cjs", "preload.cjs", "workspace.html", "workspace.css", "workspace.js", "sweep.js", "orb-loading.svg", "logo.png"],
     "extraResources": [
       { "from": "build/backend", "to": "backend" },
       { "from": "../frontend/src/icons.js", "to": "tab-icons/icons.mjs" }

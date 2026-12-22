@@ -8,6 +8,10 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html
     tabMenu: (id, x, y) => ipcRenderer.send('workspace:tab-menu', id, x, y),
     reorder: (id, beforeId) => ipcRenderer.send('workspace:reorder', id, beforeId),
     getCloseIcon: () => ipcRenderer.invoke('workspace:close-icon'),
+    onStorageSetup: (callback) => ipcRenderer.on('workspace:storage-setup', (_event, setup) => callback(setup)),
+    chooseStorage: () => ipcRenderer.invoke('workspace:choose-storage'),
+    saveStorage: () => ipcRenderer.invoke('workspace:save-storage'),
+    storageDismissed: () => ipcRenderer.send('workspace:storage-dismissed'),
     onTabs: (callback) => {
       ipcRenderer.on('workspace:tabs', (_event, tabs, active, saving) => callback(tabs, active, saving));
       ipcRenderer.send('workspace:ready');

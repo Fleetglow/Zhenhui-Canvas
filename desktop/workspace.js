@@ -2,6 +2,12 @@ const tabs = document.querySelector('#tabs');
 const newCanvas = document.querySelector('#new-canvas');
 const loading = document.querySelector('#workspace-loading');
 const loadingMessage = loading.querySelector('p');
+const storageSetup = document.querySelector('#storage-setup');
+const storagePath = document.querySelector('#storage-path');
+const storageWarning = document.querySelector('#storage-warning');
+const storageError = document.querySelector('#storage-error');
+const storageChoose = document.querySelector('#storage-choose');
+const storageConfirm = document.querySelector('#storage-confirm');
 let draggedId;
 let dropTarget;
 let tabState;
@@ -10,6 +16,102 @@ let closeIcon;
 
 document.body.classList.toggle('mac', navigator.platform.startsWith('Mac'));
 document.body.classList.toggle('acrylic', new URLSearchParams(location.search).get('acrylic') === '1');
+
+function showStoragePath(path) {
+  storagePath.textContent = path;
+  storagePath.title = path;
+}
+
+function showStorageError(message) {
+  storageError.textContent = message;
+  storageError.hidden = !message;
+}
+
+function setStorageBusy(busy) {
+  storageChoose.disabled = busy;
+  storageConfirm.disabled = busy;
+}
+
+window.workspace.onStorageSetup(({ dataDir, degradedReason }) => {
+  showStoragePath(dataDir);
+  storageWarning.textContent = degradedReason ? `${degradedReason}\n继续使用将本次数据保存在上方目录。` : '';
+  storageWarning.hidden = !degradedReason;
+  loading.hidden = true;
+  storageSetup.hidden = false;
+  storageSetup.focus();
+  window.DesktopSweep?.warmSweep(storageConfirm, 'center');
+});
+
+storageSetup.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return;
+  event.preventDefault();
+  (event.target === storageChoose || (event.shiftKey && event.target === storageSetup)
+    ? storageConfirm : storageChoose).focus();
+});
+
+storageChoose.addEventListener('click', async () => {
+  setStorageBusy(true);
+  try {
+    const path = await window.workspace.chooseStorage();
+    if (path) {
+      showStoragePath(path);
+      storageWarning.hidden = true;
+      showStorageError('');
+    }
+  } catch {
+    showStorageError('无法打开目录选择窗口，请重试。');
+  } finally {
+    setStorageBusy(false);
+    storageChoose.focus();
+  }
+});
+
+storageConfirm.addEventListener('click', async () => {
+  setStorageBusy(true);
+  showStorageError('');
+  const confirmLabel = storageConfirm.textContent;
+  storageConfirm.textContent = '正在保存目录…';
+  let error;
+  try { ({ error } = await window.workspace.saveStorage()); }
+  catch { error = '无法保存数据目录，请重试。'; }
+  finally { storageConfirm.textContent = confirmLabel; }
+  if (error) {
+    showStorageError(error);
+    setStorageBusy(false);
+    storageConfirm.focus();
+    return;
+  }
+
+  const revealLoading = () => {
+    if (storageSetup.hidden) return;
+    storageSetup.hidden = true;
+    loading.hidden = false;
+  };
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(deadline);
+    revealLoading();
+    window.workspace.storageDismissed();
+  };
+  let stopSweep;
+  const deadline = setTimeout(() => {
+    if (stopSweep) stopSweep();
+    else finish();
+  }, 6000);
+  const sweep = window.DesktopSweep;
+  try {
+    stopSweep = sweep?.sweepPage({
+      ...sweep.sweepFrom(storageConfirm, 'center'),
+      work: Promise.resolve(), change: revealLoading, onFinish: finish,
+    });
+    if (stopSweep) return;
+  } catch (error) {
+    console.warn('启动过渡动画不可用', error);
+  }
+  finish();
+});
 
 newCanvas.addEventListener('click', async () => {
   newCanvas.disabled = true;
@@ -121,7 +223,7 @@ function renderTabs(items, active) {
 window.workspace.onTabs((items, active, saving) => {
   const message = saving ? '正在保存，完成后会自动关闭' : '正在启动甄绘画布…';
   if (loadingMessage.textContent !== message) loadingMessage.textContent = message;
-  loading.hidden = !saving && items.length > 0;
+  loading.hidden = !storageSetup.hidden || (!saving && items.length > 0);
   tabState = [items, active];
   if (!draggedId) renderTabs(items, active);
 });

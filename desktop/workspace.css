@@ -116,4 +116,81 @@ body:has(#workspace-loading:not([hidden])) #tabs { visibility: hidden; }
   text-align: center;
 }
 #workspace-loading p { margin: 0; }
-#workspace-loading[hidden] { display: none; }
+#workspace-loading[hidden], #storage-setup[hidden], #storage-setup [hidden] { display: none; }
+
+body:has(#storage-setup:not([hidden])),
+body:has(#storage-setup:not([hidden])) #workspace-bar {
+  background: #e9e9e9;
+  border-color: transparent;
+}
+body:has(#storage-setup:not([hidden])) #tabs { visibility: hidden; }
+#storage-setup {
+  position: fixed;
+  inset: 38px 0 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow: auto;
+  color-scheme: light;
+  color: #000509e3;
+  font: 16px/24px "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+#storage-setup:focus { outline: none; }
+.storage-panel {
+  width: min(600px, 100%);
+  overflow: hidden;
+  background: #fff;
+  border-radius: 32px;
+  box-shadow: inset 0 0 0 1px #00002d17, 0 8px 32px #0f172a14;
+  text-align: center;
+}
+#storage-title {
+  margin: 0;
+  padding: 16px 24px 15px;
+  border-bottom: 1px solid #00002d17;
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+}
+.storage-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 16px;
+  padding: 40px;
+}
+.storage-content p { margin: 0; }
+.storage-directory { display: flex; width: 100%; gap: 8px; }
+#storage-path, #storage-choose {
+  height: 40px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #00002d17;
+  font-size: 14px;
+  line-height: 20px;
+}
+#storage-path {
+  flex: 1;
+  min-width: 0;
+  padding-block: 10px;
+  overflow: hidden;
+  background: #00005505;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#storage-choose { flex: 0 0 80px; white-space: nowrap; }
+#storage-confirm {
+  padding: 12px 32px;
+  border-radius: 999px;
+  background: #1c2024;
+  color: #fff;
+}
+#storage-setup button { font-weight: 600; }
+#storage-setup button:enabled { cursor: pointer; }
+#storage-choose:hover:enabled { background: #00005508; }
+#storage-confirm:hover:enabled { background: #30363c; }
+#storage-setup button:focus-visible { outline-color: #3e63dd; outline-offset: 3px; }
+.storage-warning { color: #b42318; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.storage-warning:not([hidden]) { white-space: pre-line; }

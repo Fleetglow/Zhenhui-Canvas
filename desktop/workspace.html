@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'">
   <title>甄绘画布</title>
   <link rel="stylesheet" href="workspace.css">
+  <script defer src="sweep.js"></script>
   <script defer src="workspace.js"></script>
 </head>
 <body>
@@ -20,5 +21,20 @@
     <img src="orb-loading.svg" width="128" height="128" alt="">
     <p>正在启动甄绘画布…</p>
   </div>
+  <section id="storage-setup" role="dialog" aria-modal="true" aria-labelledby="storage-title" tabindex="-1" hidden>
+    <div class="storage-panel">
+      <h1 id="storage-title">数据保存</h1>
+      <div class="storage-content">
+        <p>设置数据保存目录，资产将保存在此处，建议选择C盘以外的位置</p>
+        <p id="storage-warning" class="storage-warning" hidden></p>
+        <div class="storage-directory">
+          <div id="storage-path" aria-label="数据保存目录" aria-live="polite"></div>
+          <button id="storage-choose" type="button">更换目录</button>
+        </div>
+        <p id="storage-error" class="storage-warning" role="alert" hidden></p>
+        <button id="storage-confirm" type="button">开始使用</button>
+      </div>
+    </div>
+  </section>
 </body>
 </html>
