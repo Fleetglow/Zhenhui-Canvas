@@ -14,9 +14,9 @@ const PROJECT_ID = /^[a-f0-9]{32}$/;
 const BAR_HEIGHT = 38;
 const ICON = path.join(__dirname, 'logo.png');
 const IS_MAC = process.platform === 'darwin';
-const USE_MICA = process.platform === 'win32' && Number(release().split('.')[2]) >= 22621;
+const USE_ACRYLIC = process.platform === 'win32' && Number(release().split('.')[2]) >= 22621;
 const workspaceUrl = pathToFileURL(path.join(__dirname, 'workspace.html'));
-if (USE_MICA) workspaceUrl.searchParams.set('mica', '1');
+if (USE_ACRYLIC) workspaceUrl.searchParams.set('acrylic', '1');
 const WORKSPACE = workspaceUrl.href;
 const webPreferences = {
   preload: path.join(__dirname, 'preload.cjs'),
@@ -28,7 +28,7 @@ const webPreferences = {
 let window;
 let backend;
 let backendOrigin;
-let started = false;
+let stoppingBackend;
 let shuttingDown = false;
 let allowQuit = false;
 let restoredWorkspace = false;
@@ -37,6 +37,7 @@ let activation = Promise.resolve();
 let themeWrite = Promise.resolve();
 const themeFile = () => path.join(app.getPath('userData'), 'workspace-theme');
 const sessionFile = () => path.join(app.getPath('userData'), 'workspace-session.json');
+const storagePromptFile = () => path.join(app.getPath('userData'), 'storage-prompt-seen');
 let tabRequest;
 const tabs = new Map();
 
@@ -74,6 +75,7 @@ function startBackend() {
     : process.env.ZHENHUI_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const args = app.isPackaged ? [] : ['-u', path.join(__dirname, 'serve.py')];
   return new Promise((resolve, reject) => {
+    let started = false;
     const child = backend = spawn(command, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdin.on('error', () => {});
     let lastError = '';
@@ -92,11 +94,65 @@ function startBackend() {
     child.once('error', (error) => { clearTimeout(deadline); reject(error); });
     child.once('close', (code) => {
       clearTimeout(deadline);
-      if (backend === child) backend = undefined;
+      if (backend === child) {
+        backend = undefined;
+        backendOrigin = undefined;
+      }
       if (!started) reject(new Error(lastError.trim() || `本地服务已退出（${code}）。`));
-      else if (!shuttingDown) dialog.showErrorBox(TITLE, '本地服务意外退出。当前窗口仍可暂存草稿，请保存后重新启动。');
+      else if (!shuttingDown && !stoppingBackend) dialog.showErrorBox(TITLE, '本地服务意外退出。当前窗口仍可暂存草稿，请保存后重新启动。');
     });
   });
+}
+
+async function desktopJson(route, options) {
+  const response = await fetch(`${backendOrigin}${route}`, { signal: AbortSignal.timeout(8000), ...options });
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+  return data;
+}
+
+async function promptForStorageDirectory() {
+  const shown = await readFile(storagePromptFile(), 'utf8').catch(() => null);
+  const { dataDir, hasSavedDataDir, degradedReason } = await desktopJson('/api/storage');
+  if ((shown === '1' && hasSavedDataDir && !degradedReason) || shuttingDown || window.isDestroyed()) return;
+
+  while (!shuttingDown && !window.isDestroyed()) {
+    const { response } = await dialog.showMessageBox(window, {
+      title: TITLE,
+      type: degradedReason ? 'warning' : 'info',
+      message: degradedReason ? '当前无法使用原数据目录' : '设置画布数据目录',
+      detail: `${degradedReason ? `${degradedReason}\n\n` : ''}当前目录为 ${dataDir}。画布、素材和设置将保存在这里，你也可以在设置中更换目录。`,
+      buttons: [degradedReason ? '继续打开' : '使用当前目录', '更换目录'], defaultId: 0, cancelId: 0,
+    });
+    if (shuttingDown || window.isDestroyed() || (response === 0 && degradedReason)) return;
+    let directory = null;
+    if (response === 1) {
+      const choice = await dialog.showOpenDialog(window, {
+        title: '选择甄绘画布数据目录', defaultPath: dataDir, properties: ['openDirectory', 'createDirectory'],
+      });
+      if (choice.canceled) continue;
+      [directory] = choice.filePaths;
+    }
+    if (shuttingDown || window.isDestroyed()) return;
+    let result;
+    try {
+      result = await desktopJson('/__desktop/storage-directory', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory }), signal: undefined,
+      });
+    } catch (error) {
+      if (!shuttingDown && !window.isDestroyed()) {
+        await dialog.showMessageBox(window, { title: TITLE, type: 'error', message: '无法保存数据目录', detail: error.message });
+      }
+      continue;
+    }
+    if (result.restart) {
+      await stopBackend();
+      if (shuttingDown || window.isDestroyed()) return;
+      await startBackend();
+    }
+    await writeFile(storagePromptFile(), '1').catch((error) => console.warn('无法记录数据目录提示状态：', error));
+    return;
+  }
 }
 
 function routeDesktopRequests() {
@@ -105,7 +161,8 @@ function routeDesktopRequests() {
     if (url.origin !== ORIGIN || (request.initiatorOrigin && request.initiatorOrigin !== ORIGIN)) {
       return new Response(null, { status: 403 });
     }
-    if (!backend) return new Response(null, { status: 503 });
+    if (url.pathname.startsWith('/__desktop/')) return new Response(null, { status: 404 });
+    if (!backendOrigin) return new Response(null, { status: 503 });
     const target = new URL(backendOrigin);
     target.pathname = url.pathname;
     target.search = url.search;
@@ -125,9 +182,10 @@ function routeDesktopRequests() {
 }
 
 async function stopBackend() {
+  if (stoppingBackend) return stoppingBackend;
   const child = backend;
   if (!child) return;
-  await new Promise((resolve, reject) => {
+  stoppingBackend = new Promise((resolve, reject) => {
     const finish = (error) => {
       clearTimeout(force);
       clearTimeout(deadline);
@@ -139,12 +197,28 @@ async function stopBackend() {
     const deadline = setTimeout(() => finish(new Error('本地服务未能关闭。请重试退出。')), 16_000);
     child.once('close', closed);
     child.stdin.end();
-  });
+  }).finally(() => { stoppingBackend = undefined; });
+  return stoppingBackend;
+}
+
+function titleBarOverlay() {
+  const loading = shuttingDown || !tabs.size;
+  const dark = nativeTheme.shouldUseDarkColors && !loading;
+  return {
+    color: loading ? '#ffffff' : USE_ACRYLIC ? '#00000000' : (dark ? '#24272d' : '#edf0f5'),
+    symbolColor: dark ? '#e5e8ef' : '#343a47',
+    height: BAR_HEIGHT - 1,
+  };
+}
+
+function updateCaption() {
+  if (!IS_MAC) window.setTitleBarOverlay(titleBarOverlay());
 }
 
 function sendTabs() {
   if (!window || window.isDestroyed()) return;
-  window.webContents.send('workspace:tabs', Array.from(tabs, ([id, { title }]) => ({ id, title })), active);
+  updateCaption();
+  window.webContents.send('workspace:tabs', Array.from(tabs, ([id, { title }]) => ({ id, title })), active, shuttingDown);
 }
 
 function resizeTab() {
@@ -277,6 +351,54 @@ function openCanvas(value) {
     else tab.view.webContents.send('canvas:target', url.href);
   }
   selectTab(id);
+}
+
+async function createDefaultCanvas() {
+  if (shuttingDown || !tabs.has(HOME)) return;
+  try {
+    const { defaultWorkspaceId: workspaceId } = await desktopJson('/api/projects');
+    if (shuttingDown || window.isDestroyed()) return;
+    if (!workspaceId) throw new Error('找不到默认项目');
+    const { id, name } = await desktopJson('/api/projects', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspaceId }),
+    });
+    if (shuttingDown || window.isDestroyed()) return;
+    if (!tabs.has(id)) createCanvasTab(id, `${ORIGIN}/canvas.html?projectId=${id}`, name);
+    selectTab(id);
+  } catch (error) {
+    if (!shuttingDown && !window.isDestroyed()) dialog.showErrorBox('新建画布失败', error.message);
+  }
+}
+
+async function moveCanvas(id, workspaceId) {
+  if (shuttingDown || !tabs.has(id)) return;
+  try {
+    await desktopJson(`/api/projects/${id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspaceId }),
+    });
+    notifyHomeShown();
+  } catch (error) {
+    if (!shuttingDown && !window.isDestroyed()) dialog.showErrorBox('移动画布失败', error.message);
+  }
+}
+
+async function showTabMenu(id, x, y) {
+  const items = [
+    { label: '关闭', enabled: id !== HOME, click: () => void closeTab(id) },
+    { label: '重命名', enabled: id !== HOME, click: () => renameTab(id) },
+    { label: '重新加载', click: () => void reloadTab(id) },
+  ];
+  if (id !== HOME) {
+    const submenu = await desktopJson('/api/projects').then(({ projects, workspaces }) => {
+      const project = projects.find((item) => item.id === id);
+      if (!project) return [{ label: '画布已不存在', enabled: false }];
+      return workspaces.map(({ id: workspaceId, name }) => ({
+        label: name, enabled: workspaceId !== project.workspaceId, click: () => void moveCanvas(id, workspaceId),
+      }));
+    }).catch(() => [{ label: '暂时无法读取项目列表', enabled: false }]);
+    items.push({ label: '移动到', submenu });
+  }
+  if (!shuttingDown && !window.isDestroyed() && tabs.has(id)) Menu.buildFromTemplate(items).popup({ window, x, y });
 }
 
 function showHome(value) {
@@ -414,29 +536,15 @@ function reorderTab(id, beforeId) {
   sendTabs();
 }
 
-function showSavingWindow() {
-  const saving = new BrowserWindow({
-    parent: window, modal: true, show: false, frame: false, resizable: false,
-    width: 280, height: 100, skipTaskbar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1d2025' : '#f6f7fa',
-    webPreferences: { sandbox: true },
-  });
-  void saving.loadFile(path.join(__dirname, 'saving.html')).catch((error) => {
-    if (!saving.isDestroyed()) console.error('退出提示加载失败：', error);
-  });
-  saving.once('ready-to-show', () => saving.show());
-  saving.on('close', (event) => event.preventDefault());
-  return saving;
-}
-
 async function quit() {
   if (tabRequest) await tabRequest.catch(console.error);
   if (allowQuit || shuttingDown) return;
   shuttingDown = true;
-  let saving;
   let returnTo;
   try {
-    if (started && tabs.size) {
-      saving = showSavingWindow();
+    if (backendOrigin && tabs.size) {
+      tabs.get(active)?.view.setVisible(false);
+      sendTabs();
       const count = await fetch(`${backendOrigin}/__desktop/running-jobs`, { signal: AbortSignal.timeout(2000) })
         .then(async (response) => {
           if (!response.ok) return null;
@@ -444,7 +552,7 @@ async function quit() {
           return Number.isInteger(count) && count >= 0 ? count : null;
         }).catch(() => null);
       if (count !== 0) {
-        const { response } = await dialog.showMessageBox(saving, {
+        const { response } = await dialog.showMessageBox(window, {
           type: 'warning', title: TITLE,
           message: count === null ? '暂时无法确认是否还有任务在运行。' : '还有生成或 Agent 任务在运行。',
           detail: '退出会停止本地处理。', buttons: ['继续运行', '退出'], cancelId: 0, defaultId: 0,
@@ -455,7 +563,7 @@ async function quit() {
     const closing = new Map();
     for (const [id, tab] of tabs) {
       if (id === HOME) continue;
-      const status = await canClose(tab, saving);
+      const status = await canClose(tab);
       if (!status) { returnTo = id; return; }
       closing.set(id, status);
     }
@@ -470,13 +578,16 @@ async function quit() {
     await stopBackend();
     allowQuit = true;
   } catch (error) {
-    if (started && !tabs.size) createTab(HOME, '首页', `${ORIGIN}/`);
+    if (backendOrigin && !tabs.size) createTab(HOME, '首页', `${ORIGIN}/`);
     returnTo = tabs.has(active) ? active : HOME;
     dialog.showErrorBox(TITLE, error.message);
   } finally {
-    saving?.destroy();
     shuttingDown = false;
-    if (returnTo) selectTab(returnTo);
+    if (!allowQuit) {
+      const id = returnTo ?? active ?? HOME;
+      if (tabs.has(id)) selectTab(id);
+      else sendTabs();
+    }
   }
   if (allowQuit) app.quit();
 }
@@ -515,13 +626,9 @@ ipcMain.on('workspace:theme', (event, theme) => {
 });
 ipcMain.on('workspace:select', (event, id) => { if (trustedWorkspace(event)) selectTab(id); });
 ipcMain.on('workspace:close', (event, id) => { if (trustedWorkspace(event)) void closeTab(id); });
+ipcMain.handle('workspace:create-canvas', (event) => trustedWorkspace(event) ? createDefaultCanvas() : undefined);
 ipcMain.on('workspace:tab-menu', (event, id, x, y) => {
-  if (!trustedWorkspace(event) || !tabs.has(id) || !Number.isInteger(x) || !Number.isInteger(y)) return;
-  Menu.buildFromTemplate([
-    { label: '关闭', enabled: id !== HOME, click: () => void closeTab(id) },
-    { label: '重命名', enabled: id !== HOME, click: () => renameTab(id) },
-    { label: '重新加载', click: () => void reloadTab(id) },
-  ]).popup({ window, x, y });
+  if (trustedWorkspace(event) && tabs.has(id) && Number.isInteger(x) && Number.isInteger(y)) void showTabMenu(id, x, y);
 });
 ipcMain.on('workspace:reorder', (event, id, beforeId) => { if (trustedWorkspace(event)) reorderTab(id, beforeId); });
 ipcMain.handle('canvas:open', (event, url) => { if (sendingTab(event)) openCanvas(url); });
@@ -533,6 +640,8 @@ ipcMain.on('canvas:title', (event, title) => {
   sendTabs();
 });
 
+if (process.platform === 'win32') app.setAppUserModelId('com.zhenhui.canvas');
+
 if (!app.requestSingleInstanceLock()) {
   allowQuit = true;
   app.quit();
@@ -543,20 +652,14 @@ if (!app.requestSingleInstanceLock()) {
     const theme = await readFile(themeFile(), 'utf8').catch(() => null);
     nativeTheme.themeSource = theme === 'dark' ? 'dark' : 'light';
     if (IS_MAC && !app.isPackaged) app.dock.setIcon(ICON);
-    const titleBarOverlay = () => ({
-      color: USE_MICA ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#24272d' : '#edf0f5'),
-      symbolColor: nativeTheme.shouldUseDarkColors ? '#e5e8ef' : '#343a47',
-      height: BAR_HEIGHT - 1,
-    });
     window = new BrowserWindow({
       title: TITLE, width: 1280, height: 800, minWidth: 800, minHeight: 600, show: false,
       titleBarStyle: 'hidden', icon: ICON,
       ...(IS_MAC ? { trafficLightPosition: { x: 14, y: 12 } } : { titleBarOverlay: titleBarOverlay() }),
-      backgroundColor: '#f6f7fa', webPreferences,
+      backgroundColor: USE_ACRYLIC ? '#00000000' : '#f6f7fa', webPreferences,
     });
-    if (USE_MICA) window.setBackgroundMaterial('tabbed');
+    if (USE_ACRYLIC) window.setBackgroundMaterial('acrylic');
     if (!IS_MAC) {
-      const updateCaption = () => window.setTitleBarOverlay(titleBarOverlay());
       nativeTheme.on('updated', updateCaption);
       window.once('closed', () => nativeTheme.removeListener('updated', updateCaption));
     }
@@ -578,6 +681,8 @@ if (!app.requestSingleInstanceLock()) {
     window.once('ready-to-show', () => window.show());
     try {
       await Promise.all([window.loadURL(WORKSPACE), startBackend()]);
+      if (shuttingDown || window.isDestroyed()) return;
+      await promptForStorageDirectory();
       if (shuttingDown || window.isDestroyed()) return;
       routeDesktopRequests();
       selectTab(await restoreWorkspace());

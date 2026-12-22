@@ -61,7 +61,7 @@ python run.py --production
 
 桌面版将首页固定在第一个标签，每个画布独立打开。切换标签会保留画布的缩放、选区和撤销记录。点击已打开的项目会回到原标签。拖动标签可调整顺序，`Ctrl+Tab` 切换标签，`Ctrl+W`（Mac 上为 `⌘W`）关闭当前画布。
 
-桌面版沿用同一系统账号下的数据目录、画布、图片和 API 配置。切换前，请先保存网页端或旧桌面版里的草稿，再退出原应用。桌面版有独立的草稿和偏好。灵感收藏和来源偏好可通过「设置 → 存储」导出，再导入桌面版。
+桌面版沿用已配置的数据目录。如果网页端和桌面版使用同一目录，两者可以读取其中的画布、图片和 API 配置。切换前，请先保存网页端或旧桌面版里的草稿，再退出原应用。桌面版有独立的草稿和偏好。灵感收藏和来源偏好可通过「设置 → 存储」导出，再导入桌面版。
 
 ## 使用指南
 
@@ -138,7 +138,7 @@ backend/
 
 ### 数据目录
 
-默认数据目录为系统「文档」下的 `ZhenHui Canvas`。自定义目录位置记在 `%APPDATA%\ZhenHui Canvas\data-location.json`。
+默认数据目录为系统「文档」下的 `ZhenHui Canvas`。Windows 桌面版在 D 盘可用时默认用 `D:\ZH-Canvas data`，首次启动会提示选择目录，可以使用已拷贝的画布数据目录。确认的目录记在 `%APPDATA%\ZhenHui Canvas\data-location.json`。
 
 包含：
 - `projects.json` — 项目索引
@@ -212,7 +212,7 @@ npm --prefix desktop ci
 npm --prefix desktop run dist
 ```
 
-安装包输出到 `desktop/dist/`。Windows 生成 `.exe`，macOS 生成 `.dmg`。使用安装后的应用无需另装 Python 或 Node.js。
+安装包输出到 `desktop/dist/`。Windows 生成 `.exe`，macOS 生成 `.dmg`。Windows 构建需要代码签名证书，例如在构建环境中配置 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD`。使用安装后的应用无需另装 Python 或 Node.js。
 
 本地开发时，先运行 `npm --prefix frontend run build`，再运行 `npm --prefix desktop start`。本地启动及安装包构建均可用 `ZHENHUI_PYTHON` 指定已安装对应依赖的 Python。桌面版启动时会自动分配可用端口。
 

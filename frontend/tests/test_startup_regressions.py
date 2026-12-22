@@ -166,6 +166,46 @@ def test_moving_storage_transfers_the_lock_and_keeps_source_contents(tmp_path, m
     lock_data_directory(target).close()
 
 
+def test_desktop_startup_keeps_the_selected_data_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'config'))
+    source = tmp_path / 'current'
+    source.mkdir()
+    config = AppConfig.load(custom_data_dir=source)
+    store = StorageService(config, None, Mock(), None, None, None)
+    with store.lock_current_directory():
+        assert store.storage_layout()['hasSavedDataDir'] is False
+        assert store.choose_startup_directory(source.resolve()) is False
+        assert store.storage_layout()['hasSavedDataDir'] is True
+    assert AppConfig.load().data_dir == source
+
+
+def test_desktop_startup_can_select_existing_data_without_merging(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'config'))
+    source, target = (tmp_path / name for name in ('current', 'existing'))
+    source.mkdir()
+    target.mkdir()
+    (source / 'settings.json').write_text('{}', encoding='utf-8')
+    index = target / 'projects.json'
+    index.write_text('{"projects": [], "workspaces": []}', encoding='utf-8')
+    config = AppConfig.load(custom_data_dir=source)
+    jobs = Mock()
+    jobs.running_job_count.return_value = 0
+    store = StorageService(config, None, jobs, None, None, None)
+    with store.lock_current_directory():
+        with lock_data_directory(target), pytest.raises(HTTPException) as busy:
+            store.choose_startup_directory(target.resolve())
+        assert busy.value.status_code == 409
+        assert not config.location_file.exists()
+        assert store.choose_startup_directory(target.resolve()) is True
+        assert config.data_dir == source
+    assert AppConfig.load().data_dir == target
+    assert (source / 'settings.json').is_file()
+    assert not (target / 'settings.json').exists()
+    assert index.read_text(encoding='utf-8') == '{"projects": [], "workspaces": []}'
+
+
 def test_launcher_bounds_wait_for_backend(launcher, monkeypatch):
     _, processes = launcher
     ready = Mock()

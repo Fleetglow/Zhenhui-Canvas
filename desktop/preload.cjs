@@ -4,11 +4,12 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html
   contextBridge.exposeInMainWorld('workspace', {
     select: (id) => ipcRenderer.send('workspace:select', id),
     close: (id) => ipcRenderer.send('workspace:close', id),
+    createCanvas: () => ipcRenderer.invoke('workspace:create-canvas'),
     tabMenu: (id, x, y) => ipcRenderer.send('workspace:tab-menu', id, x, y),
     reorder: (id, beforeId) => ipcRenderer.send('workspace:reorder', id, beforeId),
     getCloseIcon: () => ipcRenderer.invoke('workspace:close-icon'),
     onTabs: (callback) => {
-      ipcRenderer.on('workspace:tabs', (_event, tabs, active) => callback(tabs, active));
+      ipcRenderer.on('workspace:tabs', (_event, tabs, active, saving) => callback(tabs, active, saving));
       ipcRenderer.send('workspace:ready');
     },
   });

@@ -137,9 +137,9 @@ export class SettingsPanel {
     this.storageBusy = false;
     this.storageAction = '';
     this.storageExportConfig = true;
-    this.storageExportProject = true;
+    this.storageExportProject = false;
     this.storageImportConfig = true;
-    this.storageImportProject = true;
+    this.storageImportProject = false;
     this.diskSpace = null;
     this.diskRead = null;
     this.diskReadError = '';

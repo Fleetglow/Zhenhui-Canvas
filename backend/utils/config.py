@@ -44,6 +44,7 @@ class AppConfig:
     # 由 /api/storage 暴露给前端提示用户，而不是在 import 期抛异常导致应用起不来。
     degraded: bool = False
     degraded_reason: str = ""
+    desktop: bool = False
 
     @classmethod
     def load(cls, custom_data_dir: Optional[Path] = None) -> "AppConfig":
@@ -61,8 +62,13 @@ class AppConfig:
                 app_config_dir = legacy_config_dir
         location_file = app_config_dir / "data-location.json"
 
-        # 获取文档目录
-        default_data_dir = cls._get_documents_dir() / "ZhenHui Canvas"
+        desktop = os.environ.get("ZHENHUI_DESKTOP") == "1"
+        documents_data_dir = cls._get_documents_dir() / "ZhenHui Canvas"
+        default_data_dir = documents_data_dir
+        if desktop and sys.platform == "win32":
+            windows_default = Path(r"D:\ZH-Canvas data")
+            if Path(windows_default.anchor).is_dir():
+                default_data_dir = windows_default
 
         if custom_data_dir:
             data_dir = custom_data_dir
@@ -72,6 +78,12 @@ class AppConfig:
             legacy_location = legacy_config_dir / "data-location.json"
             configured_location = legacy_location if sys.platform == "darwin" and not location_file.exists() else location_file
             data_dir, degraded_reason = cls._load_configured_data_dir(configured_location, default_data_dir)
+            # 老版本未显式选目录时，原有画布和设置仍在文档目录。
+            if (default_data_dir != documents_data_dir and not configured_location.exists()
+                    and not (default_data_dir / "projects.json").exists()
+                    and any((documents_data_dir / name).is_file()
+                            for name in ("projects.json", "project.json", "settings.json"))):
+                data_dir = documents_data_dir
 
         return cls(
             root_dir=root_dir,
@@ -91,6 +103,7 @@ class AppConfig:
             trash_dir=data_dir / "trash" / "projects",
             degraded=bool(degraded_reason),
             degraded_reason=degraded_reason,
+            desktop=desktop,
         )
 
     @staticmethod
@@ -163,22 +176,25 @@ class AppConfig:
         path.mkdir(parents=True, exist_ok=True)
 
         if persist:
-            self.app_config_dir.mkdir(parents=True, exist_ok=True)
-            # [P0-4] 唯一 tmp 名（pid+uuid），避免与其他写者共用固定 .tmp 互相踩踏
-            temporary = self.location_file.with_name(
-                f".{self.location_file.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp"
-            )
-            try:
-                temporary.write_text(
-                    json.dumps({"dataDir": str(path)}, ensure_ascii=False, indent=2),
-                    encoding="utf-8"
-                )
-                temporary.replace(self.location_file)
-            finally:
-                temporary.unlink(missing_ok=True)
-
+            self.save_data_location(path)
         self._apply_data_dir(path)
         return path
+
+    def save_data_location(self, path: Path) -> None:
+        """保存下次启动的数据目录，可在本次服务继续使用原目录时调用。"""
+        self.app_config_dir.mkdir(parents=True, exist_ok=True)
+        # [P0-4] 唯一 tmp 名（pid+uuid），避免与其他写者共用固定 .tmp 互相踩踏
+        temporary = self.location_file.with_name(
+            f".{self.location_file.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp"
+        )
+        try:
+            temporary.write_text(
+                json.dumps({"dataDir": str(path)}, ensure_ascii=False, indent=2),
+                encoding="utf-8"
+            )
+            temporary.replace(self.location_file)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def initialize_storage(self):
         """[P0-7] 启动期初始化存储：**任何情况下都不抛异常**。

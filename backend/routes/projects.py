@@ -72,7 +72,7 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
         moved_assets = []
         if project_ids and project_action == "delete":
             remaining = [item for item in index["projects"] if item["id"] not in project_ids]
-            if not remaining:
+            if not remaining and not index_service.config.desktop:
                 opened_at = now_iso()
                 project = {"id": _project_id(), "workspaceId": default["id"], "name": f"新建画布 {datetime.now().strftime('%H:%M:%S')}", "createdAt": opened_at, "updatedAt": opened_at, "lastOpenedAt": opened_at}
                 remaining.append(project)
@@ -89,7 +89,8 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
             for project in index["projects"]:
                 if project["id"] in project_ids: project["workspaceId"] = default["id"]
         index["workspaces"].remove(workspace)
-        if not any(item["id"] == index["activeProjectId"] for item in index["projects"]): index["activeProjectId"] = index["projects"][0]["id"]
+        if not any(item["id"] == index["activeProjectId"] for item in index["projects"]):
+            index["activeProjectId"] = index["projects"][0]["id"] if index["projects"] else None
         index_service._write_index(index)
         if history and project_action == "delete":
             for project_id in project_ids:
@@ -151,12 +152,14 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
     @router.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str, delete_assets: bool = True):
         index = index_service._read_index()
-        if len(index["projects"]) <= 1: raise HTTPException(status_code=400, detail="至少保留一个画布")
         project = next((item for item in index["projects"] if item["id"] == project_id), None)
         if not project: raise HTTPException(status_code=404, detail="画布不存在")
+        if len(index["projects"]) == 1 and not index_service.config.desktop:
+            raise HTTPException(status_code=400, detail="至少保留一个画布")
         index["projects"] = [item for item in index["projects"] if item["id"] != project_id]
         for workspace in index["workspaces"]: workspace["projectIds"] = [item for item in workspace["projectIds"] if item != project_id]
-        if index["activeProjectId"] == project_id: index["activeProjectId"] = index["projects"][0]["id"]
+        if index["activeProjectId"] == project_id:
+            index["activeProjectId"] = index["projects"][0]["id"] if index["projects"] else None
         retained_assets = assets_service.retained_asset_refs(index) if delete_assets else set()
         moved_assets = assets_service.trash_project(project_id, retained_assets, delete_assets)
         index_service._write_index(index)
@@ -353,8 +356,8 @@ def build_router(assets_service, index_service, runtime, sse_service, history=No
         async def event_generator():
             try:
                 active_id = projectId or index_service._read_index()["activeProjectId"]
-                path = index_service._project_path(active_id) / "project.json"
-                if path.exists():
+                path = index_service._project_path(active_id) / "project.json" if active_id else None
+                if path is not None and path.exists():
                     try:
                         payload = json.loads(path.read_text(encoding="utf-8"))
                     except (OSError, ValueError):

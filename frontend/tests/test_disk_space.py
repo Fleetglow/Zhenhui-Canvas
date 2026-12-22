@@ -86,6 +86,19 @@ def asset_urls(client, category):
     return {item['url'] for item in response.json()['items']}
 
 
+def test_desktop_deleting_the_last_canvas_with_its_workspace_leaves_empty_home(disk_app):
+    app, _, store = disk_app
+    store.config.desktop = True
+    with TestClient(app) as client:
+        workspace = client.post('/api/workspaces', json={'name': 'Temporary project'}).json()
+        assert client.post('/api/projects', json={'workspaceId': workspace['id']}).is_success
+        assert client.delete(f'/api/workspaces/{workspace["id"]}', params={'project_action': 'delete'}).is_success
+        index = client.get('/api/projects').json()
+        assert index['projects'] == []
+        assert index['activeProjectId'] is None
+        assert index['workspaces'][0]['projectIds'] == []
+
+
 def test_visible_conversation_results_and_refs_are_in_use(disk_app, tmp_path):
     app, _, _ = disk_app
     with TestClient(app) as client:

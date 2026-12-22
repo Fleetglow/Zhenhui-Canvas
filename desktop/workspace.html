@@ -3,15 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'">
   <title>甄绘画布</title>
   <link rel="stylesheet" href="workspace.css">
   <script defer src="workspace.js"></script>
 </head>
 <body>
   <header id="workspace-bar">
-    <div id="tabs" role="group" aria-label="工作区标签"></div>
+    <div id="tabs" role="group" aria-label="工作区标签">
+      <button id="new-canvas" type="button" title="新建画布" aria-label="新建画布">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+      </button>
+    </div>
   </header>
-  <p id="startup" role="status">正在启动甄绘画布…</p>
+  <div id="workspace-loading" role="status">
+    <img src="orb-loading.svg" width="128" height="128" alt="">
+    <p>正在启动甄绘画布…</p>
+  </div>
 </body>
 </html>

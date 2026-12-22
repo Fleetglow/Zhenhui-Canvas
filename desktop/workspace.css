@@ -7,8 +7,10 @@
   --hover: #e2e7ef;
   --selected: #fff;
   --border: #dce1ea;
+  --tab-divider: rgb(52 58 71 / 24%);
   --focus: #6949d6;
   --active-tab-icon: #2563eb;
+  --close-hover: rgb(52 58 71 / 15%);
   font: 13px "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
@@ -21,15 +23,8 @@ body { margin: 0; color: var(--ink); background: var(--workspace-bg); }
   background: var(--bar);
   -webkit-app-region: drag;
 }
-body.mica { background: transparent; }
-body.mica #workspace-bar { background: color-mix(in srgb, var(--bar) 75%, transparent); }
-body.mica #startup {
-  width: fit-content;
-  margin-inline: auto;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--selected);
-}
+body.acrylic { background: transparent; }
+body.acrylic #workspace-bar { background: color-mix(in srgb, var(--bar) 60%, transparent); }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
@@ -40,12 +35,14 @@ body.mica #startup {
     --hover: rgb(255 255 255 / 12%);
     --selected: #343840;
     --border: rgb(255 255 255 / 18%);
+    --tab-divider: rgb(229 232 239 / 24%);
     --focus: #beaaff;
     --active-tab-icon: #78a7ff;
+    --close-hover: rgb(255 255 255 / 20%);
   }
 }
 body.mac #workspace-bar { padding-inline: 86px 10px; }
-#tabs { display: flex; width: fit-content; max-width: 100%; gap: 3px; overflow-x: auto; scrollbar-width: none; }
+#tabs { display: flex; align-items: center; height: 100%; width: fit-content; max-width: 100%; gap: 3px; overflow-x: auto; scrollbar-width: none; }
 .tab {
   position: relative;
   display: flex;
@@ -59,6 +56,15 @@ body.mac #workspace-bar { padding-inline: 86px 10px; }
 }
 .tab.is-selected { color: var(--ink); background: var(--selected); border-color: var(--border); border-bottom-color: var(--selected); }
 .tab:hover:not(.is-selected) { background: var(--hover); }
+.tab:not(.is-selected) + .tab:not(.is-selected) .tab-select::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  inset-block: -1px;
+  width: 1px;
+  background: var(--tab-divider);
+  pointer-events: none;
+}
 .tab.is-drop-before::before, .tab.is-drop-after::after {
   content: '';
   position: absolute;
@@ -73,13 +79,41 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .tab-select { display: flex; gap: 8px; align-items: center; min-width: 0; height: 35px; padding: 0 8px 0 12px; }
 .tab-home { flex: 0 0 64px; }
 .tab-home .tab-select { flex: 1; justify-content: center; padding: 0; }
-.tab-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tab-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
 .tab-close { display: grid; place-items: center; flex: 0 0 24px; height: 24px; margin-right: 4px; padding: 0; border-radius: 5px; }
-.tab-close:hover { background: var(--hover); }
-.tab svg { flex: 0 0 16px; width: 16px; height: 16px; }
+.tab:not(.is-selected, :hover, :focus-within) .tab-close { opacity: 0; pointer-events: none; }
+.tab-close:hover { background: var(--close-hover); color: var(--ink); }
+.tab svg, #new-canvas svg { flex: 0 0 16px; width: 16px; height: 16px; }
+#new-canvas {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  height: 30px;
+  margin: 0 4px;
+  padding: 0;
+  color: var(--muted);
+  border-radius: 5px;
+  -webkit-app-region: no-drag;
+}
+#new-canvas:hover:enabled { color: var(--ink); background: var(--hover); }
+#new-canvas:disabled { opacity: 0.5; }
 .tab.is-selected:not(.tab-home) .tab-select svg { color: var(--active-tab-icon); }
 .tab-close svg { --Colors-Neutral-Neutral-12: currentColor; }
-#startup { margin: min(28vh, 220px) 0 0; color: var(--muted); text-align: center; }
-.saving-window { display: grid; min-height: 100vh; place-items: center; text-align: center; }
-.saving-window progress { width: 140px; height: 8px; accent-color: var(--focus); }
-.saving-window p { margin: 8px 0 0; }
+body:has(#workspace-loading:not([hidden])),
+body:has(#workspace-loading:not([hidden])) #workspace-bar {
+  background: #fff;
+  border-color: transparent;
+  color-scheme: light;
+}
+body:has(#workspace-loading:not([hidden])) #tabs { visibility: hidden; }
+#workspace-loading {
+  display: grid;
+  min-height: calc(100vh - 38px);
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  color: #596372;
+  text-align: center;
+}
+#workspace-loading p { margin: 0; }
+#workspace-loading[hidden] { display: none; }

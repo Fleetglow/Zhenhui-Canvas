@@ -56,6 +56,26 @@ class StorageService:
             self._data_lock.close()
             self._data_lock = None
 
+    def choose_startup_directory(self, target: Path) -> bool:
+        """保存桌面启动时的选择，返回是否需要重启以加载已有数据。"""
+        source = self.config.data_dir.resolve()
+        if target == source:
+            self.config.save_data_location(source)
+            return False
+        if not any((target / name).is_file() for name in ("projects.json", "project.json", "settings.json")):
+            self.move_data_directory(target)
+            return False
+        if _paths_overlap(source, target):
+            raise HTTPException(status_code=400, detail="目标目录不能是当前数据目录的子目录或父目录")
+        if self.jobs.running_job_count():
+            raise HTTPException(status_code=409, detail="请等正在运行的任务结束后再更换数据目录")
+        try:
+            with lock_data_directory(target):
+                self.config.save_data_location(target)
+        except DataDirectoryBusy as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return True
+
     def move_data_directory(self, target: Path):
         """Reserve the empty destination before copying, then transfer the active lock."""
         source = self.config.data_dir.resolve()
@@ -104,6 +124,7 @@ class StorageService:
         return {
             "dataDir": str(self.config.data_dir),
             "defaultDataDir": str(self.config.default_data_dir),
+            "hasSavedDataDir": self.config.location_file.is_file(),
             "degraded": self.config.degraded,
             "degradedReason": self.config.degraded_reason,
         }
@@ -725,7 +746,8 @@ class StorageService:
         """[R-34] 读取并校验项目索引；返回原始字节，供后续解压阶段复用而不必二次读取。"""
         index_bytes = self._read_zip_member(archive, f"{root}projects.json", budget)
         imported_index = json.loads(index_bytes.decode("utf-8"))
-        if not isinstance(imported_index.get("projects"), list) or not imported_index.get("activeProjectId"):
+        projects = imported_index.get("projects") if isinstance(imported_index, dict) else None
+        if not isinstance(projects, list) or "activeProjectId" not in imported_index or (projects and not imported_index["activeProjectId"]):
             raise HTTPException(status_code=400, detail="画布索引无效")
         return index_bytes
 

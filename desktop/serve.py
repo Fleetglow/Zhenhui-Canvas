@@ -41,10 +41,13 @@ def main():
 
 def serve(listener):
     import uvicorn
+    from fastapi import HTTPException
+    from pydantic import BaseModel
     from starlette.staticfiles import StaticFiles
 
     if not getattr(sys, "frozen", False):
         sys.path.insert(0, str(ROOT))
+    os.environ["ZHENHUI_DESKTOP"] = "1"
     from backend.main import application
     from utils.data_lock import DataDirectoryBusy
 
@@ -66,6 +69,18 @@ def serve(listener):
     @app.get("/__desktop/running-jobs", include_in_schema=False)
     async def running_jobs():
         return {"count": application.jobs.running_job_count()}
+
+    class StartupDirectory(BaseModel):
+        directory: str | None = None
+
+    @app.post("/__desktop/storage-directory", include_in_schema=False)
+    async def set_startup_directory(choice: StartupDirectory):
+        try:
+            target = Path(choice.directory).expanduser() if choice.directory else application.config.data_dir
+            restart = application.storage.choose_startup_directory(target.resolve())
+        except (OSError, ValueError) as error:
+            raise HTTPException(400, "无法保存数据目录，请检查路径及写入权限") from error
+        return {"restart": restart}
 
     # Windows 文件关联可能给模块脚本返回错误的 MIME 类型。
     mimetypes.add_type("text/javascript", ".js")

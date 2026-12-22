@@ -104,11 +104,16 @@ class ProjectIndex:
 
     def _default_index(self):
         workspace_id = _project_id()
-        project_id = _project_id()
         now = datetime.now().isoformat(timespec="seconds")
-        return {"version": 1, "activeProjectId": project_id, "defaultWorkspaceId": workspace_id,
-                "workspaces": [{"id": workspace_id, "name": "默认项目", "projectIds": [project_id], "order": 0, "createdAt": now, "pinned": True}],
-                "projects": [{"id": project_id, "workspaceId": workspace_id, "name": "未命名画布", "createdAt": now, "updatedAt": now}]}
+        workspace = {"id": workspace_id, "name": "默认项目", "projectIds": [], "order": 0, "createdAt": now, "pinned": True}
+        index = {"version": 1, "activeProjectId": None, "defaultWorkspaceId": workspace_id,
+                 "workspaces": [workspace], "projects": []}
+        if not self.config.desktop or self.config.project_file.is_file():
+            project_id = _project_id()
+            workspace["projectIds"].append(project_id)
+            index["activeProjectId"] = project_id
+            index["projects"].append({"id": project_id, "workspaceId": workspace_id, "name": "未命名画布", "createdAt": now, "updatedAt": now})
+        return index
 
 
     def _rebuild_index(self):

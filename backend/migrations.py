@@ -55,11 +55,14 @@ def upgrade_prompt_templates(payload):
 
 
 def ensure_legacy_index(project_file, project_index_file, project_path, default_index, write_index):
-    """旧版单文件 project.json 引导为多项目索引（原 main._migrate_projects，逻辑原样搬运）。"""
+    """初始化项目索引，并保留旧版单文件 project.json 的内容。"""
     if project_index_file.exists():
         return
     index = default_index()
     project_id = index["activeProjectId"]
+    if project_id is None:
+        write_index(index)
+        return
     target = project_path(project_id)
     dest = target / "project.json"
     target.mkdir(parents=True, exist_ok=True)

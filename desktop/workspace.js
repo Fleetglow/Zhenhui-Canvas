@@ -1,5 +1,7 @@
 const tabs = document.querySelector('#tabs');
-const startup = document.querySelector('#startup');
+const newCanvas = document.querySelector('#new-canvas');
+const loading = document.querySelector('#workspace-loading');
+const loadingMessage = loading.querySelector('p');
 let draggedId;
 let dropTarget;
 let tabState;
@@ -7,7 +9,14 @@ let shownTab;
 let closeIcon;
 
 document.body.classList.toggle('mac', navigator.platform.startsWith('Mac'));
-document.body.classList.toggle('mica', new URLSearchParams(location.search).get('mica') === '1');
+document.body.classList.toggle('acrylic', new URLSearchParams(location.search).get('acrylic') === '1');
+
+newCanvas.addEventListener('click', async () => {
+  newCanvas.disabled = true;
+  try { await window.workspace.createCanvas(); }
+  catch (error) { console.error('新建画布失败', error); }
+  finally { newCanvas.disabled = false; }
+});
 
 function clearDropTarget() {
   dropTarget?.classList.remove('is-drop-before', 'is-drop-after');
@@ -103,14 +112,16 @@ tabs.addEventListener('wheel', (event) => {
 
 function renderTabs(items, active) {
   const scrollLeft = tabs.scrollLeft;
-  tabs.replaceChildren(...items.map((item) => createTab(item, item.id === active)));
+  tabs.replaceChildren(...items.map((item) => createTab(item, item.id === active)), newCanvas);
   tabs.scrollLeft = scrollLeft;
-  startup.hidden = items.length > 0;
   if (shownTab !== active) tabs.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   shownTab = active;
 }
 
-window.workspace.onTabs((items, active) => {
+window.workspace.onTabs((items, active, saving) => {
+  const message = saving ? '正在保存，完成后会自动关闭' : '正在启动甄绘画布…';
+  if (loadingMessage.textContent !== message) loadingMessage.textContent = message;
+  loading.hidden = !saving && items.length > 0;
   tabState = [items, active];
   if (!draggedId) renderTabs(items, active);
 });
