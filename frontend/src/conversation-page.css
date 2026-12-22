@@ -49,10 +49,7 @@
 .conversation-workspace { position:relative; display:flex; min-height:0; flex:1; flex-direction:column; justify-content:center; }
 .conversation-background { position:absolute; inset:0; display:block; width:100%; height:100%; background:#f6fbf9; pointer-events:none; }
 [data-theme="dark"] .conversation-background { background:#0f0f12; }
-.conversation-page .conversation-background-toggle { position:absolute; inset-inline-end:16px; inset-block-end:16px; display:grid; place-items:center; width:32px; height:32px; padding:0; border:1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius:50%; background:var(--Panel-solid); color:var(--Text-Second); }
-.conversation-page .conversation-background-toggle:hover { color:var(--Text-Main); }
-.conversation-background-toggle:focus-visible { outline:2px solid var(--Colors-Accent-Accent-9); outline-offset:2px; }
-.conversation-page .conversation-background-toggle[hidden],.conversation-page.has-content .conversation-background { display:none; }
+.conversation-page.has-content .conversation-background { display:none; }
 .conversation-scroll { display:none; flex:1; min-height:0; overflow-y:auto; padding:76px 24px 24px; scroll-behavior:auto; overflow-anchor:none; }
 .conversation-page.is-switching .conversation-workspace { visibility:hidden; }
 .conversation-page.is-switching .conversation-bottom,

@@ -1,0 +1,58 @@
+.background-controls {
+  position: absolute;
+  inset-inline-end: 16px;
+  inset-block-end: 16px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inspiration-page .background-controls {
+  inset-block: 16px auto;
+}
+
+.background-controls[hidden],
+.background-controls button[hidden],
+.flow-background-canvas[hidden] {
+  display: none;
+}
+
+.background-controls button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
+  border-radius: 50%;
+  background: var(--Panel-solid);
+  color: var(--Text-Second);
+}
+
+.background-controls button:hover {
+  color: var(--Text-Main);
+}
+
+.background-controls button:focus-visible {
+  outline: 2px solid var(--Colors-Accent-Accent-9);
+  outline-offset: 2px;
+}
+
+.inspiration-page[data-flow-background] .inspiration-composer-shell {
+  background: var(--Panel-default);
+}
+
+:is([data-flow-background="reeds"], [data-flow-background="orbit"])
+  :is(.inspiration-greeting h1, .conversation-welcome h2) {
+  color: #fcfdff;
+}
+
+.background-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

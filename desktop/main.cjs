@@ -706,7 +706,10 @@ if (!app.requestSingleInstanceLock()) {
     tabShortcuts(window.webContents);
     window.on('resize', resizeTab);
     window.on('close', (event) => { if (!allowQuit) { event.preventDefault(); void quit(); } });
-    window.once('ready-to-show', () => window.show());
+    window.once('ready-to-show', () => {
+      window.maximize();
+      window.show();
+    });
     try {
       await Promise.all([window.loadURL(WORKSPACE), startBackend()]);
       if (shuttingDown || window.isDestroyed()) return;

@@ -10,7 +10,7 @@ import { createImageLightboxLoader } from './image-lightbox-loader.js';
 import { createPromptTemplateLibraryLoader } from './prompt-template-library-loader.js';
 import { mergePrompt } from './promptTemplateState.js';
 import { mountEyeTracker } from './mount-eye-tracker.js';
-import { mountConversationBackground } from './conversation-background.js';
+import { backgroundControls, mountConversationBackground } from './conversation-background.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 import { STORAGE_KEYS } from './storageKeys.js';
 import { readLocalFavorites, readSourcePreferences, writeLocalFavorites } from './inspiration-preferences.js';
@@ -106,9 +106,7 @@ export function mountInspirationPage(container) {
   root.className = 'inspiration-page';
   root.innerHTML = `
     <canvas class="inspiration-background" aria-hidden="true"></canvas>
-    <button type="button" class="inspiration-background-toggle" aria-label="暂停背景动画" title="暂停背景动画" hidden>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 3h3v10H4zM9 3h3v10H9z"/></svg>
-    </button>
+    ${backgroundControls}
     <div class="inspiration-hero">
       <div class="inspiration-greeting">
         <div class="inspiration-eye-tracker greeting-eye-tracker">
@@ -287,13 +285,14 @@ export function mountInspirationPage(container) {
   const hero = root.querySelector('.inspiration-hero');
   const discoverySection = root.querySelector('.inspiration-discovery');
   const composerShell = root.querySelector('.inspiration-composer-shell');
-  const previewBackground = root.querySelectorAll('.inspiration-background-toggle, .inspiration-hero, .inspiration-discovery');
+  const previewBackground = root.querySelectorAll('.background-controls, .inspiration-hero, .inspiration-discovery');
 
   const unmountEyeTracker = mountEyeTracker(root.querySelector('.inspiration-eye-tracker'), '.inspiration-page');
   const showBackground = mountConversationBackground(
     root.querySelector('.inspiration-background'),
-    root.querySelector('.inspiration-background-toggle'),
+    root.querySelector('.background-controls'),
     signal,
+    container,
   );
 
   function showNotice(message) {

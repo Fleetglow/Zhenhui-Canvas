@@ -56,40 +56,11 @@
   z-index: 0;
   display: block;
   width: 100%;
-  height: 520px;
+  height: 640px;
   background: transparent;
   pointer-events: none;
   -webkit-mask-image: linear-gradient(to bottom, #000 52%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 52%, transparent 100%);
-}
-
-.inspiration-background-toggle {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  z-index: 4;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4);
-  border-radius: 50%;
-  background: var(--Panel-solid);
-  color: var(--Text-Second);
-}
-
-.inspiration-background-toggle:hover {
-  color: var(--Text-Main);
-}
-
-.inspiration-background-toggle:focus-visible {
-  outline: 2px solid var(--Colors-Accent-Accent-9);
-  outline-offset: 2px;
-}
-
-.inspiration-background-toggle[hidden] {
-  display: none;
 }
 
 .inspiration-hero {

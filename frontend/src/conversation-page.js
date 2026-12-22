@@ -12,7 +12,7 @@ import { normalizeRatio } from './generationRatioResolver.js';
 import { readSetting } from './settingsStore.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 import { mountEyeTracker } from './mount-eye-tracker.js';
-import { mountConversationBackground } from './conversation-background.js';
+import { backgroundControls, mountConversationBackground } from './conversation-background.js';
 import { scopedImageAsset } from './utils.js';
 import { generationDisplayNames } from './PlatformResolver.js';
 import progressLoading from './assets/navigation/progress-loading.svg';
@@ -89,14 +89,16 @@ export function mountConversationPage(container, { conversationId, asset, refere
       <div class="conversation-scroll" tabindex="0" aria-label="对话内容"><div class="conversation-records"></div></div>
       <div class="conversation-welcome"><div class="conversation-eye-tracker greeting-eye-tracker"><div class="app-greeting-eyes" aria-hidden="true"><i></i><i></i></div></div><h2>你好，今天想要创作什么？</h2></div>
       <div class="conversation-bottom"><div class="conversation-progress-tools"><button type="button" class="conversation-progress" data-action="bottom" hidden></button></div><div class="conversation-composer"></div></div>
-      <button type="button" class="conversation-background-toggle" aria-label="暂停背景动画" title="暂停背景动画" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 3h3v10H4zM9 3h3v10H9z"/></svg></button>
+      ${backgroundControls}
     </div><div class="conversation-dialog" hidden></div>
   </section>`;
   container.append(root);
   const controller = new AbortController();
   const { signal } = controller;
   const unmountEyeTracker = mountEyeTracker(root.querySelector('.conversation-eye-tracker'), '.conversation-workspace');
-  const showBackground = mountConversationBackground(root.querySelector('.conversation-background'), root.querySelector('.conversation-background-toggle'), signal);
+  const showBackground = mountConversationBackground(
+    root.querySelector('.conversation-background'), root.querySelector('.background-controls'), signal,
+  );
   const list = root.querySelector('.conversation-list');
   const scroll = root.querySelector('.conversation-scroll');
   const records = root.querySelector('.conversation-records');
