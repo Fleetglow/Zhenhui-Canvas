@@ -721,9 +721,11 @@ export class NodeEventHandler {
         if (!nextKey) return;
         event.preventDefault();
         event.stopPropagation();
-        // 失焦会触发 change 并刷新菜单；再手动保存会在替换输入框时重复刷新。
+        // 失焦会触发 change 并刷新菜单，之后再查找目标输入框。
         input.blur();
-        this.nm.getGenerationPanelRoot(this.nm.getNode(id))?.querySelector(`.generation-param-input[data-key="${nextKey}"]`)?.focus();
+        const nextInput = this.nm.getGenerationPanelRoot(this.nm.getNode(id))?.querySelector(`.generation-param-input[data-key="${nextKey}"]`);
+        nextInput?.focus();
+        if (nextInput?.closest('.generation-custom-ratio')) nextInput.select();
       }, { signal });
       input.addEventListener('change', (event) => {
         event.stopPropagation();
