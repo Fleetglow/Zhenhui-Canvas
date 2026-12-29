@@ -473,6 +473,8 @@ class JobService:
         if request.mask and (not capabilities["mask"] or not request.referenceImages):
             raise HTTPException(status_code=400, detail="原生蒙版需要支持的模型及原图")
 
+        if request.layerOutput and not request.referenceImages:
+            raise HTTPException(status_code=400, detail="图层缺少参考图，请重新连接原图")
         reference_images = []
         for ref_url in request.referenceImages:
             # [R-08] 安全拒绝（远程地址 / 非法内联图 / 地址无效）会抛 400，不再静默丢弃；
@@ -480,8 +482,9 @@ class JobService:
             data_url = await self.upstream.convert_reference_to_data_url(
                 ref_url, max_size=None if request.mask else 1536, project_id=request.projectId
             )
-            if request.mask and not data_url:
-                raise HTTPException(status_code=400, detail="局部重绘的原图或参考图已失效，请重新连接")
+            if not data_url and (request.mask or request.layerOutput):
+                detail = "图层的原图或参考图已失效，请重新连接" if request.layerOutput else "局部重绘的原图或参考图已失效，请重新连接"
+                raise HTTPException(status_code=400, detail=detail)
             if data_url:
                 reference_images.append(data_url)
         mask = None
@@ -501,13 +504,23 @@ class JobService:
             if existing:
                 return existing
             started_at = time.monotonic()
+            source = {"conversation_id": request.conversationId} if request.conversationId else {}
+            output_options = dict(source)
+            if request.layerOutput:
+                # 旧任务未指定背景设置时，沿用前景图的透明要求。
+                layer_background = request.background or ("transparent" if request.layerOutput == "foreground" else None)
+                output_options["layer_output"] = (layer_background, request.width, request.height)
             if protocol == "openai":
                 openai_image = await self.upstream.request_openai_image(
                     platform, request.model, prompt, request.width, request.height, request.quality, reference_images, request.size,
                     background=background, mask=mask,
                 )
-                source = {"conversation_id": request.conversationId} if request.conversationId else {}
-                local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId, **source) if openai_image["type"] == "b64" else await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId, platform.get("connectionMode", "system"), **source)
+                if openai_image["type"] == "b64" and request.layerOutput:
+                    local_url = await asyncio.to_thread(self.upstream.save_base64_image_to_output, openai_image["value"], request.projectId, **output_options)
+                elif openai_image["type"] == "b64":
+                    local_url = self.upstream.save_base64_image_to_output(openai_image["value"], request.projectId, **output_options)
+                else:
+                    local_url = await self.upstream.download_image_to_output(openai_image["value"], request.width, request.height, request.projectId, platform.get("connectionMode", "system"), **output_options)
             else:
                 apimart_size, apimart_resolution = convert_size_to_apimart(request.width, request.height)
                 task_id = (resume_tasks or {}).get(str(index)) or (resume_tasks or {}).get(index)
@@ -527,10 +540,9 @@ class JobService:
                     )
                     if on_task: await on_task(index, task_id)
                 remote_url = await self.upstream.poll_apimart_task(platform, task_id)
-                source = {"conversation_id": request.conversationId} if request.conversationId else {}
-                local_url = await self.upstream.download_image_to_output(remote_url, request.width, request.height, request.projectId, platform.get("connectionMode", "system"), **source)
+                local_url = await self.upstream.download_image_to_output(remote_url, request.width, request.height, request.projectId, platform.get("connectionMode", "system"), **output_options)
 
-            output_width, output_height = await self.generated_image_dimensions(local_url, request.projectId, request.width, request.height, **({"conversation_id": request.conversationId} if request.conversationId else {}))
+            output_width, output_height = await self.generated_image_dimensions(local_url, request.projectId, request.width, request.height, **source)
             result = {
                 "index": index,
                 "url": local_url,

@@ -19,6 +19,8 @@ export const PREVIEW_HEADER_HEIGHT = 28;
 export const MAX_REFERENCE_IMAGES = 32;
 
 export const IMAGE_GENERATION_TYPE = 'image-generation';
+export const LAYER_SPLIT_TYPE = 'layer-split';
+export const MAX_SPLIT_LAYERS = 8;
 
 export function isGenerationNode(node) {
   return node?.type === IMAGE_GENERATION_TYPE;
@@ -70,6 +72,7 @@ export const NODE_CONFIG = {
   [IMAGE_GENERATION_TYPE]: { w: NODE_W, h: NODE_H, label: '图片', icon: 'img2img' },
   preview:   { w: 512, h: 264, label: '预览', icon: 'preview' },
   junction:  { w: 88, h: 48, label: '转接点', icon: 'split' },
+  [LAYER_SPLIT_TYPE]: { w: 160, h: 108, label: '拆分图层', icon: 'layer-split' },
   [COLLECTION_TYPE]: { w: 148, h: 40, label: '收纳', icon: 'folder' },
   [GROUP_TYPE]: { w: 512, h: 264, label: '群组', icon: 'grid' },
 };

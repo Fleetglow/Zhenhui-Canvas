@@ -1,5 +1,6 @@
 import { PREVIEW_COLUMNS, isGenerationNode, isPreviewNode } from './constants.js';
 import { readSetting } from './settingsStore.js';
+import { layerGenerationPrompt } from './LayerSplitController.js';
 
 export class GenerationResultManager {
   constructor(nodeManager) {
@@ -57,12 +58,17 @@ export class GenerationResultManager {
     const addRef = (url, name) => {
       if (url && !refs.some((ref) => ref.url === url)) refs.push({ url, name });
     };
-    addRef(data.image, '参考图1');
-    (data.localReferences || []).forEach((url, index) => addRef(url, `参考图${index + 1}`));
+    // 拆分节点按固定顺序使用参考图。手动整图模式先放原图，再放编号框选图。
+    if (!data.layerOutput) {
+      addRef(data.image, '参考图1');
+      (data.localReferences || []).forEach((url, index) => addRef(url, `参考图${index + 1}`));
+    }
     inputs.filter((input) => input.kind === 'image').forEach((input) => addRef(input.value, input.label));
     const request = this.nm.getGenerationSettings(data);
-    if (data.localRedraw) request.localRedraw = { ...data.localRedraw };
-    const prompt = this.nm.getGenerationPrompt(node);
+    if (!data.layerOutput && data.localRedraw) request.localRedraw = { ...data.localRedraw };
+    const prompt = data.layerOutput
+      ? layerGenerationPrompt(this.nm.getGenerationPrompt(node), data.background === 'transparent' ? 'transparent' : 'opaque')
+      : this.nm.getGenerationPrompt(node);
     const platformName = this.nm.platformById(data.platformId)?.name || data.platform || '';
     return {
       createdAt,

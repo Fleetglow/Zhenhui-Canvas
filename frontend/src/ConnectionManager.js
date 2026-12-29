@@ -1,6 +1,7 @@
 import * as PIXI from 'pixi.js';
 import { icons as svgIcons } from './icons.js';
 import { prefersReducedMotion, readSetting } from './settingsStore.js';
+import { IMAGE_GENERATION_TYPE, LAYER_SPLIT_TYPE } from './constants.js';
 
 function closestPointOnSegment(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
@@ -432,6 +433,8 @@ export class ConnectionManager {
 
   canConnectTypes(fromType, toType) {
     if (!fromType || !toType || fromType === 'preview' || fromType === 'collection' || toType === 'collection' || toType === 'group') return false;
+    if (toType === LAYER_SPLIT_TYPE) return fromType === IMAGE_GENERATION_TYPE;
+    if (fromType === LAYER_SPLIT_TYPE) return toType === IMAGE_GENERATION_TYPE;
     if (fromType === 'group') return toType === 'text' || toType === 'image-generation' || toType === 'junction';
     if (toType === 'preview' && fromType !== 'image-generation' && fromType !== 'junction') return false;
     return true;
@@ -441,9 +444,13 @@ export class ConnectionManager {
     const fromNode = this.state.nodeManager?.nodes?.get(fromNodeId);
     const toNode = this.state.nodeManager?.nodes?.get(toNodeId);
     if (!fromNode || !toNode || fromNodeId === toNodeId || !this.canConnectTypes(fromNode.type, toNode.type)) return false;
+    if (toNode.data?.layerOutput && fromNode.type !== LAYER_SPLIT_TYPE) return false;
+    if ((toNode.type === LAYER_SPLIT_TYPE || toNode.data?.layerOutput)
+      && this.connections.some((edge) => edge.toNodeId === toNodeId)) return false;
     const memberIds = fromNode.data?.memberIds;
     if (fromNode.type === 'group' && Array.isArray(memberIds) && memberIds.some((id) => Number(id) === Number(toNodeId))) return false;
-    if (fromNode.type !== 'junction' && toNode.type !== 'junction') return true;
+    const constrainedTypes = ['junction', LAYER_SPLIT_TYPE];
+    if (!constrainedTypes.includes(fromNode.type) && !constrainedTypes.includes(toNode.type)) return true;
     const visited = new Set([toNodeId]);
     const pending = [toNodeId];
     for (let i = 0; i < pending.length; i += 1) {

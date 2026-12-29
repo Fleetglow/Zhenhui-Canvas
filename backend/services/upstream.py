@@ -957,13 +957,64 @@ class UpstreamService:
         raise HTTPException(status_code=502, detail="无法识别 OpenAI 生图返回格式")
 
 
-    def save_base64_image_to_output(self, value: str, project_id: Optional[str] = None, conversation_id: Optional[str] = None):
+    def _encode_layer_output(self, content: bytes, background: Optional[str], width: int, height: int) -> bytes:
+        from io import BytesIO
+        from PIL import Image, ImageOps
+
+        try:
+            with Image.open(BytesIO(content)) as source:
+                image = ImageOps.exif_transpose(source).convert("RGBA")
+                lowest, highest = image.getchannel("A").getextrema()
+                # 在适配画幅前验证模型原图，补出的透明边不能算作模型已抠图。
+                if background == "transparent" and (lowest != 0 or highest == 0):
+                    raise ConfirmedImageFailure(status_code=502, detail="模型未生成可用的透明图层，请重试或更换图像拆分模型")
+                if background == "opaque":
+                    if lowest != 255:
+                        raise ConfirmedImageFailure(status_code=502, detail="模型返回了透明像素，此图层需要保留不透明背景，请重试")
+                    image = image.convert("RGB")
+                if image.size != (width, height):
+                    scale = min(width / image.width, height / image.height)
+                    fit_w = max(1, round(image.width * scale))
+                    fit_h = max(1, round(image.height * scale))
+                    fitted = image.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
+                    if (fit_w, fit_h) == (width, height):
+                        image = fitted
+                    else:
+                        x, y = (width - fit_w) // 2, (height - fit_h) // 2
+                        image = Image.new(fitted.mode, (width, height))
+                        image.paste(fitted, (x, y))
+                        if background != "transparent":
+                            # 延伸边缘像素填满画幅，保持主体比例和上游返回的完整构图。
+                            borders = (
+                                ((0, 0, 1, fit_h), (x, fit_h), (0, y)),
+                                ((fit_w - 1, 0, fit_w, fit_h), (width - x - fit_w, fit_h), (x + fit_w, y)),
+                                ((0, 0, fit_w, 1), (fit_w, y), (x, 0)),
+                                ((0, fit_h - 1, fit_w, fit_h), (fit_w, height - y - fit_h), (x, y + fit_h)),
+                            )
+                            for box, size, offset in borders:
+                                if all(size):
+                                    image.paste(fitted.crop(box).resize(size), offset)
+                if background == "transparent":
+                    lowest, highest = image.getchannel("A").getextrema()
+                    if lowest != 0 or highest == 0:
+                        raise ConfirmedImageFailure(status_code=502, detail="调整尺寸后无法保留可用的透明图层，请更换输出尺寸或重试")
+                output = BytesIO()
+                image.save(output, format="PNG")
+                if output.tell() > MAX_ASSET_BYTES:
+                    raise ConfirmedImageFailure(status_code=502, detail=f"拆分图层超过 {MAX_ASSET_MB}MB，请降低输出分辨率")
+                return output.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            raise ConfirmedImageFailure(status_code=502, detail="模型返回的图层图片无法读取") from error
+
+    def save_base64_image_to_output(self, value: str, project_id: Optional[str] = None, conversation_id: Optional[str] = None, *, layer_output=None):
         try:
             content = base64.b64decode(value, validate=True)
         except (ValueError, binascii.Error) as error:
             raise HTTPException(status_code=502, detail="OpenAI 返回的图片数据无效") from error
         if not content or len(content) > MAX_ASSET_BYTES:
             raise HTTPException(status_code=502, detail=f"OpenAI 返回的图片为空或超过 {MAX_ASSET_MB}MB")
+        if layer_output:
+            content = self._encode_layer_output(content, *layer_output)
         extension = IMAGE_MIME_EXTENSIONS.get(sniff_image_mime(content), "png")  # [R14] 扩展名统一由魔数嗅探
         filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"
         base, prefix = self.assets.output_location(project_id, conversation_id)
@@ -973,7 +1024,7 @@ class UpstreamService:
         return f"{prefix}/output/{filename}"
 
 
-    async def download_image_to_output(self, url: str, width: int, height: int, project_id: Optional[str] = None, connection_mode="system", conversation_id: Optional[str] = None):
+    async def download_image_to_output(self, url: str, width: int, height: int, project_id: Optional[str] = None, connection_mode="system", conversation_id: Optional[str] = None, *, layer_output=None):
         """下载图片到本地 output 目录。
 
         流式读取 + 累计超限即断：上限检查发生在下载过程中而非完成后，
@@ -1002,6 +1053,8 @@ class UpstreamService:
             content, content_type = await _download_limited()
         if not content:
             raise too_large
+        if layer_output:
+            content = await asyncio.to_thread(self._encode_layer_output, content, *layer_output)
         mime = sniff_image_mime(content) or sniff_image_mime(content, content_type)
         extension = IMAGE_MIME_EXTENSIONS.get(mime, "png")  # [R14] 魔数优先、声明兜底
         filename = f"generated_{uuid.uuid4().hex[:10]}.{extension}"

@@ -26,6 +26,7 @@ export class ClipboardController {
       status: 'idle', results: [], elapsed: 0, error: '', generationJobId: '', generationStartedAt: 0,
       generationBatchId: '', generationPreviewIds: [], generationRequest: null, generationSnapshot: null,
     });
+    delete snapshot.data.generationPendingSubmission;
     return snapshot;
   }
 
@@ -117,6 +118,13 @@ export class ClipboardController {
       return new Map();
     }
     copies.forEach((copy) => {
+      const split = copy.data?.layerSplit;
+      if (split) {
+        split.sourceNodeId = idMap.get(split.sourceNodeId) ?? split.sourceNodeId;
+        if (Array.isArray(split.childIds)) {
+          split.childIds = split.childIds.map((id) => idMap.get(id)).filter((id) => id != null);
+        }
+      }
       if (Array.isArray(copy.data?.memberIds)) {
         copy.data.memberIds = copy.data.memberIds
           .map((memberId) => idMap.get(Number(memberId)))

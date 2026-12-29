@@ -368,6 +368,7 @@ export class EventRouter {
   // ===== 键盘快捷键 =====
   bindKeyboardShortcuts() {
     const canvasShortcutsBlocked = () => this.state.settingsPanel?.isOpen || this.state.cleaningUnusedGenerationLogs
+      || document.querySelector('.layer-split-editor[open]')
       || this.state.nodeManager?.generationFullscreen || this.state.agentPanel?.isFullscreen;
 
     // Ctrl+\ 切换 UI

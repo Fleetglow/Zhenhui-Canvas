@@ -1,3 +1,5 @@
+import { resizeCropRect } from './crop-rect.js';
+
 const ICON_ROOT = '/annotation-icons';
 const HISTORY_LIMIT = 201; // 初始状态 + 200 次撤销
 
@@ -676,49 +678,16 @@ export class ImageAnnotationEditor {
     this.cropFrame.setPointerCapture?.(event.pointerId);
   }
 
-  resizeCropRect(start, handle, dx, dy, shift, alt) {
-    if (handle === 'move') return this.clampCropRect({ ...start, x: start.x + dx, y: start.y + dy });
-    let left = start.x;
-    let right = start.x + start.width;
-    let top = start.y;
-    let bottom = start.y + start.height;
-    if (handle.includes('w')) { left += dx; if (alt) right -= dx; }
-    if (handle.includes('e')) { right += dx; if (alt) left -= dx; }
-    if (handle.includes('n')) { top += dy; if (alt) bottom -= dy; }
-    if (handle.includes('s')) { bottom += dy; if (alt) top -= dy; }
-    if (shift) {
-      const ratio = start.width / start.height;
-      const corner = handle.length === 2;
-      let width = Math.max(20, Math.abs(right - left));
-      let height = Math.max(20, Math.abs(bottom - top));
-      if (corner) {
-        if (width / height > ratio) height = width / ratio;
-        else width = height * ratio;
-      } else if (handle === 'e' || handle === 'w') height = width / ratio;
-      else width = height * ratio;
-      if (handle.includes('w')) left = right - width; else right = left + width;
-      if (handle.includes('n')) top = bottom - height; else bottom = top + height;
-    }
-    if (alt) {
-      const centerX = start.x + start.width / 2;
-      const centerY = start.y + start.height / 2;
-      const width = Math.abs(right - left);
-      const height = Math.abs(bottom - top);
-      left = centerX - width / 2;
-      right = centerX + width / 2;
-      top = centerY - height / 2;
-      bottom = centerY + height / 2;
-    }
-    return this.clampCropRect({ x: Math.min(left, right), y: Math.min(top, bottom), width: Math.abs(right - left), height: Math.abs(bottom - top) });
-  }
-
   updateCropDrag(event) {
     const drag = this.cropDrag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.preventDefault();
     const dx = (event.clientX - drag.startX) / this.zoom;
     const dy = (event.clientY - drag.startY) / this.zoom;
-    this.cropRect = this.resizeCropRect(drag.startRect, drag.handle, dx, dy, event.shiftKey, event.altKey);
+    this.cropRect = resizeCropRect(drag.startRect, drag.handle, dx, dy, (rect) => this.clampCropRect(rect), {
+      shift: event.shiftKey,
+      alt: event.altKey,
+    });
     this.updateCropOverlay();
   }
 

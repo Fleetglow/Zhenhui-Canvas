@@ -1,4 +1,4 @@
-export function mountInspirationImageView(stage, readout) {
+export function mountInspirationImageView(stage, readout, { frame, canPan } = {}) {
   const controller = new AbortController();
   const { signal } = controller;
   let image;
@@ -14,7 +14,16 @@ export function mountInspirationImageView(stage, readout) {
     readout.disabled = !ready();
     readout.textContent = ready() ? `${Math.round(scale * 100)}%` : '—';
     stage.classList.toggle('has-image', ready());
-    if (ready()) image.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale})`;
+    if (!ready()) return;
+    const offset = `translate(-50%, -50%) translate(${x}px, ${y}px)`;
+    if (frame) {
+      // 框选控件与预览共用位置，但保留自身的像素尺寸。
+      frame.style.width = `${image.naturalWidth * scale}px`;
+      frame.style.height = `${image.naturalHeight * scale}px`;
+      frame.style.transform = offset;
+    } else {
+      image.style.transform = `${offset} scale(${scale})`;
+    }
   }
 
   function fit() {
@@ -53,7 +62,7 @@ export function mountInspirationImageView(stage, readout) {
   }, { passive: false, signal });
 
   stage.addEventListener('pointerdown', (event) => {
-    if (!ready() || event.button !== 0 || drag) return;
+    if (!ready() || event.button !== 0 || drag || (canPan && !canPan(event))) return;
     stage.setPointerCapture(event.pointerId);
     drag = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, x, y };
     stage.classList.add('is-panning');

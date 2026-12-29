@@ -9,6 +9,7 @@ import { GroupDragPreview } from './GroupDragPreview.js';
 import { NodeRenderer, themeInlineSvg } from './NodeRenderer.js';
 import { NodeSerializer, cloneSerializable, numericAttr, clampPromptHeight, PROMPT_HEIGHT_MIN } from './NodeSerializer.js';
 import { PlatformResolver } from './PlatformResolver.js';
+import { LayerSplitController, imageNodeHasSource } from './LayerSplitController.js';
 import { ClipboardController } from './ClipboardController.js';
 import { NodePreview } from './NodePreview.js';
 import { CanvasImageManager, canvasImageAttributes } from './CanvasImageManager.js';
@@ -23,7 +24,7 @@ import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMe
 import { createZipArchive } from './zip-archive.js';
 import { downloadDesktopImages, imageDownloadExtension } from './imageDownload.js';
 import { playToss } from './click-sfx.js';
-import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isFreeLayoutGroup, isAutoLayoutGroup, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
+import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, LAYER_SPLIT_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isFreeLayoutGroup, isAutoLayoutGroup, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
 const ALIGN_SNAP_PX = 6;
 const ALIGN_GUIDE_OVERHANG_PX = 12;
@@ -173,6 +174,7 @@ export class NodeManager {
     this.renderer = new NodeRenderer(this);
     this.serializer = new NodeSerializer(this);
     this.platforms = new PlatformResolver(this);
+    this.layerSplit = new LayerSplitController(this);
     this.clipboardController = new ClipboardController(this);
     this.preview = new NodePreview(this);
     this.results = new GenerationResultManager(this);
@@ -960,6 +962,7 @@ export class NodeManager {
       { action: 'local-redraw', title: '局部重绘', icon: '/edit-menu-icons/local-redraw.svg' },
       { action: 'crop', title: '裁剪', icon: '/edit-menu-icons/crop.svg' },
       { action: 'expand', title: '扩图', icon: '/edit-menu-icons/expand.svg' },
+      { action: 'layer-split', title: '拆分图层', iconName: NODE_CONFIG[LAYER_SPLIT_TYPE].icon },
     ].forEach(({ action, title, icon, iconName }) => {
       const item = document.createElement('button');
       item.type = 'button';
@@ -1226,6 +1229,11 @@ export class NodeManager {
         case 'expand':
           await this.openImageEditMode(nodeId, action);
           break;
+        case 'layer-split': {
+          const source = this.annotationSource(node);
+          if (source) await this.layerSplit.open(node, source, toolbar.querySelector('[data-action="edit"]'));
+          break;
+        }
         case 'generate':
           this.openGenerationParams(nodeId);
           break;
@@ -1336,7 +1344,7 @@ export class NodeManager {
     const selected = [...this.selectedIds].map((id) => this.nodes.get(id)).filter(Boolean);
     if (!selected.length) return this.hideFloatingToolbar();
     const node = selected.length === 1 ? selected[0] : null;
-    if (node?.type === 'junction') return this.hideFloatingToolbar();
+    if (node?.type === 'junction' || node?.type === LAYER_SPLIT_TYPE) return this.hideFloatingToolbar();
     if (node && this.openGenerationMenu === `${node.id}:resolution`) {
       this.hideFloatingToolbar();
       return;
@@ -1901,6 +1909,7 @@ export class NodeManager {
     if (node.type === 'preview') {
       return this.renderPreviewBody(node);
     }
+    if (node.type === LAYER_SPLIT_TYPE) return this.layerSplit.render(node);
     if (node.type === 'junction') return `<div class="canvas-junction-content"><span class="canvas-node-icon">${this.inlineIcon('split')}</span>转接</div>`;
     if (node.type === 'collection') return this.renderCollectionBody(node);
     if (node.type === 'group') return this.renderGroupBody(node);
@@ -2371,7 +2380,14 @@ export class NodeManager {
     const fixedSize = !data.fitImage && GENERATION_SIZE_MAP[fixedRatio]?.[resolution];
     let width;
     let height;
-    if (fixedSize) {
+    if (data.layerOutput && data.ratio === '自定义') {
+      const ratioW = Math.max(1, Number(data.customRatioWidth) || 1);
+      const ratioH = Math.max(1, Number(data.customRatioHeight) || 1);
+      const { longSide, pixelLimit } = GENERATION_RESOLUTION_LIMITS[resolution];
+      const scale = Math.min(longSide / Math.max(ratioW, ratioH), Math.sqrt(pixelLimit / (ratioW * ratioH)));
+      width = Math.max(16, Math.floor(ratioW * scale / 16) * 16);
+      height = Math.max(16, Math.floor(ratioH * scale / 16) * 16);
+    } else if (fixedSize) {
       [width, height] = fixedSize.split('x').map(Number);
     } else {
       const ratioParts = data.ratio === '自动'
@@ -2591,6 +2607,28 @@ export class NodeManager {
   // 折叠只藏画布交互。生成仍走真实连线，不跳过收纳里的节点。
   getGenerationInputs(node, incomingByNode) {
     const sources = this.state.connectionManager?.getIncomingSources(node.id, incomingByNode) || [];
+    const layer = node.data.layerOutput;
+    if (layer) {
+      const splitNode = sources.find((source) => {
+        const split = source.type === LAYER_SPLIT_TYPE && source.data.layerSplit;
+        if (!split) return false;
+        const reference = layer.referenceUrl || node.data.localReferences?.[0];
+        if (layer.cropped || layer.referenceCount === 2) {
+          if (!reference || !split.references?.includes(reference)) return false;
+        }
+        if (layer.cropped) return true;
+        if (layer.sourceUrl ? split.sourceUrl !== layer.sourceUrl : !split.childIds?.includes(node.id)) return false;
+        return this.state.connectionManager.getIncomingSources(source.id, incomingByNode)
+          .some((original) => imageNodeHasSource(original, split.sourceUrl));
+      });
+      if (!splitNode) return [];
+      const inputs = [];
+      if (!layer.cropped) inputs.push({ id: splitNode.id, key: `${splitNode.id}:image`, value: splitNode.data.layerSplit.sourceUrl });
+      if (layer.cropped || layer.referenceCount === 2) {
+        inputs.push({ id: 'local:0', key: 'local:0', value: layer.referenceUrl || node.data.localReferences[0] });
+      }
+      return inputs.map((input, index) => ({ ...input, kind: 'image', index: index + 1, label: `图片${index + 1}` }));
+    }
     const localReferences = (node.data.localReferences || []).map((value, index) => ({ id: `local:${index}`, key: `local:${index}`, kind: 'image', value, position: index }));
     const inputs = [];
     const byKey = new Map();
@@ -2611,6 +2649,11 @@ export class NodeManager {
       }
       if (source.type === 'text') {
         add({ id: source.id, originId: source.id, key: `${source.id}:text`, kind: 'text', value: source.data.text || source.data.prompt || '' });
+        continue;
+      }
+      if (source.type === LAYER_SPLIT_TYPE) {
+        const value = source.data.layerSplit?.sourceUrl;
+        if (value) add({ id: source.id, originId: source.id, key: `${source.id}:image`, kind: 'image', value });
         continue;
       }
       const generated = isGenerationNode(source)
@@ -2635,7 +2678,7 @@ export class NodeManager {
 
   commitGenerationInputOrder(id, list) {
     const node = this.nodes.get(id);
-    if (!node || (!isGenerationNode(node) && node.type !== 'text') || !list) return false;
+    if (!node || node.data.layerOutput || (!isGenerationNode(node) && node.type !== 'text') || !list) return false;
     const inputs = this.getGenerationInputs(node);
     const visibleKeys = Array.from(list.querySelectorAll('.generation-input-item')).map((item) => item.dataset.inputKey);
     const visibleSet = new Set(visibleKeys);
@@ -2651,7 +2694,7 @@ export class NodeManager {
   removeGenerationInput(id, key) {
     if (!String(key).startsWith('local:')) return;
     const node = this.nodes.get(id);
-    if (!node) return;
+    if (!node || node.data.layerOutput) return;
     node.data.localReferences?.splice(Number(String(key).slice(6)), 1);
     this.refreshGenerationNode(node);
     this.scheduleHistory();
@@ -2858,7 +2901,7 @@ export class NodeManager {
         </div>
         <span class="generation-input-badge">
           <span class="generation-input-index">${input.index}</span>
-          <button class="generation-input-remove" type="button" data-source-id="${input.id}" data-origin-id="${escapeHtml(String(input.originId ?? input.id))}" data-input-key="${escapeHtml(input.key)}" aria-label="删除${escapeHtml(input.label)}">${this.inlineIcon('close')}</button>
+          ${node.data.layerOutput ? '' : `<button class="generation-input-remove" type="button" data-source-id="${input.id}" data-origin-id="${escapeHtml(String(input.originId ?? input.id))}" data-input-key="${escapeHtml(input.key)}" aria-label="删除${escapeHtml(input.label)}">${this.inlineIcon('close')}</button>`}
         </span>
         <span class="generation-input-label">${escapeHtml(input.label)}</span>
       </div>
@@ -2957,7 +3000,7 @@ export class NodeManager {
       const idleResolution = hasIdleSize ? `${idleWidth} × ${idleHeight}` : '';
       stage = `<div class="generation-idle-shell${hasImage ? ' has-image' : ''}">${hasImage
         ? `<div class="generation-idle-preview generation-tile-success"><img ${canvasImageAttributes(data.image, `idle:${data.image}`, idleWidth, idleHeight)} alt="上传图片" draggable="false"${hasIdleSize ? ` width="${idleWidth}" height="${idleHeight}"` : ''} onmousedown="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}" onclick="if(event.altKey){event.preventDefault();event.stopPropagation();return false;}"><span class="generation-result-resolution">${idleResolution}</span><button class="generation-idle-image-remove" type="button" aria-label="删除图片" title="删除图片">${this.inlineIcon('template-delete')}</button></div>`
-        : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>双击可上传素材，可直接生成</span></div>`
+        : `<div class="generation-idle-inner"><span class="generation-idle-icon">${this.inlineIcon('aiEdit')}</span><span>${data.layerOutput ? '待生成' : '双击可上传素材，可直接生成'}</span></div>`
       }<input class="generation-idle-file-input" type="file" accept="image/*" hidden></div>`;
     } else if (data.results.length > 1) {
       const results = Array.from({ length: data.results.length }, (_, index) => data.results[index] || null);
@@ -4234,6 +4277,7 @@ export class NodeManager {
     this.destroyInlineGenerationMarkdown(node);
     const id = node.id;
     const parents = this.detachMember(id);
+    if (node.type === LAYER_SPLIT_TYPE) this.layerSplit.cancel(id);
     this.generationController?.clearGenerationTimer(id);
     if (this.openGenerationMenu?.startsWith(`${id}:`)) this.closeGenerationMenu();
     if (node.type === 'junction') this.state.connectionManager?.bypassJunction(id);

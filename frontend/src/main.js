@@ -6,6 +6,7 @@
 // 且转 enforce 后 AbstractRenderer 会直接抛错、画布不渲染）。官方 polyfill 用普通循环
 // 替换掉全部 new Function，连 unsafeEvalSupported 探测都不会再触发。必须先于渲染器创建导入。
 import 'pixi.js/unsafe-eval';
+import './layer-split.css';
 import * as PIXI from 'pixi.js';
 import { NodeManager } from './NodeManager.js';
 import { ConnectionManager, getCurvePoint } from './ConnectionManager.js';

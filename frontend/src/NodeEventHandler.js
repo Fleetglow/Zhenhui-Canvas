@@ -1,7 +1,7 @@
 // NodeEventHandler - 节点事件绑定
 
 
-import { NODE_W, NODE_H, PREVIEW_COLUMNS, isGenerationNode, isPreviewNode } from './constants.js';
+import { NODE_W, NODE_H, PREVIEW_COLUMNS, LAYER_SPLIT_TYPE, isGenerationNode, isPreviewNode } from './constants.js';
 import { escapeHtml } from './utils.js';
 import { playToss } from './click-sfx.js';
 
@@ -66,7 +66,7 @@ export class NodeEventHandler {
     inputPort?.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const node = this.nm.getNode(id);
-      if (!node || (!isGenerationNode(node) && node.type !== 'text' && node.type !== 'junction')) return;
+      if (!node || (!isGenerationNode(node) && node.type !== 'text' && node.type !== 'junction' && node.type !== LAYER_SPLIT_TYPE)) return;
       e.preventDefault();
       e.stopPropagation();
       this.state.connectionManager?.startDrawConnection(id, 'input');
@@ -472,6 +472,7 @@ export class NodeEventHandler {
     }, { signal });
 
     const bindInputSorting = (panel) => {
+      if (this.nm.getNode(id)?.data.layerOutput) return;
       const list = panel?.querySelector('.generation-input-list');
       if (!list) return;
       const clearDropIndicator = () => list.querySelectorAll('.generation-input-item').forEach((item) => {
@@ -797,6 +798,12 @@ export class NodeEventHandler {
       this.nm.hideFloatingToolbar();
     }, { signal });
 
+    const splitRetry = container.querySelector('.canvas-layer-split-retry');
+    splitRetry?.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
+    splitRetry?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void this.nm.layerSplit.run(id);
+    }, { signal });
     container.querySelector('.canvas-collection-toggle')?.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
     container.querySelector('.canvas-collection-toggle')?.addEventListener('click', (event) => {
       event.preventDefault();

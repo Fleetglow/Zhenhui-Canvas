@@ -5,6 +5,8 @@ import { MAX_REFERENCE_IMAGES, isGenerationNode } from './constants.js';
 // 固定 1s 轮询会持续压后端；退避到上限 5s 既保证响应性又避免无意义的请求风暴。
 const POLL_BACKOFF_INITIAL = 1000;
 const POLL_BACKOFF_MAX = 5000;
+// 后端会保留终态任务 24 小时，超过该窗口不能安全地用旧 ID 补交。
+const GENERATION_JOB_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export class GenerationController {
   constructor({ nodeManager, state }) {
@@ -54,6 +56,7 @@ export class GenerationController {
     data.elapsed = startedAt ? Math.max(0, (Date.now() - Number(startedAt)) / 1000) : this.generationElapsed(data);
     data.status = 'error';
     data.error = message;
+    delete data.generationPendingSubmission;
     data.generationJobId = '';
     data.generationStartedAt = 0;
     const snapshot = data.generationSnapshot || this.nodeManager.getGenerationSnapshot(node, data, createdAt);
@@ -86,6 +89,7 @@ export class GenerationController {
   // 可中断 sleep：与 AgentPanel.pollAgentJob 内联实现同一模式（abort 时立即以 AbortError 退出），
   // 避免轮询在停止生成后还要等满一个退避周期才结束。
   waitForNextPoll(ms, controller) {
+    controller.signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       const onAbort = () => {
         clearTimeout(timer);
@@ -105,21 +109,51 @@ export class GenerationController {
     if (!node || !data?.generationJobId) return;
     let createJob = create;
     let backoff = POLL_BACKOFF_INITIAL;
+    const canSubmit = () => {
+      const age = Date.now() - Number(data.generationStartedAt);
+      return age >= 0 && age < GENERATION_JOB_RETENTION_MS;
+    };
+    const wait = async () => {
+      await this.waitForNextPoll(backoff, controller);
+      backoff = Math.min(backoff * 2, POLL_BACKOFF_MAX);
+    };
     while (!controller.signal.aborted && this.nodeManager.nodes.has(id)) {
+      if (createJob && !canSubmit()) {
+        throw new Error('生成任务待提交时间过长，请手动重试');
+      }
       const url = `/api/generate/image/jobs/${encodeURIComponent(data.generationJobId)}`;
-      const response = await fetch(url, {
-        method: createJob ? 'POST' : 'GET',
-        headers: createJob ? { 'Content-Type': 'application/json' } : undefined,
-        signal: controller.signal,
-        body: createJob ? JSON.stringify(request) : undefined,
-      });
-      if (!response.ok && response.status !== 404) {
-        throw new Error(await responseErrorMessage(response, `图片生成请求失败（HTTP ${response.status}）`));
+      let response;
+      let payload;
+      try {
+        response = await fetch(url, {
+          method: createJob ? 'POST' : 'GET',
+          headers: createJob ? { 'Content-Type': 'application/json' } : undefined,
+          signal: controller.signal,
+          body: createJob ? JSON.stringify(request) : undefined,
+        });
+        if (response.ok) payload = await response.json();
+      } catch (error) {
+        if (!(error instanceof TypeError) || controller.signal.aborted) throw error;
+        await wait();
+        continue;
+      }
+      if ([408, 502, 503, 504].includes(response.status)) {
+        await wait();
+        continue;
       }
       if (response.status === 404) {
+        if (!createJob && data.generationPendingSubmission && canSubmit()) {
+          // 刷新前的快照可能只保存了任务 ID。后端用同一个 ID 保证只执行一次。
+          createJob = true;
+          continue;
+        }
         throw new Error('生成任务不存在，请手动重试');
       }
-      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(await responseErrorMessage(response, `图片生成请求失败（HTTP ${response.status}）`));
+      }
+      if (controller.signal.aborted) return;
+      if (!payload || typeof payload !== 'object') throw new Error('图片生成响应无效');
       // Backend owns final prompt composition; never feed this field into replay inputs.
       if (typeof payload.actualPrompt === 'string') {
         snapshot.actualPrompt = payload.actualPrompt;
@@ -130,8 +164,11 @@ export class GenerationController {
       }
       if (payload.status === 'generating') {
         createJob = false;
-        await this.waitForNextPoll(backoff, controller);
-        backoff = Math.min(backoff * 2, POLL_BACKOFF_MAX);
+        if (data.generationPendingSubmission) {
+          delete data.generationPendingSubmission;
+          void this.state.saveProject?.();
+        }
+        await wait();
         continue;
       }
       if (payload.status === 'success' && Array.isArray(payload.images)) {
@@ -198,6 +235,7 @@ export class GenerationController {
     data.elapsed = this.generationElapsed(data);
     data.status = 'success';
     data.error = '';
+    delete data.generationPendingSubmission;
     data.generationJobId = '';
     data.generationStartedAt = 0;
     data.generationRequest = null;
@@ -314,6 +352,7 @@ export class GenerationController {
     data.results = (data.results || []).filter((result) => result?.status === 'success');
     data.status = data.results.length ? 'success' : 'idle';
     data.error = '';
+    delete data.generationPendingSubmission;
     data.generationJobId = '';
     data.generationStartedAt = 0;
     data.generationRequest = null;
@@ -329,7 +368,7 @@ export class GenerationController {
     this.nodeManager.nodes.forEach((node) => {
       if (!isGenerationNode(node)) return;
       const data = this.nodeManager.ensureGenerationData(node);
-      if (data.status !== 'generating' || !data.generationJobId || !data.generationRequest) return;
+      if (data.status !== 'generating' || !data.generationJobId || !data.generationRequest || this.timers.has(node.id)) return;
       const batchId = data.generationBatchId || `${node.id}-${data.generationStartedAt || Date.now()}`;
       const previewIds = [...new Set([
         ...(Array.isArray(data.generationPreviewIds) ? data.generationPreviewIds : []),
@@ -353,7 +392,6 @@ export class GenerationController {
       this.nodeManager.applyGenerationRatio(node);
       this.nodeManager.refreshGenerationNode(node);
       this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
-      this.clearGenerationTimer(node.id);
       const controller = new AbortController();
       this.startGenerationTimer(node, controller);
       this.pollGenerationJob(node.id, controller, data.generationRequest, batchId, previewIds, data.generationSnapshot || this.nodeManager.getGenerationSnapshot(node, data, Date.now()))
@@ -389,7 +427,7 @@ export class GenerationController {
         data.automaticRatioHeight = automaticRatio.height;
         this.nodeManager.calculateGenerationSize(node);
       }
-      if (data.localRedraw) {
+      if (!data.layerOutput && data.localRedraw) {
         const { sourceUrl, maskUrl } = data.localRedraw;
         const currentReferences = [data.image, ...(data.localReferences || []),
           ...this.nodeManager.getGenerationInputs(node).filter((input) => input.kind === 'image').map((input) => input.value)];
@@ -399,9 +437,13 @@ export class GenerationController {
       }
       const snapshot = this.nodeManager.getGenerationSnapshot(node, data, Date.now());
       const capabilities = this.nodeManager.platforms.imageCapabilities(data);
+      const layerOutput = data.layerOutput?.kind;
       let references = snapshot.refs.map((ref) => ref.url);
+      if (layerOutput && references.length !== data.layerOutput.referenceCount) {
+        throw new Error('图层缺少原图或框选参考图，请重新连接');
+      }
       let mask;
-      if (data.localRedraw) {
+      if (!layerOutput && data.localRedraw) {
         const { sourceUrl, maskUrl } = data.localRedraw;
         const extraReferences = references.filter((url) => url !== maskUrl && url !== sourceUrl);
         references = capabilities.mask ? [sourceUrl, ...extraReferences] : [sourceUrl, maskUrl, ...extraReferences];
@@ -436,13 +478,16 @@ export class GenerationController {
         width: Number(data.customWidth),
         height: Number(data.customHeight),
         quality: data.quality,
-        background: data.background === 'transparent' ? 'transparent' : undefined,
+        background: layerOutput ? (data.background === 'transparent' ? 'transparent' : 'opaque')
+          : data.background === 'transparent' ? 'transparent' : undefined,
+        ...(layerOutput ? { layerOutput } : {}),
         mask,
         size: data.ratio === '自动' && !automaticRatio ? 'auto' : undefined,
         referenceImages: references,
       };
       data.generationJobId = globalThis.crypto?.randomUUID?.() || `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       data.generationStartedAt = startedAt;
+      if (layerOutput) data.generationPendingSubmission = true;
       data.generationBatchId = batchId;
       data.generationPreviewIds = previewIds;
       data.generationRequest = request;
@@ -459,7 +504,9 @@ export class GenerationController {
       this.nodeManager.syncGenerationResultsToPreviews(node, batchId, previewIds);
       this.startGenerationTimer(node, controller);
       this.nodeManager.scheduleHistory();
-      await this.state.saveProject?.(true);
+      const saved = await this.state.saveProject?.(true);
+      if (layerOutput && saved === false) throw new Error('图层任务保存失败，请重试');
+      if (controller.signal.aborted) return;
       await this.pollGenerationJob(id, controller, request, batchId, previewIds, snapshot, true);
     } catch (error) {
       if (controller?.signal.aborted || (controller && this.timers.get(id)?.controller !== controller) || (controller && !this.nodeManager.nodes.has(id))) return;

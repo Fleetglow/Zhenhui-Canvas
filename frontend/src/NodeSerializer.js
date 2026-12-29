@@ -45,6 +45,7 @@ export class NodeSerializer {
   }
 
   restoreNodes(savedNodes = []) {
+    this.nm.layerSplit?.reset();
     this.nm.canvasImages?.reset();
     Array.from(this.nm.textGenerationTimers.values()).forEach((timer) => clearTimeout(timer));
     this.nm.textGenerationTimers.clear();
