@@ -1,6 +1,6 @@
 const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, nativeTheme, protocol, shell } = require('electron');
 const { spawn } = require('node:child_process');
-const { readFile, rename, writeFile } = require('node:fs/promises');
+const { open, readFile, rename, unlink, writeFile } = require('node:fs/promises');
 const { release } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -40,6 +40,7 @@ const sessionFile = () => path.join(app.getPath('userData'), 'workspace-session.
 const storagePromptFile = () => path.join(app.getPath('userData'), 'storage-prompt-seen');
 let tabRequest;
 let storageSetup;
+let nextImageDownloadId = 0;
 const tabs = new Map();
 
 async function restoreWorkspace() {
@@ -310,6 +311,9 @@ function createTab(id, title, url, loadOnSelect = false) {
   view.setVisible(false);
   window.contentView.addChildView(view);
   tabShortcuts(contents);
+  contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) tab.imageDownload = null;
+  });
   contents.setWindowOpenHandler(({ url: target }) => {
     if (canvasUrl(target)) openCanvas(target);
     else openExternal(target);
@@ -611,6 +615,27 @@ function sendingTab(event) {
   return null;
 }
 
+async function saveDownloadedImage(directory, name, bytes) {
+  const { name: stem, ext } = path.parse(name);
+  for (let index = 0; ; index++) {
+    const destination = path.join(directory, index ? `${stem} (${index})${ext}` : name);
+    // 独占创建文件，避免覆盖已有文件或其他标签页正在下载的文件。
+    const file = await open(destination, 'wx').catch((error) => {
+      if (error.code === 'EEXIST') return null;
+      throw error;
+    });
+    if (!file) continue;
+    try {
+      try { await file.writeFile(Buffer.from(bytes)); }
+      finally { await file.close(); }
+    } catch (error) {
+      await unlink(destination).catch(console.error);
+      throw error;
+    }
+    return;
+  }
+}
+
 async function loadCloseIcon() {
   const file = app.isPackaged
     ? path.join(process.resourcesPath, 'tab-icons/icons.mjs')
@@ -643,6 +668,36 @@ ipcMain.handle('workspace:save-storage', async (event) => {
 });
 ipcMain.on('workspace:storage-dismissed', (event) => {
   if (trustedWorkspace(event) && storageSetup?.result) storageSetup.done(storageSetup.result);
+});
+ipcMain.handle('images:begin-download', async (event) => {
+  const tab = sendingTab(event);
+  if (!tab || shuttingDown) return null;
+  if (tab.imageDownload) throw new Error('已有图片正在下载，请稍后重试');
+  const batch = { id: ++nextImageDownloadId, directory: null };
+  tab.imageDownload = batch;
+  try {
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+      title: '选择图片保存文件夹', defaultPath: app.getPath('downloads'),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (canceled || !filePaths[0] || shuttingDown || tab.imageDownload !== batch || sendingTab(event) !== tab) return null;
+    batch.directory = filePaths[0];
+    return batch.id;
+  } finally {
+    if (!batch.directory && tab.imageDownload === batch) tab.imageDownload = null;
+  }
+});
+ipcMain.handle('images:save-download', async (event, batchId, name, bytes) => {
+  const batch = sendingTab(event)?.imageDownload;
+  if (!batch?.directory || batch.id !== batchId || shuttingDown) throw new Error('图片下载已结束');
+  if (typeof name !== 'string' || name.length > 120 || !/^(?:node-\d+-\d+|image-\d+|generation-\d+)(?:\.[a-z0-9]+)?$/.test(name) || !(bytes instanceof ArrayBuffer)) {
+    throw new Error('图片文件无效');
+  }
+  await saveDownloadedImage(batch.directory, name, bytes);
+});
+ipcMain.handle('images:end-download', (event, batchId) => {
+  const tab = sendingTab(event);
+  if (tab?.imageDownload && tab.imageDownload.id === batchId) tab.imageDownload = null;
 });
 ipcMain.on('workspace:theme', (event, theme) => {
   if ((theme !== 'light' && theme !== 'dark') || !sendingTab(event) || nativeTheme.themeSource === theme) return;

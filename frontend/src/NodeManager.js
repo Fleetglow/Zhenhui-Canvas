@@ -21,7 +21,7 @@ import { alignGenerationDimension, calculateGenerationDimensions, normalizeRatio
 import { generationCountMenu, generationParamOption, generationResolutionMenu } from './generation-param-menu.js';
 import { apiErrorMessage, errorHandler, localizeGenerationError, responseErrorMessage } from './ErrorHandler.js';
 import { createZipArchive } from './zip-archive.js';
-import { imageDownloadExtension } from './imageDownload.js';
+import { downloadDesktopImages, imageDownloadExtension } from './imageDownload.js';
 import { playToss } from './click-sfx.js';
 import { NODE_W, NODE_H, IMAGE_GENERATION_TYPE, GENERATION_MIN_LONG_SIDE, GENERATION_MIN_SHORT_SIDE, GENERATION_MULTI_COLUMNS, GENERATION_MULTI_GRID_HORIZONTAL_SPACE, PREVIEW_COLUMNS, GROUP_DEFAULT_COLUMNS, COLLECTION_COLORS, PREVIEW_MIN_COLUMNS, PREVIEW_TILE_SIZE, PREVIEW_GAP, PREVIEW_PADDING, MAX_REFERENCE_IMAGES, isGenerationNode, isPreviewNode, isTextNode, isCollectionNode, isGroupNode, isFreeLayoutGroup, isAutoLayoutGroup, isContainerNode, COLLECTION_TYPE, GROUP_TYPE, NODE_CONFIG, TEXT_DEFAULTS, GENERATION_DEFAULTS, storedNodeType, memberIdsOf } from './constants.js';
 
@@ -755,7 +755,7 @@ export class NodeManager {
     }
   }
 
-  async downloadImagesAsZip(items, filename = `images-${Date.now()}.zip`) {
+  async downloadImages(items, filename = `images-${Date.now()}.zip`) {
     // items: string[] 或 {url, nodeId?, index?}[]
     if (!items.length) return false;
     
@@ -805,7 +805,24 @@ export class NodeManager {
       }
     }
     
-    // 并发控制
+    const desktop = globalThis.window?.zhenhuiDesktop;
+    const getFileStem = (item, index) => {
+      const nodeStem = item.nodeId ? `node-${item.nodeId}-${item.index ?? 0}` : '';
+      // 旧项目的节点编号可能有负号、小数点或指数，桌面端用批次序号命名。
+      return nodeStem && (!desktop || /^node-\d+-\d+$/.test(nodeStem))
+        ? nodeStem
+        : `image-${index + 1}`;
+    };
+    if (desktop) {
+      try {
+        return await downloadDesktopImages(uniqueItems, getFileStem);
+      } catch (error) {
+        errorHandler.show(error.message || '图片下载失败，请重试', 6000);
+        return false;
+      }
+    }
+
+    // 网页端并发获取图片，再打包下载。
     const concurrency = 4;
     const files = {};
     let successCount = 0;
@@ -818,9 +835,7 @@ export class NodeManager {
         const blob = await response.blob();
         const ext = await imageDownloadExtension(blob, item.url);
         const suffix = ext ? `.${ext}` : '';
-        const fileName = item.nodeId
-          ? `node-${item.nodeId}-${item.index ?? 0}${suffix}`
-          : `image-${globalIndex + 1}${suffix}`;
+        const fileName = `${getFileStem(item, globalIndex)}${suffix}`;
         files[fileName] = new Uint8Array(await blob.arrayBuffer());
         successCount++;
       } catch (error) {
@@ -1168,7 +1183,7 @@ export class NodeManager {
             });
             if (image) items.push({ url: image, nodeId: id, index: uploadIndex });
           }
-          await this.downloadImagesAsZip(items);
+          await this.downloadImages(items);
           break;
         }
         case 'batch-run': {
@@ -1262,7 +1277,7 @@ export class NodeManager {
           if (node.data.image && !items.some((item) => item.url === node.data.image)) {
             items.push({ url: node.data.image, nodeId, index: 0 });
           }
-          await this.downloadImagesAsZip(items);
+          await this.downloadImages(items);
           break;
         }
       }

@@ -43,6 +43,9 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html
     openCanvas: (url) => ipcRenderer.invoke('canvas:open', url),
     showHome: (url) => ipcRenderer.invoke('workspace:home', url),
     restart: () => ipcRenderer.invoke('workspace:restart'),
+    beginImageDownload: () => ipcRenderer.invoke('images:begin-download'),
+    saveDownloadedImage: (batchId, name, bytes) => ipcRenderer.invoke('images:save-download', batchId, name, bytes),
+    endImageDownload: (batchId) => ipcRenderer.invoke('images:end-download', batchId),
     onHomeShown: (callback) => { handleHomeShown = callback; },
     setCanvasTitle: (title) => ipcRenderer.send('canvas:title', title),
     onCanvasRename: (callback) => {

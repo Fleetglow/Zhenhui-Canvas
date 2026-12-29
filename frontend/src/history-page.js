@@ -5,7 +5,7 @@ import { thumbnailUrl } from './CanvasImageManager.js';
 import { icons } from './icons.js';
 import { createImageLightboxLoader } from './image-lightbox-loader.js';
 import { createHistoryCreation } from './history-creation.js';
-import { downloadImage, imageDownloadExtension } from './imageDownload.js';
+import { downloadDesktopImages, downloadImage, imageDownloadExtension } from './imageDownload.js';
 import { createZipBlob } from './zip-archive.js';
 import { escapeHtml, scopedImageAsset } from './utils.js';
 import { prefersReducedMotion } from './settingsStore.js';
@@ -402,6 +402,9 @@ export function mountHistoryPage(container, { openConversation }) {
   async function downloadSelected(rows) {
     const urls = rows.map((item) => item.url).filter(Boolean);
     if (urls.length === 1) return downloadImage(urls[0], AbortSignal.any([signal, AbortSignal.timeout(30000)]));
+    if (window.zhenhuiDesktop) {
+      return downloadDesktopImages(urls.map((url) => ({ url })), (_item, index) => `image-${index + 1}`, signal);
+    }
     async function* images() {
       for (const [index, url] of urls.entries()) {
         signal.throwIfAborted();

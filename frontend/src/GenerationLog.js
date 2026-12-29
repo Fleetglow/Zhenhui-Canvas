@@ -2,6 +2,7 @@ import { escapeHtml, getConfirmationAnchor } from './utils.js';
 import { trapFocus } from './focusTrap.js';
 import { appendGenerationLog, generationLogOutputField } from './generation-log-loader.js';
 import { createZipArchive } from './zip-archive.js';
+import { downloadDesktopImages } from './imageDownload.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 
 function formatDuration(milliseconds) {
@@ -168,6 +169,10 @@ export class GenerationLog {
       .flatMap((log) => log[generationLogOutputField(log)] || []);
     if (!outputs.length) return window.alert('选中的记录没有可下载图片');
     try {
+      if (window.zhenhuiDesktop) {
+        await downloadDesktopImages(outputs, (_item, index) => `generation-${index + 1}`);
+        return;
+      }
       const files = {};
       await Promise.all(outputs.map(async (output, index) => {
         const response = await fetch(output.url);

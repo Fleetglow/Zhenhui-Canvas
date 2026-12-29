@@ -17,6 +17,40 @@ export async function imageDownloadExtension(blob, url) {
   return urlMatch ? urlMatch[1].toLowerCase().replace('jpeg', 'jpg') : '';
 }
 
+export async function downloadDesktopImages(items, getFileStem, signal) {
+  if (!items.length) return false;
+  const desktop = window.zhenhuiDesktop;
+  const batchId = await desktop.beginImageDownload();
+  if (batchId === null) return false;
+  let saved = 0;
+  try {
+    for (const [index, item] of items.entries()) {
+      signal?.throwIfAborted();
+      try {
+        const timeout = AbortSignal.timeout(30000);
+        const response = await fetch(item.url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        const extension = await imageDownloadExtension(blob, item.url);
+        const name = `${getFileStem(item, index)}${extension ? `.${extension}` : ''}`;
+        const bytes = await blob.arrayBuffer();
+        signal?.throwIfAborted();
+        await desktop.saveDownloadedImage(batchId, name, bytes);
+        saved++;
+      } catch (error) {
+        signal?.throwIfAborted();
+        console.warn('保存图片失败', error);
+      }
+    }
+  } finally {
+    await desktop.endImageDownload(batchId);
+  }
+  const failed = items.length - saved;
+  if (failed === 0) return true;
+  if (saved === 0) throw new Error('图片下载失败，请检查网络和保存文件夹后重试');
+  throw new Error(`已保存 ${saved} 张图片，${failed} 张下载失败`);
+}
+
 export async function downloadImage(url, signal) {
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error('图片下载失败，请重试');
