@@ -271,11 +271,23 @@ export class SettingsPanel {
     if (save) save.disabled = this.apiSaving;
   }
 
+  createBlankPlatform() {
+    return this.editablePlatform({
+      id: `platform-${crypto.randomUUID()}`,
+      name: '',
+      baseURL: '',
+      protocol: 'openai',
+    });
+  }
+
   acceptApiSettings(settings) {
     this.savedApiSettings = settings;
+    const platforms = settings.platforms.length
+      ? settings.platforms.map((platform) => this.editablePlatform(platform))
+      : [this.createBlankPlatform()];
     this.apiSettings = {
       ...settings,
-      platforms: settings.platforms.map((platform) => this.editablePlatform(platform)),
+      platforms,
       modelPreferences: mergeModelPreferences(
         mergeModelPreferences(settings.modelPreferences || defaultApiSettings().modelPreferences, this.writingModelPreferences || {}),
         this.pendingModelPreferences,
@@ -1025,13 +1037,19 @@ export class SettingsPanel {
         this.switchPlatform(platformId);
       },
       'add-platform': () => {
+        const wasDirty = this.dirtyPlatform;
         if (!this.leavePlatform()) return;
-        const id = `platform-${crypto.randomUUID()}`;
-        this.apiSettings.platforms.push(this.editablePlatform({ id, name: '新API', baseURL: 'https://', protocol: 'openai' }));
-        this.selectedPlatformId = id;
+        if (!this.savedApiSettings?.platforms.length && this.apiSettings.platforms.length === 1 && !this.dirtyPlatform) {
+          if (wasDirty) this.render();
+          this.root.querySelector('[data-field="name"]')?.focus();
+          return;
+        }
+        const platform = this.createBlankPlatform();
+        this.apiSettings.platforms.push(platform);
+        this.selectedPlatformId = platform.id;
         this.markPlatformDirty();
         this.render();
-        this.root.querySelector('[data-field="name"]')?.select();
+        this.root.querySelector('[data-field="name"]')?.focus();
       },
       'delete-platform': () => {
         const platform = this.activePlatform();
@@ -2266,7 +2284,7 @@ export class SettingsPanel {
     const platforms = this.apiSettings.platforms;
     const platform = (item) => `<button type="button" class="settings-platform-item${item.id === active?.id ? ' is-active' : ''}" data-action="select-platform" data-platform-id="${escapeHtml(item.id)}">
       <i class="settings-platform-drag" draggable="true" data-platform-id="${escapeHtml(item.id)}" aria-hidden="true">${this.icon('settings-sort')}</i>
-      <span>${escapeHtml(item.name)}</span>
+      <span>${escapeHtml(item.name || '新API')}</span>
     </button>`;
     return `<div class="settings-api-page"><div class="settings-api-body">
       <aside class="settings-platforms">
@@ -2313,9 +2331,9 @@ export class SettingsPanel {
         ${collapsed ? '' : `<div class="settings-group-models">${modelList(group, 'image')}${modelList(group, 'text')}</div>`}
       </section>`;
     }).join('');
-    const keyPlaceholder = (active.hasSavedApiKey ?? active.hasApiKey) ? (active.apiKeyMask || '已保存，留空保持') : '可不填写';
+    const keyPlaceholder = (active.hasSavedApiKey ?? active.hasApiKey) ? (active.apiKeyMask || '已保存，留空保持') : '请输入key';
     return `<section class="settings-api-card settings-api-heading">
-      <div><h2>${escapeHtml(active.name)}</h2><p>配置基础信息、API Key 和模型分组</p></div>
+      <div><h2>${escapeHtml(active.name || '新API')}</h2><p>配置基础信息、API Key 和模型分组</p></div>
       <div>
         <span class="settings-api-notice${this.apiNoticeType ? ` is-${this.apiNoticeType}` : ''}" role="status">${escapeHtml(this.apiNotice)}</span>
         <button type="button" class="settings-outline-button" data-action="delete-platform" ${platformCount < 2 ? 'disabled' : ''}>${this.icon('template-delete')}删除</button>
@@ -2323,8 +2341,8 @@ export class SettingsPanel {
       </div>
     </section>
     <section class="settings-api-card settings-api-fields">
-      <label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}"></label>
-      <label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL || '')}"></label>
+      <label><span>平台名称</span><input data-field="name" value="${escapeHtml(active.name)}" placeholder="请输入平台名称"></label>
+      <label><span>请求地址</span><input data-field="baseURL" value="${escapeHtml(active.baseURL || '')}" placeholder="https://"></label>
       <label><span>API Key</span><input data-field="apiKey" type="password" value="${escapeHtml(active.apiKey || '')}" placeholder="${escapeHtml(keyPlaceholder)}" autocomplete="new-password"></label>
       <div class="settings-verify-action-row">
         <div class="settings-validation-controls">
