@@ -2,10 +2,26 @@
 
 无限画布 AI 创作工具，支持文生图、图生图、多模型切换和智能对话辅助。
 
+
+
+## 界面展示
+
+#### 亮色
+
+![Inspiration light.png](<./assets/nomo-img-36ff8d0fa2c8d9119648e548.png>)
+
+![canvas light.png](<./assets/nomo-img-3349cee77f0322335586f127.png>)
+
+#### 暗色
+
+![Inspiration dark.png](<./assets/nomo-img-0249cffdecc12e98679909a1.png>)
+
+![canvas dark.png](<./assets/nomo-img-0c59cb17e1dab0dd24b098bd.png>)
+
 ## 功能特性
 
 - **无限画布** — 基于 PixiJS 的流畅缩放、平移和节点管理
-- **AI 图像生成** — 文生图、图生图、局部重绘、图像扩展
+- **AI 图像生成** — 文生图、图生图、（视频生成暂未支持，等待后续加入）
 - **多模型支持** — 经 OpenAI 兼容 / APIMart 协议接入任意兼容网关
 - **智能对话面板** — 内置 Agent 助手，支持画布操作和项目管理
 - **提示词模板库** — 预设风格模板，快速生成创意
@@ -16,7 +32,6 @@
 
 ### 环境要求
 
-- **操作系统** — 桌面版可在 Windows 或 macOS 上打包，以下网页端启动步骤以 Windows 为例。
 - Python 3.10+
 - Node.js **≥ 22.12**（检查脚本需在 Node 下加载前端源码，`pixi.js` 8 依赖 Node 21+ 才有的 `navigator` 全局；构建工具 Vite 7 要求 `^20.19.0 || >=22.12.0`）
 - npm
@@ -24,10 +39,6 @@
 ### 安装
 
 ```bash
-# 克隆仓库
-git clone https://github.com/Fleetglow/Zhenhui-Canvas.git
-cd Zhenhui-Canvas
-
 # 安装前端依赖
 cd frontend
 npm install
@@ -55,7 +66,7 @@ python run.py --production
 
 在 http://127.0.0.1:3004/ 打开画布。如果端口被占用，先关闭占用它的服务再启动；网址固定，浏览器才能继续读取原有草稿和偏好。
 
-首次使用需在右上角设置面板配置 API 密钥（经 OpenAI 兼容 / APIMart 协议接入任意兼容网关）。Windows 使用绑定当前账户的 DPAPI 保护密钥，macOS 使用本机 `.key` 文件混淆。
+
 
 ### 桌面版
 
@@ -83,10 +94,6 @@ python run.py --production
    - 局部重绘
    - 图像扩展
    - 裁切和标注
-
-### 灵感来源
-
-「灵感 → 稿定 AI」同步稿定公开灵感目录，并按原站「发现」页公开展示的分类添加标签。每个分类最多同步无需登录即可读取的前三页，其他目录案例仍可在「全部」查看。滚动时按需加载封面；「做同款」可带入案例公开的提示词和参考图。
 
 ### Agent 对话
 
