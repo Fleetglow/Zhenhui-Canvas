@@ -16,13 +16,31 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html
       ipcRenderer.on('workspace:tabs', (_event, tabs, active, saving) => callback(tabs, active, saving));
       ipcRenderer.send('workspace:ready');
     },
+    openUpdate: () => ipcRenderer.send('workspace:open-update'),
+    onUpdateAvailable: (callback) => {
+      ipcRenderer.on('workspace:update-available', (_event, info) => callback(info));
+      ipcRenderer.send('workspace:update-ready');
+    },
   });
 } else if (location.origin === 'http://127.0.0.1:8000') {
   let handleTarget;
   let handleHomeShown;
   let handleRename;
+  let handleUpdateState;
+  let handleOpenUpdate;
+  let latestUpdateState = null;
+  let pendingOpenUpdate = null;
   let pendingRename = false;
   ipcRenderer.on('workspace:home-shown', () => handleHomeShown?.());
+  ipcRenderer.on('update:state', (_event, state) => {
+    latestUpdateState = state;
+    handleUpdateState?.(state);
+  });
+  ipcRenderer.on('update:open', (_event, state) => {
+    latestUpdateState = state;
+    if (handleOpenUpdate) handleOpenUpdate(state);
+    else pendingOpenUpdate = state;
+  });
   ipcRenderer.on('canvas:rename', () => {
     if (handleRename) handleRename();
     else pendingRename = true;
@@ -43,6 +61,23 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html
     openCanvas: (url) => ipcRenderer.invoke('canvas:open', url),
     showHome: (url) => ipcRenderer.invoke('workspace:home', url),
     restart: () => ipcRenderer.invoke('workspace:restart'),
+    getUpdateState: () => ipcRenderer.invoke('update:get-state'),
+    downloadUpdate: () => ipcRenderer.invoke('update:download'),
+    cancelUpdateDownload: () => ipcRenderer.invoke('update:cancel-download'),
+    installUpdate: () => ipcRenderer.invoke('update:install'),
+    openUpdateRelease: (source) => ipcRenderer.invoke('update:open-release', source),
+    onUpdateState: (callback) => {
+      handleUpdateState = callback;
+      if (latestUpdateState) callback(latestUpdateState);
+    },
+    onOpenUpdate: (callback) => {
+      handleOpenUpdate = callback;
+      if (pendingOpenUpdate) {
+        const state = pendingOpenUpdate;
+        pendingOpenUpdate = null;
+        callback(state);
+      }
+    },
     beginImageDownload: () => ipcRenderer.invoke('images:begin-download'),
     saveDownloadedImage: (batchId, name, bytes) => ipcRenderer.invoke('images:save-download', batchId, name, bytes),
     endImageDownload: (batchId) => ipcRenderer.invoke('images:end-download', batchId),

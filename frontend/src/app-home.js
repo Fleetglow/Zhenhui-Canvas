@@ -1,5 +1,5 @@
 import { createAppShell, pages } from './app-shell.js';
-import { openCanvasUrl } from './desktop-canvas.js';
+import { initDesktopUpdateListener, openCanvasUrl } from './desktop-canvas.js';
 import { mountProjectHome } from './project-home.js';
 import { mountConversationPage } from './conversation-page.js';
 import { mountInspirationPage } from './inspiration-page.js';
@@ -7,6 +7,7 @@ import { migrateLegacyStorageKeys } from './utils.js';
 import { loadGeneralSettings, readSetting } from './settingsStore.js';
 
 migrateLegacyStorageKeys();
+initDesktopUpdateListener();
 
 let shell;
 let unmountPage;

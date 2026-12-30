@@ -5,6 +5,7 @@ const { release } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createInterface } = require('node:readline');
+const { createUpdater } = require('./updater.cjs');
 
 const TITLE = '甄绘画布';
 // Keep the renderer origin stable so its existing drafts and settings remain accessible.
@@ -41,7 +42,31 @@ const storagePromptFile = () => path.join(app.getPath('userData'), 'storage-prom
 let tabRequest;
 let storageSetup;
 let nextImageDownloadId = 0;
+let updater;
 const tabs = new Map();
+
+function notifyUpdateState(state) {
+  if (window && !window.isDestroyed()) {
+    window.webContents.send('workspace:update-available', {
+      hasUpdate: Boolean(state?.hasUpdate),
+      latestVersion: state?.latestVersion || null,
+    });
+  }
+  for (const tab of tabs.values()) {
+    const contents = tab.view.webContents;
+    if (!tab.loadOnSelect && !contents.isDestroyed()) contents.send('update:state', state);
+  }
+}
+
+function openUpdateModalInActiveTab() {
+  if (shuttingDown || !updater) return;
+  const current = tabs.get(active);
+  const target = current && !current.loadOnSelect ? current : tabs.get(HOME);
+  if (!target) return;
+  if (target !== current) selectTab(HOME);
+  const contents = target.view.webContents;
+  if (!contents.isDestroyed()) contents.send('update:open', updater.getState());
+}
 
 async function restoreWorkspace() {
   const session = await readFile(sessionFile(), 'utf8').then(JSON.parse).catch(() => null);
@@ -578,6 +603,7 @@ async function quit(restart = false) {
     await activation;
     await themeWrite;
     await storageSetup?.saving?.catch(() => {});
+    updater?.cancelDownload();
     // Close the home renderer before shutting down the local server so its event streams can disconnect.
     if (tabs.has(HOME)) await removeTab(HOME, true);
     await stopBackend();
@@ -645,6 +671,17 @@ async function loadCloseIcon() {
 }
 
 ipcMain.on('workspace:ready', (event) => { if (trustedWorkspace(event)) sendTabs(); });
+ipcMain.on('workspace:update-ready', (event) => {
+  if (!trustedWorkspace(event) || !updater) return;
+  const state = updater.getState();
+  window.webContents.send('workspace:update-available', {
+    hasUpdate: Boolean(state.hasUpdate),
+    latestVersion: state.latestVersion || null,
+  });
+});
+ipcMain.on('workspace:open-update', (event) => {
+  if (trustedWorkspace(event)) openUpdateModalInActiveTab();
+});
 ipcMain.handle('workspace:close-icon', (event) => trustedWorkspace(event) ? loadCloseIcon() : null);
 ipcMain.handle('workspace:choose-storage', async (event) => {
   const setup = storageSetup;
@@ -716,6 +753,21 @@ ipcMain.handle('workspace:home', (event, url) => { if (sendingTab(event)) showHo
 ipcMain.handle('workspace:restart', (event) => {
   if (sendingTab(event)) return quit(true);
 });
+ipcMain.handle('update:get-state', (event) => (
+  sendingTab(event) && updater ? updater.getState() : null
+));
+ipcMain.handle('update:download', (event) => (
+  sendingTab(event) && updater ? updater.startDownload() : null
+));
+ipcMain.handle('update:cancel-download', (event) => (
+  sendingTab(event) && updater ? updater.cancelDownload() : null
+));
+ipcMain.handle('update:install', (event) => (
+  sendingTab(event) && updater ? updater.installDownloaded() : null
+));
+ipcMain.handle('update:open-release', (event, source) => (
+  sendingTab(event) && updater ? updater.openReleasePage(source) : false
+));
 ipcMain.on('canvas:title', (event, title) => {
   const tab = sendingTab(event);
   if (!tab || tab === tabs.get(HOME) || typeof title !== 'string' || !title.trim()) return;
@@ -772,6 +824,15 @@ if (!app.requestSingleInstanceLock()) {
       if (shuttingDown || window.isDestroyed()) return;
       routeDesktopRequests();
       selectTab(await restoreWorkspace());
+      updater = createUpdater({
+        currentVersion: app.getVersion(),
+        tempDir: app.getPath('temp'),
+        openExternal,
+        openPath: (filePath) => shell.openPath(filePath),
+        onStateChange: notifyUpdateState,
+        onInstallQuit: () => quit(false),
+      });
+      void updater.check().catch((error) => console.warn('自动检查更新失败：', error));
     } catch (error) {
       if (shuttingDown) return;
       dialog.showErrorBox(`${TITLE}启动失败`, error.message);

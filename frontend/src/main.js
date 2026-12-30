@@ -32,8 +32,10 @@ import { errorHandler } from './ErrorHandler.js';
 import { EventRouter } from './EventRouter.js';
 import { escapeHtml, migrateLegacyStorageKeys, scopedImageAsset } from './utils.js';
 import { switchThemeWithReveal } from './theme-reveal.js';
+import { initDesktopUpdateListener } from './desktop-canvas.js';
 
 migrateLegacyStorageKeys();
+initDesktopUpdateListener();
 
 const GRID_SIZE = 24;
 const GRID_DOT_RADIUS = 1;

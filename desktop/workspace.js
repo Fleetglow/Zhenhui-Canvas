@@ -1,5 +1,6 @@
 const tabs = document.querySelector('#tabs');
 const newCanvas = document.querySelector('#new-canvas');
+const updateButton = document.querySelector('#update-available');
 const loading = document.querySelector('#workspace-loading');
 const loadingMessage = loading.querySelector('p');
 const storageSetup = document.querySelector('#storage-setup');
@@ -232,3 +233,14 @@ window.workspace.getCloseIcon().then((icon) => {
   closeIcon = icon;
   if (tabState && !draggedId) renderTabs(...tabState);
 }).catch((error) => console.error('标签图标加载失败', error));
+
+updateButton.addEventListener('click', () => window.workspace.openUpdate());
+window.workspace.onUpdateAvailable((info) => {
+  const show = Boolean(info?.hasUpdate);
+  updateButton.hidden = !show;
+  if (show) {
+    const label = info.latestVersion ? `发现新版本 V${info.latestVersion}` : '发现新版本';
+    updateButton.title = label;
+    updateButton.setAttribute('aria-label', label);
+  }
+});

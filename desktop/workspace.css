@@ -11,14 +11,21 @@
   --focus: #6949d6;
   --active-tab-icon: #2563eb;
   --close-hover: rgb(52 58 71 / 15%);
+  --update-bg: #3e9b4f;
+  --update-bg-hover: #358a45;
+  --update-fg: #fff;
   font: 13px "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--ink); background: var(--workspace-bg); }
 #workspace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   height: 38px;
-  padding: 0 152px 0 0;
+  padding: 0 144px 0 0;
   border-bottom: 1px solid var(--border);
   background: var(--bar);
   -webkit-app-region: drag;
@@ -39,10 +46,13 @@ body.acrylic #workspace-bar { background: color-mix(in srgb, var(--bar) 60%, tra
     --focus: #beaaff;
     --active-tab-icon: #78a7ff;
     --close-hover: rgb(255 255 255 / 20%);
+    --update-bg: #53b365;
+    --update-bg-hover: #5ec170;
+    --update-fg: #fff;
   }
 }
 body.mac #workspace-bar { padding-inline: 86px 10px; }
-#tabs { display: flex; align-items: center; height: 100%; width: fit-content; max-width: 100%; gap: 3px; overflow-x: auto; scrollbar-width: none; }
+#tabs { display: flex; align-items: center; height: 100%; min-width: 0; flex: 0 1 auto; width: fit-content; max-width: 100%; gap: 3px; overflow-x: auto; scrollbar-width: none; }
 .tab {
   position: relative;
   display: flex;
@@ -97,6 +107,29 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 }
 #new-canvas:hover:enabled { color: var(--ink); background: var(--hover); }
 #new-canvas:disabled { opacity: 0.5; }
+#update-available {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: 8px;
+  background: var(--update-bg);
+  color: var(--update-fg);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background 150ms ease, transform 150ms ease;
+}
+#update-available[hidden] { display: none; }
+#update-available:hover { background: var(--update-bg-hover); }
+#update-available:active { transform: scale(0.97); }
+#update-available svg { display: block; flex: 0 0 14px; width: 14px; height: 14px; }
 .tab.is-selected:not(.tab-home) .tab-select svg { color: var(--active-tab-icon); }
 .tab-close svg { --Colors-Neutral-Neutral-12: currentColor; }
 body:has(#workspace-loading:not([hidden])),
@@ -105,7 +138,8 @@ body:has(#workspace-loading:not([hidden])) #workspace-bar {
   border-color: transparent;
   color-scheme: light;
 }
-body:has(#workspace-loading:not([hidden])) #tabs { visibility: hidden; }
+body:has(#workspace-loading:not([hidden])) #tabs,
+body:has(#workspace-loading:not([hidden])) #update-available { visibility: hidden; }
 #workspace-loading {
   display: grid;
   min-height: calc(100vh - 38px);
@@ -123,7 +157,8 @@ body:has(#storage-setup:not([hidden])) #workspace-bar {
   background: #e9e9e9;
   border-color: transparent;
 }
-body:has(#storage-setup:not([hidden])) #tabs { visibility: hidden; }
+body:has(#storage-setup:not([hidden])) #tabs,
+body:has(#storage-setup:not([hidden])) #update-available { visibility: hidden; }
 #storage-setup {
   position: fixed;
   inset: 38px 0 0;
