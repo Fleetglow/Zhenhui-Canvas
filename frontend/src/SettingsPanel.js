@@ -98,7 +98,7 @@ export class SettingsPanel {
     this.onApiSettingsChange = onApiSettingsChange;
     this.page = 'general';
     this.sponsorOpen = false;
-    this.aboutVersion = '0.1.0';
+    this.aboutVersion = '0.1.1';
     this.aboutCheckingUpdate = false;
     this.aboutNotice = '';
     this.aboutNoticeType = '';

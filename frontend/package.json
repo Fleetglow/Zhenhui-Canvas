@@ -1,6 +1,6 @@
 {
   "name": "zhenhui-canvas",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "甄绘画布 - AI 创作无限画布工具",
   "engines": {
     "node": ">=22"
