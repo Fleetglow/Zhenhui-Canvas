@@ -1607,7 +1607,9 @@ export function mountInspirationPage(container) {
 
   sidebarHandle.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || sidebarDrag) return;
-    sidebarDrag = { id: event.pointerId, x: event.clientX, width: filterSidebar.offsetWidth };
+    const width = filterSidebar.offsetWidth;
+    sidebarDrag = { id: event.pointerId, x: event.clientX, width, previewWidth: width };
+    filterSidebar.style.width = `${width}px`;
     sidebarHandle.setPointerCapture(event.pointerId);
     sidebarHandle.classList.add('is-resizing');
   }, { signal });
@@ -1615,7 +1617,7 @@ export function mountInspirationPage(container) {
     if (sidebarDragFrame) cancelAnimationFrame(sidebarDragFrame);
     sidebarDragFrame = 0;
     sidebarDrag = null;
-    sidebarHandle.style.removeProperty('translate');
+    filterSidebar.style.removeProperty('width');
     sidebarHandle.classList.remove('is-resizing');
   }
 
@@ -1625,7 +1627,9 @@ export function mountInspirationPage(container) {
     if (sidebarDragFrame) return;
     sidebarDragFrame = requestAnimationFrame(() => {
       sidebarDragFrame = 0;
-      sidebarHandle.style.translate = (sidebarDrag.previewWidth - sidebarDrag.width) + 'px';
+      if (!sidebarDrag) return;
+      filterSidebar.style.width = `${sidebarDrag.previewWidth}px`;
+      sidebarHandle.setAttribute('aria-valuenow', sidebarDrag.previewWidth);
     });
   }, { signal });
   sidebarHandle.addEventListener('pointerup', (event) => {
