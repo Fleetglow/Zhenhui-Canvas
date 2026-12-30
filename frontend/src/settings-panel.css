@@ -351,12 +351,16 @@
 .settings-about-author { margin: 0; color: var(--Text-Second); font-size: 14px; line-height: 20px; }
 .settings-about-description { margin: 16px 0; color: var(--Text-Second); font-size: 14px; line-height: 20px; }
 .settings-about-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; }
-.settings-about-actions button { height: 36px; min-height: 36px; padding: 0 10px; opacity: 1; cursor: default; font-size: 14px; line-height: 20px; white-space: nowrap; }
+.settings-about-actions button { height: 36px; min-height: 36px; padding: 0 10px; opacity: 1; cursor: pointer; font-size: 14px; line-height: 20px; white-space: nowrap; }
+.settings-about-actions button:disabled { opacity: .6; cursor: default; }
 .settings-about-actions .settings-update-button { width: 105px; border-color: var(--Colors-Neutral-Neutral-12); background: var(--Colors-Neutral-Neutral-12); color: var(--Colors-Neutral-Neutral-1); }
 .settings-about-actions .settings-github-button { width: 96px; }
-.settings-about-actions .settings-sponsor-button { width: 105px; cursor: pointer; }
-.settings-about-actions .settings-update-button:hover { opacity: .88; }
+.settings-about-actions .settings-sponsor-button { width: 105px; }
+.settings-about-actions .settings-update-button:hover:not(:disabled) { opacity: .88; }
 .settings-about-actions .settings-github-button:hover, .settings-about-actions .settings-sponsor-button:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); border-color: var(--Colors-Neutral-Neutral-Alpha-5); }
+.settings-about-notice { margin: 12px 0 0; min-height: 20px; color: var(--Text-Second); font-size: 13px; line-height: 20px; }
+.settings-about-notice.is-error { color: var(--Colors-Semantic-Error-11); }
+.settings-about-notice.is-success { color: var(--Colors-Semantic-Success-11, var(--Text-Main)); }
 .settings-sponsor-backdrop { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; background: var(--Colors-Neutral-Neutral-Alpha-2); backdrop-filter: blur(18px); }
 .settings-sponsor-dialog { width: min(590px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: var(--Radius-16); background: var(--Panel-solid); box-shadow: var(--panel-shadow); }
 .settings-sponsor-dialog > header { height: 56px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); }

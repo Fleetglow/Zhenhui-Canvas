@@ -52,7 +52,7 @@ body.acrylic #workspace-bar { background: color-mix(in srgb, var(--bar) 60%, tra
   }
 }
 body.mac #workspace-bar { padding-inline: 86px 10px; }
-#tabs { display: flex; align-items: center; height: 100%; min-width: 0; flex: 0 1 auto; width: fit-content; max-width: 100%; gap: 3px; overflow-x: auto; scrollbar-width: none; }
+#tabs { display: flex; align-items: center; height: 100%; min-width: 0; flex: 0 1 auto; width: fit-content; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .tab {
   position: relative;
   display: flex;
@@ -66,15 +66,17 @@ body.mac #workspace-bar { padding-inline: 86px 10px; }
 }
 .tab.is-selected { color: var(--ink); background: var(--selected); border-color: var(--border); border-bottom-color: var(--selected); }
 .tab:hover:not(.is-selected) { background: var(--hover); }
-.tab:not(.is-selected) + .tab:not(.is-selected) .tab-select::before {
+.tab:not(.is-selected) + .tab:not(.is-selected) .tab-select::before,
+.tab:not(.is-selected):has(+ #new-canvas) .tab-select::after {
   content: '';
   position: absolute;
-  left: -3px;
   inset-block: -1px;
   width: 1px;
   background: var(--tab-divider);
   pointer-events: none;
 }
+.tab:not(.is-selected) + .tab:not(.is-selected) .tab-select::before { left: -1px; }
+.tab:not(.is-selected):has(+ #new-canvas) .tab-select::after { right: -1px; }
 .tab.is-drop-before::before, .tab.is-drop-after::after {
   content: '';
   position: absolute;

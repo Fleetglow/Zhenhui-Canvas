@@ -35,7 +35,7 @@ function setStorageBusy(busy) {
 
 window.workspace.onStorageSetup(({ dataDir, degradedReason }) => {
   showStoragePath(dataDir);
-  storageWarning.textContent = degradedReason ? `${degradedReason}\n继续使用将本次数据保存在上方目录。` : '';
+  storageWarning.textContent = degradedReason ? `${degradedReason}\n点击「开始使用」将保存上方目录为新的数据目录。` : '';
   storageWarning.hidden = !degradedReason;
   loading.hidden = true;
   storageSetup.hidden = false;

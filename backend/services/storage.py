@@ -92,6 +92,8 @@ class StorageService:
         source = self.config.data_dir.resolve()
         if target == source:
             self.config.save_data_location(source)
+            self.config.degraded = False
+            self.config.degraded_reason = ""
             return False
         if not any((target / name).is_file() for name in ("projects.json", "project.json", "settings.json")):
             self.move_data_directory(target)

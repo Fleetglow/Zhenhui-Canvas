@@ -75,7 +75,6 @@ const ORB_SVG = `<svg class="zh-update-orb" viewBox="0 0 128 128" fill="none" ar
 
 const CLOSE_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
 const GITHUB_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.26c-1.88.41-2.28-.8-2.28-.8-.31-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.6 1.04 1.59.74 1.98.56.06-.44.24-.74.43-.91-1.5-.17-3.08-.75-3.08-3.35 0-.74.26-1.35.7-1.82-.07-.17-.3-.86.07-1.79 0 0 .57-.18 1.87.7a6.5 6.5 0 0 1 3.4 0c1.3-.88 1.87-.7 1.87-.7.37.93.14 1.62.07 1.79.44.47.7 1.08.7 1.82 0 2.6-1.58 3.18-3.09 3.34.25.21.46.63.46 1.26v1.87c0 .18.12.39.47.33A6.8 6.8 0 0 0 8 1.2Z"/></svg>`;
-const GITEE_SVG = `<svg viewBox="0 0 89.70886993408203 89.70886993408203" aria-hidden="true"><circle fill="#C71D23" cx="44.8544363" cy="44.8544363" r="44.8544363"/><path fill="#FFFFFF" d="M67.558546,39.8714292 L42.0857966,39.8714292 C40.8627004,39.8720094 39.8710953,40.8633548 39.8701949,42.0864508 L39.8687448,47.623783 C39.867826,48.8471055 40.8592652,49.8390642 42.0825879,49.8393845 C42.0827874,49.8393846 42.0829869,49.8393846 42.0831864,49.8387862 L57.5909484,49.838657 C58.8142711,49.8386283 59.8059783,50.830319 59.8059885,52.0536417 C59.8059885,52.0536479 59.8059885,52.053654 59.8059701,52.0536602 L59.8059701,52.6073539 L59.8059701,53.161115 C59.8059701,56.8310831 56.8308731,59.80618 53.160905,59.80618 L32.1165505,59.80618 C30.8934034,59.806119 29.9018373,58.8145802 29.9017425,57.5914331 L29.9011625,36.5491188 C29.9008781,32.8791508 32.8758931,29.9039718 36.5458611,29.9038706 C36.5459222,29.9038706 36.5459833,29.9038706 36.5460443,29.9040538 L67.5523638,29.9040538 C68.77515,29.9026795 69.7666266,28.9118177 69.7687593,27.6890325 L69.7721938,22.1516997 C69.774326,20.928378 68.7832423,19.9360642 67.5599198,19.9353054 C67.5594619,19.9353051 67.5590039,19.935305 67.558546,19.9366784 L36.5479677,19.9366784 C27.3730474,19.9366784 19.935305,27.3744208 19.935305,36.549341 L19.935305,67.558546 C19.935305,68.7818687 20.927004,69.7735676 22.1503267,69.7735676 L54.8224984,69.7735676 C63.079746,69.7735676 69.7735676,63.079746 69.7735676,54.8224984 L69.7735676,42.0864509 C69.7735676,40.8631282 68.7818687,39.8714292 67.558546,39.8714292 Z"/></svg>`;
 const LAYERS_SVG = `<svg width="19" height="19" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.6 2.6L5.8 2.1C6.9 1.6 7.4 1.3 8 1.3C8.6 1.3 9.1 1.6 10.2 2.1L11.4 2.6C13.1 3.4 14 3.8 14 4.5C14 5.2 13.1 5.6 11.4 6.4L10.2 6.9C9.1 7.4 8.6 7.7 8 7.7C7.4 7.7 6.9 7.4 5.8 6.9L4.6 6.4C2.9 5.6 2 5.2 2 4.5C2 3.8 2.9 3.4 4.6 2.6Z" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.8 7.5C13.9 7.6 14 7.7 14 7.9C14 8.5 13.1 8.9 11.4 9.7L10.2 10.2C9.1 10.7 8.6 11 8 11C7.4 11 6.9 10.7 5.8 10.2L4.6 9.7C2.9 8.9 2 8.5 2 7.9C2 7.7 2.1 7.6 2.2 7.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.6 10.9C13.9 11.1 14 11.3 14 11.6C14 12.2 13.1 12.6 11.4 13.4L10.2 13.9C9.1 14.4 8.6 14.7 8 14.7C7.4 14.7 6.9 14.4 5.8 13.9L4.6 13.4C2.9 12.6 2 12.2 2 11.6C2 11.3 2.1 11.1 2.4 10.9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SPARK_SVG = `<svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5L9.4 6.1L14 7.5L9.4 8.9L8 13.5L6.6 8.9L2 7.5L6.6 6.1L8 1.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
 
@@ -109,7 +108,6 @@ export function createUpdateModal(desktop) {
         <span class="zh-update-version-pill" data-field="latest"></span>
         <span class="zh-update-release-icons">
           <button type="button" class="zh-update-release-icon" data-release="github" title="前往 GitHub 发行页手动下载" aria-label="前往 GitHub 发行页手动下载">${GITHUB_SVG}</button>
-          <button type="button" class="zh-update-release-icon" data-release="gitee" title="前往 Gitee 发行页手动下载" aria-label="前往 Gitee 发行页手动下载">${GITEE_SVG}</button>
         </span>
       </div>
       <p class="zh-update-meta" data-field="current"></p>
@@ -240,7 +238,7 @@ export function createUpdateModal(desktop) {
 
   dialog.querySelectorAll('[data-release]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      void desktop.openUpdateRelease?.(btn.dataset.release);
+      void desktop.openUpdateRelease?.();
     });
   });
 
@@ -251,7 +249,7 @@ export function createUpdateModal(desktop) {
       try {
         await desktop.installUpdate?.();
       } catch (error) {
-        localNotice = error?.message || '无法启动安装程序，请点击上方 GitHub 或 Gitee 图标手动下载';
+        localNotice = error?.message || '无法启动安装程序，请点击上方 GitHub 图标手动下载';
         render();
       }
       return;

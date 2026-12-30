@@ -170,9 +170,7 @@ async function chooseStorageDirectory(setup) {
   return setup.directory;
 }
 
-async function saveStorageDirectory({ directory, degradedReason }) {
-  // Continuing in a temporary directory must preserve the unavailable directory for next launch.
-  if (!directory && degradedReason) return { restart: false };
+async function saveStorageDirectory({ directory }) {
   const result = await desktopJson('/__desktop/storage-directory', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory }), signal: undefined,
   });
@@ -756,6 +754,9 @@ ipcMain.handle('workspace:restart', (event) => {
 ipcMain.handle('update:get-state', (event) => (
   sendingTab(event) && updater ? updater.getState() : null
 ));
+ipcMain.handle('update:check', (event) => (
+  sendingTab(event) && updater ? updater.check() : null
+));
 ipcMain.handle('update:download', (event) => (
   sendingTab(event) && updater ? updater.startDownload() : null
 ));
@@ -765,8 +766,8 @@ ipcMain.handle('update:cancel-download', (event) => (
 ipcMain.handle('update:install', (event) => (
   sendingTab(event) && updater ? updater.installDownloaded() : null
 ));
-ipcMain.handle('update:open-release', (event, source) => (
-  sendingTab(event) && updater ? updater.openReleasePage(source) : false
+ipcMain.handle('update:open-release', (event) => (
+  sendingTab(event) && updater ? updater.openReleasePage() : false
 ));
 ipcMain.on('canvas:title', (event, title) => {
   const tab = sendingTab(event);
@@ -774,6 +775,9 @@ ipcMain.on('canvas:title', (event, title) => {
   tab.title = title.trim().slice(0, 180);
   sendTabs();
 });
+
+// 统一把桌面端缓存与状态收到「ZhenHui Canvas\desktop」，避免在 AppData 下拆出多个目录。
+app.setPath('userData', path.join(app.getPath('appData'), 'ZhenHui Canvas', 'desktop'));
 
 if (process.platform === 'win32') app.setAppUserModelId('com.zhenhui.canvas');
 

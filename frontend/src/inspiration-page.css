@@ -658,18 +658,6 @@
   user-select: none;
 }
 
-.inspiration-sidebar-resize::before {
-  position: absolute;
-  inset: 0 7px;
-  border-radius: 2px;
-  background: var(--Colors-Neutral-Neutral-Alpha-5);
-  content: '';
-}
-
-.inspiration-sidebar-resize:is(:hover, :focus-visible, .is-resizing)::before {
-  background: var(--Colors-Accent-Accent-9);
-}
-
 .inspiration-sidebar-resize:focus-visible {
   outline: 2px solid var(--Colors-Accent-Accent-9);
   outline-offset: -2px;

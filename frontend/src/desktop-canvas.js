@@ -4,15 +4,36 @@ export function openCanvasUrl(url, openInBrowser = (target) => { location.href =
 }
 
 let updateListenerBound = false;
+let updateState = null;
+let updateModal = null;
+let loadingModal = false;
+
+export async function openDesktopUpdateModal(incoming) {
+  const desktop = window.zhenhuiDesktop;
+  if (!desktop) return;
+  if (incoming) updateState = incoming;
+  if (loadingModal) return;
+  if (!updateModal) {
+    loadingModal = true;
+    try {
+      const { createUpdateModal } = await import('./update-modal.js');
+      updateModal = createUpdateModal(desktop);
+    } catch (error) {
+      console.error('升级弹窗加载失败', error);
+      return;
+    } finally {
+      loadingModal = false;
+    }
+  }
+  const latest = updateState || await desktop.getUpdateState?.().catch(() => null);
+  if (latest) updateState = latest;
+  updateModal.open(updateState);
+}
 
 export function initDesktopUpdateListener() {
   const desktop = window.zhenhuiDesktop;
   if (updateListenerBound || !desktop?.onOpenUpdate) return;
   updateListenerBound = true;
-
-  let updateState = null;
-  let updateModal = null;
-  let loadingModal = false;
 
   desktop.onUpdateState?.((next) => {
     if (!next) return;
@@ -20,23 +41,7 @@ export function initDesktopUpdateListener() {
     updateModal?.setState(next);
   });
 
-  desktop.onOpenUpdate(async (incoming) => {
-    if (incoming) updateState = incoming;
-    if (loadingModal) return;
-    if (!updateModal) {
-      loadingModal = true;
-      try {
-        const { createUpdateModal } = await import('./update-modal.js');
-        updateModal = createUpdateModal(desktop);
-      } catch (error) {
-        console.error('升级弹窗加载失败', error);
-        return;
-      } finally {
-        loadingModal = false;
-      }
-    }
-    const latest = updateState || await desktop.getUpdateState?.().catch(() => null);
-    if (latest) updateState = latest;
-    updateModal.open(updateState);
+  desktop.onOpenUpdate((incoming) => {
+    void openDesktopUpdateModal(incoming);
   });
 }

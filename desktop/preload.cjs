@@ -62,10 +62,11 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/workspace.html
     showHome: (url) => ipcRenderer.invoke('workspace:home', url),
     restart: () => ipcRenderer.invoke('workspace:restart'),
     getUpdateState: () => ipcRenderer.invoke('update:get-state'),
+    checkForUpdates: () => ipcRenderer.invoke('update:check'),
     downloadUpdate: () => ipcRenderer.invoke('update:download'),
     cancelUpdateDownload: () => ipcRenderer.invoke('update:cancel-download'),
     installUpdate: () => ipcRenderer.invoke('update:install'),
-    openUpdateRelease: (source) => ipcRenderer.invoke('update:open-release', source),
+    openUpdateRelease: () => ipcRenderer.invoke('update:open-release'),
     onUpdateState: (callback) => {
       handleUpdateState = callback;
       if (latestUpdateState) callback(latestUpdateState);

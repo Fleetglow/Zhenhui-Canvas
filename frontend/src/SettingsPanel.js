@@ -7,6 +7,7 @@ import { modelDisplayName } from './PlatformResolver.js';
 import { generationCountMenu, generationParamOption, generationResolutionMenu } from './generation-param-menu.js';
 import { trapFocus } from './focusTrap.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
+import { openDesktopUpdateModal } from './desktop-canvas.js';
 import diskIcon from './assets/settings-disk.svg?raw';
 import refreshIcon from './assets/settings-refresh.svg?raw';
 import eraseIcon from './assets/settings-erase.svg?raw';
@@ -97,6 +98,10 @@ export class SettingsPanel {
     this.onApiSettingsChange = onApiSettingsChange;
     this.page = 'general';
     this.sponsorOpen = false;
+    this.aboutVersion = '0.1.0';
+    this.aboutCheckingUpdate = false;
+    this.aboutNotice = '';
+    this.aboutNoticeType = '';
     this.preferenceTab = 'priority';
     this.apiSettings = defaultApiSettings();
     this.savedApiSettings = null;
@@ -193,6 +198,7 @@ export class SettingsPanel {
     this.root.addEventListener('dragend', () => this.clearPlatformDrag());
     this.handleEscape = (event) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !this.root.classList.contains('is-open') || this.root.closest('[inert]')) return;
+      if (document.querySelector('dialog.zh-update-dialog[open]')) return;
       if (this.root.querySelector('.easy-date-trigger[aria-expanded="true"]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -912,6 +918,8 @@ export class SettingsPanel {
     this.returnFocus = trigger || document.activeElement;
     // 上一轮的告警不带进这一次会话视图：它描述的是当时那次写入，不是当前状态。
     this.generalNotice = '';
+    this.aboutNotice = '';
+    this.aboutNoticeType = '';
     this.root.classList.add('is-open');
     this.render();
     loadGeneralSettings().then(() => {
@@ -920,6 +928,7 @@ export class SettingsPanel {
     this.loadApiSettings();
     if (this.page === 'data') this.loadStorage();
     if (this.page === 'disk') void this.loadDiskSpace();
+    if (this.page === 'about') this.syncAboutVersion();
   }
 
   close(force = false) {
@@ -990,6 +999,8 @@ export class SettingsPanel {
         this.root.querySelector('.settings-startup-dropdown summary')?.focus({ preventScroll: true });
       },
       'sponsor': () => { this.sponsorOpen = true; this.render(); },
+      'check-update': () => this.checkAboutUpdate(),
+      'open-github': () => { window.open('https://github.com/Fleetglow/Zhenhui-Canvas', '_blank', 'noopener,noreferrer'); },
       'close-sponsor': () => { this.sponsorOpen = false; this.render(); },
       'close-sponsor-backdrop': () => { if (event.target === target) { this.sponsorOpen = false; this.render(); } },
       'choose-storage-directory': () => this.chooseStorageDirectory(),
@@ -1021,10 +1032,13 @@ export class SettingsPanel {
         if (this.page === 'disk') this.leaveDiskPage();
         this.page = target.dataset.page;
         this.generalNotice = '';
+        this.aboutNotice = '';
+        this.aboutNoticeType = '';
         this.render();
         this.root.querySelector('[data-page="' + this.page + '"]')?.focus({ preventScroll: true });
         if (this.page === 'data') this.loadStorage();
         if (this.page === 'disk') void this.loadDiskSpace();
+        if (this.page === 'about') this.syncAboutVersion();
       },
       'retry-api-load': () => this.loadApiSettings(),
       'select-platform': () => {
@@ -2761,13 +2775,67 @@ export class SettingsPanel {
     feedback.classList.toggle('is-success', notice?.type === 'success');
   }
 
+  syncAboutVersion() {
+    const getUpdateState = window.zhenhuiDesktop?.getUpdateState;
+    if (!getUpdateState) return;
+    getUpdateState().then((state) => {
+      if (!state?.currentVersion || state.currentVersion === this.aboutVersion) return;
+      this.aboutVersion = state.currentVersion;
+      if (this.root.classList.contains('is-open') && this.page === 'about') this.render({ preserveScroll: true });
+    }).catch(() => {});
+  }
+
+  async checkAboutUpdate() {
+    if (this.aboutCheckingUpdate) return;
+    const desktop = window.zhenhuiDesktop;
+    if (!desktop?.checkForUpdates) {
+      this.aboutNotice = '仅桌面端支持应用内更新，可点击 GitHub 查看最新版本。';
+      this.aboutNoticeType = '';
+      this.render({ preserveScroll: true });
+      return;
+    }
+    this.aboutCheckingUpdate = true;
+    this.aboutNotice = '正在检查更新…';
+    this.aboutNoticeType = '';
+    this.render({ preserveScroll: true });
+    try {
+      const state = await desktop.checkForUpdates();
+      if (state?.currentVersion) this.aboutVersion = state.currentVersion;
+      if (state?.hasUpdate) {
+        this.aboutNotice = `发现新版本 V${state.latestVersion}`;
+        this.aboutNoticeType = 'success';
+        this.aboutCheckingUpdate = false;
+        if (this.root.classList.contains('is-open') && this.page === 'about') this.render({ preserveScroll: true });
+        void openDesktopUpdateModal(state);
+        return;
+      }
+      if (state?.checkOk === false || !state?.latestVersion) {
+        this.aboutNotice = '检查更新失败，请检查网络连接后重试。';
+        this.aboutNoticeType = 'error';
+      } else {
+        this.aboutNotice = `当前已是最新版本（V${this.aboutVersion}）`;
+        this.aboutNoticeType = 'success';
+      }
+    } catch {
+      this.aboutNotice = '检查更新失败，请稍后重试。';
+      this.aboutNoticeType = 'error';
+    } finally {
+      if (this.aboutCheckingUpdate) {
+        this.aboutCheckingUpdate = false;
+        if (this.root.classList.contains('is-open') && this.page === 'about') this.render({ preserveScroll: true });
+      }
+    }
+  }
+
   renderAbout() {
+    const checking = this.aboutCheckingUpdate;
     return `<div class="settings-about-page"><div class="settings-about">
       <span class="settings-logo">${this.icons.logo || ''}</span>
-      <h2>甄绘画布 0.1.0</h2>
+      <h2>甄绘画布 ${escapeHtml(this.aboutVersion)}</h2>
       <p class="settings-about-author">@Fleetglow</p>
       <p class="settings-about-description">本项目的成长离不开每一位用户的使用、反馈、贡献与支持，感谢一路有你。</p>
-      <div class="settings-about-actions"><button class="settings-icon-button settings-update-button" disabled>${this.icon('generation-log')}<span>检查更新</span></button><button class="settings-icon-button settings-github-button" disabled>${this.icon('settings-github')}<span>GitHub</span></button><button class="settings-icon-button settings-sponsor-button" data-action="sponsor">${this.icon('settings-sponsor')}<span>赞助作者</span></button></div>
+      <div class="settings-about-actions"><button type="button" class="settings-icon-button settings-update-button" data-action="check-update" ${checking ? 'disabled aria-busy="true"' : ''}>${this.icon('generation-log')}<span>${checking ? '检查中…' : '检查更新'}</span></button><button type="button" class="settings-icon-button settings-github-button" data-action="open-github">${this.icon('settings-github')}<span>GitHub</span></button><button type="button" class="settings-icon-button settings-sponsor-button" data-action="sponsor">${this.icon('settings-sponsor')}<span>赞助作者</span></button></div>
+      <p class="settings-about-notice${this.aboutNoticeType ? ` is-${this.aboutNoticeType}` : ''}" role="status">${escapeHtml(this.aboutNotice)}</p>
     </div></div>`;
   }
 
