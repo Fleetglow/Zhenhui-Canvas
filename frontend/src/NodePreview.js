@@ -16,6 +16,23 @@ export class NodePreview {
       if (image.status === 'generating') {
         return `<div class="preview-image-tile is-generating" draggable="false" data-image-id="${escapeHtml(image.id)}" data-batch-id="${escapeHtml(image.batchId || '')}">${this.nm.renderGenerationTile(image, 'generating', image.elapsed, index)}</div>`;
       }
+      if (image.status === 'error') {
+        const title = image.layerName ? `<strong class="preview-error-title">${escapeHtml(image.layerName)}</strong>` : '';
+        const errorText = image.error || '生成失败';
+        const retryBtn = image.layerSplitRetry
+          ? `<button class="preview-image-retry" type="button" data-image-id="${escapeHtml(image.id)}">重试</button>`
+          : '';
+        return `
+          <div class="preview-image-tile is-error" draggable="false" data-image-id="${escapeHtml(image.id)}">
+            <div class="preview-error-body">
+              ${title}
+              <p class="preview-error-message" title="${escapeHtml(errorText)}">${escapeHtml(errorText)}</p>
+              ${retryBtn}
+            </div>
+            <button class="preview-image-delete" type="button" data-image-index="${index}" aria-label="删除图片">${this.nm.inlineIcon('template-delete')}</button>
+          </div>
+        `;
+      }
       const imageWidth = numericAttr(image.width, 0);
       const imageHeight = numericAttr(image.height, 0);
       const ratio = imageWidth > 0 && imageHeight > 0 ? imageWidth / imageHeight : 1;

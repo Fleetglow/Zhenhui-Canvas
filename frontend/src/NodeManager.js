@@ -3142,6 +3142,7 @@ export class NodeManager {
 
   resumeGenerations() {
     this.generationController?.resumeGenerations();
+    this.layerSplit?.resumeGenerations();
   }
 
   async runGeneration(id) {
@@ -5212,9 +5213,12 @@ export class NodeManager {
     const ratio = this.resizing.ratio;
     const fitContainer = isCollectionNode(node) || isFreeLayoutGroup(node);
     const members = fitContainer ? memberIdsOf(node.data).map((memberId) => this.nodes.get(memberId)).filter(Boolean) : [];
+    const isPreview = isPreviewNode(node);
     const minW = fitContainer
       ? Math.max(1, ...members.map((member) => member.x + member.w - node.x + 12))
-      : ratio ? Math.max(1, ratio) : 1;
+      : isPreview
+        ? this.getPreviewWidth(PREVIEW_MIN_COLUMNS)
+        : ratio ? Math.max(1, ratio) : 1;
     let newW = Math.max(minW, nodeW + (pointerX - px));
     let newH;
     if (ratio) {
@@ -5259,8 +5263,13 @@ export class NodeManager {
     node.w = newW;
     node.h = newH;
     if (isGeneration && this.resizing.hasOutputLayout) node.data.generationDisplayWidth = newW;
-    if (isPreviewNode(node)) {
+    if (isPreview) {
       node.data.columns = Math.max(PREVIEW_MIN_COLUMNS, Math.floor((newW - PREVIEW_PADDING * 2 + PREVIEW_GAP) / (PREVIEW_TILE_SIZE + PREVIEW_GAP)));
+      const contentMinH = this.getPreviewHeight(node);
+      if (newH < contentMinH) {
+        newH = contentMinH;
+        node.h = newH;
+      }
       node.container.querySelector('.preview-columns-value').textContent = String(node.data.columns);
       const grid = node.container.querySelector('.preview-image-grid');
       if (grid) grid.style.gridTemplateColumns = `repeat(${node.data.columns}, ${PREVIEW_TILE_SIZE}px)`;

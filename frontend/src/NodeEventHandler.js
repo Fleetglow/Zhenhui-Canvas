@@ -185,8 +185,15 @@ export class NodeEventHandler {
       this.nm.toggleGenerationFullscreen(id);
     }, { signal });
     container.addEventListener('dblclick', (e) => {
-      if (e.button !== 0 || e.shiftKey || this.state.isSpacePanning || this.nm.isCanvasHidden(id)
-        || this.nm.getNode(id)?.type !== 'text' || this.nm.generationFullscreen?.node.id === id
+      if (e.button !== 0 || e.shiftKey || this.state.isSpacePanning || this.nm.isCanvasHidden(id)) return;
+      const node = this.nm.getNode(id);
+      if (node?.type === LAYER_SPLIT_TYPE && !e.target.closest('button')) {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.nm.layerSplit.openExisting(id);
+        return;
+      }
+      if (node?.type !== 'text' || this.nm.generationFullscreen?.node.id === id
         || e.target.closest(textFullscreenControls)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -267,22 +274,31 @@ export class NodeEventHandler {
       }, { signal });
     });
 
+    container.querySelectorAll('.preview-image-retry').forEach((button) => {
+      button.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void this.nm.layerSplit.retryPreviewImage(id, button.dataset.imageId);
+      }, { signal });
+    });
+
     const previewGrid = container.querySelector('.preview-image-grid');
     container.querySelectorAll('.preview-image-tile').forEach((tile) => {
       tile.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0 || event.target.closest('.preview-image-delete')) return;
+        if (event.button !== 0 || event.target.closest('.preview-image-delete, .preview-image-retry')) return;
         event.stopPropagation();
         this.nm.selectNode(id, event.shiftKey);
       }, { signal });
       tile.addEventListener('click', (event) => {
-        if (event.detail > 1 || event.target.closest('.preview-image-delete')) return;
+        if (event.detail > 1 || event.target.closest('.preview-image-delete, .preview-image-retry')) return;
         event.stopPropagation();
         this.nm.clearPreviewClickTimer();
         const imageId = tile.dataset.imageId;
         this.nm.setPreviewClickTimer(setTimeout(() => this.nm.openPreviewImage(id, imageId, false, tile), 250));
       }, { signal });
       tile.addEventListener('dblclick', (event) => {
-        if (event.target.closest('.preview-image-delete')) return;
+        if (event.target.closest('.preview-image-delete, .preview-image-retry')) return;
         event.preventDefault();
         event.stopPropagation();
         this.nm.clearPreviewClickTimer();
@@ -830,12 +846,6 @@ export class NodeEventHandler {
       this.nm.hideFloatingToolbar();
     }, { signal });
 
-    const splitRetry = container.querySelector('.canvas-layer-split-retry');
-    splitRetry?.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
-    splitRetry?.addEventListener('click', (event) => {
-      event.stopPropagation();
-      void this.nm.layerSplit.run(id);
-    }, { signal });
     container.querySelector('.canvas-collection-toggle')?.addEventListener('pointerdown', (event) => event.stopPropagation(), { signal });
     container.querySelector('.canvas-collection-toggle')?.addEventListener('click', (event) => {
       event.preventDefault();

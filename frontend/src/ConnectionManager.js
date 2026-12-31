@@ -434,9 +434,9 @@ export class ConnectionManager {
   canConnectTypes(fromType, toType) {
     if (!fromType || !toType || fromType === 'preview' || fromType === 'collection' || toType === 'collection' || toType === 'group') return false;
     if (toType === LAYER_SPLIT_TYPE) return fromType === IMAGE_GENERATION_TYPE;
-    if (fromType === LAYER_SPLIT_TYPE) return toType === IMAGE_GENERATION_TYPE;
+    if (fromType === LAYER_SPLIT_TYPE) return toType === 'preview' || toType === IMAGE_GENERATION_TYPE;
     if (fromType === 'group') return toType === 'text' || toType === 'image-generation' || toType === 'junction';
-    if (toType === 'preview' && fromType !== 'image-generation' && fromType !== 'junction') return false;
+    if (toType === 'preview' && fromType !== 'image-generation' && fromType !== 'junction' && fromType !== LAYER_SPLIT_TYPE) return false;
     return true;
   }
 
