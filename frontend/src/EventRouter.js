@@ -620,10 +620,22 @@ export class EventRouter {
         const pending = this.callbacks.getPendingConnectionCreate();
         const x = pending?.canvasX ?? (parseInt(menu.dataset.x) || 0);
         const y = pending?.canvasY ?? (parseInt(menu.dataset.y) || 0);
-        const createdId = this.callbacks.createNodeAt(type, x, y);
-        if (pending && createdId != null) {
-          if (pending.fromNodeId != null) this.state.connectionManager?.createConnection(pending.fromNodeId, createdId);
-          else if (pending.toNodeId != null) this.state.connectionManager?.createConnection(createdId, pending.toNodeId);
+        this.state.beginHistoryBatch?.();
+        try {
+          const createdId = this.callbacks.createNodeAt(type, x, y);
+          if (createdId != null) {
+            if (pending) {
+              if (pending.fromNodeId != null) this.state.connectionManager?.createConnection(pending.fromNodeId, createdId, false);
+              else if (pending.toNodeId != null) this.state.connectionManager?.createConnection(createdId, pending.toNodeId, false);
+              const sourceId = pending.fromNodeId ?? pending.toNodeId;
+              if (sourceId != null) this.state.nodeManager?.inheritCollectionMembership(sourceId, [createdId]);
+            } else {
+              this.state.nodeManager?.adoptNodesAtExpandedCollection([createdId]);
+            }
+          }
+          this.state.nodeManager?.scheduleHistory();
+        } finally {
+          this.state.endHistoryBatch?.();
         }
         this.callbacks.closeContextMenu();
       });

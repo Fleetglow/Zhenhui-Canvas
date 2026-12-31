@@ -105,6 +105,7 @@ export class GenerationResultManager {
       data: { columns: PREVIEW_COLUMNS, images: [], receivedBatches: [] },
     }, node.x + node.w + 80, node.y);
     this.nm.state.connectionManager?.createConnection(node.id, preview.id);
+    this.nm.inheritCollectionMembership(node.id, [preview.id]);
     this.nm.state.connectionManager?.redraw();
     this.nm.requestMinimapRender();
     return [preview.id];

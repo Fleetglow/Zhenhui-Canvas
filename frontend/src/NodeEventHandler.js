@@ -23,6 +23,38 @@ export class NodeEventHandler {
     this.attachNodeEvents(container, id, controller.signal, contentRoot);
   }
 
+  canSelectExpandedCollectionBackground(node, event) {
+    if (!node || node.type !== 'collection' || node.data?.collapsed || event.shiftKey) return false;
+    // 已选中状态下可直接拖内部空白移动
+    if (this.nm.isSelected(node.id)) return true;
+    // 空收纳可直接点选拖动
+    if (!(Array.isArray(node.data?.memberIds) && node.data.memberIds.length > 0)) return true;
+    const scale = Number(this.state?.scale) || 1;
+    const point = this.nm.clientToWorld(event.clientX, event.clientY);
+    // 点击外边框线附近（6px 屏幕像素内）可直接点选
+    const edge = 6 / scale;
+    if (point.x - node.x <= edge || node.x + node.w - point.x <= edge
+      || point.y - node.y <= edge || node.y + node.h - point.y <= edge) {
+      return true;
+    }
+    // 缩小看全局时：缩放 <= 0.6，且整个收纳完整落在当前视口内、屏幕占比不大，可直接点背景选中
+    if (scale <= 0.6) {
+      const canvasRect = this.state.app?.canvas?.getBoundingClientRect?.();
+      if (canvasRect && canvasRect.width > 0 && canvasRect.height > 0) {
+        const posX = Number(this.state?.position?.x) || 0;
+        const posY = Number(this.state?.position?.y) || 0;
+        const sx1 = node.x * scale + posX;
+        const sy1 = node.y * scale + posY;
+        const sx2 = (node.x + node.w) * scale + posX;
+        const sy2 = (node.y + node.h) * scale + posY;
+        const inViewport = sx1 >= 0 && sy1 >= 0 && sx2 <= canvasRect.width && sy2 <= canvasRect.height;
+        const smallEnough = (sx2 - sx1) <= canvasRect.width * 0.5 && (sy2 - sy1) <= canvasRect.height * 0.5;
+        if (inViewport && smallEnough) return true;
+      }
+    }
+    return false;
+  }
+
   attachNodeEvents(container, id, signal, contentRoot = container) {
     container.addEventListener('contextmenu', (event) => {
       const node = this.nm.getNode(id);
@@ -926,9 +958,10 @@ export class NodeEventHandler {
       const isCollection = currentNode?.type === 'collection';
       const isExpandedCollectionBg = isCollection && !currentNode.data?.collapsed
         && !e.target.closest('.canvas-collection-content, .canvas-node-resize-handle, .canvas-collection-toggle, .canvas-container-title-input, .canvas-node-port');
+      const canSelectCollectionBg = isExpandedCollectionBg && this.canSelectExpandedCollectionBackground(currentNode, e);
       const isGroupBg = currentNode?.type === 'group'
         && !e.target.closest('.preview-node-header, .preview-columns-control, .canvas-container-title-input, .canvas-node-resize-handle, .canvas-node-port');
-      if ((isExpandedCollectionBg || isGroupBg) && !e.shiftKey && !e.altKey) {
+      if (((isExpandedCollectionBg && !canSelectCollectionBg) || isGroupBg) && !e.shiftKey && !e.altKey) {
         const point = this.nm.clientToWorld(e.clientX, e.clientY);
         if (this.state.connectionManager?.findConnectionAt(point.x, point.y)) {
           e.preventDefault();
@@ -948,13 +981,13 @@ export class NodeEventHandler {
           return;
         }
       }
-      // 展开收纳内部空白按画布模式框选或平移，只有顶部标题可以拖动收纳。
-      if (isExpandedCollectionBg) {
+      // 展开收纳背景默认穿透为画布框选/平移；已选中、空收纳、点边框或缩小看全局时可直接选中拖动。
+      if (isExpandedCollectionBg && !canSelectCollectionBg) {
         e.stopPropagation();
         this.state.router.beginBackgroundDrag(e);
         return;
       }
-      if (isCollection && !titleHeader) return;
+      if (isCollection && !titleHeader && !canSelectCollectionBg) return;
       e.target.closest('.generation-tile-success, .generation-idle-preview')?.classList.add('is-drag-source');
       e.preventDefault();
       e.stopPropagation();

@@ -3016,6 +3016,8 @@
     .canvas-collection-color-red { --collection-fill: var(--Colors-Red-Alpha-3); --collection-border: var(--Colors-Red-Alpha-8); }
     .canvas-node-collection.is-drop-target { --collection-fill: var(--Colors-Green-Alpha-5); --collection-border: var(--Colors-Green-Alpha-9); }
     .canvas-node-collection:not(.dragging):not(.resizing) { cursor: default; }
+    .canvas-node-collection.selected:not(.dragging):not(.resizing),
+    .canvas-node-collection.is-empty:not(.dragging):not(.resizing) { cursor: grab; }
     .canvas-node-collection:not(.dragging) .canvas-collection-content { cursor: grab; }
     .canvas-node-collection .canvas-node-port { display: none; }
     .canvas-node-collection .canvas-node-card,
@@ -3026,29 +3028,75 @@
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
     }
-    .canvas-node-collection.is-collapsed .canvas-node-card { border-radius: 999px; border-style: solid; }
+    .canvas-node-collection.is-collapsed { pointer-events: none; }
+    .canvas-node-collection.is-collapsed .canvas-node-card,
+    .canvas-node-collection.is-collapsed.selected .canvas-node-card,
+    .canvas-node-collection.is-collapsed.hover .canvas-node-card {
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      pointer-events: none;
+    }
+    .canvas-node-collection.is-collapsed .canvas-node-card::before { display: none; }
     .canvas-node-group.hover:not(.selected) .canvas-node-card,
     .canvas-node-collection.hover:not(.selected) .canvas-node-card { transform: none; }
     .canvas-collection-content {
-      position: relative;
+      position: absolute;
+      left: 0;
+      bottom: 100%;
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 12px;
+      justify-content: space-between;
+      gap: 8px;
+      width: max-content;
+      max-width: 280px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--collection-border);
+      background: var(--Panel-solid);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
       color: var(--Text-Title, var(--Text-Second));
       font-size: 13px;
       white-space: nowrap;
+      transform-origin: bottom left;
+      transform: scale(calc(1 / var(--canvas-scale, 1))) translateY(-8px);
+      pointer-events: auto;
+      z-index: 3;
+    }
+    .canvas-node-collection.selected .canvas-collection-content {
+      border-color: var(--Colors-Neutral-Neutral-Alpha-10);
+      box-shadow: var(--panel-shadow);
+    }
+    .canvas-collection-content:has(.canvas-container-title-input) {
+      border-color: var(--Colors-Blue-8, var(--Text-Main));
+      box-shadow: 0 0 0 2px var(--Colors-Blue-Alpha-4, rgba(59, 130, 246, 0.2));
     }
     .canvas-container-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .canvas-collection-content .canvas-container-title, .canvas-collection-content .canvas-container-title-input { min-width: 0; max-width: calc(100% - 62px); }
+    .canvas-collection-content .canvas-container-title,
+    .canvas-collection-content .canvas-container-title-input { min-width: 2em; max-width: 210px; }
     .preview-node-title.canvas-container-title { max-width: 180px; }
     .canvas-collection-count, .preview-node-count { flex-shrink: 0; }
-    .canvas-container-title-input { min-width: 0; width: 100%; max-width: 180px; font: inherit; color: inherit; background: var(--Panel-solid); border: 1px solid var(--Colors-Neutral-Neutral-Alpha-4); border-radius: 4px; outline: none; }
-    .canvas-container-title-input:focus { border-color: var(--Text-Main); }
-    .canvas-node-collection.is-collapsed .canvas-collection-content {
-      height: 100%;
-      justify-content: center;
-      padding: 0 12px;
+    .canvas-container-title-input {
+      min-width: 2em;
+      width: auto;
+      max-width: 210px;
+      padding: 0;
+      margin: 0;
+      border: 0;
+      border-radius: 3px;
+      background: transparent;
+      font: inherit;
+      line-height: inherit;
+      color: inherit;
+      caret-color: var(--Colors-Blue-9, var(--Text-Main));
+      outline: none;
+      field-sizing: content;
+    }
+    .canvas-group-content .canvas-container-title-input {
+      padding: 1px 4px;
+      margin: -1px -4px;
+      background: var(--Panel-solid);
+      box-shadow: 0 0 0 1.5px var(--Colors-Blue-8, var(--Text-Main));
     }
     .canvas-collection-toggle { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
     .canvas-collection-toggle:hover { background: var(--Colors-Neutral-Neutral-Alpha-3); }

@@ -658,6 +658,7 @@ export class NodeManager {
 
       if (!this.state.connectionManager?.createConnection(sourceId, inputId, false)
         || !this.state.connectionManager.createConnection(inputId, targetId, false)) throw new Error('扩图节点连接失败，请重试');
+      this.inheritCollectionMembership(sourceId, [inputId, targetId]);
       this.selectNode(targetId);
       this.state.focusSelection?.();
       this.scheduleHistory();
@@ -723,6 +724,7 @@ export class NodeManager {
       if (!connections?.createConnection(sourceId, targetId, false) || !connections.createConnection(maskNodeId, targetId, false)) {
         throw new Error('局部重绘节点连接失败，请重试');
       }
+      this.inheritCollectionMembership(sourceId, [maskNodeId, targetId]);
       this.selectNode(targetId);
       this.state.focusSelection?.();
       this.scheduleHistory();
@@ -1255,11 +1257,18 @@ export class NodeManager {
             reference.result?.width || source.data.idleImageWidth,
             reference.result?.height || source.data.idleImageHeight, true);
           if (this.nodes.get(sourceId) !== source || this.annotationSource(source)?.url !== reference.url) break;
-          const generationId = this.createNode(IMAGE_GENERATION_TYPE, source.x + source.w + 80, source.y);
-          this.applyReferenceImageSettings(this.nodes.get(generationId), measured);
-          this.state.connectionManager?.createConnection(sourceId, generationId);
-          this.selectNode(generationId);
-          this.state.focusSelection?.();
+          this.state.beginHistoryBatch?.();
+          try {
+            const generationId = this.createNode(IMAGE_GENERATION_TYPE, source.x + source.w + 80, source.y, { history: false });
+            this.applyReferenceImageSettings(this.nodes.get(generationId), measured);
+            this.state.connectionManager?.createConnection(sourceId, generationId, false);
+            this.inheritCollectionMembership(sourceId, [generationId]);
+            this.selectNode(generationId);
+            this.state.focusSelection?.();
+            this.scheduleHistory();
+          } finally {
+            this.state.endHistoryBatch?.();
+          }
           break;
         }
         case 'upload': {
@@ -1452,9 +1461,10 @@ export class NodeManager {
     const top = Math.min(...selected.map((item) => item.y));
     const right = Math.max(...selected.map((item) => item.x + item.w));
     this.floatingToolbar.classList.add('is-visible');
+    const topOffset = selected.some((item) => isCollectionNode(item) && item.y === top) ? 44 : 10;
     requestAnimationFrame(() => {
       const x = (left + right) / 2 * this.state.scale + this.state.position.x - this.floatingToolbar.offsetWidth / 2;
-      const y = top * this.state.scale + this.state.position.y - this.floatingToolbar.offsetHeight - 10;
+      const y = top * this.state.scale + this.state.position.y - this.floatingToolbar.offsetHeight - topOffset;
       this.floatingToolbar.style.left = `${x}px`;
       this.floatingToolbar.style.top = `${y}px`;
     });
@@ -1494,6 +1504,7 @@ export class NodeManager {
     if (!this.layer) return;
     const scale = this.state.scale;
     this.layer.style.transform = `translate(${this.state.position.x}px, ${this.state.position.y}px) scale(${scale})`;
+    this.layer.style.setProperty('--canvas-scale', `${scale}`);
     this.layer.style.setProperty('--multi-selection-stroke', `${1 / scale}px`);
     this.layer.style.setProperty('--multi-selection-handle-size', `${9 / scale}px`);
     this.updateMultiSelectionBounds();
@@ -2147,6 +2158,9 @@ export class NodeManager {
         }
         this.state.connectionManager?.createConnection(nodeId, selectedId);
       }
+      if (sourceNodeId != null) {
+        this.inheritCollectionMembership(sourceNodeId, selectedId !== nodeId ? [nodeId, selectedId] : [nodeId]);
+      }
       this.selectNode(selectedId);
       if (focus) this.state.focusSelection?.();
       return nodeId;
@@ -2545,8 +2559,7 @@ export class NodeManager {
   }
 
   renderCollectionBody(node) {
-    const count = memberIdsOf(node.data).length;
-    return `<div class="canvas-collection-content"><span class="canvas-container-title">${escapeHtml(node.data.label || '收纳')}</span><span class="canvas-collection-count">${count}</span><button class="canvas-collection-toggle" type="button" aria-label="${node.data.collapsed ? '展开' : '折叠'}" title="${node.data.collapsed ? '展开' : '折叠'}" aria-expanded="${!node.data.collapsed}">${this.inlineIcon(node.data.collapsed ? 'unfoldDown' : 'foldUp')}</button></div>`;
+    return `<div class="canvas-collection-content"><span class="canvas-container-title">${escapeHtml(node.data.label || '收纳')}</span><button class="canvas-collection-toggle" type="button" aria-label="${node.data.collapsed ? '展开' : '折叠'}" title="${node.data.collapsed ? '展开' : '折叠'}" aria-expanded="${!node.data.collapsed}">${this.inlineIcon(node.data.collapsed ? 'unfoldDown' : 'foldUp')}</button></div>`;
   }
 
   renderGroupBody(node) {
@@ -2569,6 +2582,13 @@ export class NodeManager {
     input.maxLength = 60;
     input.setAttribute('aria-label', '重命名标题');
     input.value = node.data.label || (node.type === 'group' ? '群组' : '收纳');
+    const syncWidth = () => {
+      if (CSS.supports?.('field-sizing', 'content')) return;
+      const units = [...(input.value || ' ')].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 2 : 1.05), 0);
+      input.style.width = `${Math.max(26, Math.min(210, Math.ceil(units * 7.2) + 4))}px`;
+    };
+    syncWidth();
+    input.addEventListener('input', syncWidth);
     input.addEventListener('pointerdown', (event) => event.stopPropagation());
     input.addEventListener('click', (event) => event.stopPropagation());
     const commitOnOutside = (event) => {
@@ -2586,14 +2606,15 @@ export class NodeManager {
     });
     input.addEventListener('blur', () => {
       document.removeEventListener('pointerdown', commitOnOutside, true);
-      const label = input.value.trim();
-      if (!cancelled && label && label !== node.data.label) {
+      const fallback = node.type === 'group' ? '群组' : '收纳';
+      const label = input.value.trim() || fallback;
+      if (!cancelled && label !== (node.data.label || fallback)) {
         node.data.label = label;
         this.scheduleHistory();
         void this.state.saveProject?.(true);
       }
       if (node.container?.contains(input)) {
-        title.textContent = node.data.label || (node.type === 'group' ? '群组' : '收纳');
+        title.textContent = node.data.label || fallback;
         input.replaceWith(title);
         const count = memberIdsOf(node.data).length;
         node.container.setAttribute('aria-label', `${title.textContent}，${count} 个节点${node.type === 'collection' ? `，${node.data.collapsed ? '已折叠' : '已展开'}` : ''}`);
@@ -4005,26 +4026,48 @@ export class NodeManager {
   selectNodesInRect(rect, additive = true, direction = 'ltr') {
     if (!additive) this.deselectAll(false);
     let changed = false;
-    // 收集所有容器的成员ID，用于判断是否跳过
-    const containerMemberIds = new Set();
+    // 群组成员仍按原有方向规则处理；收纳成员与外部节点一致，不因收纳而被跳过。
+    const groupMemberIds = new Set();
+    const containedCollectionIds = new Set();
     for (const node of this.nodes.values()) {
-      if (isContainerNode(node) && !this.isCanvasHidden(node.id)) {
-        memberIdsOf(node.data).forEach((memberId) => containerMemberIds.add(memberId));
+      if (this.isCanvasHidden(node.id)) continue;
+      if (isGroupNode(node)) {
+        memberIdsOf(node.data).forEach((memberId) => groupMemberIds.add(memberId));
+      } else if (isCollectionNode(node) && this.rectContains(rect, this.collectionSelectionRect(node))) {
+        containedCollectionIds.add(node.id);
       }
     }
-    
+    const containedCollectionMemberIds = new Set();
+    containedCollectionIds.forEach((collectionId) => {
+      this.containerDescendants(collectionId).forEach((memberId) => containedCollectionMemberIds.add(memberId));
+    });
+
     for (const [id, node] of this.nodes) {
       if (this.isCanvasHidden(id)) continue;
-      const nodeRect = { x: node.x, y: node.y, w: node.w, h: node.h };
+      const nodeRect = isCollectionNode(node) ? this.collectionSelectionRect(node) : { x: node.x, y: node.y, w: node.w, h: node.h };
       if (!this.rectsIntersect(rect, nodeRect)) continue;
-      
-      // 默认方向（ltr）且节点是成员：跳过，不选
-      if (direction === 'ltr' && containerMemberIds.has(id)) {
+
+      if (isCollectionNode(node)) {
+        if (containedCollectionIds.has(id) && !containedCollectionMemberIds.has(id)) {
+          this.selectedIds.add(id);
+          this.setSelected(id, true);
+          this.selectedId = id;
+          changed = true;
+        }
         continue;
       }
-      
-      // 从右往左框选（rtl）且节点是群组或收纳：尝试选内部成员，如果没有可见成员则选容器本身
-      if (direction === 'rtl' && isContainerNode(node)) {
+
+      if (containedCollectionMemberIds.has(id)) {
+        continue;
+      }
+
+      // 默认方向（ltr）且节点是群组成员：跳过，不选
+      if (direction === 'ltr' && groupMemberIds.has(id)) {
+        continue;
+      }
+
+      // 从右往左框选（rtl）且节点是群组：尝试选内部成员，如果没有可见成员则选群组本身
+      if (direction === 'rtl' && isGroupNode(node)) {
         const memberIds = memberIdsOf(node.data);
         let selectedAnyMember = false;
         memberIds.forEach((memberId) => {
@@ -4038,7 +4081,6 @@ export class NodeManager {
           changed = true;
           selectedAnyMember = true;
         });
-        // 如果没选到任何成员（空容器或成员被隐藏），回退为选中容器本身
         if (!selectedAnyMember) {
           this.selectedIds.add(id);
           this.setSelected(id, true);
@@ -4047,16 +4089,16 @@ export class NodeManager {
         }
         continue;
       }
-      
-      // 默认方向（ltr）且节点是群组或收纳：只选容器本身，不选内部成员
-      if (direction === 'ltr' && isContainerNode(node)) {
+
+      // 默认方向（ltr）且节点是群组：只选群组本身，不选内部成员
+      if (direction === 'ltr' && isGroupNode(node)) {
         this.selectedIds.add(id);
         this.setSelected(id, true);
         this.selectedId = id;
         changed = true;
         continue;
       }
-      
+
       this.selectedIds.add(id);
       this.setSelected(id, true);
       this.selectedId = id;
@@ -4067,6 +4109,29 @@ export class NodeManager {
     this.updateFloatingToolbar();
     if (changed) this.requestMinimapRender();
     return changed;
+  }
+
+  collectionSelectionRect(node) {
+    if (node.data?.collapsed) {
+      const scale = Number(this.state?.scale) || 1;
+      const header = node.container?.querySelector('.canvas-collection-content');
+      const headerW = header?.offsetWidth || node.w;
+      const headerH = header?.offsetHeight || 32;
+      return {
+        x: node.x,
+        y: node.y - (headerH + 8) / scale,
+        w: headerW / scale,
+        h: headerH / scale,
+      };
+    }
+    return { x: node.x, y: node.y, w: node.w, h: node.h };
+  }
+
+  rectContains(outer, inner) {
+    return outer.x <= inner.x &&
+      outer.y <= inner.y &&
+      outer.x + outer.w >= inner.x + inner.w &&
+      outer.y + outer.h >= inner.y + inner.h;
   }
 
   rectsIntersect(a, b) {
@@ -4352,10 +4417,11 @@ export class NodeManager {
         rect.w = Math.max(...rows.map((row) => row.right)) - rect.x + 12;
         rect.h = Math.max(NODE_CONFIG[GROUP_TYPE].h, rows.at(-1).bottom - rect.y + 12);
       } else {
+        const padTop = item.type === COLLECTION_TYPE ? 12 : 52;
         const origRight = rect.x + rect.w;
         const origBottom = rect.y + rect.h;
         rect.x = Math.min(rect.x, ...members.map((member) => member.x - 12));
-        rect.y = Math.min(rect.y, ...members.map((member) => member.y - 52));
+        rect.y = Math.min(rect.y, ...members.map((member) => member.y - padTop));
         rect.w = Math.max(1, origRight - rect.x, ...members.map((member) => member.x + member.w - rect.x + 12));
         rect.h = Math.max(1, origBottom - rect.y, ...members.map((member) => member.y + member.h - rect.y + 12));
       }
@@ -5707,6 +5773,7 @@ export class NodeManager {
     if (!isContainerNode(container)) return;
     const cfg = NODE_CONFIG[container.type];
     const members = memberIdsOf(container.data).map((id) => this.nodes.get(id)).filter(Boolean);
+    const padTop = isCollectionNode(container) ? 12 : 52;
     if (isCollectionNode(container) && container.data.collapsed) {
       container.w = cfg.w;
       container.h = cfg.h;
@@ -5715,7 +5782,7 @@ export class NodeManager {
       const bottom = container.y + container.h;
       if (members.length) {
         container.x = Math.min(container.x, ...members.map((node) => node.x - 12));
-        container.y = Math.min(container.y, ...members.map((node) => node.y - 52));
+        container.y = Math.min(container.y, ...members.map((node) => node.y - padTop));
       }
       container.w = Math.max(1, right - container.x, ...members.map((node) => node.x + node.w - container.x + 12));
       container.h = Math.max(1, bottom - container.y, ...members.map((node) => node.y + node.h - container.y + 12));
@@ -5725,11 +5792,11 @@ export class NodeManager {
       const right = Math.max(...members.map((node) => node.x + node.w));
       const bottom = Math.max(...members.map((node) => node.y + node.h));
       container.x = left - 12;
-      container.y = top - 52;
+      container.y = top - padTop;
       // 群组节点有成员时不使用最小宽度限制，直接按成员实际布局计算
       const minW = isGroupNode(container) ? 0 : cfg.w;
       container.w = Math.max(minW, right - left + 24);
-      container.h = Math.max(cfg.h, bottom - top + 64);
+      container.h = Math.max(cfg.h, bottom - top + padTop + 12);
     } else {
       container.w = cfg.w;
       container.h = cfg.h;
@@ -5773,6 +5840,71 @@ export class NodeManager {
       parentId = parentMap ? parentMap.get(parentId) ?? null : this.containerParentId(parentId);
     }
     return null;
+  }
+
+  /** 将派生新节点继承到源节点共同所在的展开收纳中，不塞入折叠收纳或群组。 */
+  inheritCollectionMembership(sourceIds, newNodeIds) {
+    const sources = (Array.isArray(sourceIds) ? sourceIds : [sourceIds]).filter((id) => id != null);
+    const targets = (Array.isArray(newNodeIds) ? newNodeIds : [newNodeIds]).filter((id) => id != null);
+    if (!sources.length || !targets.length) return false;
+    let commonCollectionId = null;
+    for (const srcId of sources) {
+      const collectionId = this.collectionAncestor(srcId);
+      if (collectionId == null) return false;
+      const collection = this.nodes.get(collectionId);
+      if (!collection || collection.data?.collapsed) return false;
+      if (commonCollectionId == null) commonCollectionId = collectionId;
+      else if (commonCollectionId !== collectionId) return false;
+    }
+    const collection = this.nodes.get(commonCollectionId);
+    if (!collection) return false;
+    const memberIds = memberIdsOf(collection.data);
+    let added = false;
+    for (const targetId of targets) {
+      if (!this.nodes.has(targetId) || this.containerParentId(targetId) != null) continue;
+      if (this.memberLinkIllegal(collection, targetId) || memberIds.includes(targetId)) continue;
+      memberIds.push(targetId);
+      added = true;
+    }
+    if (!added) return false;
+    collection.data.memberIds = memberIds;
+    this.fitContainerBounds(collection);
+    this.applyContainerVisibility();
+    this.refreshNode(collection);
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+    return true;
+  }
+
+  /** 将中心点落在某个展开收纳内的新建/粘贴节点纳入该收纳。 */
+  adoptNodesAtExpandedCollection(nodeIds) {
+    const ids = (Array.isArray(nodeIds) ? nodeIds : [nodeIds]).filter((id) => id != null);
+    if (!ids.length) return false;
+    const collections = [...this.nodes.values()].filter((node) => isCollectionNode(node) && !node.data?.collapsed && !this.isCanvasHidden(node.id));
+    if (!collections.length) return false;
+    const touched = new Set();
+    for (const id of ids) {
+      const node = this.nodes.get(id);
+      if (!node || isCollectionNode(node) || this.containerParentId(id) != null) continue;
+      const cx = node.x + node.w / 2;
+      const cy = node.y + node.h / 2;
+      const target = collections.find((col) => cx >= col.x && cx <= col.x + col.w && cy >= col.y && cy <= col.y + col.h && !this.memberLinkIllegal(col, id));
+      if (!target) continue;
+      const memberIds = memberIdsOf(target.data);
+      if (memberIds.includes(id)) continue;
+      memberIds.push(id);
+      target.data.memberIds = memberIds;
+      touched.add(target);
+    }
+    if (!touched.size) return false;
+    touched.forEach((col) => {
+      this.fitContainerBounds(col);
+      this.refreshNode(col);
+    });
+    this.applyContainerVisibility();
+    this.state.connectionManager?.redraw();
+    this.requestMinimapRender();
+    return true;
   }
 
   collapsedCollectionAncestor(id, parentMap = null) {
@@ -5922,7 +6054,7 @@ export class NodeManager {
     const top = Math.min(...selected.map((node) => node.y));
     this.state.beginHistoryBatch?.();
     try {
-      const id = this.createNode(COLLECTION_TYPE, left - 12, top - 52, { select: false, history: false });
+      const id = this.createNode(COLLECTION_TYPE, left - 12, top - 12, { select: false, history: false });
       const node = this.nodes.get(id);
       node.data.memberIds = selected.map((item) => item.id);
       node.data.collapsed = false;

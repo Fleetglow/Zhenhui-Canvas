@@ -62,6 +62,7 @@ export class NodeRenderer {
     el.className = `canvas-node canvas-node-${node.type}`;
     kept.forEach((name) => el.classList.add(name));
     el.classList.toggle('is-collapsed', node.type === 'collection' && node.data?.collapsed === true);
+    el.classList.toggle('is-empty', node.type === 'collection' && !(Array.isArray(node.data?.memberIds) && node.data.memberIds.length > 0));
     if (node.type === 'collection') el.classList.add(`canvas-collection-color-${COLLECTION_COLORS.includes(node.data?.color) ? node.data.color : 'blue'}`);
     el.classList.toggle('has-image-data', isGenerationNode(node) && Boolean(node.data?.image || node.data?.results?.some((result) => result?.url && result.status !== 'error')));
     el.classList.toggle('has-multiple-images', isGenerationNode(node) && node.data?.results?.filter((result) => result?.url && result.status !== 'error').length > 1);

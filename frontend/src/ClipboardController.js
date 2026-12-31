@@ -173,7 +173,16 @@ export class ClipboardController {
     const dx = x - centerX;
     const dy = y - centerY;
     if (snapshots.some((node) => !Number.isFinite(node.x + dx) || !Number.isFinite(node.y + dy))) return false;
-    return this.duplicateSnapshots(snapshots, cloneSerializable(clipboard.connections || []), dx, dy).size > 0;
+    this.nm.state.beginHistoryBatch?.();
+    try {
+      const idMap = this.duplicateSnapshots(snapshots, cloneSerializable(clipboard.connections || []), dx, dy, false);
+      if (!idMap.size) return false;
+      this.nm.adoptNodesAtExpandedCollection([...idMap.values()]);
+      this.nm.scheduleHistory();
+      return true;
+    } finally {
+      this.nm.state.endHistoryBatch?.();
+    }
   }
 
   duplicateSelectedNodes() {

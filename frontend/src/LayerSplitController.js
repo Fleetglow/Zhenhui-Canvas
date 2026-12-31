@@ -193,6 +193,7 @@ export class LayerSplitController {
         this.nm.removeNodeRecord(node);
         throw new Error('无法连接原图与拆分图层节点');
       }
+      this.nm.inheritCollectionMembership(source.id, [id]);
       this.nm.selectNode(id);
       state.focusSelection?.();
       void this.run(id, image);
@@ -379,6 +380,7 @@ export class LayerSplitController {
       }
       split.status = 'ready';
       split.childIds = children.map((child) => child.id);
+      nm.inheritCollectionMembership(node.id, split.childIds);
       nm.refreshNode(node);
       return children;
     } catch (error) {

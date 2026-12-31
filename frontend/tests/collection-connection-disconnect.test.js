@@ -254,7 +254,7 @@ test('展开收纳背景单击选线，拖动框选或平移，顶部标题才�
   const prevDoc = globalThis.document;
   globalThis.document = docTarget;
   try {
-    const colNode = makeNode(10, 'collection', 0, 0, 400, 300, { memberIds: [], collapsed: false });
+    const colNode = makeNode(10, 'collection', 0, 0, 400, 300, { memberIds: [1, 2], collapsed: false });
     const selected = [];
     const startedDrags = [];
     let selectedConn = 0;
