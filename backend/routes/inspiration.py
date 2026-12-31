@@ -13,10 +13,12 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 
+from models import InspirationPreferences
 from services.inspiration_gaoding import (
     GAODING_ORIGIN, GAODING_SOURCE, gaoding_image, gaoding_image_expiry, load_detail, refresh_explore_item,
 )
 from services.inspiration_sources import ACTIVE_SOURCES as SOURCES, LEADER_CDN, allowed_image_url, clean
+from utils.file_utils import atomic_write_text
 from utils.media import sniff_image_mime
 
 THUMBNAIL_LIMIT = 12 * 1024 * 1024
@@ -139,6 +141,26 @@ def build_router(library):
     @router.get('/sources')
     async def sources():
         return library.state()
+
+    @router.get('/preferences')
+    async def get_preferences():
+        path = library.config.inspiration_preferences_file
+        if path.is_file():
+            try:
+                prefs = InspirationPreferences.model_validate_json(path.read_text(encoding='utf-8'))
+                return {'exists': True, **prefs.model_dump(exclude_unset=True)}
+            except (OSError, ValueError):
+                pass
+        return {'exists': False, 'favorites': {'builtin': [], 'skills': []}, 'sources': []}
+
+    @router.put('/preferences')
+    async def put_preferences(payload: InspirationPreferences):
+        data = payload.model_dump(exclude_unset=True)
+        atomic_write_text(
+            library.config.inspiration_preferences_file,
+            json.dumps(data, ensure_ascii=False, indent=2),
+        )
+        return {'success': True, **data}
 
     @router.get('/items')
     async def items(source: str, request: Request):

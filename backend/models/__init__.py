@@ -28,6 +28,7 @@ from .schemas import (
     WorkspaceUpdateRequest,
     GeneralSettingsModel,
     PromptTemplatesPayloadModel,
+    InspirationPreferences,
 )
 
 __all__ = [
@@ -53,4 +54,5 @@ __all__ = [
     'WorkspaceUpdateRequest',
     'GeneralSettingsModel',
     'PromptTemplatesPayloadModel',
+    'InspirationPreferences',
 ]

@@ -2,9 +2,11 @@
 from contextlib import ExitStack
 import errno
 import hashlib
+import logging
 import math
 import os
 import re
+import shutil
 import stat
 import time
 from pathlib import Path
@@ -14,6 +16,7 @@ import yaml
 
 from utils.file_utils import is_safe_basename
 
+logger = logging.getLogger(__name__)
 MAX_SKILLS = 64
 
 
@@ -412,7 +415,76 @@ def _windows_read(root, skill_id, path, expected):
 
 class AgentSkills:
     def __init__(self, config):
-        self.root = Path(config.app_config_dir) / 'skills'
+        self.config = config
+
+    @property
+    def root(self) -> Path:
+        skills_dir = getattr(self.config, 'skills_dir', None)
+        return Path(skills_dir) if skills_dir is not None else Path(self.config.data_dir) / 'skills'
+
+    def migrate_legacy_skills(self) -> int:
+        """Copy legacy skills from app_config_dir/skills into data_dir/skills without overwriting."""
+        legacy_root = Path(self.config.app_config_dir) / 'skills'
+        target_root = self.root
+        try:
+            if legacy_root.resolve() == target_root.resolve():
+                return 0
+            _checked(legacy_root, directory=True)
+            if target_root.exists() or target_root.is_symlink():
+                _checked(target_root, directory=True)
+        except (FileNotFoundError, OSError, SkillError):
+            return 0
+        copied = 0
+        try:
+            entries = sorted(os.scandir(legacy_root), key=lambda entry: entry.name)
+        except OSError:
+            return 0
+        for entry in entries:
+            if not valid_skill_id(entry.name):
+                continue
+            source = Path(entry.path)
+            destination = target_root / entry.name
+            if destination.exists():
+                continue
+            try:
+                _checked(source, directory=True)
+                target_root.mkdir(parents=True, exist_ok=True)
+                self._copy_skill_tree(source, destination)
+                copied += 1
+            except (OSError, SkillError):
+                logger.warning('跳过无法迁移的旧 Skill 目录：%s', entry.name, exc_info=True)
+                shutil.rmtree(destination, ignore_errors=True)
+        if copied:
+            logger.info('已从旧配置目录迁移 %d 个 Skill 到数据目录：%s', copied, target_root)
+        return copied
+
+    @staticmethod
+    def _copy_skill_tree(source: Path, destination: Path) -> None:
+        destination.mkdir(parents=True, exist_ok=True)
+        for current_root, dirs, files in os.walk(source, followlinks=False):
+            current = Path(current_root)
+            rel_dir = current.relative_to(source)
+            safe_dirs = []
+            for dirname in dirs:
+                child = current / dirname
+                try:
+                    _checked(child, directory=True)
+                except (OSError, SkillError):
+                    continue
+                if not _valid_path((rel_dir / dirname).as_posix()):
+                    continue
+                (destination / rel_dir / dirname).mkdir(parents=True, exist_ok=True)
+                safe_dirs.append(dirname)
+            dirs[:] = safe_dirs
+            for filename in files:
+                child = current / filename
+                try:
+                    _checked(child, directory=False)
+                except (OSError, SkillError):
+                    continue
+                if not _valid_path((rel_dir / filename).as_posix()):
+                    continue
+                shutil.copy2(child, destination / rel_dir / filename)
 
     def list_skills(self):
         try:

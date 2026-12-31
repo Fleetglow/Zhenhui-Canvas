@@ -138,9 +138,11 @@ export class SettingsPanel {
     this.storageBusy = false;
     this.storageAction = '';
     this.storageExportConfig = true;
+    this.storageExportLibrary = true;
     this.storageExportProject = false;
     this.storageImportConfig = true;
-    this.storageImportProject = false;
+    this.storageImportLibrary = true;
+    this.storageImportProject = true;
     this.diskSpace = null;
     this.diskRead = null;
     this.diskReadError = '';
@@ -713,8 +715,9 @@ export class SettingsPanel {
   async exportStorage(backupPassword) {
     if (this.storageBusy) return;
     const includeConfig = this.storageExportConfig;
+    const includeLibrary = this.storageExportLibrary;
     const includeProject = this.storageExportProject;
-    if (!includeConfig && !includeProject) {
+    if (!includeConfig && !includeLibrary && !includeProject) {
       this.storageNotice = '至少选择一项导出数据';
       this.render();
       return;
@@ -725,11 +728,14 @@ export class SettingsPanel {
     this.render();
     try {
       const options = { method: 'POST' };
-      if (includeConfig) {
+      if (includeConfig || includeLibrary) {
         options.headers = { 'Content-Type': 'application/json' };
-        options.body = JSON.stringify({ inspiration: readInspirationBackup(), backupPassword });
+        options.body = JSON.stringify({
+          inspiration: readInspirationBackup(),
+          ...(includeConfig ? { backupPassword } : {}),
+        });
       }
-      const response = await fetch(`/api/storage/export?includeConfig=${includeConfig}&includeProject=${includeProject}`, options);
+      const response = await fetch(`/api/storage/export?includeConfig=${includeConfig}&includeLibrary=${includeLibrary}&includeProject=${includeProject}`, options);
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       this.storageNotice = data.cancelled ? '' : `数据已导出到：${data.path}${data.notice ? `。${data.notice}` : ''}`;
@@ -745,8 +751,9 @@ export class SettingsPanel {
   async importStorage(file, backupPassword = '') {
     if (this.storageBusy) return;
     const includeConfig = this.storageImportConfig;
+    const includeLibrary = this.storageImportLibrary;
     const includeProject = this.storageImportProject;
-    if (!file || (!includeConfig && !includeProject)) {
+    if (!file || (!includeConfig && !includeLibrary && !includeProject)) {
       this.storageNotice = !file ? '请选择 ZIP 文件' : '至少选择一项导入数据';
       this.render();
       return;
@@ -762,7 +769,7 @@ export class SettingsPanel {
         const bytes = new TextEncoder().encode(backupPassword);
         headers['X-Backup-Password'] = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
       }
-      const response = await fetch(`/api/storage/import?includeConfig=${includeConfig}&includeProject=${includeProject}`, { method: 'POST', headers, body: file });
+      const response = await fetch(`/api/storage/import?includeConfig=${includeConfig}&includeLibrary=${includeLibrary}&includeProject=${includeProject}`, { method: 'POST', headers, body: file });
       const data = await response.json();
       if (includeConfig && response.status === 400 && response.headers.get('X-Backup-Password-Required') === '1') {
         if (this.storageSession === storageSession) {
@@ -777,7 +784,7 @@ export class SettingsPanel {
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       this.storage = data;
       const imported = data.imported || {};
-      if (imported.config && data.inspiration) {
+      if ((imported.config || imported.library) && data.inspiration) {
         try {
           restoreInspirationBackup(data.inspiration);
         } catch {
@@ -786,6 +793,7 @@ export class SettingsPanel {
       }
       const parts = [];
       if (imported.config) parts.push('配置');
+      if (imported.library) parts.push('Skill、收藏与模板库');
       if (imported.project) parts.push(`画布（${imported.projectCount || 0} 个）`);
       this.storageNotice = parts.length > 0 ? `已导入：${parts.join('、')}，正在刷新` : '数据已导入，正在刷新';
       if (data.notice) {
@@ -2574,7 +2582,7 @@ export class SettingsPanel {
 
   renderData() {
     const busy = this.storageBusy ? 'disabled' : '';
-    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''} ${busy}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''} ${busy}><span>全部画布和素材</span></label>`;
+    const options = (prefix) => `<label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Config" ${this[`${prefix}Config`] ? 'checked' : ''} ${busy}><span>配置</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Library" ${this[`${prefix}Library`] ? 'checked' : ''} ${busy}><span>Skill、收藏与模板库</span></label><label class="settings-storage-option"><input type="checkbox" data-storage-option="${prefix}Project" ${this[`${prefix}Project`] ? 'checked' : ''} ${busy}><span>全部画布和素材</span></label>`;
     return `<div class="settings-sections settings-storage-sections">
       <section class="settings-cache-card"><h3>当前数据目录</h3><input value="${escapeHtml(this.storage.dataDir || '正在读取...')}" disabled><div><button data-action="choose-storage-directory" ${busy}>${this.storageAction === 'directory' ? '处理中...' : '更换目录'}</button></div>
         <p>只更换保存位置，不迁移原目录数据。重启应用后生效。</p>

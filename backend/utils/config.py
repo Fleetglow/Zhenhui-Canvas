@@ -35,6 +35,8 @@ class AppConfig:
     templates_dir: Path
     prompt_templates_file: Path
     template_asset_dir: Path
+    skills_dir: Path
+    inspiration_preferences_file: Path
     trash_dir: Path
 
     # 常量
@@ -110,6 +112,8 @@ class AppConfig:
             templates_dir=data_dir / "templates",
             prompt_templates_file=data_dir / "templates" / "prompt-templates.json",
             template_asset_dir=data_dir / "templates" / "assets",
+            skills_dir=data_dir / "skills",
+            inspiration_preferences_file=data_dir / "inspiration-preferences.json",
             trash_dir=data_dir / "trash" / "projects",
             degraded=bool(degraded_reason),
             degraded_reason=degraded_reason,
@@ -164,6 +168,8 @@ class AppConfig:
         self.templates_dir = self.data_dir / "templates"
         self.prompt_templates_file = self.templates_dir / "prompt-templates.json"
         self.template_asset_dir = self.templates_dir / "assets"
+        self.skills_dir = self.data_dir / "skills"
+        self.inspiration_preferences_file = self.data_dir / "inspiration-preferences.json"
         self.trash_dir = self.data_dir / "trash" / "projects"
 
     def set_data_dir(self, new_path: Path, persist: bool = True) -> Path:

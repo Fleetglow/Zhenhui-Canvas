@@ -13,7 +13,7 @@ import { mountEyeTracker } from './mount-eye-tracker.js';
 import { backgroundControls, mountConversationBackground } from './conversation-background.js';
 import { thumbnailUrl } from './CanvasImageManager.js';
 import { STORAGE_KEYS } from './storageKeys.js';
-import { readLocalFavorites, readSourcePreferences, writeLocalFavorites } from './inspiration-preferences.js';
+import { loadInspirationPreferences, readLocalFavorites, readSourcePreferences, saveInspirationPreferences } from './inspiration-preferences.js';
 import { trapFocus } from './focusTrap.js';
 import { escapeHtml } from './utils.js';
 import { prefersReducedMotion } from './settingsStore.js';
@@ -212,6 +212,7 @@ export function mountInspirationPage(container) {
   const projectPreviews = new Map();
   let navigating = false;
   const localFavorites = readLocalFavorites();
+  let preferencesDirty = false;
   let searchQuery = '';
   let tagQuery = '';
   let visibleTagCount = TAG_BATCH_SIZE;
@@ -946,10 +947,11 @@ export function mountInspirationPage(container) {
   }
 
   function toggleFavorite(id) {
+    preferencesDirty = true;
     const bucket = localFavorites.builtin;
     if (bucket.has(id)) bucket.delete(id);
     else bucket.add(id);
-    writeLocalFavorites(localFavorites);
+    void saveInspirationPreferences({ favorites: localFavorites, sources: sourcePreferences });
     renderDiscovery();
   }
 
@@ -1055,8 +1057,9 @@ export function mountInspirationPage(container) {
     if (!changed) return;
     const previousSourceIds = currentSourceIds();
     const updated = new Set(preferences.map(({ id }) => id));
+    preferencesDirty = true;
     sourcePreferences = [...preferences, ...sourcePreferences.filter(({ id }) => !updated.has(id))];
-    try { localStorage.setItem(STORAGE_KEYS.inspirationSourcePreferences, JSON.stringify(sourcePreferences)); } catch {}
+    void saveInspirationPreferences({ favorites: localFavorites, sources: sourcePreferences });
     if (selectedSource !== 'all' && !visibleSources().some(({ id }) => id === selectedSource)) selectedSource = 'all';
     renderSourceTabs();
     renderSourceStatus();
@@ -2134,6 +2137,16 @@ export function mountInspirationPage(container) {
   renderTargetMenu();
   renderProjects();
   renderDiscovery();
+  void loadInspirationPreferences().then((loaded) => {
+    if (!active || !loaded || preferencesDirty) return;
+    localFavorites.builtin = loaded.favorites.builtin;
+    localFavorites.skills = loaded.favorites.skills;
+    sourcePreferences = loaded.sources;
+    if (selectedSource !== 'all' && !visibleSources().some(({ id }) => id === selectedSource)) selectedSource = 'all';
+    renderSourceTabs();
+    renderSourceStatus();
+    renderDiscovery();
+  });
   void loadConversations();
   void loadProjects();
   void refreshSources();

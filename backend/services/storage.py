@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import shutil
 import uuid
@@ -21,10 +22,12 @@ from constants import (
     MAX_IMPORT_RATIO,
 )
 from fastapi import HTTPException, Request
-from models import ProjectLoadModel, ProjectModel
+from migrations import upgrade_prompt_templates
+from models import InspirationPreferences, ProjectLoadModel, ProjectModel, PromptTemplatesPayloadModel
 from upstream.adapt import group_platform, model_connection, model_group, valid_connection_address
-from utils import IMAGE_EXT_MIME, is_encrypted, sniff_image_mime, zip_member_path
+from utils import IMAGE_EXT_MIME, atomic_write_text, is_encrypted, sniff_image_mime, zip_member_path
 
+from services.agent_skills import MAX_SKILLS, SkillError, _checked as check_skill_path, _parse as parse_skill_md, _valid_path as valid_skill_rel_path, valid_skill_id
 from services.assets import RETAINED_ASSETS_FILE, parse_retained_assets, read_retained_assets
 from services.common import _paths_overlap, project_dict
 from services.disk_assets import legacy_retained_project_assets
@@ -95,7 +98,9 @@ class StorageService:
             self.config.degraded = False
             self.config.degraded_reason = ""
             return False
-        if not any((target / name).is_file() for name in ("projects.json", "project.json", "settings.json")):
+        if (not any((target / name).is_file() for name in ("projects.json", "project.json", "settings.json", "inspiration-preferences.json"))
+                and not (target / "templates" / "prompt-templates.json").is_file()
+                and not (target / "skills").is_dir()):
             self.move_data_directory(target)
             return False
         if _paths_overlap(source, target):
@@ -197,11 +202,60 @@ class StorageService:
         return encrypt_backup_settings(raw, password)
 
 
-    def archive_paths(self, include_config: bool, include_project: bool, destination, *, inspiration=None, portable_settings=None):
+    def _archive_skills(self, destination, root: str):
+        skills_dir = self.config.skills_dir
+        try:
+            check_skill_path(skills_dir, directory=True)
+        except (FileNotFoundError, OSError, SkillError):
+            return
+        try:
+            entries = sorted(os.scandir(skills_dir), key=lambda entry: entry.name)
+        except OSError:
+            return
+        for entry in entries:
+            if not valid_skill_id(entry.name):
+                continue
+            skill_root = Path(entry.path)
+            try:
+                check_skill_path(skill_root, directory=True)
+            except (OSError, SkillError):
+                continue
+            for current_root, dirs, files in os.walk(skill_root, followlinks=False):
+                current = Path(current_root)
+                rel_dir = current.relative_to(skill_root)
+                safe_dirs = []
+                for dirname in sorted(dirs):
+                    child = current / dirname
+                    rel_posix = (rel_dir / dirname).as_posix()
+                    try:
+                        check_skill_path(child, directory=True)
+                    except (OSError, SkillError):
+                        continue
+                    if valid_skill_rel_path(rel_posix):
+                        safe_dirs.append(dirname)
+                dirs[:] = safe_dirs
+                for filename in sorted(files):
+                    child = current / filename
+                    rel_posix = (rel_dir / filename).as_posix()
+                    try:
+                        check_skill_path(child, directory=False)
+                    except (OSError, SkillError):
+                        continue
+                    if valid_skill_rel_path(rel_posix):
+                        destination.write(child, f"{root}/skills/{entry.name}/{rel_posix}")
+
+    def archive_paths(self, include_config: bool, include_project: bool, destination, *, include_library: bool = False, inspiration=None, portable_settings=None):
         root = "zhenhui-canvas-backup"
         version = 3 if portable_settings is not None else 2
-        manifest = {"version": version, "createdAt": datetime.now().isoformat(timespec="seconds"), "includeConfig": include_config, "includeProject": include_project}
+        manifest = {
+            "version": version,
+            "createdAt": datetime.now().isoformat(timespec="seconds"),
+            "includeConfig": include_config,
+            "includeProject": include_project,
+            "includeLibrary": include_library,
+        }
         destination.writestr(f"{root}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        wrote_inspiration = False
         if include_config:
             if portable_settings is not None:
                 destination.writestr(f"{root}/{PORTABLE_SETTINGS_NAME}", portable_settings, compress_type=zipfile.ZIP_STORED)
@@ -210,9 +264,10 @@ class StorageService:
                 settings = self.settings.load_settings(decrypt=False)
                 self.settings._encrypt_in_place(settings)
                 destination.writestr(f"{root}/settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
-            if inspiration is not None:
+            if not include_library and inspiration is not None:
                 destination.writestr(f"{root}/inspiration-preferences.json", inspiration, compress_type=zipfile.ZIP_STORED)
-        if include_project:
+                wrote_inspiration = True
+        if include_library:
             templates = self.templates._read_prompt_templates()
             if self.config.prompt_templates_file.is_file():
                 destination.write(self.config.prompt_templates_file, f"{root}/templates/prompt-templates.json")
@@ -222,6 +277,13 @@ class StorageService:
                 for file in self.config.template_asset_dir.iterdir():
                     if file.is_file():
                         destination.write(file, f"{root}/templates/assets/{file.name}", compress_type=zipfile.ZIP_STORED)
+            if not wrote_inspiration:
+                if self.config.inspiration_preferences_file.is_file():
+                    destination.write(self.config.inspiration_preferences_file, f"{root}/inspiration-preferences.json", compress_type=zipfile.ZIP_STORED)
+                elif inspiration is not None:
+                    destination.writestr(f"{root}/inspiration-preferences.json", inspiration, compress_type=zipfile.ZIP_STORED)
+            self._archive_skills(destination, root)
+        if include_project:
             index = self.index._read_index()
             destination.write(self.config.project_index_file, f"{root}/projects.json")
             for project in index.get("projects", []):
@@ -284,12 +346,12 @@ class StorageService:
         return ids
 
 
-    def create_backup(self, include_config: bool, include_project: bool):
+    def create_backup(self, include_config: bool, include_project: bool, include_library: bool = False):
         self.config.backup_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         target = self.config.backup_dir / f"backup-{stamp}.zip"
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-            self.archive_paths(include_config, include_project, archive)
+            self.archive_paths(include_config, include_project, archive, include_library=include_library)
         backups = sorted(self.config.backup_dir.glob("backup-*.zip"), key=lambda item: item.stat().st_mtime, reverse=True)
         for old in backups[3:]:
             old.unlink(missing_ok=True)
@@ -321,19 +383,24 @@ class StorageService:
         return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
 
 
-    def _check_import_disk_space(self, archive, include_config: bool, include_project: bool):
+    def _check_import_disk_space(self, archive, include_config: bool, include_project: bool, include_library: bool = False):
         """导入前确认解压目录和回滚备份有足够空间。"""
         declared_size = sum(info.file_size for info in archive.infolist() if not info.is_dir())
         live_paths = []
         if include_config:
             live_paths.append(self.config.settings_file)
+        if include_library:
+            live_paths.extend((
+                self.config.template_asset_dir,
+                self.config.prompt_templates_file,
+                self.config.skills_dir,
+                self.config.inspiration_preferences_file,
+            ))
         if include_project:
             live_paths.extend((
                 self.config.project_index_file,
                 self.config.projects_dir,
                 self.config.asset_dir,
-                self.config.template_asset_dir,
-                self.config.prompt_templates_file,
                 Path(self.config.data_dir) / "conversations",
                 Path(self.config.data_dir) / "history.sqlite3",
             ))
@@ -559,7 +626,6 @@ class StorageService:
     def _extract_import_projects(self, archive, names, root: str, staging: Path, budget: dict, index_bytes: bytes):
         (staging / "projects").mkdir(parents=True, exist_ok=True)
         (staging / "assets").mkdir(parents=True, exist_ok=True)
-        (staging / "templates" / "assets").mkdir(parents=True, exist_ok=True)
         # [R-11] 全包共享一个「实际解压字节数」预算：声明值可伪造，实际写入量不可伪造。
         # 预算由调用方持有 —— manifest / settings / projects.json 走 _read_zip_member 时已计入。
         for name in names:
@@ -583,8 +649,6 @@ class StorageService:
                 target = staging / relative
             elif len(relative.parts) == 3 and relative.parts[0] == "assets" and relative.parts[1] in self.config.asset_types and relative.parts[2] == Path(relative.parts[2]).name:
                 target = staging / "assets" / relative.relative_to("assets")
-            elif relative == Path("templates/prompt-templates.json") or (len(relative.parts) == 3 and relative.parts[:2] == ("templates", "assets") and relative.parts[2] == Path(relative.parts[2]).name):
-                target = staging / relative
             else:
                 continue
             if relative.parent == Path("history"):
@@ -594,6 +658,90 @@ class StorageService:
                 self._copy_zip_member(archive, name, target, budget)
         # 索引已在 import_storage 里流式读过一次，这里直接落盘，避免重复解压（也不重复计预算）
         (staging / "projects.json").write_bytes(index_bytes)
+
+    def _extract_import_library(self, archive, names, root: str, staging: Path, budget: dict):
+        for name in names:
+            relative = Path(name).relative_to(root)
+            if relative == Path("templates/prompt-templates.json") or (len(relative.parts) == 3 and relative.parts[:2] == ("templates", "assets") and relative.parts[2] == Path(relative.parts[2]).name):
+                self._copy_zip_member(archive, name, staging / relative, budget)
+            elif relative == Path("inspiration-preferences.json"):
+                target = staging / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(self._read_zip_member(archive, name, budget))
+            elif len(relative.parts) >= 3 and relative.parts[0] == "skills":
+                skill_id = relative.parts[1]
+                rel_posix = "/".join(relative.parts[2:])
+                if not valid_skill_id(skill_id) or not valid_skill_rel_path(rel_posix):
+                    raise HTTPException(status_code=400, detail="数据包内 Skill 路径不安全，已拒绝导入")
+                self._copy_zip_member(archive, name, staging / "skills" / skill_id / Path(*relative.parts[2:]), budget)
+
+    def _validate_staged_library(self, staging: Path):
+        templates_file = staging / "templates" / "prompt-templates.json"
+        if templates_file.is_file():
+            try:
+                payload = json.loads(templates_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise HTTPException(status_code=400, detail=f"数据包内模板库无法解析（{type(error).__name__}）") from error
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="数据包内模板库格式无效")
+            if payload:
+                try:
+                    upgraded = upgrade_prompt_templates(json.loads(json.dumps(payload)))
+                    PromptTemplatesPayloadModel(**upgraded)
+                except (ValueError, TypeError) as error:
+                    raise HTTPException(status_code=400, detail="数据包内模板库校验失败，已拒绝导入") from error
+        self._validate_staged_assets(staging)
+        prefs_file = staging / "inspiration-preferences.json"
+        if prefs_file.is_file():
+            try:
+                InspirationPreferences.model_validate_json(prefs_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise HTTPException(status_code=400, detail="数据包内灵感页偏好格式无效") from error
+        skills_dir = staging / "skills"
+        if skills_dir.is_dir():
+            skill_dirs = [child for child in sorted(skills_dir.iterdir()) if child.is_dir()]
+            if len(skill_dirs) > MAX_SKILLS:
+                raise HTTPException(status_code=400, detail=f"数据包内 Skill 数量超过 {MAX_SKILLS} 项上限")
+            for skill_dir in skill_dirs:
+                skill_md = skill_dir / "SKILL.md"
+                if not skill_md.is_file():
+                    raise HTTPException(status_code=400, detail=f"数据包内 Skill「{skill_dir.name}」缺少 SKILL.md")
+                try:
+                    parse_skill_md(skill_md.read_bytes())
+                except (OSError, SkillError) as error:
+                    detail = error.detail if isinstance(error, SkillError) else "Skill 文件无法读取"
+                    raise HTTPException(status_code=400, detail=f"数据包内 Skill「{skill_dir.name}」无效：{detail}") from error
+
+    def _stage_import_library(self, archive, names, root: str, budget: dict) -> Path:
+        staging = self.config.data_dir / f".import-library-staging-{uuid.uuid4().hex}"
+        staging.mkdir(parents=True, exist_ok=True)
+        try:
+            self._extract_import_library(archive, names, root, staging, budget)
+            self._validate_staged_library(staging)
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        return staging
+
+    def _swap_imported_library(self, staging: Path, *, has_library_snapshot: bool):
+        templates_file = staging / "templates" / "prompt-templates.json"
+        if templates_file.is_file():
+            template_assets = staging / "templates" / "assets"
+            template_assets.mkdir(parents=True, exist_ok=True)
+            self.config.templates_dir.mkdir(parents=True, exist_ok=True)
+            # Only the active library is in the archive. Leave the local template trash in place.
+            self._replace_directory(self.config.template_asset_dir, template_assets)
+            templates_file.replace(self.config.prompt_templates_file)
+        prefs_file = staging / "inspiration-preferences.json"
+        if prefs_file.is_file():
+            atomic_write_text(self.config.inspiration_preferences_file, prefs_file.read_text(encoding="utf-8"))
+        elif has_library_snapshot and self.config.inspiration_preferences_file.exists():
+            self.config.inspiration_preferences_file.unlink(missing_ok=True)
+        skills_dir = staging / "skills"
+        if skills_dir.is_dir():
+            self._replace_directory(self.config.skills_dir, skills_dir)
+        elif has_library_snapshot and self.config.skills_dir.exists():
+            shutil.rmtree(self.config.skills_dir, ignore_errors=True)
 
 
     def _validate_staged_assets(self, staging: Path):
@@ -695,9 +843,6 @@ class StorageService:
             deleted_items = json.loads(deleted_file.read_text(encoding="utf-8")) if deleted_file.is_file() else []
         self._replace_directory(self.config.projects_dir, staging / "projects")
         self._replace_directory(self.config.asset_dir, staging / "assets")
-        # Only the active library is in the archive. Leave the local template trash in place.
-        self._replace_directory(self.config.template_asset_dir, staging / "templates" / "assets")
-        (staging / "templates" / "prompt-templates.json").replace(self.config.prompt_templates_file)
         self.index._write_index(json.loads((staging / "projects.json").read_text(encoding="utf-8")))
         # 旧 v2 包没有会话快照时保留现有独立会话。
         if (staging / "conversations").is_dir():
@@ -707,7 +852,7 @@ class StorageService:
             history.restore_state(favorites, deleted_items)
 
 
-    def _rollback_import(self, backup: Path | None, include_config: bool, include_project: bool) -> bool:
+    def _rollback_import(self, backup: Path | None, include_config: bool, include_project: bool, include_library: bool = False) -> bool:
         """导入失败时回滚到备份状态，返回是否**确认回滚成功**。
 
         判定条件用「本次导入是否已经动过该类数据」（intent 标记，在写操作**之前**置位），
@@ -720,17 +865,17 @@ class StorageService:
         """
         if not backup:
             return True  # 还没建备份说明还没动过任何数据，无需回滚
-        if not include_config and not include_project:
+        if not include_config and not include_project and not include_library:
             return True
         try:
-            self._restore_backup(backup, include_config, include_project)
+            self._restore_backup(backup, include_config, include_project, include_library)
             return True
         except Exception:
             logger.exception("导入失败后回滚备份失败，数据可能处于不完整状态")
             return False
 
 
-    def _restore_backup(self, backup: Path, includeConfig: bool, includeProject: bool):
+    def _restore_backup(self, backup: Path, includeConfig: bool, includeProject: bool, includeLibrary: bool = False):
         with zipfile.ZipFile(backup) as archive:
             names = {zip_member_path(name, self.config.data_dir).as_posix() for name in archive.namelist()}
             root = "zhenhui-canvas-backup/"
@@ -738,14 +883,23 @@ class StorageService:
                 imported = json.loads(archive.read(f"{root}settings.json").decode("utf-8"))
                 self.settings._decrypt_api_keys(imported)
                 self.settings._write_settings(self.settings.normalize_settings(imported))
+            if includeLibrary:
+                if f"{root}templates/prompt-templates.json" not in names:
+                    raise ValueError("备份包缺少模板库数据成员，拒绝回滚")
+                staging = self.config.data_dir / f".restore-library-{uuid.uuid4().hex}"
+                staging.mkdir(parents=True, exist_ok=True)
+                budget = {"extracted": 0}
+                try:
+                    self._extract_import_library(archive, names, root, staging, budget)
+                    self._swap_imported_library(staging, has_library_snapshot=True)
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
             if includeProject:
                 # 与导入主路径（main.py 中 has_project_in_zip 的判定）保持对称的成员校验：
                 # 备份包若因磁盘写满等原因缺成员，_extract_import_projects 仍会先建出空目录，
                 # 直接交换会把线上目录换成空目录 —— 回滚反而造成数据丢失。宁可不回滚并上报失败。
-                required = (f"{root}projects.json", f"{root}templates/prompt-templates.json")
-                missing = [name for name in required if name not in names]
-                if missing:
-                    raise ValueError(f"备份包缺少项目数据成员，拒绝回滚：{missing}")
+                if f"{root}projects.json" not in names:
+                    raise ValueError("备份包缺少项目数据成员，拒绝回滚")
                 staging = self.config.data_dir / f".restore-{uuid.uuid4().hex}"
                 budget = {"extracted": 0}
                 index_bytes = self._read_zip_member(archive, f"{root}projects.json", budget)
@@ -774,8 +928,8 @@ class StorageService:
         return written
 
 
-    def _validate_import_archive(self, archive) -> tuple[str, set[str], dict[str, int]]:
-        """[R-34] 校验包结构与 manifest，返回 (root, 成员名集合, 字节预算)。"""
+    def _validate_import_archive(self, archive) -> tuple[str, set[str], dict[str, int], dict]:
+        """[R-34] 校验包结构与 manifest，返回 (root, 成员名集合, 字节预算, manifest)。"""
         self._check_import_zip_budget(archive)
         names = {zip_member_path(name, self.config.data_dir).as_posix() for name in archive.namelist()}
         root = "zhenhui-canvas-backup/"
@@ -796,7 +950,7 @@ class StorageService:
             raise HTTPException(status_code=400, detail="只支持多画布数据包")
         if version == 3 and f"{root}{PORTABLE_SETTINGS_NAME}" not in names:
             raise HTTPException(status_code=400, detail="数据包缺少加密配置")
-        return root, names, budget
+        return root, names, budget, manifest
 
 
     def _read_import_project_index(self, archive, root: str, budget: dict) -> bytes:
@@ -868,7 +1022,7 @@ class StorageService:
         return staging
 
 
-    async def _build_import_result(self, include_config: bool, include_project: bool, undecryptable: list, config_notices: list) -> dict:
+    async def _build_import_result(self, include_config: bool, include_project: bool, undecryptable: list, config_notices: list, *, include_library: bool = False) -> dict:
         """[R-34] 构造导入结果，并对导入后的项目各广播一次，让已连接的客户端刷新。"""
         result = {"success": True, "imported": {}, **self.storage_layout()}
         if include_config:
@@ -881,6 +1035,8 @@ class StorageService:
             notices.extend(config_notices)
             if notices:
                 result["notice"] = "；".join(notices)
+        if include_library:
+            result["imported"]["library"] = True
         if include_project:
             index = self.index._read_index()
             result["imported"]["project"] = True

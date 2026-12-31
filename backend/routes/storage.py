@@ -11,12 +11,12 @@ from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Annotated, Literal
+from typing import Literal
 
 from constants import MAX_IMPORT_META_BYTES, ROLLBACK_FAILED_SUFFIX
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from models import PromptTemplatesPayloadModel
-from pydantic import BaseModel, ConfigDict, Field
+from models import InspirationPreferences, PromptTemplatesPayloadModel
+from pydantic import BaseModel, Field
 from services.disk_space import DiskAssetCategory, DiskAssetPeriod, DiskSafeCategory, DiskSpaceService
 from utils import (
     IMAGE_MIME_EXTENSIONS,
@@ -61,28 +61,6 @@ class DiskCleanupRequest(BaseModel):
     startDate: date | None = None
     endDate: date | None = None
     assetIds: list[str] = Field(default_factory=list)
-
-
-class InspirationFavorites(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    builtin: list[str]
-    skills: list[str]
-
-
-class InspirationSource(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    id: Annotated[str, Field(min_length=1)]
-    name: str | None = None
-    enabled: bool = True
-
-
-class InspirationPreferences(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    favorites: InspirationFavorites
-    sources: list[InspirationSource]
 
 
 class StorageExportRequest(BaseModel):
@@ -194,12 +172,16 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
 
 
     @router.post("/api/storage/export")
-    async def export_storage(includeConfig: bool = True, includeProject: bool = True,
+    async def export_storage(includeConfig: bool = True, includeProject: bool = True, includeLibrary: bool = True,
                              options: StorageExportRequest | None = None):
-        if not includeConfig and not includeProject:
+        if not includeConfig and not includeProject and not includeLibrary:
             raise HTTPException(status_code=400, detail="至少选择一项导出数据")
         inspiration = None
         password = b""
+        if options is not None and options.inspiration is not None:
+            inspiration = options.inspiration.model_dump_json(exclude_unset=True).encode("utf-8")
+            if len(inspiration) > MAX_IMPORT_META_BYTES:
+                raise HTTPException(400, "灵感页偏好过大，无法导出")
         if includeConfig:
             value = options.backupPassword if options is not None else ""
             if not 6 <= len(value) <= 128 or not value.strip():
@@ -208,10 +190,6 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
                 password = value.encode("utf-8")
             except UnicodeEncodeError:
                 raise HTTPException(400, "备份密码含有无效字符") from None
-            if options.inspiration is not None:
-                inspiration = options.inspiration.model_dump_json(exclude_unset=True).encode("utf-8")
-                if len(inspiration) > MAX_IMPORT_META_BYTES:
-                    raise HTTPException(400, "灵感页偏好过大，无法导出")
 
         def choose():
             import tkinter as tk
@@ -246,6 +224,7 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
                 temporary = Path(file.name)
                 with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as archive:
                     storage_service.archive_paths(includeConfig, includeProject, archive,
+                                                  include_library=includeLibrary,
                                                   inspiration=inspiration, portable_settings=portable_settings)
                 if os.name == "posix":
                     # 新文件默认仅所有者读写。覆盖时也保留原文件更严格的权限。
@@ -269,17 +248,19 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
 
 
     @router.post("/api/storage/import")
-    async def import_storage(request: Request, includeConfig: bool = True, includeProject: bool = True):
-        if not includeConfig and not includeProject:
+    async def import_storage(request: Request, includeConfig: bool = True, includeProject: bool = True, includeLibrary: bool = True):
+        if not includeConfig and not includeProject and not includeLibrary:
             raise HTTPException(status_code=400, detail="至少选择一项导入数据")
         source = config.data_dir / f".import-{uuid.uuid4().hex}.zip"
         staging = None
+        library_staging = None
         backup = None
         # intent 标记：在**真正改动线上数据之前**置位。旧实现把标记置在写操作之后，
         # 写操作自己抛异常（如 TypeError）时标记仍为 False → 跳过回滚留下半损坏状态。
         # 同时它也让「还没动过任何数据就失败」的路径跳过整段回滚，避免无谓的 IO 放大。
         applied_config = False
         applied_project = False
+        applied_library = False
         undecryptable = []
         config_notices = []
         inspiration = None
@@ -291,27 +272,38 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
             written = await storage_service._stream_import_to_temp(request, source)
             logger.info("导入包已接收 %d 字节", written)
             with zipfile.ZipFile(source) as archive:
-                root, names, budget = storage_service._validate_import_archive(archive)
+                root, names, budget, manifest = storage_service._validate_import_archive(archive)
                 portable_member = f"{root}{PORTABLE_SETTINGS_NAME}"
                 has_config_in_zip = portable_member in names or f"{root}settings.json" in names
-                has_project_in_zip = f"{root}projects.json" in names and f"{root}templates/prompt-templates.json" in names
+                has_project_in_zip = f"{root}projects.json" in names
+                has_library_snapshot = bool(manifest.get("includeLibrary"))
+                has_library_in_zip = (
+                    has_library_snapshot
+                    or f"{root}templates/prompt-templates.json" in names
+                    or f"{root}inspiration-preferences.json" in names
+                    or any(name.startswith(f"{root}skills/") for name in names)
+                )
                 will_import_config = includeConfig and has_config_in_zip
                 will_import_project = includeProject and has_project_in_zip
-                if not will_import_config and not will_import_project:
+                will_import_library = includeLibrary and has_library_in_zip
+                if not will_import_config and not will_import_project and not will_import_library:
                     missing = []
                     if includeConfig and not has_config_in_zip:
                         missing.append("配置")
+                    if includeLibrary and not has_library_in_zip:
+                        missing.append("Skill、收藏与模板库")
                     if includeProject and not has_project_in_zip:
                         missing.append("画布数据")
                     raise HTTPException(status_code=400, detail=f"ZIP 不包含所选的{missing[0] if len(missing) == 1 else '、'.join(missing)}")
 
                 includeConfig = will_import_config
                 includeProject = will_import_project
-                storage_service._check_import_disk_space(archive, includeConfig, includeProject)
+                includeLibrary = will_import_library
+                storage_service._check_import_disk_space(archive, includeConfig, includeProject, includeLibrary)
                 index_bytes = b""
                 if includeProject:
                     index_bytes = storage_service._read_import_project_index(archive, root, budget)
-                if includeConfig and (name := f"{root}inspiration-preferences.json") in names:
+                if includeConfig and not includeLibrary and (name := f"{root}inspiration-preferences.json") in names:
                     raw = storage_service._read_zip_member(archive, name, budget)
                     try:
                         inspiration = InspirationPreferences.model_validate_json(raw).model_dump(exclude_unset=True)
@@ -323,23 +315,35 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
                     restored, undecryptable, config_notices = storage_service._prepare_import_config(
                         archive, root, budget, portable_settings=portable_settings,
                     )
-                backup = storage_service.create_backup(includeConfig, includeProject)
+                if includeLibrary:
+                    library_staging = storage_service._stage_import_library(archive, names, root, budget)
+                    staged_prefs = library_staging / "inspiration-preferences.json"
+                    if staged_prefs.is_file():
+                        inspiration = InspirationPreferences.model_validate_json(
+                            staged_prefs.read_text(encoding="utf-8")
+                        ).model_dump(exclude_unset=True)
+                    elif has_library_snapshot:
+                        inspiration = {"favorites": {"builtin": [], "skills": []}, "sources": []}
+                if includeProject:
+                    staging = storage_service._stage_import_projects(archive, names, root, budget, index_bytes)
+                backup = storage_service.create_backup(includeConfig, includeProject, includeLibrary)
                 if includeConfig:
                     applied_config = True
                     storage_service.settings._write_settings(restored)
+                if includeLibrary:
+                    applied_library = True
+                    storage_service._swap_imported_library(library_staging, has_library_snapshot=has_library_snapshot)
                 if includeProject:
-                    # staging 阶段不碰线上数据；真正替换是下面这句 swap
-                    staging = storage_service._stage_import_projects(archive, names, root, budget, index_bytes)
                     applied_project = True
                     storage_service._swap_imported_project_dirs(staging)
         except HTTPException as error:
             # 最常见的失败出口（校验不通过、包结构不对、路径逃逸…）。回滚失败必须体现在
             # 响应里，否则用户只看到「数据包无效」，不知道线上数据可能已被部分替换。
-            if not storage_service._rollback_import(backup, applied_config, applied_project):
+            if not storage_service._rollback_import(backup, applied_config, applied_project, applied_library):
                 error.detail = f"{error.detail}{ROLLBACK_FAILED_SUFFIX}"
             raise
         except (zipfile.BadZipFile, UnicodeDecodeError, ValueError, OSError) as error:
-            rollback_ok = storage_service._rollback_import(backup, applied_config, applied_project)
+            rollback_ok = storage_service._rollback_import(backup, applied_config, applied_project, applied_library)
             # [P0-9] 异常原文可能含本机路径/内部结构，只写日志；响应仅回错误类型
             logger.warning("[P0-9] 导入数据包无效: %s", error)
             detail = f"数据包无效或已损坏（{type(error).__name__}）"
@@ -349,13 +353,13 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
         except asyncio.CancelledError:
             # 请求被取消（客户端断开 / 服务关闭）属于协作式信号，回滚后原样向上传递，不能当作失败吞掉。
             # 这条没有响应可写，所以失败只能进日志（运维据此排查）。
-            if not storage_service._rollback_import(backup, applied_config, applied_project):
+            if not storage_service._rollback_import(backup, applied_config, applied_project, applied_library):
                 logger.error("导入请求被取消且自动回滚未成功，数据可能处于不完整状态（导入前的备份仍在备份目录）")
             raise
         except Exception as error:
             # 兜底回滚：此前 KeyError / TypeError / AttributeError / RuntimeError 一类异常
             # 完全不走回滚，直接冒泡成 500，而此时目录/索引可能已被部分替换 —— 数据半损坏。
-            rollback_ok = storage_service._rollback_import(backup, applied_config, applied_project)
+            rollback_ok = storage_service._rollback_import(backup, applied_config, applied_project, applied_library)
             logger.exception("导入过程发生未预期错误")
             # 只有确认回滚成功才敢说「已回滚」：回滚失败时数据确实可能不完整，
             # 此时必须如实告知并指向可用的恢复途径（备份包仍在 BACKUP_DIR）。
@@ -365,7 +369,11 @@ def build_router(config, runtime, storage_service, templates_service, upstream_s
             source.unlink(missing_ok=True)
             if staging:
                 shutil.rmtree(staging, ignore_errors=True)
-        result = await storage_service._build_import_result(includeConfig, includeProject, undecryptable, config_notices)
+            if library_staging:
+                shutil.rmtree(library_staging, ignore_errors=True)
+        result = await storage_service._build_import_result(
+            includeConfig, includeProject, undecryptable, config_notices, include_library=includeLibrary,
+        )
         if inspiration is not None:
             result["inspiration"] = inspiration
         return result

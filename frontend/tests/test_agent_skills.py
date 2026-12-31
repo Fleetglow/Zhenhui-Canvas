@@ -39,7 +39,7 @@ class SkillTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.root = self.base / 'skills'
-        self.config = SimpleNamespace(app_config_dir=self.base, settings_file='offline', data_dir=self.base / 'elsewhere')
+        self.config = SimpleNamespace(app_config_dir=self.base / 'legacy-config', settings_file='offline', data_dir=self.base)
 
     def skills(self):
         # Assert missing feature rather than hiding import errors in collection.

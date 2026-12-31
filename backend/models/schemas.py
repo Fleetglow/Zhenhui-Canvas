@@ -3,7 +3,7 @@ import math
 import json
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from typing import Any, Dict, Literal, Optional, List, Union
+from typing import Annotated, Any, Dict, Literal, Optional, List, Union
 
 from utils.file_utils import is_safe_basename
 
@@ -445,3 +445,25 @@ class PromptTemplatesPayloadModel(BaseModel):
     templates: List[PromptTemplateItemModel] = Field(default_factory=list)
     nextTemplateId: int = 100
     nextGroupId: int = 100
+
+
+class InspirationFavorites(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    builtin: List[str]
+    skills: List[str]
+
+
+class InspirationSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: Annotated[str, Field(min_length=1)]
+    name: Optional[str] = None
+    enabled: bool = True
+
+
+class InspirationPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    favorites: InspirationFavorites
+    sources: List[InspirationSource]
